@@ -2274,7 +2274,7 @@ export function buildContactSandboxCheck(
   };
 }
 
-function buildAgentVisibilityMigrationCheck(
+export function buildAgentVisibilityMigrationCheck(
   agents: ReturnType<typeof dbListAgents>,
   deps: DoctorDeps,
 ): LegacyDoctorCheck {

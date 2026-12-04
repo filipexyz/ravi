@@ -545,7 +545,7 @@ function normalizeRuntimePermissionCapability(capability: unknown): ContextCapab
     : null;
 }
 
-function expandsRuntimePermissionAuthority(
+export function expandsRuntimePermissionAuthority(
   before: AgentRuntimePermissionsConfig | null,
   after: AgentRuntimePermissionsConfig | null,
 ): boolean {

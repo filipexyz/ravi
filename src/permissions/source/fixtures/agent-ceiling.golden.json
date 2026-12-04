@@ -1,0 +1,242 @@
+{
+  "visibility|sees-every-agent": {
+    "status": "ok",
+    "invisible": null
+  },
+  "visibility|sees-main-only": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "visibility|sees-alpha-and-main": {
+    "status": "fail",
+    "invisible": [
+      "beta"
+    ]
+  },
+  "visibility|admin-system": {
+    "status": "ok",
+    "invisible": null
+  },
+  "visibility|sees-all-but-denied-beta": {
+    "status": "fail",
+    "invisible": [
+      "beta"
+    ]
+  },
+  "visibility|holds-nothing": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "expands|no-profile|none|none": false,
+  "expands|no-profile|none|tool-search": true,
+  "expands|no-profile|none|tool-search-object": true,
+  "expands|no-profile|none|tool-wildcard": true,
+  "expands|no-profile|none|sessions-group": true,
+  "expands|no-profile|none|tool-search-and-sessions": true,
+  "expands|no-profile|none|admin-system": true,
+  "expands|no-profile|none|tool-search-denied-by-before": true,
+  "expands|no-profile|none|malformed-entry": true,
+  "expands|no-profile|tool-search|none": false,
+  "expands|no-profile|tool-search|tool-search": false,
+  "expands|no-profile|tool-search|tool-search-object": false,
+  "expands|no-profile|tool-search|tool-wildcard": true,
+  "expands|no-profile|tool-search|sessions-group": true,
+  "expands|no-profile|tool-search|tool-search-and-sessions": true,
+  "expands|no-profile|tool-search|admin-system": true,
+  "expands|no-profile|tool-search|tool-search-denied-by-before": true,
+  "expands|no-profile|tool-search|malformed-entry": true,
+  "expands|no-profile|tool-search-object|none": false,
+  "expands|no-profile|tool-search-object|tool-search": false,
+  "expands|no-profile|tool-search-object|tool-search-object": false,
+  "expands|no-profile|tool-search-object|tool-wildcard": true,
+  "expands|no-profile|tool-search-object|sessions-group": true,
+  "expands|no-profile|tool-search-object|tool-search-and-sessions": true,
+  "expands|no-profile|tool-search-object|admin-system": true,
+  "expands|no-profile|tool-search-object|tool-search-denied-by-before": true,
+  "expands|no-profile|tool-search-object|malformed-entry": true,
+  "expands|no-profile|tool-wildcard|none": false,
+  "expands|no-profile|tool-wildcard|tool-search": false,
+  "expands|no-profile|tool-wildcard|tool-search-object": false,
+  "expands|no-profile|tool-wildcard|tool-wildcard": false,
+  "expands|no-profile|tool-wildcard|sessions-group": true,
+  "expands|no-profile|tool-wildcard|tool-search-and-sessions": true,
+  "expands|no-profile|tool-wildcard|admin-system": true,
+  "expands|no-profile|tool-wildcard|tool-search-denied-by-before": true,
+  "expands|no-profile|tool-wildcard|malformed-entry": true,
+  "expands|no-profile|sessions-group|none": false,
+  "expands|no-profile|sessions-group|tool-search": true,
+  "expands|no-profile|sessions-group|tool-search-object": true,
+  "expands|no-profile|sessions-group|tool-wildcard": true,
+  "expands|no-profile|sessions-group|sessions-group": false,
+  "expands|no-profile|sessions-group|tool-search-and-sessions": true,
+  "expands|no-profile|sessions-group|admin-system": true,
+  "expands|no-profile|sessions-group|tool-search-denied-by-before": true,
+  "expands|no-profile|sessions-group|malformed-entry": true,
+  "expands|no-profile|tool-search-and-sessions|none": false,
+  "expands|no-profile|tool-search-and-sessions|tool-search": false,
+  "expands|no-profile|tool-search-and-sessions|tool-search-object": false,
+  "expands|no-profile|tool-search-and-sessions|tool-wildcard": true,
+  "expands|no-profile|tool-search-and-sessions|sessions-group": false,
+  "expands|no-profile|tool-search-and-sessions|tool-search-and-sessions": false,
+  "expands|no-profile|tool-search-and-sessions|admin-system": true,
+  "expands|no-profile|tool-search-and-sessions|tool-search-denied-by-before": true,
+  "expands|no-profile|tool-search-and-sessions|malformed-entry": true,
+  "expands|no-profile|admin-system|none": false,
+  "expands|no-profile|admin-system|tool-search": false,
+  "expands|no-profile|admin-system|tool-search-object": false,
+  "expands|no-profile|admin-system|tool-wildcard": false,
+  "expands|no-profile|admin-system|sessions-group": false,
+  "expands|no-profile|admin-system|tool-search-and-sessions": false,
+  "expands|no-profile|admin-system|admin-system": false,
+  "expands|no-profile|admin-system|tool-search-denied-by-before": false,
+  "expands|no-profile|admin-system|malformed-entry": true,
+  "expands|no-profile|tool-search-denied-by-before|none": false,
+  "expands|no-profile|tool-search-denied-by-before|tool-search": false,
+  "expands|no-profile|tool-search-denied-by-before|tool-search-object": false,
+  "expands|no-profile|tool-search-denied-by-before|tool-wildcard": true,
+  "expands|no-profile|tool-search-denied-by-before|sessions-group": true,
+  "expands|no-profile|tool-search-denied-by-before|tool-search-and-sessions": true,
+  "expands|no-profile|tool-search-denied-by-before|admin-system": true,
+  "expands|no-profile|tool-search-denied-by-before|tool-search-denied-by-before": false,
+  "expands|no-profile|tool-search-denied-by-before|malformed-entry": true,
+  "expands|no-profile|malformed-entry|none": false,
+  "expands|no-profile|malformed-entry|tool-search": true,
+  "expands|no-profile|malformed-entry|tool-search-object": true,
+  "expands|no-profile|malformed-entry|tool-wildcard": true,
+  "expands|no-profile|malformed-entry|sessions-group": true,
+  "expands|no-profile|malformed-entry|tool-search-and-sessions": true,
+  "expands|no-profile|malformed-entry|admin-system": true,
+  "expands|no-profile|malformed-entry|tool-search-denied-by-before": true,
+  "expands|no-profile|malformed-entry|malformed-entry": true,
+  "expands|explicit-only|none|none": false,
+  "expands|explicit-only|none|tool-search": true,
+  "expands|explicit-only|none|tool-search-object": true,
+  "expands|explicit-only|none|tool-wildcard": true,
+  "expands|explicit-only|none|sessions-group": true,
+  "expands|explicit-only|none|tool-search-and-sessions": true,
+  "expands|explicit-only|none|admin-system": true,
+  "expands|explicit-only|none|tool-search-denied-by-before": true,
+  "expands|explicit-only|none|malformed-entry": true,
+  "expands|explicit-only|tool-search|none": false,
+  "expands|explicit-only|tool-search|tool-search": false,
+  "expands|explicit-only|tool-search|tool-search-object": false,
+  "expands|explicit-only|tool-search|tool-wildcard": true,
+  "expands|explicit-only|tool-search|sessions-group": true,
+  "expands|explicit-only|tool-search|tool-search-and-sessions": true,
+  "expands|explicit-only|tool-search|admin-system": true,
+  "expands|explicit-only|tool-search|tool-search-denied-by-before": true,
+  "expands|explicit-only|tool-search|malformed-entry": true,
+  "expands|explicit-only|tool-search-object|none": false,
+  "expands|explicit-only|tool-search-object|tool-search": false,
+  "expands|explicit-only|tool-search-object|tool-search-object": false,
+  "expands|explicit-only|tool-search-object|tool-wildcard": true,
+  "expands|explicit-only|tool-search-object|sessions-group": true,
+  "expands|explicit-only|tool-search-object|tool-search-and-sessions": true,
+  "expands|explicit-only|tool-search-object|admin-system": true,
+  "expands|explicit-only|tool-search-object|tool-search-denied-by-before": true,
+  "expands|explicit-only|tool-search-object|malformed-entry": true,
+  "expands|explicit-only|tool-wildcard|none": false,
+  "expands|explicit-only|tool-wildcard|tool-search": false,
+  "expands|explicit-only|tool-wildcard|tool-search-object": false,
+  "expands|explicit-only|tool-wildcard|tool-wildcard": false,
+  "expands|explicit-only|tool-wildcard|sessions-group": true,
+  "expands|explicit-only|tool-wildcard|tool-search-and-sessions": true,
+  "expands|explicit-only|tool-wildcard|admin-system": true,
+  "expands|explicit-only|tool-wildcard|tool-search-denied-by-before": true,
+  "expands|explicit-only|tool-wildcard|malformed-entry": true,
+  "expands|explicit-only|sessions-group|none": false,
+  "expands|explicit-only|sessions-group|tool-search": true,
+  "expands|explicit-only|sessions-group|tool-search-object": true,
+  "expands|explicit-only|sessions-group|tool-wildcard": true,
+  "expands|explicit-only|sessions-group|sessions-group": false,
+  "expands|explicit-only|sessions-group|tool-search-and-sessions": true,
+  "expands|explicit-only|sessions-group|admin-system": true,
+  "expands|explicit-only|sessions-group|tool-search-denied-by-before": true,
+  "expands|explicit-only|sessions-group|malformed-entry": true,
+  "expands|explicit-only|tool-search-and-sessions|none": false,
+  "expands|explicit-only|tool-search-and-sessions|tool-search": false,
+  "expands|explicit-only|tool-search-and-sessions|tool-search-object": false,
+  "expands|explicit-only|tool-search-and-sessions|tool-wildcard": true,
+  "expands|explicit-only|tool-search-and-sessions|sessions-group": false,
+  "expands|explicit-only|tool-search-and-sessions|tool-search-and-sessions": false,
+  "expands|explicit-only|tool-search-and-sessions|admin-system": true,
+  "expands|explicit-only|tool-search-and-sessions|tool-search-denied-by-before": true,
+  "expands|explicit-only|tool-search-and-sessions|malformed-entry": true,
+  "expands|explicit-only|admin-system|none": false,
+  "expands|explicit-only|admin-system|tool-search": false,
+  "expands|explicit-only|admin-system|tool-search-object": false,
+  "expands|explicit-only|admin-system|tool-wildcard": false,
+  "expands|explicit-only|admin-system|sessions-group": false,
+  "expands|explicit-only|admin-system|tool-search-and-sessions": false,
+  "expands|explicit-only|admin-system|admin-system": false,
+  "expands|explicit-only|admin-system|tool-search-denied-by-before": false,
+  "expands|explicit-only|admin-system|malformed-entry": true,
+  "expands|explicit-only|tool-search-denied-by-before|none": false,
+  "expands|explicit-only|tool-search-denied-by-before|tool-search": false,
+  "expands|explicit-only|tool-search-denied-by-before|tool-search-object": false,
+  "expands|explicit-only|tool-search-denied-by-before|tool-wildcard": true,
+  "expands|explicit-only|tool-search-denied-by-before|sessions-group": true,
+  "expands|explicit-only|tool-search-denied-by-before|tool-search-and-sessions": true,
+  "expands|explicit-only|tool-search-denied-by-before|admin-system": true,
+  "expands|explicit-only|tool-search-denied-by-before|tool-search-denied-by-before": false,
+  "expands|explicit-only|tool-search-denied-by-before|malformed-entry": true,
+  "expands|explicit-only|malformed-entry|none": false,
+  "expands|explicit-only|malformed-entry|tool-search": true,
+  "expands|explicit-only|malformed-entry|tool-search-object": true,
+  "expands|explicit-only|malformed-entry|tool-wildcard": true,
+  "expands|explicit-only|malformed-entry|sessions-group": true,
+  "expands|explicit-only|malformed-entry|tool-search-and-sessions": true,
+  "expands|explicit-only|malformed-entry|admin-system": true,
+  "expands|explicit-only|malformed-entry|tool-search-denied-by-before": true,
+  "expands|explicit-only|malformed-entry|malformed-entry": true,
+  "expands|before-null|tool-search": true,
+  "expands|after-null": false,
+  "chain=unknown-provider|visibility|sees-every-agent": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "chain=unknown-provider|visibility|sees-main-only": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "chain=unknown-provider|visibility|sees-alpha-and-main": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "chain=unknown-provider|visibility|admin-system": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "chain=unknown-provider|visibility|sees-all-but-denied-beta": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  },
+  "chain=unknown-provider|visibility|holds-nothing": {
+    "status": "fail",
+    "invisible": [
+      "alpha",
+      "beta"
+    ]
+  }
+}
