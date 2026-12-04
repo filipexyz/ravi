@@ -165,6 +165,12 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   capabilities as a ceiling, the break-glass it withheld, the contact it acted for, the owner authority it still holds)
   is derived in the source; the runtime resolves the turn origin, the person credential and the human request and hands
   them in, the credential and the request read lazily and only once the caller is known, as before.
+  1b-0c: what a turn is issued beside its caller (`turn-power.ts`: the agent identity in its compartment, the sender's
+  chat grants or the lifted overlay, the owner authority, the relay narrowing, the observation grants, the break-glass
+  the person does not hold, and the metadata recorded with them) is derived in the source. The runtime hands in what
+  only it can read (the prompt's actor and surface, the stored overlay, the parsed observation grants, the compartment)
+  and the relay caller as a thunk, read at the same point as before. It serves every kind of turn, so the source
+  already derives the power of a relay, a job and an observation turn even where the runtime still gathers their facts.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

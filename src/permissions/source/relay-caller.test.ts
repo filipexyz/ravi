@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import "./owner-check.js";
+import { createContact, removeContactTag } from "../../contacts.js";
+import { runApprovedBreakGlassGrant } from "../break-glass.js";
+import { dbEnsureContactChatGrant } from "../contact-chat-grants.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
-import { dbCreateAgent } from "../../router/router-db.js";
+import { dbCreateAgent, dbUpsertChat } from "../../router/router-db.js";
+import { dbCreateTagDefinition } from "../../tags/index.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { deriveRelayCaller, type RelayCallerInput } from "./relay-caller.js";
 
@@ -137,5 +142,109 @@ describe("what a relayed turn borrows from its caller", () => {
     // Another contact's owner mark is not this relay's.
     const other = caller([cap("read", "task", "t1")], { actorPrincipal: "contact:c6", ownerAuthority: "contact:c5" });
     expect(deriveRelayCaller(input({ callerContextId: other.contextId })).ownerContactId).toBeUndefined();
+  });
+
+  describe("a caller that lifted the chat overlay, and an owner the chat may narrow, are re-read as the store stands now", () => {
+    function owner(phone: string) {
+      return runApprovedBreakGlassGrant("test: owner fixture", () =>
+        createContact({ phone, name: "Owner", status: "allowed", tags: ["permission-owner"] }),
+      );
+    }
+    function chatNamed(platformChatId: string) {
+      return dbUpsertChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId,
+        chatType: "group",
+        title: platformChatId,
+      });
+    }
+    function lifted(contactId: string, chatRef: string, contactRef = `contact:${contactId}`) {
+      return caller([cap("read", "task", "t1")], {
+        userOverlay: "lifted",
+        userOverlayContact: contactRef,
+        userOverlayChat: chatRef,
+        actorPrincipal: `contact:${contactId}`,
+      });
+    }
+
+    it("a lifted caller whose lift still holds lends its authority; one whose full access was withdrawn lends nothing", () => {
+      const chat = chatNamed("120363400000006001@g.us");
+      const boss = owner("5511900006001");
+      const ctx = lifted(boss.id, `chat:${chat.id}`);
+      expect(deriveRelayCaller(input({ callerContextId: ctx.contextId })).narrowing).toBeUndefined();
+      removeContactTag("5511900006001", "permission-owner");
+      expect(deriveRelayCaller(input({ callerContextId: ctx.contextId }))).toMatchObject({ narrowing: [] });
+    });
+
+    it("a lifted caller that a grant in the chat now narrows lends nothing", () => {
+      const chat = chatNamed("120363400000006002@g.us");
+      const boss = owner("5511900006002");
+      const ctx = lifted(boss.id, `chat:${chat.id}`);
+      dbCreateTagDefinition({
+        slug: "permission-no-shell-relay",
+        label: "No shell",
+        kind: "system",
+        source: "permissions",
+        metadata: { permissions: { capabilities: ["deny_execute:executable:*"] } },
+      });
+      dbEnsureContactChatGrant({
+        contactId: boss.id,
+        profileSlug: "permission-no-shell-relay",
+        scopeType: "chat",
+        scopeId: chat.id,
+      });
+      expect(deriveRelayCaller(input({ callerContextId: ctx.contextId }))).toMatchObject({ narrowing: [] });
+    });
+
+    it("a lifted caller whose record does not name the owner as `contact:` and the chat as `chat:` fails closed", () => {
+      const chat = chatNamed("120363400000006003@g.us");
+      const boss = owner("5511900006003");
+      // The same lift that holds above, with the prefix swapped for another of the same length, so that cutting it
+      // anyway would still land on the real id: refused, not guessed.
+      const otherChatPrefix = lifted(boss.id, `rooms:${chat.id}`);
+      expect(deriveRelayCaller(input({ callerContextId: otherChatPrefix.contextId }))).toMatchObject({ narrowing: [] });
+      const otherContactPrefix = lifted(boss.id, `chat:${chat.id}`, `kontakt:${boss.id}`);
+      expect(deriveRelayCaller(input({ callerContextId: otherContactPrefix.contextId }))).toMatchObject({
+        narrowing: [],
+      });
+    });
+
+    it("the owner authority is withdrawn when the chat of the producing turn narrows the owner now", () => {
+      const chat = chatNamed("120363400000006004@g.us");
+      const boss = owner("5511900006004");
+      const ctx = caller([cap("read", "task", "t1")], {
+        actorPrincipal: `contact:${boss.id}`,
+        ownerAuthority: `contact:${boss.id}`,
+        surfacePrincipal: `chat:${chat.id}`,
+      });
+      expect(deriveRelayCaller(input({ callerContextId: ctx.contextId })).ownerContactId).toBe(boss.id);
+      dbCreateTagDefinition({
+        slug: "permission-no-shell-owner-relay",
+        label: "No shell",
+        kind: "system",
+        source: "permissions",
+        metadata: { permissions: { capabilities: ["deny_execute:executable:*"] } },
+      });
+      dbEnsureContactChatGrant({
+        contactId: boss.id,
+        profileSlug: "permission-no-shell-owner-relay",
+        scopeType: "chat",
+        scopeId: chat.id,
+      });
+      expect(deriveRelayCaller(input({ callerContextId: ctx.contextId })).ownerContactId).toBeUndefined();
+    });
+
+    it("the owner authority is not lent by a caller that lends nothing", () => {
+      const ctx = caller([cap("read", "task", "t1")], {
+        actorPrincipal: "contact:c7",
+        ownerAuthority: "contact:c7",
+        surfacePrincipal: "chat:chat_1",
+        permissionProfileRevokedAt: 1,
+      });
+      const result = deriveRelayCaller(input({ callerContextId: ctx.contextId }));
+      expect(result.narrowing).toEqual([]);
+      expect(result.ownerContactId).toBeUndefined();
+    });
   });
 });

@@ -16,7 +16,11 @@ import { getOrCreateSession } from "../router/sessions.js";
 import type { AgentConfig } from "../router/index.js";
 import { dbCreateTagDefinition } from "../tags/index.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import {
+  cleanupIsolatedRaviState,
+  clearInheritedRuntimeContextEnv,
+  createIsolatedRaviState,
+} from "../test/ravi-state.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
 import { buildSessionRelayTurnOrigin } from "./turn-origin.js";
@@ -31,6 +35,7 @@ const runtimeResolution: TaskRuntimeResolution = {
 };
 
 let stateDir: string | null = null;
+let restoreEnv: (() => void) | null = null;
 
 function groupChat(platformChatId: string, title: string): ChatRecord {
   return dbUpsertChat({ channel: "whatsapp", instanceId: "main", platformChatId, chatType: "group", title });
@@ -142,6 +147,7 @@ function snapshot(
 
 describe("the authority a relayed turn is issued (golden)", () => {
   beforeEach(async () => {
+    restoreEnv = clearInheritedRuntimeContextEnv();
     stateDir = await createIsolatedRaviState("ravi-turn-authority-relay-golden-");
     dbCreateAgent({ id: agent.id, cwd: agent.cwd });
     dbUpdateAgent(agent.id, {
@@ -159,6 +165,8 @@ describe("the authority a relayed turn is issued (golden)", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+    restoreEnv?.();
+    restoreEnv = null;
   });
 
   it("matches the golden for every relay fixture", () => {

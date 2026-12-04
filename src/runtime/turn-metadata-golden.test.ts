@@ -18,7 +18,11 @@ import { getOrCreateSession } from "../router/sessions.js";
 import type { AgentConfig } from "../router/index.js";
 import { dbCreateTagDefinition } from "../tags/index.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import {
+  cleanupIsolatedRaviState,
+  clearInheritedRuntimeContextEnv,
+  createIsolatedRaviState,
+} from "../test/ravi-state.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { buildRuntimeRequestContext } from "./runtime-request-context.js";
 
@@ -32,6 +36,7 @@ const runtimeResolution: TaskRuntimeResolution = {
 };
 
 let stateDir: string | null = null;
+let restoreEnv: (() => void) | null = null;
 
 function groupChat(platformChatId: string, title: string): ChatRecord {
   return dbUpsertChat({
@@ -121,6 +126,7 @@ function normalize(value: unknown, names: Record<string, string>): unknown {
 
 describe("what a turn is issued beside its capabilities (golden)", () => {
   beforeEach(async () => {
+    restoreEnv = clearInheritedRuntimeContextEnv();
     stateDir = await createIsolatedRaviState("ravi-turn-metadata-golden-");
     dbCreateAgent({ id: agent.id, cwd: agent.cwd });
     dbUpdateAgent(agent.id, {
@@ -138,6 +144,8 @@ describe("what a turn is issued beside its capabilities (golden)", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+    restoreEnv?.();
+    restoreEnv = null;
   });
 
   it("matches the golden for every fixture", () => {
