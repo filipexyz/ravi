@@ -154,6 +154,10 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   observation, bridge or human-request caller). Every other kind of turn (job, relay, cron, trigger, observation, task,
   bridge, app hook) is still derived in the runtime and moves behind the source one kind at a time, each deleting its
   old path; so is a human turn with no chat, which the source cannot be asked about with ids.
+- The derivation moves behind the source in steps, each deleting what it moves. 1b-0a: who acted and where
+  (`turn-actor.ts`: the actor principal, the chat principal and the actor resolution) is read in the source from the
+  message metadata; the runtime hands in the two facts about the surface only it can compute (whether the prompt and the
+  actor carry an external surface, which knows the local sentinel that is not one). Pure, no store, no runtime import.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

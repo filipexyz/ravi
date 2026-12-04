@@ -79,6 +79,11 @@ import { isWorkHandoff, resolveHumanRequestCaller } from "./human-request.js";
 import { resolvePersonCredentialCaller } from "./person-credential.js";
 import { MCP_CALL_ID_PATTERN } from "../mcp/calls-db.js";
 import { getLocalPermissionSource } from "../permissions/source/local-default.js";
+import {
+  resolveActorPrincipal,
+  resolveActorResolution,
+  resolveSurfacePrincipal,
+} from "../permissions/source/turn-actor.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -603,11 +608,10 @@ function resolveTurnActorFacts(options: AgentIdentityTurnInput) {
   const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
   const actorPrincipal = resolveActorPrincipal(actorMetadata);
   const surfacePrincipal = resolveSurfacePrincipal(actorMetadata);
-  const actorResolution = resolveActorResolution(
-    actorMetadata,
-    actorPrincipal,
-    hasPromptExternalAuthoritySurface(options.prompt),
-  );
+  const actorResolution = resolveActorResolution(actorPrincipal, {
+    promptHasExternalSurface: hasPromptExternalAuthoritySurface(options.prompt),
+    actorHasExternalSurface: isExternalAuthoritySurface(actorMetadata),
+  });
   return {
     actorMetadata,
     actorPrincipal,
@@ -1332,16 +1336,6 @@ function isExternalAuthoritySurface(
   );
 }
 
-function resolveActorResolution(
-  actorMetadata: MessageActorMetadata | undefined,
-  actorPrincipal: AuthorityPrincipal | null,
-  promptHasExternalAuthoritySurface: boolean,
-): "resolved" | "missing_contact" | "not_applicable" {
-  if (actorPrincipal) return "resolved";
-  if (promptHasExternalAuthoritySurface && isExternalAuthoritySurface(actorMetadata)) return "missing_contact";
-  return "not_applicable";
-}
-
 function hasPromptExternalAuthoritySurface(prompt: RuntimeLaunchPrompt): boolean {
   // A resolved source may be only the session's persisted reply target. Missing
   // actor identity is fail-closed only when the producer supplied the surface.
@@ -1368,26 +1362,6 @@ function isDirectHumanTurn(
   const relay = resolveRelayCaller(prompt);
   if (relay.narrowing !== undefined || relay.contactId || relay.ownerContactId) return false;
   return hasPromptExternalAuthoritySurface(prompt);
-}
-
-function resolveActorPrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
-  if (actorMetadata?.actorType === "contact" && actorMetadata.contactId) {
-    return { subjectType: "contact", subjectId: actorMetadata.contactId };
-  }
-  if (actorMetadata?.actorType === "agent" && actorMetadata.actorAgentId) {
-    return { subjectType: "agent", subjectId: actorMetadata.actorAgentId };
-  }
-  if (actorMetadata?.actorType === "automation" && actorMetadata.automationId) {
-    return { subjectType: "automation", subjectId: actorMetadata.automationId };
-  }
-  return null;
-}
-
-function resolveSurfacePrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
-  const rawChatId = (actorMetadata as (MessageActorMetadata & { chatId?: unknown }) | undefined)?.chatId;
-  const chatId = actorMetadata?.canonicalChatId ?? (typeof rawChatId === "string" ? rawChatId : undefined);
-  if (!chatId) return null;
-  return { subjectType: "chat", subjectId: chatId };
 }
 
 function formatPrincipal(principal: AuthorityPrincipal): string {
