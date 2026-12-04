@@ -1,7 +1,9 @@
 import {
   PAGE_COMMENT_CREATED_MESSAGE,
+  PAGE_COMMENT_CREATED_TEMPLATE_ID,
   PAGE_COMMENT_CREATED_TOPIC,
   PAGE_COMMENT_RESOLVED_MESSAGE,
+  PAGE_COMMENT_RESOLVED_TEMPLATE_ID,
   PAGE_COMMENT_RESOLVED_TOPIC,
 } from "../watch/page-comment.js";
 
@@ -888,7 +890,7 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     description:
       "Normalized watch event after Console delivers page.comment.created through the Agent Inbox for a shipped page.",
     payload:
-      "{ version, eventId, connector, eventType, subject, payload: { pageId, siteId, routePath, path, orgId, projectId, commentId, parentId, body, url, author }, pageId, routePath, orgId, projectId, occurredAt }",
+      "{ version, eventId, connector, eventType, subject, payload: { pageId, siteId, routePath, path, orgId, projectId, commentId, parentId, body, url, author, target: { text, tag, selector }, routeId, releaseId }, pageId, routePath, orgId, projectId, occurredAt }",
     schema: {
       version: 1,
       fields: [
@@ -911,6 +913,20 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
         { path: "payload.commentId", type: "string", description: "Console comment id." },
         { path: "payload.parentId", type: ["string", "null"], description: "Parent comment id when this is a reply." },
         { path: "payload.author.displayName", type: ["string", "null"], description: "Who commented." },
+        { path: "payload.author.id", type: "string", description: "Console user id of who commented." },
+        {
+          path: "payload.target.text",
+          type: ["string", "null"],
+          description: "Text of the page element the comment is anchored to (what the reader marked).",
+        },
+        { path: "payload.target.tag", type: ["string", "null"], description: "HTML tag of the anchored element." },
+        {
+          path: "payload.target.selector",
+          type: ["string", "null"],
+          description: "CSS selector of the anchored element. Absent when the comment is on the page as a whole.",
+        },
+        { path: "payload.routeId", type: "string", description: "Console route id." },
+        { path: "payload.releaseId", type: "string", description: "Console release id of the commented version." },
         { path: "payload.orgId", type: "string", description: "Console organization id." },
         { path: "payload.organizationId", type: "string", description: "Organization id when Console uses that name." },
         { path: "payload.projectId", type: "string", description: "Console project id. Slugs are not project ids." },
@@ -928,10 +944,21 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       ],
     },
     messageTemplate: {
-      id: "page-comment-created-default",
+      id: PAGE_COMMENT_CREATED_TEMPLATE_ID,
       description: "Default agent-facing notice for a new page comment.",
       template: PAGE_COMMENT_CREATED_MESSAGE,
-      variables: ["data.payload.routePath", "data.payload.body", "data.payload.url"],
+      variables: [
+        "data.payload.routePath",
+        "data.payload.body",
+        "data.payload.url",
+        "data.payload.author.displayName",
+        "data.payload.target.text",
+        "data.payload.target.tag",
+        "data.payload.target.selector",
+        "data.payload.parentId",
+        "data.payload.commentId",
+        "data.payload.path",
+      ],
     },
     examples: [
       `ravi triggers add "Page comment" --topic "${PAGE_COMMENT_CREATED_TOPIC}" --filter '(data.payload.pageId == "<pageId>" || data.pageId == "<pageId>" || data.payload.siteId == "<pageId>" || data.siteId == "<pageId>") && (data.payload.routePath == "/" || data.routePath == "/") && (data.payload.orgId == "<orgId>" || data.orgId == "<orgId>") && (data.payload.projectId == "<projectId>" || data.projectId == "<projectId>")' --session main --cooldown 0s`,
@@ -953,7 +980,7 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       "pages ship creates or reuses one trigger per shipped route (site id + route path) that wakes the session that shipped it last. Console sends the event only to the installation that published the commented version. Fanout and history stay in Console.",
       "Always filter by this page id. Do not create a broad all-pages trigger. Invalid filters fail closed and are not saved.",
       "payload.url comes from Console when present. Older inbox items only have links; the bridge copies Page, else the first http(s) link, else Console.",
-      "Comment anchors are not part of v0. A comment written by the creator still wakes that agent.",
+      "The default notice is rebuilt from the event at fire time (src/watch/page-comment.ts renderPageCommentNotice): comment, author, anchor (payload.target text, tag and selector), reply parent id, comment id, page URL and a `ravi pages read` line. Console sends only the parent id of a reply, not the earlier messages of the thread. A comment written by the creator still wakes that agent.",
     ],
   },
   {
@@ -983,7 +1010,7 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       ],
     },
     messageTemplate: {
-      id: "page-comment-resolved-default",
+      id: PAGE_COMMENT_RESOLVED_TEMPLATE_ID,
       description: "Default agent-facing notice for a resolved page comment.",
       template: PAGE_COMMENT_RESOLVED_MESSAGE,
       variables: ["data.payload.pageId", "data.payload.body", "data.payload.url"],
