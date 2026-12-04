@@ -14,6 +14,7 @@
  * memory accounting under Emscripten refuses only single oversized allocations.
  */
 
+import { BUN_CWD_CONFIG_GUARD_ARGS } from "../runtime/bun-cwd-guard.js";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -166,7 +167,7 @@ interface RunnerReply {
 
 function runInChild(request: string, limits: AppScriptLimits): Promise<RunnerReply> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [runnerPath()], {
+    const child = spawn(process.execPath, [...BUN_CWD_CONFIG_GUARD_ARGS, runnerPath()], {
       cwd: tmpdir(),
       env: {},
       stdio: ["pipe", "pipe", "ignore"],

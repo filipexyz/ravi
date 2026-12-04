@@ -64,6 +64,20 @@
   from a scanned file is kept. A BOM is dropped. A bare value followed by a
   tab (`x = 1<TAB># note`) is read, not refused. A line the scan cannot place
   fails closed (`src/runtime/codex-mcp-isolation.test.ts`).
+- An installed plugin whose `.mcp.json` or manifest declares servers gets one
+  `-c plugins.<plugin>@<marketplace>.enabled=false`; a plugin without servers
+  gets none; an unreadable manifest counts as declaring; a dotted plugin id
+  fails closed; installing such a plugin changes the plan's signature
+  (`src/runtime/codex-mcp-isolation.test.ts`, "Codex plugins that ship MCP
+  servers").
+- A real app-server process (fake, over stdio) that reports a plugin server as
+  connected ends the session with one `turn.failed` (`recoverable: false`, code
+  `RUNTIME_CODEX_MCP_ISOLATION`, the server's name and `ravi mcp import` in the
+  message and action), sends no `turn/start`, and was launched with the
+  plugin's `-c plugins...enabled=false` (`src/runtime/codex-provider.test.ts`,
+  "turns off a Codex plugin that ships MCP servers..."). Mutants: dropping the
+  plugin override, the typed-failure branch, `recoverable: false`, the
+  unreadable-manifest rule or the id check each fail a test.
 - `mcpServerStatus/list` reporting a server that is not disabled aborts the
   session with an error that names it and `ravi mcp import`, and no
   `turn/start` is sent; an empty answer or all-disabled entries pass; an error
@@ -100,3 +114,7 @@ Protocol reference: https://learn.chatgpt.com/docs/app-server (thread goals and 
 - `bun test src/cli/remote-gateway.test.ts -t "sandbox"`: inside `CODEX_SANDBOX_NETWORK_DISABLED=1` a refused socket is `GATEWAY_REQUIRED` with `transient: false`; outside the sandbox it stays transient; a missing socket is never blamed on the sandbox; only `refused` and `error` with `ECONNREFUSED`/`EACCES`/`EPERM` are, so a `timeout` or `ETIMEDOUT` stays transient; the suggested action names the absolute path and says not to repeat after a refused escalation.
 - [ ] A held turn opens in the agent's own sandbox unless the agent stores `runtimePermissions.contactSandbox: "restricted"`; nothing stored or `"agent"` never turns the contact sandbox on; a stored value nobody understands (not empty) turns it on (fail closed). A held turn with no agent id, a missing agent row or an unreadable one stays read-only (`resolveCodexHeldBelowAgent`, codex-provider.test.ts; mutant: absent meaning "restricted" fails it). An agent turn may set `restricted` for another agent; lifting it is refused as break-glass, also through the storage sink (break-glass-identity.test.ts, router-db.agent-write-audit.test.ts).
 - [ ] `bun test src/cli/remote-gateway.test.ts -t "sandbox"`: a transport failure whose connect never opened (`FailedToOpenSocket`, `ECONNREFUSED`, `EPERM`, `EACCES`, `ConnectionRefused`) inside `CODEX_SANDBOX_NETWORK_DISABLED=1` or `CODEX_SANDBOX=seatbelt` is `GATEWAY_REQUIRED`, `retryable: false`, with the connect error and "nothing was run" in the message; outside a sandbox, or a reset/timeout after the connect, it stays the may-have-run `SERVER_UNAVAILABLE`. A refused probe under `CODEX_SANDBOX` is blamed on the sandbox too.
+- `bun test src/cli/bin-ravi-wrapper.test.ts -t "cwd configuration"`: a `bunfig.toml` preload and a `.env` planted in the cwd are not loaded by `bin/ravi`, while a plain `bun <bundle>` from the same cwd loads both (mutant: drop the flags).
+- `bun test src/runtime/codex-hooks.test.ts`: Codex hook commands start Bun with `--no-env-file --config=/dev/null`, and a hook command that does not is reported (mutant: drop the flags).
+- `bun test src/apps/restricted-turn.test.ts -t "B2"` and `bun test src/apps/router.test.ts -t "workspace"`: an app inside the agent's workspace is never trusted for a held turn and the router refuses it, including for a child context of a held turn, with `APP_IN_HELD_WORKSPACE`; a folder that is only a string prefix of the app's path is not its parent (mutants: no trust check, no router guard, no lineage walk, prefix match without the separator).
+- `bun test src/runtime/bun-cwd-guard.test.ts`, `src/bridge/codex-hook.test.ts` and `src/jobs/detach.test.ts`: no source file starts Bun without the guard unless listed with its reason; the bridge hook's CLI and the detached job script do not load a planted `bunfig.toml` or `.env` (mutants: drop the flags at each spawn, make the scanner ignore a bare `bun`).

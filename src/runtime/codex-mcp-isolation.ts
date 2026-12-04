@@ -9,7 +9,12 @@
  *    for the session (system, managed, `$CODEX_HOME/config.toml`, and the
  *    trusted project layers from the project root down to the cwd) and turns
  *    each one off with `-c mcp_servers.<key>.enabled=false`, plus the apps
- *    (connectors) feature with `-c features.apps=false`;
+ *    (connectors) feature with `-c features.apps=false`; and turns off, with
+ *    `-c plugins.<id>.enabled=false`, every installed Codex plugin that ships
+ *    MCP servers (`.mcp.json` or `mcpServers` in its manifest): Codex starts a
+ *    plugin's servers itself and a per-server override cannot reach them
+ *    (`mcp_servers.<plugin server>.enabled=false` makes Codex refuse to start
+ *    with "invalid transport"), so the whole plugin is turned off;
  * 2. after the thread is started, resumed or forked, asks the app-server for
  *    `mcpServerStatus/list` on that thread and fails the session closed when a
  *    server is reported as anything but disabled;
@@ -28,7 +33,7 @@
  * - Without a `threadId` the status call reloads the configuration without the
  *   project layers and errors on their overrides, so it always names the thread.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { TOML } from "bun";
@@ -41,6 +46,13 @@ export const CODEX_MANAGED_CONFIG_PATH = "/etc/codex/managed_config.toml";
 
 /** A key Codex's `-c` parser can address: it splits the path on dots and takes no quotes. */
 const CODEX_OVERRIDABLE_KEY = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * A plugin id (`<plugin>@<marketplace>`) that `-c plugins.<id>.enabled=false`
+ * can address: the same dot-split path, where `@` is an ordinary character
+ * (verified on Codex 0.167.1).
+ */
+const CODEX_OVERRIDABLE_PLUGIN_ID = /^[A-Za-z0-9_-]+@[A-Za-z0-9_-]+$/;
 
 /**
  * Whether a launch override (`-c mcp_servers.<key>.enabled=false`) can address
@@ -66,6 +78,14 @@ export interface CodexMcpConfigSource {
   keys: string[];
 }
 
+/** An installed Codex plugin that ships MCP servers. */
+export interface CodexMcpPluginSource {
+  /** `<plugin>@<marketplace>`, the key of `[plugins."<id>"]` in Codex's configuration. */
+  id: string;
+  /** The installed plugin directories that declare the servers. */
+  paths: string[];
+}
+
 export interface CodexMcpIsolationPlan {
   /** Launch arguments, placed before `app-server`. */
   args: string[];
@@ -73,6 +93,8 @@ export interface CodexMcpIsolationPlan {
   keys: string[];
   /** The files that contributed keys. */
   sources: CodexMcpConfigSource[];
+  /** Every installed plugin turned off because it ships MCP servers, sorted and unique. */
+  plugins: CodexMcpPluginSource[];
   /** Changes whenever the arguments change; part of the app-server respawn decision. */
   signature: string;
 }
@@ -173,12 +195,107 @@ export function resolveCodexMcpIsolation(input: ResolveCodexMcpIsolationInput): 
     );
   }
 
+  const plugins = collectCodexPluginsWithMcpServers(resolveCodexHomeDir(input.env, input.homeDir));
+  const unaddressablePlugins = plugins.filter((plugin) => !CODEX_OVERRIDABLE_PLUGIN_ID.test(plugin.id));
+  if (unaddressablePlugins.length > 0) {
+    const ids = unaddressablePlugins.map((plugin) => plugin.id);
+    throw new CodexMcpIsolationError(
+      "key_not_overridable",
+      `Codex plugin ${formatNames(ids)} ships MCP servers and its id cannot be turned off at launch (Codex overrides take bare keys only), so the session was not started. Turn the plugin off in the Codex configuration ([plugins."<id>"] enabled = false) or uninstall it. ${IMPORT_HINT}`,
+      ids,
+    );
+  }
+
   const args: string[] = [];
   for (const key of keys) {
     args.push("-c", `mcp_servers.${key}.enabled=false`);
   }
+  for (const plugin of plugins) {
+    args.push("-c", `plugins.${plugin.id}.enabled=false`);
+  }
   args.push("-c", CODEX_APPS_FEATURE_OVERRIDE);
-  return { args, keys, sources, signature: JSON.stringify(args) };
+  return { args, keys, sources, plugins, signature: JSON.stringify(args) };
+}
+
+/**
+ * The installed Codex plugins (`$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/`)
+ * that ship MCP servers: a `.mcp.json` at the plugin root, or an `mcpServers`
+ * entry in `.codex-plugin/plugin.json`. Codex loads such a server by itself,
+ * so the launch turns the plugin off. A manifest Ravi cannot read counts as
+ * shipping servers (turning a plugin off is harmless; missing one is not).
+ * A plugin directory that exists but cannot be listed fails closed.
+ */
+export function collectCodexPluginsWithMcpServers(codexHome: string): CodexMcpPluginSource[] {
+  const cache = join(codexHome, "plugins", "cache");
+  if (!existsSync(cache)) return [];
+  const found = new Map<string, string[]>();
+  for (const marketplace of listCodexPluginDirs(cache)) {
+    for (const plugin of listCodexPluginDirs(join(cache, marketplace))) {
+      for (const version of listCodexPluginDirs(join(cache, marketplace, plugin))) {
+        const dir = join(cache, marketplace, plugin, version);
+        if (!codexPluginDirShipsMcpServers(dir)) continue;
+        const id = `${plugin}@${marketplace}`;
+        found.set(id, [...(found.get(id) ?? []), dir]);
+      }
+    }
+  }
+  return [...found.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, paths]) => ({ id, paths }));
+}
+
+function listCodexPluginDirs(dir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    throw new CodexMcpIsolationError(
+      "config_unreadable",
+      `Codex plugin directory ${dir} could not be read, so the MCP servers of its plugins cannot be turned off; the session was not started.`,
+      [],
+      { cause: error },
+    );
+  }
+  return names
+    .filter((name) => !name.startsWith("."))
+    .filter((name) => {
+      try {
+        return statSync(join(dir, name)).isDirectory();
+      } catch {
+        // no-cause: a dangling entry is no plugin Codex can load.
+        return false;
+      }
+    })
+    .sort();
+}
+
+function codexPluginDirShipsMcpServers(dir: string): boolean {
+  const mcpJson = join(dir, ".mcp.json");
+  if (existsSync(mcpJson)) {
+    const servers = readJsonRecord(mcpJson);
+    if (servers === null) return true;
+    const table = asRecord(servers.mcpServers);
+    if (!table || Object.keys(table).length > 0) return true;
+  }
+  const manifestPath = join(dir, ".codex-plugin", "plugin.json");
+  if (existsSync(manifestPath)) {
+    const manifest = readJsonRecord(manifestPath);
+    if (manifest === null) return true;
+    const declared = manifest.mcpServers;
+    if (declared === undefined || declared === null) return false;
+    if (typeof declared === "string") return declared.trim().length > 0;
+    const table = asRecord(declared);
+    return !table || Object.keys(table).length > 0;
+  }
+  return false;
+}
+
+/** A JSON object from a file, or null when the file cannot be read or is not an object. */
+function readJsonRecord(path: string): Record<string, unknown> | null {
+  try {
+    return asRecord(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    // no-cause: an unreadable manifest is treated as shipping servers, which turns the plugin off.
+    return null;
+  }
 }
 
 function sourceFrom(layer: CodexMcpConfigLayer, path: string, parsed: ParsedCodexConfig): CodexMcpConfigSource {

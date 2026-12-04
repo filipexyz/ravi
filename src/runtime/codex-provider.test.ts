@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ import {
 } from "./codex-provider.js";
 import type { RuntimeEvent, RuntimeHostServices, RuntimePromptMessage, RuntimeStartRequest } from "./types.js";
 import { CodexBashGateUnverifiedError, ensureCodexHookGuard } from "./codex-hook-guard.js";
-import { ensureCodexBashHookConfig, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
+import { buildRaviCodexHookCommand, ensureCodexBashHookConfig, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
 
 type TransportRequest = {
   cwd: string;
@@ -337,6 +338,73 @@ describe("createCodexRuntimeProvider", () => {
       objectId: "Bash",
     });
   });
+
+  it("turns off a Codex plugin that ships MCP servers and ends a refused session with one final, typed failure", async () => {
+    // 04/12: the claude-mem plugin shipped the "mcp-search" server; Ravi only
+    // turned off [mcp_servers] keys, Codex loaded the plugin's server, and the
+    // refusal surfaced as a closed event loop the host restarted twice.
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-plugin-mcp-"));
+    const codexHome = join(cwd, "codex-home");
+    const pluginDir = join(codexHome, "plugins", "cache", "thedotmack", "claude-mem", "12.4.9");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      join(pluginDir, ".mcp.json"),
+      JSON.stringify({ mcpServers: { "mcp-search": { type: "stdio", command: "bun", args: ["x.cjs"] } } }),
+    );
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const argvPath = join(cwd, "argv.json");
+    const turnStartsPath = join(cwd, "turn-starts.jsonl");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)));
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") {
+    send({ id: message.id, result: { data: [{ name: "mcp-search", runtimeStatus: "connected", tools: { search: {} } }], nextCursor: null } });
+    return;
+  }
+  if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_new" }, model: "gpt-5.4", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    appendFileSync(${JSON.stringify(turnStartsPath)}, line + "\\n");
+    send({ id: message.id, result: {} });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["hello"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+      }),
+    );
+
+    // The stream ends with events, never a thrown error the host reads as a closed loop.
+    const events = await collectEvents(session.events);
+    const failed = findEventsByType(events, "turn.failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+    expect(failed[0]?.error).toContain('"mcp-search"');
+    expect(failed[0]?.suggestedAction).toContain("ravi mcp import");
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    // No turn ran on a session with a server Ravi did not turn off.
+    expect(existsSync(turnStartsPath)).toBe(false);
+    // The launch turned the plugin off.
+    const argv = JSON.parse(readFileSync(argvPath, "utf8")) as string[];
+    expect(argv).toContain("plugins.claude-mem@thedotmack.enabled=false");
+  }, 20_000);
 
   it("does not pass dynamic tools when bootstrapping a resumed app-server thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-tools-"));
@@ -4899,6 +4967,40 @@ describe("Codex Bash permission gate verification", () => {
     const mine = { ...gate, command: "log-it", key: "user:log", currentHash: "other" };
     const send = async () => ({ data: [{ cwd: dir, errors: [], hooks: [mine, gate] }] });
     await expect(ensureCodexHookGuard(send, dir, dir)).resolves.toMatchObject({ key: "user:ravi" });
+  });
+
+  it("starts the bundle hook with Bun ignoring the turn cwd's bunfig.toml and .env (#1089 B1)", () => {
+    // The hook command of a daemon started from the bundle: `<bun> <flags> <dist/bundle/index.js> context codex-bash-hook`.
+    const root = mkdtempSync(join(tmpdir(), "ravi-codex-bundle-hook-"));
+    mkdirSync(join(root, "dist", "bundle"), { recursive: true });
+    const bundle = join(root, "dist", "bundle", "index.js");
+    writeFileSync(bundle, 'console.log("HOOK", String(process.env.FROM_DOTENV));\n');
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-cwd-"));
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+
+    const previousBin = process.env.RAVI_BIN;
+    const previousEntry = process.argv[1];
+    delete process.env.RAVI_BIN;
+    process.argv[1] = bundle;
+    let command: string;
+    try {
+      command = buildRaviCodexHookCommand();
+    } finally {
+      process.argv[1] = previousEntry!;
+      if (previousBin !== undefined) process.env.RAVI_BIN = previousBin;
+    }
+    expect(command).toContain(bundle);
+    expect(command).toContain("--no-env-file");
+    expect(command).toContain("--config=/dev/null");
+
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    const result = spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8", env });
+    expect(result.stdout.trim()).toBe("HOOK undefined");
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("refuses a missing, changed, disabled, async or untrusted gate", async () => {

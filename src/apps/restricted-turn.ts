@@ -9,6 +9,7 @@ import { parseBashCommand } from "../bash/parser.js";
 import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import type { ContextRecord } from "../router/router-db.js";
+import { appLivesInHeldWorkspace } from "../permissions/source/held-workspace.js";
 import { discoverAppManifests, getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
 import { isAppTrusted } from "./trust.js";
@@ -170,11 +171,14 @@ export function authorizeRestrictedRaviCommand(
       };
 }
 
+export { appLivesInHeldWorkspace };
+
 function callable(record: RaviAppManifestRecord, context: ContextRecord, options: RestrictedAppOptions): boolean {
   const id = record.manifest?.id;
   return (
     !!id &&
     record.manifest?.sandbox?.callableFromRestrictedTurns === true &&
+    !appLivesInHeldWorkspace(record, context, { cwd: options.cwd }) &&
     isAppTrusted(record, options.env) &&
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
     // Declared debt of area 1c (permission source): this still asks the capability function directly. Asking the source

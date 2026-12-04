@@ -26,6 +26,8 @@ set -u
 
 RAVI_CLI_BIN='@@CLI_BIN@@'
 RAVI_CLI_ARG='@@CLI_ARG@@'
+# Flags de guarda do Bun (vazio quando o CLI não é Bun): o script roda no cwd do turno, que um turno retido escreve.
+RAVI_CLI_FLAGS='@@CLI_FLAGS@@'
 DETACH_AFTER_MS_DEFAULT=@@DETACH_AFTER_MS@@
 
 # Um lugar só para chamar o CLI: `ravi jobs register|finish`.
@@ -35,7 +37,8 @@ run_cli() {
     # shellcheck disable=SC2086
     ${RAVI_JOBS_CLI} "$@"
   elif [ -n "$RAVI_CLI_ARG" ]; then
-    "$RAVI_CLI_BIN" "$RAVI_CLI_ARG" "$@"
+    # shellcheck disable=SC2086
+    "$RAVI_CLI_BIN" $RAVI_CLI_FLAGS "$RAVI_CLI_ARG" "$@"
   else
     "$RAVI_CLI_BIN" "$@"
   fi

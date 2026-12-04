@@ -237,6 +237,8 @@ mock.module("../../router/router-db.js", () => ({
   dbListInstances: () => [{ name: firstAccountName, channel: "whatsapp", enabled: true }],
   dbGetInstance: (accountId: string) => ({ instanceId: `instance-${accountId}` }),
   dbGetAgent: (id: string) => knownAgents.get(id) ?? null,
+  // The held-workspace check (imported through the app router) walks the context lineage.
+  dbGetContext: () => null,
   dbFindChat: () => ({
     id: "chat-whatsapp-instance-main-group-120363",
     channel: "whatsapp",
