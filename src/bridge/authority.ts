@@ -1,5 +1,5 @@
 import type { ContextCapability } from "../router/router-db.js";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import { buildEffectiveCapabilities } from "../permissions/delegation.js";
 import { BridgeError, type BridgeGrant } from "./protocol.js";
 import { getBridgeStore, type BridgeStore, type Enrollment, type TurnRow } from "./store.js";
@@ -48,12 +48,9 @@ export function bridgeCapabilityAllowed(
   const c = getBridgeStore().conversation(authority.turn.conversation_id)!;
   if (permission === "access" && objectType === "session" && ![c.session_name, c.session_key].includes(objectId))
     return false;
-  return canWithCapabilities(
-    authority.grant.agents.find((a) => a.id === c.agent_id)!.capabilities,
-    permission,
-    objectType,
-    objectId,
-  );
+  return askSnapshotSource(authority.grant.agents.find((a) => a.id === c.agent_id)!.capabilities, [
+    { permission, objectType, objectId },
+  ]);
 }
 /** A root bridge turn follows the current signed Console decision. Child attenuation remains binding. */
 export function bridgeContextCapabilities(

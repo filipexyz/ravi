@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RaviBot } from "../bot.js";
 import { configStore } from "../config-store.js";
 import { getOrCreateSession } from "../router/sessions.js";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import type { ContextAuthorizationOptions, ContextAuthorizationResult } from "../approval/service.js";
 import { bridgeStateDir, getBridgeStore, type BridgeStore } from "./store.js";
 import { bridgeTurnAuthority, bridgeContextCapabilities } from "./authority.js";
@@ -110,11 +110,11 @@ export async function authorizeBridgeAction(
   )
     return deny("Other conversations are outside this turn");
   const ordinary = bridgeContextCapabilities(context, store);
-  if (canWithCapabilities(ordinary, permission, objectType, objectId))
+  if (askSnapshotSource(ordinary, [{ permission, objectType, objectId }]))
     return { context, allowed: true, approved: false, inherited: true };
   if (context.kind !== "turn-runtime") return deny("A child context cannot request broader bridge authority");
   const conditional = authority.grant.agents.find((a) => a.id === conversation.agent_id)!.approvalCapabilities;
-  if (!authority.grant.canApprove || !canWithCapabilities(conditional, permission, objectType, objectId))
+  if (!authority.grant.canApprove || !askSnapshotSource(conditional, [{ permission, objectType, objectId }]))
     return deny("Console delegation does not authorize approval for this action");
   const capability = { permission, objectType, objectId },
     approvalId = randomUUID();
@@ -156,7 +156,7 @@ export async function authorizeBridgeAction(
     const row = store.db.query<{ state: string }, [string]>("SELECT state FROM approvals WHERE id=?").get(approvalId)!;
     if (row.state === "pending") {
       const currentCaps = current.grant.agents.find((a) => a.id === conversation.agent_id)!.approvalCapabilities;
-      if (current.grant.canApprove && canWithCapabilities(currentCaps, permission, objectType, objectId)) continue;
+      if (current.grant.canApprove && askSnapshotSource(currentCaps, [{ permission, objectType, objectId }])) continue;
       store.db
         .query("UPDATE approvals SET state='invalidated',version=version+1 WHERE id=? AND state='pending'")
         .run(approvalId);
@@ -173,12 +173,9 @@ export async function authorizeBridgeAction(
     const allowed =
       row.state === "approved" &&
       current.grant.canApprove &&
-      canWithCapabilities(
-        current.grant.agents.find((a) => a.id === conversation.agent_id)!.approvalCapabilities,
-        permission,
-        objectType,
-        objectId,
-      );
+      askSnapshotSource(current.grant.agents.find((a) => a.id === conversation.agent_id)!.approvalCapabilities, [
+        { permission, objectType, objectId },
+      ]);
     // One pending tool invocation consumes this decision. Never broaden the context.
     return {
       context,
