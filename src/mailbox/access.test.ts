@@ -132,6 +132,11 @@ describe("mailbox Permission Provider Runtime access", () => {
     expect(answers()).toEqual(legacy);
     // On: the answers really came through the source.
     expect(getLocalPermissionSource().status().reads).toBeGreaterThan(50);
+    // The operator's own checks (no agent) go through the source too, not just an agent's.
+    delete process.env.RAVI_AGENT_ID;
+    const beforeOperator = getLocalPermissionSource().status().reads;
+    expect(canUseAnyMailbox(getMailScopeContext(), "read")).toBe(true);
+    expect(getLocalPermissionSource().status().reads).toBe(beforeOperator + 1);
 
     dbSetSetting("permissions.source.gateway", "legacy");
     const before = getLocalPermissionSource().status().reads;
