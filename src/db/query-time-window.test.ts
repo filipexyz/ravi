@@ -119,7 +119,7 @@ describe("query time window, each bound and merge", () => {
     window.record("SELECT * FROM t", 50, at("src/a.ts"));
     now += 500;
     const report = window.report(5);
-    expect(report.windowMs).toBe(QUERY_WINDOW_MS + 501);
+    expect(report.windowMs).toBe(QUERY_WINDOW_MS + 1_501);
     expect(report.top[0]).toMatchObject({ calls: 2, totalMs: 150, callers: [{ at: "src/a.ts:3", ms: 150 }] });
   });
 
@@ -129,5 +129,43 @@ describe("query time window, each bound and merge", () => {
     window.record("SELECT * FROM t", 100);
     now = 3 * QUERY_WINDOW_MS;
     expect(window.report(5).top).toEqual([]);
+  });
+});
+
+describe("query time window, review of f0c1bd83 (N2-N4)", () => {
+  const at = (file: string) => () => `Error\n    at f (/opt/ravi/${file}:3:1)`;
+
+  it("never covers more than the current and the previous minute", () => {
+    let now = 0;
+    const window = createQueryTimeWindow(() => now);
+    window.record("SELECT old", 99);
+    now = 119_000;
+    window.record("SELECT recent", 11);
+    now = 178_000;
+    const report = window.report(5);
+    expect(report.top.map((entry) => entry.sql)).toEqual(["SELECT recent"]);
+    expect(report.windowMs).toBe(118_000);
+  });
+
+  it("keeps five call sites per statement after adding both windows up", () => {
+    let now = 0;
+    const window = createQueryTimeWindow(() => now);
+    for (let i = 0; i < 5; i += 1) window.record("SELECT * FROM t", 51, at(`src/first${i}.ts`));
+    now = QUERY_WINDOW_MS + 1;
+    for (let i = 0; i < 5; i += 1) window.record("SELECT * FROM t", 52, at(`src/second${i}.ts`));
+    expect(window.report(1).top[0]!.callers).toHaveLength(5);
+  });
+
+  it("makes one entry of every numeric literal form, and leaves identifiers alone", () => {
+    for (const [a, b] of [
+      ["SELECT 0x2a", "SELECT 0xff"],
+      ["SELECT 1e10", "SELECT 2E-3"],
+      ["SELECT .25", "SELECT .5"],
+      ["SELECT 3.14", "SELECT 10"],
+    ]) {
+      expect(normalizeSql(a!)).toBe(normalizeSql(b!));
+      expect(normalizeSql(a!)).toBe("SELECT ?");
+    }
+    expect(normalizeSql("SELECT t5.col_2, x1e5 FROM t5")).toBe("SELECT t5.col_2, x1e5 FROM t5");
   });
 });

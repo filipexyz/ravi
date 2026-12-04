@@ -61,6 +61,14 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
     const value = safeDiagnosticField(source, key);
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) result[key] = value;
   }
+  // A slow-query line (router-db): its duration, the statement method and the src/ call site, each validated, so this
+  // stays a projection of typed instrumentation. The SQL text itself is never printed at this boundary.
+  const ms = safeDiagnosticField(source, "ms");
+  if (typeof ms === "number" && Number.isFinite(ms) && ms >= 0) result.ms = ms;
+  const method = safeDiagnosticField(source, "method");
+  if (typeof method === "string" && /^(run|get|all|values|iterate|exec)$/.test(method)) result.method = method;
+  const at = safeDiagnosticField(source, "at");
+  if (typeof at === "string" && /^src\/[\w./-]{1,200}\.[cm]?[jt]s:\d{1,6}$/.test(at)) result.at = at;
   return result;
 }
 

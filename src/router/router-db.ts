@@ -47,7 +47,7 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import { RUNTIME_EFFORT_LEVELS } from "../runtime/effort.js";
 import type { AgentConfig, AgentUpdateInput, RouteConfig, DmScope } from "./types.js";
-import { QUERY_CALLER_MIN_MS, callSiteFromStack, routerQueryTime } from "../db/query-time-window.js";
+import { QUERY_CALLER_MIN_MS, callSiteFromStack, normalizeSql, routerQueryTime } from "../db/query-time-window.js";
 
 const log = logger.child("router:db");
 
@@ -1225,11 +1225,11 @@ function reportSlowQuery(elapsed: number, method: string, sql: string): void {
     log.error("very slow db query (possible lock contention)", {
       ms: elapsed,
       method,
-      sql: shortSql(sql),
+      sql: normalizeSql(sql),
       at: callSiteFromStack(stack),
     });
   } else if (elapsed >= SLOW_QUERY_WARN_MS) {
-    log.warn("slow db query", { ms: elapsed, method, sql: shortSql(sql), at: callSiteFromStack(stack) });
+    log.warn("slow db query", { ms: elapsed, method, sql: normalizeSql(sql), at: callSiteFromStack(stack) });
   }
 }
 

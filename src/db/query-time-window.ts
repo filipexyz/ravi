@@ -9,8 +9,8 @@
  *
  * Bounded: at most `MAX_STATEMENTS` distinct statements per window (the rest are counted together), at most
  * `MAX_CALLERS` call sites each; a call site is read from the stack only when the call took `CALLER_MIN_MS` or more.
- * Two windows rotate every `WINDOW_MS`; windows start at the first statement, not on the clock, so a report covers one
- * to three minutes (`windowMs` says how long).
+ * Windows sit on whole minutes of the clock; a report adds the current one and the one before, so it covers up to two
+ * minutes (`windowMs` says how long).
  */
 
 export const QUERY_WINDOW_MS = 60_000;
@@ -53,7 +53,8 @@ export interface QueryTimeReport {
 export function normalizeSql(sql: string): string {
   const normalized = sql
     .replace(/'(?:[^']|'')*'/g, "?")
-    .replace(/\b\d+(?:\.\d+)?\b/g, "?")
+    // Every numeric literal form of SQLite (hex, decimal, leading dot, exponent), but not digits inside an identifier.
+    .replace(/(?<![\w.])(?:0x[0-9a-f]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?![\w.])/gi, "?")
     .replace(/\s+/g, " ")
     .trim();
   return normalized.length > SQL_LENGTH ? `${normalized.slice(0, SQL_LENGTH)}…` : normalized;
@@ -78,14 +79,20 @@ export interface QueryTimeWindow {
   reset(): void;
 }
 
+/** Windows sit on whole periods of the clock, so a report never covers more than the current and the previous one. */
+function periodStart(at: number): number {
+  return Math.floor(at / QUERY_WINDOW_MS) * QUERY_WINDOW_MS;
+}
+
 export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWindow {
-  let current: Window = { startedAt: now(), statements: new Map() };
+  let current: Window = { startedAt: periodStart(now()), statements: new Map() };
   let previous: Window | null = null;
 
   const rotateIfOld = (at: number) => {
-    if (at - current.startedAt < QUERY_WINDOW_MS) return;
-    previous = at - current.startedAt < 2 * QUERY_WINDOW_MS ? current : null;
-    current = { startedAt: at, statements: new Map() };
+    const start = periodStart(at);
+    if (start === current.startedAt) return;
+    previous = current.startedAt === start - QUERY_WINDOW_MS ? current : null;
+    current = { startedAt: start, statements: new Map() };
   };
 
   return {
@@ -144,6 +151,8 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
           maxMs: Math.round(entry.maxMs),
           callers: [...callerMap.entries()]
             .sort((a, b) => b[1] - a[1])
+            // Five per statement after adding both windows up, not five per window.
+            .slice(0, MAX_CALLERS)
             .map(([caller, ms]) => ({ at: caller, ms: Math.round(ms) })),
         }));
       const startedAt = previous?.startedAt ?? current.startedAt;
@@ -154,7 +163,7 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
       };
     },
     reset() {
-      current = { startedAt: now(), statements: new Map() };
+      current = { startedAt: periodStart(now()), statements: new Map() };
       previous = null;
     },
   };

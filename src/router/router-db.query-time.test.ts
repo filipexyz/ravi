@@ -1,5 +1,6 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { normalizeSql, routerQueryTime } from "../db/query-time-window.js";
+import { logger } from "../utils/logger.js";
 import { closeRouterDb, getDb } from "./router-db.js";
 
 afterAll(() => {
@@ -25,5 +26,37 @@ describe("router database statements", () => {
     const entry = routerQueryTime.report(10).top.find((item) => item.sql === "SELECT ? AS one");
     expect(entry?.calls).toBe(2);
     expect(entry?.callers).toEqual([]);
+  });
+});
+describe("slow statement lines", () => {
+  it("keep the time, method and call site at warning and at error level (SQL text only below error)", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    try {
+      for (const step of [400, 6_000]) {
+        let reads = 0;
+        const base = realNow();
+        // Every clock read during the statement is `step` later than the one before: at least one step elapses.
+        Date.now = () => base + step * reads++;
+        getDb().prepare("SELECT 1 AS one WHERE 42 = 42").get();
+        Date.now = realNow;
+        const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+        const ms = Number(/ms=(\d+)/.exec(line)?.[1] ?? 0);
+        expect(ms).toBeGreaterThanOrEqual(step);
+        expect(line).toContain("method=get");
+        expect(line).toMatch(/at=src\/router\/router-db\.query-time\.test\.ts:\d+/);
+        if (ms >= 5_000) {
+          expect(line).toContain("very slow db query");
+          expect(line).not.toContain("AS one");
+        } else {
+          expect(line).toContain("sql=SELECT ? AS one WHERE ? = ?");
+        }
+      }
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+    }
   });
 });

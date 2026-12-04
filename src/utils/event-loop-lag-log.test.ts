@@ -59,3 +59,41 @@ describe("the daemon's lag line, through the real logger", () => {
     expect(formatTopSql({ windowMs: 10_000, totalMs: 0, top: [] })).toBe("0 ms in 10 s");
   });
 });
+
+describe("slow-query fields on every level", () => {
+  let stderrSpy: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    logger.setLevel("info");
+    stderrSpy = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+  });
+  afterEach(() => {
+    stderrSpy.mockRestore();
+  });
+
+  const fields = {
+    ms: 6100,
+    method: "get",
+    sql: "SELECT * FROM session_events WHERE turn_id = ?",
+    at: "src/threads/wait.ts:12",
+  };
+
+  it("prints time, method and call site at info, warn and error, and the SQL text below error level", () => {
+    for (const level of ["info", "warn", "error"] as const) {
+      logger[level]("very slow db query (possible lock contention)", fields);
+      const line = String(stderrSpy.mock.calls.at(-1)?.[0] ?? "");
+      expect(line).toContain("ms=6100");
+      expect(line).toContain("method=get");
+      expect(line).toContain("at=src/threads/wait.ts:12");
+      if (level === "error") expect(line).not.toContain("session_events");
+      else expect(line).toContain("sql=SELECT * FROM session_events WHERE turn_id = ?");
+    }
+  });
+
+  it("at error level, drops a call site or method that is not the instrumentation's own shape", () => {
+    logger.error("very slow db query (possible lock contention)", { ...fields, at: "/etc/passwd", method: "drop" });
+    const line = String(stderrSpy.mock.calls.at(-1)?.[0] ?? "");
+    expect(line).toContain("ms=6100");
+    expect(line).not.toContain("passwd");
+    expect(line).not.toContain("method=drop");
+  });
+});

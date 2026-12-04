@@ -50,7 +50,9 @@ normative: false
   killed: no record in router-db; the database layer or the window's own frames taken as caller; caller kept below
   50 ms; unbounded statements or callers; `limit` ignored; callers unsorted; the unknown caller unnamed; `windowMs`
   fixed; calls not added across windows; no rotation on read; the attribution logged as a nested object; `topSql`
-  cut at 80 characters.
+  cut at 80 characters; the error-level slow line without its call site; caller or method not validated at error
+  level; callers capped per window instead of after adding both; a non-adjacent window kept; hex, exponent and
+  leading-dot literals left in the SQL.
 - Follow-up of #1210 (review N1–N4): `src/omni/session-stream.test.ts` covers the typed timeout without a message
   id (one attempt, `idempotent: false`), the phase and `mayHaveRun` of a stop before the publish
   (`runSessionPromptPrePublishStep`), the deadline (attempts wait only what is left; no pause or attempt without
