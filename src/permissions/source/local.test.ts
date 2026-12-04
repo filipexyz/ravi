@@ -226,32 +226,33 @@ describe("LocalPermissionSource, snapshot-any questions", () => {
     expect((caught as PermissionSourceError).code).toBe("AUTHORITY_UNAVAILABLE");
   });
 
-  it("answers a resource question with the injected calculation, and fails closed when it is missing or throws", () => {
-    const asked: unknown[] = [];
+  it("answers a resource question with the injected calculation, in order, and fails closed when it is missing or throws", () => {
+    const asked: string[] = [];
     const wired = createLocalPermissionSource({
-      resourceAccess(q) {
-        asked.push(q);
-        return q.objectId === "yes";
+      resourceAccess(_subject, _permission, _objectType, objectId) {
+        asked.push(objectId);
+        return objectId.startsWith("yes");
       },
     });
-    const ask = (objectId: string) =>
+    const ask = (...objectIds: string[]) =>
       wired.decide({
         kind: "resource-access",
         subject: { kind: "local-operator" },
         permission: "read",
         objectType: "mailbox",
-        objectId,
-      }).allowed;
-    expect(ask("yes")).toBe(true);
-    expect(ask("no")).toBe(false);
-    expect(asked).toHaveLength(2);
+        objectIds,
+      });
+    // One question, several names: the first yes decides and the rest are not asked (the old `||` chain).
+    expect(ask("no-1", "yes-2", "yes-3")).toMatchObject({ allowed: true, matched: "yes-2" });
+    expect(asked).toEqual(["no-1", "yes-2"]);
+    expect(ask("no-1", "no-2")).toMatchObject({ allowed: false, matched: null });
 
     const resourceQuery = {
       kind: "resource-access" as const,
       subject: { kind: "local-operator" as const },
       permission: "read",
       objectType: "mailbox",
-      objectId: "m1",
+      objectIds: ["m1"],
     };
     const codeOf = (fn: () => unknown) => {
       try {
@@ -273,7 +274,8 @@ describe("LocalPermissionSource, snapshot-any questions", () => {
     expect(broken.status().failures).toBe(1);
     // Malformed questions are refused, not answered.
     for (const bad of [
-      { ...resourceQuery, objectId: "" },
+      { ...resourceQuery, objectIds: [] },
+      { ...resourceQuery, objectIds: [""] },
       { ...resourceQuery, subject: { kind: "agent" as const, agentId: "" } },
       { ...resourceQuery, subject: { kind: "nobody" } as never },
     ]) {

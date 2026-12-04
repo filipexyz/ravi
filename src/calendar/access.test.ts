@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ScopeContext } from "../permissions/scope.js";
 import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
-import { dbDeleteSetting, dbSetSetting, type ContextCapability, type ContextRecord } from "../router/router-db.js";
+import { agentCan, canWithCapabilityContext } from "../permissions/provider-runtime.js";
+import { PermissionSourceError } from "../permissions/source/types.js";
+import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   calendarAccessLevel,
@@ -170,10 +172,7 @@ describe("calendar access gate", () => {
     expect(canUseCalendarProvider(ctxWith([cap("sync", "calendar-provider", "google")]), "sync", "google")).toBe(true);
   });
 
-  it("answers the same with permissions.source.gateway off and on, for the operator, an agent and an issued context", () => {
-    const owned = calendar({ id: "cal-owned", name: "Mine", ownerType: "agent", ownerId: "dev" });
-    const shared = calendar({ id: "cal-shared", name: "Shared", visibility: "public" });
-    const calendars = [calendar(), owned, shared];
+  it("answers what the permission functions answer, for the operator, an agent and an issued context, in one read each", () => {
     const snapshots: ContextCapability[][] = [
       [],
       [cap("read", "calendar", "cal-1")],
@@ -186,65 +185,91 @@ describe("calendar access gate", () => {
       [cap("admin", "system", "*")],
       [cap("admin", "system", "*"), cap("deny_read", "calendar", "*")],
     ];
-    const scopes: ScopeContext[] = [{}, DEV, ...snapshots.map((capabilities) => ctxWith(capabilities))];
-    const answers = () => {
-      const out: unknown[] = [];
-      for (const scope of scopes) {
-        for (const cal of calendars) {
-          for (const permission of ["read", "search", "free-busy", "write", "respond", "manage"] as const) {
-            out.push(canUseCalendar(scope, permission, cal));
-          }
-          out.push(calendarAccessLevel(scope, cal));
-        }
-        out.push(canUseAnyCalendar(scope, "read"), canUseAnyCalendar(scope, "manage"));
-        out.push(canUseCalendarProvider(scope, "sync", "google"), canUseCalendarProvider(scope, "manage", "google"));
-      }
-      return out;
+    resetLocalPermissionSourceForTests();
+    const reads = () => getLocalPermissionSource().status().reads;
+    const expectRead = (fn: () => boolean, expected: boolean) => {
+      const before = reads();
+      expect(fn()).toBe(expected);
+      expect(reads()).toBe(before + 1);
     };
 
-    resetLocalPermissionSourceForTests();
-    dbDeleteSetting("permissions.source.gateway");
-    const legacy = answers();
-    expect(legacy).toContain(true);
-    expect(legacy).toContain(false);
-    // Off: the source is never asked.
-    expect(getLocalPermissionSource().status().reads).toBe(0);
+    // The operator (no agent, no context): the check goes through the source, and is allowed. Its grant question is one read.
+    expectRead(() => canUseCalendar({}, "write", calendar()), true);
+    expectRead(() => canUseAnyCalendar({}, "read"), true);
+    expectRead(() => canUseCalendarProvider({}, "sync", "google"), true);
 
-    dbSetSetting("permissions.source.gateway", "source");
-    expect(answers()).toEqual(legacy);
-    // On: the answers really came through the source.
-    expect(getLocalPermissionSource().status().reads).toBeGreaterThan(50);
-    // The operator's own checks (no agent) go through the source too, not just an agent's.
-    const beforeOperator = getLocalPermissionSource().status().reads;
-    expect(canUseAnyCalendar({}, "read")).toBe(true);
-    expect(getLocalPermissionSource().status().reads).toBe(beforeOperator + 1);
+    // An agent with no issued context: its own grants (none here).
+    expectRead(() => canUseAnyCalendar(DEV, "read"), agentCan("dev", "read", "calendar", "*"));
+    expectRead(() => canUseCalendarProvider(DEV, "sync", "google"), false);
 
-    dbSetSetting("permissions.source.gateway", "legacy");
-    const before = getLocalPermissionSource().status().reads;
-    expect(answers()).toEqual(legacy);
-    expect(getLocalPermissionSource().status().reads).toBe(before);
+    // An issued context, for every snapshot, against the oracle: the direct permission function over the same names.
+    for (const snapshot of snapshots) {
+      const scope = ctxWith(snapshot);
+      const oracle = (permission: string, objectType: string, ids: string[]) =>
+        ids.some((id) => canWithCapabilityContext(scope.context!, permission, objectType, id));
+      for (const permission of ["read", "search", "free-busy", "write", "respond", "manage"] as const) {
+        // A private calendar nobody owns: only the grant question and the (empty) membership provider decide it.
+        const cal = calendar();
+        const before = reads();
+        const got = canUseCalendar(scope, permission, cal);
+        expect(reads()).toBeGreaterThanOrEqual(before + 1);
+        const viaGrant = oracle(permission, "calendar", ["cal-1", "Work", "prov-1"]);
+        const viaDetail =
+          permission === "free-busy" &&
+          (oracle("read", "calendar", ["cal-1", "Work", "prov-1"]) ||
+            oracle("search", "calendar", ["cal-1", "Work", "prov-1"]));
+        expect(got).toBe(viaGrant || viaDetail);
+        expectRead(() => canUseAnyCalendar(scope, permission), oracle(permission, "calendar", ["*"]));
+      }
+      for (const permission of ["sync", "manage"] as const) {
+        expectRead(
+          () => canUseCalendarProvider(scope, permission, "google"),
+          oracle(permission, "calendar-provider", ["google", "*"]),
+        );
+      }
+    }
+    // Ownership and public visibility stay in the calendar code: no read of the source is needed for them.
+    const owned = calendar({ ownerType: "agent", ownerId: "dev" });
+    const before = reads();
+    expect(canUseCalendar(DEV, "write", owned)).toBe(true);
+    expect(canUseCalendar(DEV, "read", calendar({ visibility: "public" }))).toBe(true);
+    expect(reads()).toBe(before);
     resetLocalPermissionSourceForTests();
   });
 
-  it("a context issued without an agent is not the operator: it gets only what it was issued, on both paths", () => {
-    // The shape of a voice device key: a root context with no agent and a few capabilities.
+  it("a context issued without an agent is not the operator: it gets what it was issued", () => {
     const issued = ctxWith([cap("read", "calendar", "cal-1")]);
     const noAgent: ScopeContext = {
       ...issued,
       agentId: undefined,
       context: { ...issued.context!, agentId: undefined },
     };
-    for (const flag of ["legacy", "source"]) {
-      dbSetSetting("permissions.source.gateway", flag);
-      expect(canUseCalendar(noAgent, "read", calendar())).toBe(true);
-      // Before, no agent meant the operator and every one of these was true.
-      expect(canUseCalendar(noAgent, "write", calendar())).toBe(false);
-      expect(canUseCalendar(noAgent, "manage", calendar())).toBe(false);
-      expect(canUseAnyCalendar(noAgent, "manage")).toBe(false);
-      expect(canUseCalendarProvider(noAgent, "sync", "google")).toBe(false);
-      // And the real operator (no context, no agent) is still the operator.
-      expect(canUseCalendar({}, "write", calendar())).toBe(true);
-      expect(canUseAnyCalendar({}, "manage")).toBe(true);
+    expect(canUseCalendar(noAgent, "read", calendar())).toBe(true);
+    // Before, no agent meant the operator and every one of these was true.
+    expect(canUseCalendar(noAgent, "write", calendar())).toBe(false);
+    expect(canUseAnyCalendar(noAgent, "manage")).toBe(false);
+    expect(canUseCalendarProvider(noAgent, "sync", "google")).toBe(false);
+  });
+
+  it("a source that cannot answer raises its own error through the check, never a quiet 'no permission'", () => {
+    const issued = ctxWith([cap("read", "calendar", "*")]);
+    const broken: ScopeContext = {
+      ...issued,
+      context: {
+        ...issued.context!,
+        get capabilities(): never {
+          throw new Error("capabilities store is locked");
+        },
+      } as ContextRecord,
+    };
+    let caught: unknown;
+    try {
+      canUseAnyCalendar(broken, "read");
+    } catch (error) {
+      caught = error;
     }
+    expect(caught).toBeInstanceOf(PermissionSourceError);
+    expect((caught as PermissionSourceError).code).toBe("AUTHORITY_UNAVAILABLE");
+    expect((caught as PermissionSourceError).message).toContain("capabilities store is locked");
   });
 });

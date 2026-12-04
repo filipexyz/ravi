@@ -1,13 +1,7 @@
-import {
-  agentCan,
-  authorizePermission,
-  canWithCapabilityContext,
-  localOperatorCan,
-  type PermissionProvider,
-} from "../permissions/provider-runtime.js";
+import { authorizePermission, type PermissionProvider } from "../permissions/provider-runtime.js";
 import { parseAuthorityPrincipal } from "../permissions/delegation.js";
 import { getScopeContext, type ScopeContext } from "../permissions/scope.js";
-import { askResourceSource } from "../permissions/source/resource-ask.js";
+import { askResourceSource, resourceSubjectOf } from "../permissions/source/resource-ask.js";
 import { listCalendarMembers } from "./db.js";
 import type { CalendarCalendar, CalendarMemberRelation } from "./types.js";
 
@@ -29,7 +23,7 @@ export function canUseCalendar(
   permission: CalendarPermission,
   calendar: Pick<CalendarCalendar, "id" | "name" | "providerCalendarId" | "visibility" | "ownerType" | "ownerId">,
 ): boolean {
-  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", calendar.id);
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", [calendar.id]);
   if (calendarScopeSubjects(ctx).some((subject) => calendarSubjectOwnsCalendar(subject, calendar))) return true;
   if (
     calendar.visibility === "public" &&
@@ -38,17 +32,21 @@ export function canUseCalendar(
     return true;
   }
   return (
-    scopeCan(ctx, permission, "calendar", calendar.id) ||
-    scopeCan(ctx, permission, "calendar", calendar.name) ||
-    Boolean(calendar.providerCalendarId && scopeCan(ctx, permission, "calendar", calendar.providerCalendarId)) ||
+    scopeCan(
+      ctx,
+      permission,
+      "calendar",
+      calendar.providerCalendarId
+        ? [calendar.id, calendar.name, calendar.providerCalendarId]
+        : [calendar.id, calendar.name],
+    ) ||
     canWithCalendarMembershipProvider(ctx, permission, calendar) ||
     (permission === "free-busy" && hasDetailCalendarAccess(ctx, calendar))
   );
 }
 
 export function canUseAnyCalendar(ctx: CalendarScopeContext, permission: CalendarPermission): boolean {
-  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", "*");
-  return scopeCan(ctx, permission, "calendar", "*");
+  return scopeCan(ctx, permission, "calendar", ["*"]);
 }
 
 export function canUseCalendarProvider(
@@ -56,10 +54,7 @@ export function canUseCalendarProvider(
   permission: CalendarProviderPermission,
   provider: string,
 ): boolean {
-  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar-provider", provider);
-  return (
-    scopeCan(ctx, permission, "calendar-provider", provider) || scopeCan(ctx, permission, "calendar-provider", "*")
-  );
+  return scopeCan(ctx, permission, "calendar-provider", [provider, "*"]);
 }
 
 export function calendarAccessLevel(
@@ -115,39 +110,25 @@ function hasDetailCalendarAccess(
   return canUseCalendar(ctx, "read", calendar) || canUseCalendar(ctx, "search", calendar);
 }
 
-/**
- * The local operator is a scope with no issued context and no agent (the terminal of the person who runs Ravi). A
- * context issued without an agent (a voice device key, for one) is NOT the operator: it carries what it was issued, as
- * in `permissions/scope.ts`. Before, `!ctx.agentId` alone made it the operator, and the operator provider always allows.
- */
-function isLocalOperator(ctx: { agentId?: string; context?: unknown }): boolean {
-  return !ctx.agentId && !ctx.context;
+/** The local operator: no issued context and no agent (the terminal of the person who runs Ravi). */
+function isLocalOperator(ctx: CalendarScopeContext): boolean {
+  return resourceSubjectOf(ctx).kind === "local-operator";
 }
 
-function scopeCan(ctx: CalendarScopeContext, permission: string, objectType: string, objectId: string): boolean {
-  // With `permissions.source.gateway` at `legacy` (the default) this returns null and the code below decides, untouched.
-  const viaSource = askResourceSource(
-    "gateway",
-    ctx.context
-      ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
-      : !ctx.agentId
-        ? { kind: "local-operator" }
-        : { kind: "agent", agentId: ctx.agentId },
-    permission,
-    objectType,
-    objectId,
-  );
-  if (viaSource !== null) return viaSource;
-  if (isLocalOperator(ctx)) return localOperatorCan(permission, objectType, objectId);
-  if (ctx.context) {
-    return canWithCapabilityContext(
-      { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
-      permission,
-      objectType,
-      objectId,
-    );
-  }
-  return agentCan(ctx.agentId, permission, objectType, objectId);
+/**
+ * Any of the names an object answers to, in order: the first grant that allows one decides. One question to the
+ * permission source, which is the only place that decides; the local operator, an agent and an issued context are all
+ * answered there. A name that is empty (a calendar with no name) is no name a grant can use and is not asked.
+ */
+function scopeCan(
+  ctx: CalendarScopeContext,
+  permission: string,
+  objectType: string,
+  objectIds: readonly string[],
+): boolean {
+  const named = objectIds.filter((id) => id.length > 0);
+  if (named.length === 0) return false;
+  return askResourceSource(resourceSubjectOf(ctx), permission, objectType, named);
 }
 
 function canWithCalendarMembershipProvider(
@@ -156,7 +137,7 @@ function canWithCalendarMembershipProvider(
   calendar: Pick<CalendarCalendar, "id" | "name" | "providerCalendarId">,
 ): boolean {
   const subjects = calendarScopeSubjects(ctx);
-  if (subjects.length === 0 && isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", calendar.id);
+  if (subjects.length === 0 && isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", [calendar.id]);
   return subjects.some(
     (subject) =>
       authorizePermission(

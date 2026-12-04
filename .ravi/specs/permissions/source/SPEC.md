@@ -46,14 +46,11 @@ changes no behaviour.
   `ACCESS_QUERY_INVALID` (`retryable: false`) without calling the calculation.
 - The capability hash is over the canonical set `permission:objectType:objectId`, deduplicated and sorted. The
   `source` label, the order and repeats MUST NOT change it.
-- The mode of each area is read by `permissionSourceMode(area)`: `legacy` unless the setting
-  `permissions.source.<area>` is exactly `source`. Every area starts on `legacy`. Anything else (a typo, an empty
-  value, an unreadable setting) is `legacy`.
-- The `permissions.` settings prefix is refused to any enforced scope for `settings set` and `settings delete`, so an
-  agent or a contact never flips a flag. Areas: `turn`, `gateway`, `credentials`, `automation`, `owner`, `writes`.
+- There is ONE path. A migration flag is scaffolding of the PR that moves a caller, never a state of production: the
+  caller that moves has its old code deleted in the same delivery, and no `permissions.source.<area>` setting exists.
+  The `permissions.` settings prefix stays refused to any enforced scope for `settings set` and `settings delete`.
 - The source MUST NOT name any channel. `local.ts` (the source) has no import path into the runtime; it takes the
-  calculation as a dependency. `local-default.ts` is the only wiring that reaches `contactTurnAuthority`, and no
-  module imports it yet.
+  calculation as a dependency. `local-default.ts` is the only wiring that reaches `contactTurnAuthority` and the resource-access calculation.
 - The equivalence with a live turn holds for the direct turn of a person (`person-turn`) only. A turn of a cron or
   trigger job, of a task, of a relay (`relayNarrowing`) or of an automation overlay carries marks that
   `contactTurnAuthority` does not build, and may receive less than `decide()` returns. Those turns MUST NOT use
@@ -145,42 +142,38 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   through `idx_session_events_permission_replay` (`event_type`, `timestamp`), which the replay queries pin with `INDEXED BY`. A payload that cannot be parsed raises. Turns of a job, a relay or an
   overlay are not compared (their marks are not built by the person-turn calculation).
 
-## Gateway checks (area `gateway`, PR 1c-a)
+## Gateway checks (media send, Knowledge, mailbox, calendar)
 
-- `PermissionSource.decide` answers a second question, `snapshot-any`: "does this capability snapshot allow any of these
-  candidates?" The local source answers it with the same matcher every gateway check uses (`canWithCapabilities`:
-  wildcards, the admin shortcut and the `deny_*` entries). It needs no person and no runtime, so it is asked through
-  `getSnapshotPermissionSource()` (no import cycle).
-- The first callers behind the `gateway` flag are `cli/media-send-access` (`capabilitiesAllowMediaSend`) and
-  `knowledge/prompt-section` (`canRunKnowledgeSearch`), through `askSnapshotSource("gateway", ...)`. With
-  `permissions.source.gateway` at `legacy` (the default) it returns `null` and the old code answers, untouched and still
-  counted by the ratchet. Only an operator can switch the flag; switching it back is immediate.
-- Equivalence: for the same snapshot and candidates the source and the old code MUST answer the same
-  (`gateway-equivalence.test.ts`, 18 snapshots with wildcards, admin and deny entries).
-- A question the source cannot answer (a failed read, a malformed question) is a NO and is logged, because both checks
-  only open a door (send media, show the knowledge section); an error that is not a permission failure is raised.
-- Before the flag is switched on in an installation: `ravi permissions diff --replay --days 30` with zero `different`,
-  zero `unavailable` and zero `missingDecision`. Switching it on is the operator's decision, never a PR's.
-- Next in the area: `mailbox/access` and `calendar/access` (they ask "can this context do X on this resource", which
-  reads the agent's grants), each in its own PR.
-
-## Resource checks (area `gateway`, PRs 1c-b and 1c-c: mailbox, calendar)
-
-- A third question, `resource-access`: "may this subject (the local operator, an agent by its own grants, or an issued
-  context) do `permission` on this object?". The local source answers it with the functions the checks call today
-  (`localOperatorCan`, `agentCan`, `canWithCapabilityContext`), wired in `local-default.ts`; a source with no such
-  calculation, or whose calculation throws, raises `AUTHORITY_UNAVAILABLE`, never a yes.
-- `askResourceSource("gateway", subject, ...)` is the seam, like `askSnapshotSource`: with `permissions.source.gateway`
-  at `legacy` (the default) it returns `null` and the caller's own code decides, untouched; with `source` it asks the
-  source, and a source that cannot answer refuses (a NO, logged).
-- The callers are `mailbox/access` and `calendar/access`, through their `scopeCan` (every mailbox, mail-provider, calendar and calendar-provider check ends there, the operator's own included: the direct `localOperatorCan` calls were routed through it).
-  What stays in the code of the calendar, untouched and not behind the flag: ownership of a calendar, public visibility,
-  the membership provider (`calendar-membership`, a custom provider over the calendar's member table) and the free-busy
-  fallback. Only the grant questions move.
-  Equivalence is by construction (the same functions) and by `mailbox/access.test.ts` and `calendar/access.test.ts`, which run the operator, an agent
-  and ten issued snapshots through every check with the flag off, on and off again, and proves the source was asked only
-  when the flag is on. Like the snapshot checks, the parity replay does not measure this area.
+- `PermissionSource.decide` answers `snapshot-any`: "does this capability snapshot allow any of these candidates?" The
+  local source answers it with the same matcher every gateway check uses (`canWithCapabilities`: wildcards, the admin
+  shortcut and the `deny_*` entries). It needs no person and no runtime, so it is asked through
+  `getSnapshotPermissionSource()` (no import cycle). The callers are `cli/media-send-access`
+  (`capabilitiesAllowMediaSend`) and `knowledge/prompt-section` (`canRunKnowledgeSearch`), through `askSnapshotSource`:
+  the source is the only place that decides them. A question it cannot answer is a NO and is logged with its code,
+  because both checks only open a door and build a turn's prompt; an error that is not a permission failure is raised.
+- `resource-access`: "may this subject (the local operator, an agent by its own grants, or an issued context) do
+  `permission` on any of these names of the object?". A mailbox answers to its id, normalized address and address; a
+  calendar to its id, name and provider id; a provider check also to `*`. One question carries all the names, tried in
+  order with the first yes deciding, so a check is one read of the source. The local source answers it with
+  `localOperatorCan`, `agentCan` and `canWithCapabilityContext`, wired in `local-default.ts`; a source with no such
+  calculation, or whose calculation throws, raises `AUTHORITY_UNAVAILABLE`, never a yes. The callers are
+  `mailbox/access` and `calendar/access`, through `scopeCan`, and `askResourceSource` is the only place that decides.
+- A source that cannot answer a resource question is not turned into "permission denied": its `PermissionSourceError`
+  (`AUTHORITY_UNAVAILABLE`, with the real cause and `retryable`) is logged and raised, so the command says the authority
+  was unavailable instead of denying.
+- Who is asking comes from `resourceSubjectOf(scope)`, with the precedence of `permissions/scope.ts`: an issued context
+  first (with the scope's agent when it carries none), then an agent, and only a scope with no context and no agent is
+  the local operator. A context issued without an agent used to be read as the operator (full access) in mail and
+  calendar; it now gets what it was issued.
+- What stays in the code of the calendar: ownership of a calendar, public visibility, the membership provider
+  (`calendar-membership`, a custom provider over the calendar's member table) and the free-busy fallback. Only the grant
+  questions go through the source.
+- Proof: no flag and no second path to compare with, so the tests compare the source's answer with an independent oracle
+  (the matcher and the permission functions called directly, over the same names) for the operator, an agent and ten
+  issued snapshots, count exactly one read of the source per check, and prove that a failure under the source reaches
+  the caller as a `PermissionSourceError`. The parity replay does not measure these checks: it compares the hash of the
+  person-turn decision.
 
 ## Not in this version
 
-The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving any caller. Each is a later PR of the same design, behind the flag of its area.
+The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving the remaining callers. Each is a later PR of the same design: the caller moves and its old code is deleted in that PR.

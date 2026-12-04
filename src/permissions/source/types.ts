@@ -46,25 +46,34 @@ export interface SnapshotAnyQuery {
 export type ResourceSubject =
   | { readonly kind: "local-operator" }
   | { readonly kind: "agent"; readonly agentId: string }
-  | { readonly kind: "context"; readonly context: CapabilityContextLike };
+  | {
+      readonly kind: "context";
+      readonly context: CapabilityContextLike;
+      /** The agent of the scope, for a context that carries none. Applied by the source, inside its read. */
+      readonly agentId?: string;
+    };
 
 /**
- * "May this subject do `permission` on this object?": the question the resource checks of the gateway (mailbox,
- * calendar) ask through the permission provider chain, one object at a time. The local source answers it with the very
- * functions those checks call today.
+ * "May this subject do `permission` on any of these names of the object?": the question the resource checks of the
+ * gateway (mailbox, calendar) ask through the permission provider chain. An object has several names a grant can use (a
+ * mailbox by id, normalized address or address; a calendar by id, name or provider id), so one question carries them all
+ * instead of one read per name. The local source answers it with the very functions those checks call today.
  */
 export interface ResourceAccessQuery {
   readonly kind: "resource-access";
   readonly subject: ResourceSubject;
   readonly permission: string;
   readonly objectType: string;
-  readonly objectId: string;
+  /** The names the object answers to, tried in order; the first one a grant allows decides. At least one. */
+  readonly objectIds: readonly string[];
 }
 
 export interface ResourceAccessDecision {
   readonly kind: PermissionSourceKind;
   readonly query: ResourceAccessQuery;
   readonly allowed: boolean;
+  /** The first name the subject may use, or null. */
+  readonly matched: string | null;
   readonly decidedAt: number;
 }
 
