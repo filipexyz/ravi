@@ -20,6 +20,9 @@ import {
   ownerContactOfTurn,
 } from "./issued-marks.js";
 
+/** A key part that tells `true` from `"true"` and `undefined` from `"undefined"`: two rows must never share a key. */
+const k = (v: unknown): string => (v === undefined ? "undefined" : JSON.stringify(v));
+
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "issued-marks.golden.json");
 
 type Metadata = Record<string, unknown> | null | undefined;
@@ -54,9 +57,8 @@ function table(): Record<string, Metadata> {
               ...(chat === undefined ? {} : { userOverlayChat: chat }),
               ...(mode === undefined ? {} : { actorAuthorizationMode: mode }),
             };
-            rows[
-              `owner:${String(owner)} relay:${String(narrowing)} overlay:${String(overlay)} chat:${String(chat)} mode:${String(mode)}`
-            ] = metadata;
+            rows[`owner:${k(owner)} relay:${k(narrowing)} overlay:${k(overlay)} chat:${k(chat)} mode:${k(mode)}`] =
+              metadata;
           }
   return rows;
 }

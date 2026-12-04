@@ -13,6 +13,9 @@ import { join } from "node:path";
 import { hasTurnCapabilityNarrowing, isOverlayTurn, issuedIdentityStillHolds } from "./issued-marks.js";
 import { dropCallerSuppliedTurnLimits } from "./lineage.js";
 
+/** A key part that tells `true` from `"true"` and `undefined` from `"undefined"`: two rows must never share a key. */
+const k = (v: unknown): string => (v === undefined ? "undefined" : JSON.stringify(v));
+
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "issued-marks-decisions.golden.json");
 
 type Metadata = Record<string, unknown> | null | undefined;
@@ -46,7 +49,7 @@ function narrowingTable(): Record<string, Metadata> {
             ...(caps === undefined ? {} : { turnCapabilities: caps }),
           };
           rows[
-            `mode:${String(mode)} relay:${String(narrowing)} count:${String(count)} caps:${caps === undefined ? "-" : JSON.stringify(caps)}`
+            `mode:${k(mode)} relay:${k(narrowing)} count:${k(count)} caps:${caps === undefined ? "-" : JSON.stringify(caps)}`
           ] = metadata;
         }
   return rows;
@@ -73,7 +76,7 @@ function identityPairs(): Array<[string, Metadata, Record<string, unknown>]> {
     for (const [j, current] of states.entries()) {
       for (const lift of LIFT) {
         pairs.push([
-          `issued:${i} current:${j} lift:${String(lift)}`,
+          `issued:${i} current:${j} lift:${k(lift)}`,
           issued,
           { ...current, ...(lift ? { userOverlay: lift } : {}) },
         ]);
@@ -89,9 +92,7 @@ function derivedTable(): Record<string, Record<string, unknown>> {
     for (const withheld of [undefined, [], ["admin:system:*"]] as const)
       for (const narrowing of NARROWING)
         for (const chat of [undefined, "chat:one"] as const) {
-          rows[
-            `mode:${String(mode)} withheld:${JSON.stringify(withheld)} relay:${String(narrowing)} chat:${String(chat)}`
-          ] = {
+          rows[`mode:${k(mode)} withheld:${JSON.stringify(withheld)} relay:${k(narrowing)} chat:${k(chat)}`] = {
             keep: "this",
             ...(mode === undefined ? {} : { actorAuthorizationMode: mode }),
             ...(withheld === undefined ? {} : { actorBreakGlassWithheld: withheld }),
