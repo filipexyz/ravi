@@ -9590,7 +9590,7 @@ export class RaviClient {
         body: { nameOrKey, newName },
       });
     },
-    /** Report progress from a Slack thread to its parent session without closing the thread */
+    /** Report progress or the result from a Slack thread to its parent session. Without --awaiting, a report that ends the turn with nothing waited on closes the thread by itself about 2 min later */
     report: async (message: string, options?: {
       ask?: string;
       awaiting?: string;

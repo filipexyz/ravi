@@ -564,7 +564,7 @@ describe("buildRuntimeSystemPrompt Slack Threads", () => {
     expect(prompt.text).not.toContain("This session lives in a Slack thread");
   });
 
-  it("keeps thread child sessions on their subject and tells them how to close", async () => {
+  it("keeps thread child sessions on their subject and tells them a delivered thread closes by itself", async () => {
     const prompt = await slackPrompt({
       capabilities: [sessions],
       sessionKey: "agent:main:slack:slack-main:group:C0ABC123:thread:1712345678.123456",
@@ -574,7 +574,12 @@ describe("buildRuntimeSystemPrompt Slack Threads", () => {
       "## Slack Threads\n\nThis session lives in a Slack thread about one subject, and the DM or channel session that owns the thread orchestrates it.",
     );
     expect(prompt.text).toContain("Slack threads do not nest");
-    expect(prompt.text).toContain('`ravi sessions close-thread`. Add `--return "<result>"`');
+    // Done means handing the result with `report`: the thread closes by itself; nobody closes it by hand.
+    expect(prompt.text).toContain(
+      'hand the result to the orchestrating session with `ravi sessions report "<result>"`',
+    );
+    expect(prompt.text).toContain("the thread closes by itself about 2 minutes later");
+    expect(prompt.text).not.toContain('`ravi sessions close-thread`. Add `--return "<result>"`');
     expect(prompt.text).not.toContain("In Slack, keep this DM or channel");
   });
 

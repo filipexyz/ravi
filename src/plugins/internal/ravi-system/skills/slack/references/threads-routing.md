@@ -39,8 +39,10 @@ A sessao do canal (ou DM) orquestra as threads que abre com
 `ravi sessions create-thread`. Ela lista as threads com
 `ravi sessions threads --json` e manda instrucoes com
 `ravi sessions thread-send <sessao-da-thread> "..."`. A thread avisa a sessao do
-canal com `ravi sessions report "..."` sem fechar e termina com
-`ravi sessions close-thread [--return "..."]`. Progresso e resultado chegam como
+canal com `ravi sessions report "..."`; um report que termina o turno sem nada
+esperado (sem `--awaiting`, decisao, follow de CI ou tarefa em background) fecha a
+thread sozinho cerca de 2 min depois. `ravi sessions close-thread [--return "..."]`
+fecha na hora. Progresso e resultado chegam como
 `[System] Inform: Slack thread "<titulo>" (<sessao-da-thread>) ...`.
 
 `thread-send` entra na fila atras do turno atual da thread, sem derrubar o

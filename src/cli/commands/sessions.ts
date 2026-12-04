@@ -1281,7 +1281,7 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
       tool: "ravi sessions close-thread",
       command: buildCurrentSessionCloseThreadCommand(),
       resultSource: "Optional concise completion result for the parent session.",
-      useWhen: "Mark the current Slack thread work as complete.",
+      useWhen: "Close the current Slack thread now (it also closes by itself about 2 min after a final report).",
       constraints: [
         "Use only from the Slack thread child session being closed.",
         "Omitting --return closes silently to the parent.",
@@ -1294,12 +1294,15 @@ function buildSessionActionToolHints(sessionRef: string): Record<string, Record<
       id: "thread.report",
       tool: "ravi sessions report",
       command: 'ravi sessions report "<progress>"',
-      useWhen: "Tell the parent session about a milestone, blocker or decision before the thread is done.",
+      useWhen:
+        "Tell the parent session a milestone, blocker or decision, or hand it the thread's result when the work is done.",
       constraints: [
         "Use only from a Slack thread child session.",
-        "It does not close the thread; close with `ravi sessions close-thread` when done.",
+        "Without --awaiting, a report that ends the turn with nothing waited on (no handoff, decision, CI follow or background task) is the thread's last word: the thread closes by itself about 2 min after the turn ends.",
+        "With --awaiting <kind> the thread stays open, waiting on the parent.",
       ],
-      promptHint: 'Use `ravi sessions report "<progress>"` to update the parent session without closing the thread.',
+      promptHint:
+        'Use `ravi sessions report "<text>"` to update the parent or hand it the result; with nothing waited on, the thread closes by itself about 2 min after the turn ends.',
     },
     listThreads: {
       id: "thread.list",
@@ -8852,7 +8855,8 @@ export class SessionCommands {
 
   @Command({
     name: "report",
-    description: "Report progress from a Slack thread to its parent session without closing the thread",
+    description:
+      "Report progress or the result from a Slack thread to its parent session. Without --awaiting, a report that ends the turn with nothing waited on closes the thread by itself about 2 min later",
   })
   @CommandAccess({
     kind: "mutate",

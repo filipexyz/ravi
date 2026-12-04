@@ -1,0 +1,109 @@
+import type { TurnOrigin } from "../runtime/turn-provenance.js";
+import type { SessionTurnRecord } from "../session-trace/types.js";
+import type { ThreadWait } from "./wait.js";
+
+/**
+ * A thread that delivered closes by itself.
+ *
+ * A thread finishes its work by handing the result to its parent session. Until now only
+ * `close-thread` closed it, so a thread that handed the result with `sessions report` (and nothing
+ * more) stayed "open" for hours: the person reading the Slack thread saw it still working, and the
+ * parent had to close it by hand.
+ *
+ * The rule: an open thread closes by itself when its latest turn
+ *   - ended (it is not running) and ended well (`complete`), and was not started by a person
+ *     writing in the thread (that turn works for the person, who reads the reply there);
+ *   - sent its parent a return (`sessions report`, or a decision) at or after the turn started;
+ * and the thread has nothing pending:
+ *   - no wait (an `--awaiting` handoff, an open decision, an enabled `gh-follow:*` trigger replying
+ *     to it, a background task of its session: see `readThreadWait`);
+ *   - no other active trigger replying to it;
+ *   - no prompt published to it that has not started a turn;
+ *   - no turn-health attention on its latest turn (a failure the parent must hear about first);
+ * for `THREAD_AUTOCLOSE_IDLE_MS` after the later of the turn's end and that return.
+ *
+ * A report that means "I still wait for you" says so with `--awaiting <kind>`; a report without it is
+ * the thread's last word. The close sends nothing new to the parent (it already has the report) and
+ * shows "concluída" on the thread's card. A parent message to a closed thread is refused with
+ * `THREAD_CLOSED` (new work goes to a new thread; `--continue` only for the same objective), and a
+ * person writing in the thread reopens it, as before.
+ *
+ * Inputs are Ravi's own records; no model call, no text read, the same for every provider and channel.
+ */
+
+/** Idle time after the turn and its return before a delivered thread closes. */
+export const THREAD_AUTOCLOSE_IDLE_MS = 2 * 60_000;
+/** Closes per reconciliation tick, so a backlog of delivered threads closes in batches. */
+export const THREAD_AUTOCLOSE_PER_TICK = 25;
+/** Card note of a thread that closed by itself. */
+export const THREAD_AUTOCLOSE_CARD_NOTE = "Concluída: entregou o resultado ao pai e não espera nada.";
+
+export type ThreadAutoCloseTurn = Pick<SessionTurnRecord, "turnId" | "status" | "startedAt" | "completedAt">;
+
+export interface ThreadAutoCloseInput {
+  now: number;
+  threadOpen: boolean;
+  /** An automation run's thread: the core returns the run and closes it. Never this rule's. */
+  automationRun: boolean;
+  /** The child session's latest turn. */
+  turn: ThreadAutoCloseTurn | null;
+  /** `turn_provenance.origin` of that turn; null when not recorded. */
+  turnOrigin: TurnOrigin | null;
+  /** When the thread last sent its parent a return (report, close --return); null when never. */
+  lastReturnAt: number | null;
+  /** The thread opened a decision at or after `since` (also a return). */
+  decisionSince: (since: number) => boolean;
+  /** What the thread waits for, from its records (`readThreadWait`); null when nothing. */
+  wait: ThreadWait | null;
+  /** An active trigger other than a PR follow replies to the thread. */
+  otherActiveTrigger: boolean;
+  /** A prompt was published to the thread after its latest turn started and has not started a turn yet. */
+  queuedPrompt: boolean;
+  /** Turn health raised attention on the latest turn (failed, no signal, owner lost). */
+  attention: boolean;
+}
+
+export type ThreadAutoCloseAction =
+  | { kind: "none"; reason: ThreadAutoCloseSkip }
+  | { kind: "close"; turnId: string; deliveredAt: number };
+
+export type ThreadAutoCloseSkip =
+  | "closed"
+  | "automation_run"
+  | "no_turn"
+  | "turn_running"
+  | "turn_not_complete"
+  | "person_turn"
+  | "no_return"
+  | "waiting"
+  | "trigger"
+  | "queued"
+  | "attention"
+  | "idle";
+
+const none = (reason: ThreadAutoCloseSkip): ThreadAutoCloseAction => ({ kind: "none", reason });
+
+/** A turn a person started in the thread, or one with no recorded origin, is read as a person's. */
+function isDelegatedOrigin(origin: TurnOrigin | null): boolean {
+  return origin !== null && origin !== "human" && origin !== "unknown";
+}
+
+/** Pure decision. The reconciliation applies it and the close re-checks decisions and triggers atomically. */
+export function decideThreadAutoClose(input: ThreadAutoCloseInput): ThreadAutoCloseAction {
+  if (!input.threadOpen) return none("closed");
+  if (input.automationRun) return none("automation_run");
+  const turn = input.turn;
+  if (!turn) return none("no_turn");
+  if (turn.completedAt === null) return none("turn_running");
+  if (turn.status !== "complete") return none("turn_not_complete");
+  if (!isDelegatedOrigin(input.turnOrigin)) return none("person_turn");
+  const returnedInTurn = input.lastReturnAt !== null && input.lastReturnAt >= turn.startedAt;
+  if (!returnedInTurn && !input.decisionSince(turn.startedAt)) return none("no_return");
+  if (input.wait) return none("waiting");
+  if (input.otherActiveTrigger) return none("trigger");
+  if (input.queuedPrompt) return none("queued");
+  if (input.attention) return none("attention");
+  const deliveredAt = Math.max(turn.completedAt, returnedInTurn ? input.lastReturnAt! : turn.completedAt);
+  if (input.now - deliveredAt < THREAD_AUTOCLOSE_IDLE_MS) return none("idle");
+  return { kind: "close", turnId: turn.turnId, deliveredAt };
+}

@@ -462,7 +462,9 @@ describe("Slack Threads section", () => {
     const thread = buildSystemPrompt("main", slack, undefined, "ops-t-1712345678123456", { slackThreads: "thread" });
     expect(thread).toContain("Keep the work and its progress in this thread");
     expect(thread).toContain("comes from the orchestrating session: treat it as its instructions");
-    expect(thread).toContain('`ravi sessions report "<text>"`. It does not close the thread.');
+    expect(thread).toContain('`ravi sessions report "<text>"` and keep working in the same turn.');
+    expect(thread).toContain("the thread closes by itself about 2 minutes later, unless it still waits on something");
+    expect(thread).not.toContain("close it with `ravi sessions close-thread`");
     expect(thread).toContain(
       "end that report with `--awaiting <review|decision|merge|dispatch|instruction>`, plus `--ref <sha or id>`",
     );
