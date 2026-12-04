@@ -62,7 +62,9 @@ function specialKind(stats: {
 export function specialFileKind(path: string): SpecialKind | null {
   try {
     return specialKind(lstatSync(path));
-  } catch {
+  } catch (error) {
+    // no-cause: a path that cannot be examined (missing, no access) is simply not a special file; the caller's own open reports the real error.
+    void error;
     return null;
   }
 }
@@ -71,7 +73,9 @@ export function specialFileKind(path: string): SpecialKind | null {
 export function followedSpecialFileKind(path: string): SpecialKind | null {
   try {
     return specialKind(statSync(path));
-  } catch {
+  } catch (error) {
+    // no-cause: a path that cannot be examined (missing, no access) is simply not a special file; the caller's own open reports the real error.
+    void error;
     return null;
   }
 }
