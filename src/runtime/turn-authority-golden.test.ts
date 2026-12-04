@@ -16,7 +16,11 @@ import type { AgentConfig } from "../router/index.js";
 import { dbCreateTagDefinition } from "../tags/index.js";
 import { dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import {
+  cleanupIsolatedRaviState,
+  clearInheritedRuntimeContextEnv,
+  createIsolatedRaviState,
+} from "../test/ravi-state.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
@@ -33,6 +37,7 @@ const runtimeResolution: TaskRuntimeResolution = {
 };
 
 let stateDir: string | null = null;
+let restoreEnv: (() => void) | null = null;
 
 function groupChat(platformChatId: string, title: string): ChatRecord {
   return dbUpsertChat({
@@ -122,6 +127,7 @@ function normalize(value: unknown, names: Record<string, string>): unknown {
 
 describe("the authority a direct human turn is issued (golden)", () => {
   beforeEach(async () => {
+    restoreEnv = clearInheritedRuntimeContextEnv();
     stateDir = await createIsolatedRaviState("ravi-turn-authority-golden-");
     dbCreateAgent({ id: agent.id, cwd: agent.cwd });
     dbUpdateAgent(agent.id, {
@@ -139,6 +145,8 @@ describe("the authority a direct human turn is issued (golden)", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+    restoreEnv?.();
+    restoreEnv = null;
   });
 
   it("matches the golden for every fixture", () => {

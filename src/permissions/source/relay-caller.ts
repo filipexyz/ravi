@@ -1,7 +1,8 @@
 // What a relayed turn borrows from the turn that produced it: the caller's capabilities as a ceiling, the break-glass it
 // withheld, the contact it acted for and the owner authority it still holds (PR 1b-0b of the permission source). Moved
 // from the runtime without a change of logic: the runtime resolves what only it can (the turn origin, a person
-// credential, a verified human request) and hands it in; everything that decides is here.
+// credential, a verified human request) and hands it in; everything that decides is here. It reads the store (the caller's
+// context, the contact's chat overlay), unlike `turn-actor.ts`, which is pure.
 
 import { canWithCapabilities } from "../capability-snapshot.js";
 import { isActorBreakGlassDeny } from "../actor-break-glass.js";
@@ -145,6 +146,26 @@ function callerLiftStillHolds(metadata: Record<string, unknown>): boolean {
   );
 }
 
+/**
+ * Lifted overlay (`permissions/user-overlay`). A governed chat narrows each sender to their chat
+ * grants, but a contact whose own power covers the agent loses nothing to that: like the operator
+ * relaying a thread, the turn takes the ungoverned path (agent identity, nothing withheld), so
+ * automation it writes and the threads it opens are not held. Both must hold:
+ *
+ * - The contact's own power, held wherever it acts (global permission tags), holds full access
+ *   (`admin:system:*`, the capability `permissions request full-access` grants). Admin on system
+ *   short-circuits every check of the core matcher, in the issued snapshot and in the Bash hook's
+ *   live executor ceiling alike, so it covers this agent, every agent a relay or a job of this turn
+ *   can reach, and this agent raised later. Covering the agent's current effective set is not
+ *   enough: an agent `deny_*` drops admin from that set while the live ceiling keeps the admin
+ *   shortcut, and an inform relay or a job reaches a stronger agent (Devin on #990). A chat grant
+ *   never counts, full access included: automation written under it would outlive the grant.
+ * - Nothing in the overlay narrows the contact: no `deny_*` in a grant covering this chat, nor in
+ *   the contact's own tags. With admin of its own, positive grants reduce nothing, so a deny is the
+ *   only way the chat can hold the contact below the agent, and it keeps the overlay. Comparing
+ *   effective sets cannot see it: an agent `deny_*` drops admin from both sides, while the live
+ *   ceiling would hand back what the chat denied (CodeRabbit on #990).
+ */
 export function contactPowerCoversAgent(overlay: ContactChatOverlay): boolean {
   if (!canWithCapabilities(overlay.globalCapabilities, "admin", "system", "*")) return false;
   return !overlay.capabilities.some((capability) => capability.permission.startsWith(DENY_RELATION_PREFIX));
