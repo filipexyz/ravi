@@ -678,3 +678,25 @@ describe("buildRuntimeSystemPrompt decisions in force", () => {
     }
   });
 });
+
+describe("buildRuntimeSystemPrompt clean context notice", () => {
+  it("tells a clean-context session that the runtime's missing-file notice is not about its instructions", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-clean-notice-"));
+    try {
+      writeFileSync(join(cwd, "AGENTS.md"), "# Own\n\nOwn rules.\n");
+      const clean = await buildRuntimeSystemPrompt({
+        cwd,
+        sessionName: "s",
+        agent: { id: "main", cwd },
+        workspaceSource: { mode: "skip" },
+      });
+      expect(clean.text).not.toContain("Own rules.");
+      expect(clean.text).toContain("refers to its own file discovery, which Ravi turns off for this session");
+      const own = await buildRuntimeSystemPrompt({ cwd, sessionName: "s", agent: { id: "main", cwd } });
+      expect(own.text).toContain("Own rules.");
+      expect(own.text).not.toContain("refers to its own file discovery");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});

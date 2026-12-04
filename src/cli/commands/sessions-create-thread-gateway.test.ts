@@ -16,10 +16,12 @@ mock.module("../../nats.js", () => ({
 afterAll(() => mock.restore());
 
 const { cleanupIsolatedRaviState, createIsolatedRaviState } = await import("../../test/ravi-state.js");
-const { dbCreateAgent, dbUpsertChannel, dbUpsertChat, getDb } = await import("../../router/router-db.js");
-const { attachChatToSession, getOrCreateSession, getSession, renameSessionName } = await import(
-  "../../router/sessions.js"
+const { dbCreateAgent, dbUpdateAgent, dbUpsertChannel, dbUpsertChat, getDb } = await import(
+  "../../router/router-db.js"
 );
+const { attachChatToSession, getOrCreateSession, getSession, renameSessionName, updateSessionRuntimeProviderOverride } =
+  await import("../../router/sessions.js");
+const { runWithContext } = await import("../context.js");
 const { buildRegistry } = await import("../registry-snapshot.js");
 const { dispatch } = await import("../../sdk/gateway/dispatcher.js");
 const { returnContractViolationCount } = await import("../../sdk/gateway/return-contract.js");
@@ -45,9 +47,15 @@ const context = {
     { permission: "modify", objectType: "session", objectId: "main-slack", source: "test" },
     { permission: "access", objectType: "session", objectId: "main-renamed", source: "test" },
     { permission: "modify", objectType: "session", objectId: "main-renamed", source: "test" },
-    // `--workspace-from` needs to use the agent: modify on `reviewer`; only view on `viewonly`.
+    // `--agent` needs to see the agent: `reviewer` and `strong` are visible, `hidden` is not.
+    { permission: "view", objectType: "agent", objectId: "reviewer", source: "test" },
+    { permission: "view", objectType: "agent", objectId: "strong", source: "test" },
+    // ...and to change it: the child takes the agent's connector mode, remote host and defaults, not only its
+    // capabilities.
     { permission: "modify", objectType: "agent", objectId: "reviewer", source: "test" },
-    { permission: "view", objectType: "agent", objectId: "viewonly", source: "test" },
+    { permission: "modify", objectType: "agent", objectId: "strong", source: "test" },
+    // What the `reviewer` agent of these tests holds, so the caller covers it; `strong` holds more.
+    { permission: "execute", objectType: "group", objectId: "sessions", source: "test" },
   ],
   metadata: { authorityMode: "delegated" },
   createdAt: Date.now(),
@@ -297,13 +305,42 @@ describe("the thread commands that follow create-thread", () => {
   });
 });
 
-describe("create-thread --workspace-from", () => {
-  it("reads the chosen agent's instructions, but the child stays the parent's agent in the parent's directory", async () => {
-    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
-    const created = await createThread({ message: "Review the PR", workspaceFrom: "reviewer" });
+/** An agent whose only capability is one the test caller holds, and one that holds one more. */
+function createReviewerAgents(): void {
+  dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace", provider: "claude", model: "opus" });
+  dbUpdateAgent("reviewer", {
+    defaults: {
+      runtimePermissions: {
+        profile: "explicit-only",
+        capabilities: [{ permission: "execute", objectType: "group", objectId: "sessions" }],
+      },
+    },
+  });
+  dbCreateAgent({ id: "strong", cwd: "/tmp/strong" });
+  dbUpdateAgent("strong", {
+    defaults: {
+      runtimePermissions: {
+        profile: "explicit-only",
+        capabilities: [
+          { permission: "execute", objectType: "group", objectId: "sessions" },
+          { permission: "execute", objectType: "group", objectId: "agents" },
+        ],
+      },
+    },
+  });
+}
+
+describe("create-thread --agent", () => {
+  it("runs the child as the chosen agent: its directory, its runtime defaults, not the parent's", async () => {
+    createReviewerAgents();
+    // The parent pinned its own runtime; a child that runs as another agent must not inherit it.
+    updateSessionRuntimeProviderOverride("agent:ravi:slack:ravi-slack:D1", "codex");
+    const created = await createThread({ message: "Review the PR", agent: "reviewer" });
     expect(created.status).toBe(200);
     expect(sessionCreateThreadReturnSchema.safeParse(created.body).error?.issues ?? []).toEqual([]);
-    expect(created.body.child).toMatchObject({ workspaceAgentId: "reviewer", cleanContext: false });
+    expect(created.body.child).toMatchObject({ agentId: "reviewer", cleanContext: false });
+    // The parent's pinned runtime (codex) is the parent's: a child that runs as another agent takes that agent's.
+    expect(created.body.child.providerOverride).toBeNull();
     const requestId = created.body.requestId as string;
     markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000200" });
     await finalizeSlackThreadCreation(requestId, {
@@ -312,35 +349,30 @@ describe("create-thread --workspace-from", () => {
       publishOutbound: async () => {},
     });
     const child = getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000200");
-    // Agent, permissions and working directory (the file boundary of a limited person) stay the parent's;
-    // the request carries the workspace whose instructions the runtime reads.
-    expect(child).toMatchObject({ agentId: "ravi", agentCwd: "/tmp/ravi" });
+    expect(child).toMatchObject({ agentId: "reviewer", agentCwd: "/tmp/reviewer-workspace" });
     expect(
       (
-        getDb()
-          .prepare("SELECT workspace_agent_id FROM slack_thread_lifecycle WHERE request_id = ?")
-          .get(requestId) as {
-          workspace_agent_id: string | null;
+        getDb().prepare("SELECT child_agent_id FROM slack_thread_lifecycle WHERE request_id = ?").get(requestId) as {
+          child_agent_id: string | null;
         }
-      ).workspace_agent_id,
+      ).child_agent_id,
     ).toBe("reviewer");
-    // A thread in another workspace is another request, not a repeat of the same message.
+    // A thread as another agent is another request, not a repeat of the same message.
     const plain = await createThread({ message: "Review the PR" });
     expect(plain.body.replayed).toBe(false);
-    expect(plain.body.child.workspaceAgentId).toBeNull();
+    expect(plain.body.child.agentId).toBeNull();
   });
 
-  it("refuses an agent that does not exist, one the caller can only see, or any agent from a limited turn", async () => {
+  it("refuses an unknown agent, one the caller cannot see, one with more power, and any agent from a limited turn", async () => {
+    createReviewerAgents();
     dbCreateAgent({ id: "hidden", cwd: "/tmp/hidden" });
-    dbCreateAgent({ id: "viewonly", cwd: "/tmp/viewonly" });
-    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
-    const missing = await createThread({ message: "Review the PR", workspaceFrom: "ghost" });
-    const hidden = await createThread({ message: "Review the PR", workspaceFrom: "hidden" });
-    const viewOnly = await createThread({ message: "Review the PR", workspaceFrom: "viewonly" });
-    // A person held below the agent (deny_admin / deny_execute) cannot choose another workspace, even one the
-    // agent may use: a contact must not steer a thread with the instructions of an agent above it.
+    const missing = await createThread({ message: "Review the PR", agent: "ghost" });
+    const hidden = await createThread({ message: "Review the PR", agent: "hidden" });
+    const stronger = await createThread({ message: "Review the PR", agent: "strong" });
+    // A person held below the agent (deny_admin / deny_execute) cannot open a thread as another agent, even one
+    // the caller covers: a contact must not steer a thread with another agent's instructions.
     const limited = await createThread(
-      { message: "Review the PR", workspaceFrom: "reviewer" },
+      { message: "Review the PR", agent: "reviewer" },
       {
         ...context,
         capabilities: [
@@ -350,11 +382,306 @@ describe("create-thread --workspace-from", () => {
         ],
       },
     );
-    expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_FOUND" } });
-    for (const refused of [hidden, viewOnly, limited]) {
-      expect(refused.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_ALLOWED" } });
-    }
+    expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_FOUND" } });
+    // An agent the caller cannot see answers like an absent one: the refusal does not tell it exists.
+    expect(hidden.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_FOUND" } });
+    expect(hidden.body.error.message).toBe(missing.body.error.message.replace("ghost", "hidden"));
+    expect(stronger.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
+    expect(stronger.body.error.message).toContain("never runs with more power than the one that opens it");
+    expect(limited.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
     expect(limited.body.error.message).toContain("held below its agent");
+    // A relay held below its agent, with every grant the agent needs, is refused the same way; one carried by an
+    // unrestricted caller is not.
+    const heldRelay = await createThread(
+      { message: "Review the PR, relayed", agent: "reviewer" },
+      { ...context, metadata: { ...context.metadata, relayNarrowing: true } },
+    );
+    expect(heldRelay.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
+    expect(heldRelay.body.error.message).toContain("held below its agent");
+    const freeRelay = await createThread(
+      { message: "Review the PR, relayed by the operator", agent: "reviewer" },
+      { ...context, metadata: { ...context.metadata, relayNarrowing: true, relayCallerUnrestricted: true } },
+    );
+    expect(freeRelay.status).toBe(200);
+    expect(count("slack_thread_lifecycle")).toBe(1);
+  });
+
+  it("applies the ceiling to an admin caller: a narrow or wildcard-type deny refuses an agent without it", async () => {
+    createReviewerAgents();
+    dbCreateAgent({ id: "full", cwd: "/tmp/full" });
+    dbUpdateAgent("full", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          // A wildcard grant (not break-glass, so the test can write it) that a narrow deny reaches into.
+          capabilities: [{ permission: "execute", objectType: "group", objectId: "*" }],
+        },
+      },
+    });
+    const admin = (deny: { permission: string; objectType: string; objectId: string }) => ({
+      ...context,
+      capabilities: [
+        { permission: "admin", objectType: "system", objectId: "*", source: "test" },
+        { ...deny, source: "test" },
+      ],
+    });
+    const narrow = await createThread(
+      { message: "Push it", agent: "full" },
+      admin({ permission: "deny_execute", objectType: "group", objectId: "agents" }),
+    );
+    const anyType = await createThread(
+      { message: "Push it again", agent: "full" },
+      admin({ permission: "deny_execute", objectType: "*", objectId: "agents" }),
+    );
+    for (const refused of [narrow, anyType]) {
+      expect(refused.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
+      expect(refused.body.error.message).toContain("execute group:*");
+    }
     expect(count("slack_thread_lifecycle")).toBe(0);
+    // An admin without such a deny covers the agent and opens the thread.
+    const plainAdmin = await createThread(
+      { message: "Push it, plainly", agent: "full" },
+      { ...context, capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }] },
+    );
+    expect(plainAdmin.status).toBe(200);
+    expect(plainAdmin.body.child).toMatchObject({ agentId: "full" });
+  });
+
+  it("skips the ceiling only for the operator's terminal (no agent, no context); a context never skips it", async () => {
+    createReviewerAgents();
+    dbCreateAgent({ id: "full", cwd: "/tmp/full" });
+    dbUpdateAgent("full", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          capabilities: [{ permission: "execute", objectType: "group", objectId: "*" }],
+        },
+      },
+    });
+    const commands = new SessionCommands() as unknown as {
+      queueThread(input: { message: string; sessionOverride: string; childAgent: string }): Promise<{
+        payload: { requestId: string };
+      } | null>;
+    };
+    // The operator's terminal: no agent and no context, operator authority. Nothing to compare: it opens the thread.
+    // (A shell inside an agent turn carries RAVI_AGENT_ID and friends: clear them, as the operator's terminal is.)
+    const saved = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("RAVI_")));
+    for (const key of Object.keys(saved)) {
+      if (key !== "RAVI_STATE_DIR") delete process.env[key];
+    }
+    let operator: { payload: { requestId: string } } | null;
+    try {
+      operator = await commands.queueThread({
+        message: "Push it from the terminal",
+        sessionOverride: "main-slack",
+        childAgent: "full",
+      });
+    } finally {
+      Object.assign(process.env, saved);
+    }
+    expect(operator?.payload.requestId).toBeString();
+    expect(count("slack_thread_lifecycle")).toBe(1);
+    // Through the gateway there is always a context: an empty one covers nothing and is refused.
+    const empty = await createThread(
+      { message: "Push it, empty", agent: "full" },
+      {
+        ...context,
+        capabilities: [
+          { permission: "admin", objectType: "system", objectId: "*", source: "test" },
+          { permission: "deny_execute", objectType: "group", objectId: "agents", source: "test" },
+        ],
+      },
+    );
+    expect(empty.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
+  });
+
+  it("refuses an agent the caller can see and covers but cannot change (view without modify agent:X)", async () => {
+    createReviewerAgents();
+    // Same capabilities, same visibility: only `modify agent:reviewer` is missing. The child would take the
+    // reviewer's connector mode (a shared account), remote host and defaults, which the capability ceiling does
+    // not express, so seeing the agent is not enough.
+    const viewOnly = await createThread(
+      { message: "Review the PR", agent: "reviewer" },
+      {
+        ...context,
+        capabilities: context.capabilities.filter(
+          (capability) => !(capability.permission === "modify" && capability.objectType === "agent"),
+        ),
+      },
+    );
+    expect(viewOnly.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
+    expect(viewOnly.body.error.message).toContain("cannot change agent reviewer (modify agent:reviewer)");
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    // With the grant back, the same call opens the thread.
+    const allowed = await createThread({ message: "Review the PR", agent: "reviewer" });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.child).toMatchObject({ agentId: "reviewer" });
+  });
+
+  it("refuses to materialize a child whose agent gained a grant after the request was checked", async () => {
+    createReviewerAgents();
+    const created = await createThread({ message: "Review the PR", agent: "reviewer" });
+    expect(created.status).toBe(200);
+    const requestId = created.body.requestId as string;
+    // The owner grants the reviewer more while the creation is still pending (a restart, a slow Slack root).
+    dbUpdateAgent("reviewer", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          capabilities: [
+            { permission: "execute", objectType: "group", objectId: "sessions" },
+            { permission: "execute", objectType: "group", objectId: "agents" },
+          ],
+        },
+      },
+    });
+    markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000300" });
+    const finalized = finalizeSlackThreadCreation(requestId, {
+      publishPrompt: async () => {},
+      publishEvent: async () => {},
+      publishOutbound: async () => {},
+    });
+    await expect(finalized).rejects.toThrow("changed its grants after the request was checked (execute group:agents)");
+    expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000300")).toBeNull();
+  });
+
+  it("refuses to materialize a child whose agent lost a deny after the request was checked", async () => {
+    createReviewerAgents();
+    const reviewerWith = (capabilities: Array<{ permission: string; objectType: string; objectId: string }>) =>
+      dbUpdateAgent("reviewer", {
+        defaults: { runtimePermissions: { profile: "explicit-only", capabilities } },
+      });
+    reviewerWith([
+      { permission: "execute", objectType: "group", objectId: "sessions" },
+      { permission: "deny_execute", objectType: "executable", objectId: "git" },
+    ]);
+    const created = await createThread({ message: "Review the PR, no git", agent: "reviewer" });
+    expect(created.status).toBe(200);
+    const requestId = created.body.requestId as string;
+    // The deny is removed while the creation is pending: the child would run what the request was checked without.
+    reviewerWith([{ permission: "execute", objectType: "group", objectId: "sessions" }]);
+    markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000500" });
+    await expect(
+      finalizeSlackThreadCreation(requestId, {
+        publishPrompt: async () => {},
+        publishEvent: async () => {},
+        publishOutbound: async () => {},
+      }),
+    ).rejects.toThrow("changed its grants after the request was checked (deny_execute executable:git)");
+    expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000500")).toBeNull();
+  });
+
+  it("reopens a review fallback as the agent the replaced review ran as, never one chosen again", async () => {
+    createReviewerAgents();
+    const commands = new SessionCommands();
+    // The daemon reopens it with its own (operator) scope, not the author's: the agent must come from the record.
+    const daemon = {
+      contextId: "ctx_daemon_fallback",
+      agentId: "ravi",
+      context: {
+        ...context,
+        contextId: "ctx_daemon_fallback",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      },
+    } as unknown as Parameters<typeof runWithContext>[0];
+    const base = {
+      authorSessionKey: "agent:ravi:slack:ravi-slack:D1",
+      provider: "claude",
+      model: "opus",
+      effort: "medium",
+    };
+    const asReviewer = await runWithContext(daemon, () =>
+      commands.openReviewFallbackThread({
+        ...base,
+        message: "Review again",
+        idempotencyKey: "fallback-reviewer",
+        childAgent: "reviewer",
+      }),
+    );
+    // The replaced review had no agent (the author could not use the reviewer): the fallback stays clean.
+    const clean = await runWithContext(daemon, () =>
+      commands.openReviewFallbackThread({
+        ...base,
+        message: "Review again, clean",
+        idempotencyKey: "fallback-clean",
+      }),
+    );
+    const row = (requestId: string) =>
+      getDb()
+        .prepare("SELECT child_agent_id, workspace_instructions FROM slack_thread_lifecycle WHERE request_id = ?")
+        .get(requestId) as { child_agent_id: string | null; workspace_instructions: string | null };
+    expect(row(asReviewer!.requestId)).toEqual({ child_agent_id: "reviewer", workspace_instructions: null });
+    expect(row(clean!.requestId)).toEqual({ child_agent_id: null, workspace_instructions: "skip" });
+  });
+
+  it("keeps the replaced review's ceiling: a grant the reviewer gained since refuses the reopened review", async () => {
+    createReviewerAgents();
+    const original = await createThread({ message: "Review the PR", agent: "reviewer" });
+    const originalCeiling = JSON.parse(
+      (
+        getDb()
+          .prepare("SELECT child_agent_ceiling FROM slack_thread_lifecycle WHERE request_id = ?")
+          .get(original.body.requestId) as { child_agent_ceiling: string }
+      ).child_agent_ceiling,
+    );
+    // The reviewer gains a grant between the original review and the fallback.
+    dbUpdateAgent("reviewer", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          capabilities: [
+            { permission: "execute", objectType: "group", objectId: "sessions" },
+            { permission: "execute", objectType: "group", objectId: "agents" },
+          ],
+        },
+      },
+    });
+    const daemon = {
+      contextId: "ctx_daemon_fallback_ceiling",
+      agentId: "ravi",
+      context: {
+        ...context,
+        contextId: "ctx_daemon_fallback_ceiling",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      },
+    } as unknown as Parameters<typeof runWithContext>[0];
+    const reopened = await runWithContext(daemon, () =>
+      new SessionCommands().openReviewFallbackThread({
+        authorSessionKey: "agent:ravi:slack:ravi-slack:D1",
+        provider: "claude",
+        model: "opus",
+        effort: "medium",
+        message: "Review again",
+        idempotencyKey: "fallback-ceiling",
+        childAgent: "reviewer",
+        childAgentCeiling: originalCeiling,
+      }),
+    );
+    markSlackThreadRootDelivered({ requestId: reopened!.requestId, providerThreadId: "1713000000.000400" });
+    await expect(
+      finalizeSlackThreadCreation(reopened!.requestId, {
+        publishPrompt: async () => {},
+        publishEvent: async () => {},
+        publishOutbound: async () => {},
+      }),
+    ).rejects.toThrow("changed its grants after the request was checked (execute group:agents)");
+    expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000400")).toBeNull();
+  });
+
+  it("refuses --clean-context together with --agent; each alone still works", async () => {
+    createReviewerAgents();
+    const both = await createThread({ message: "Review the PR", agent: "reviewer", cleanContext: true });
+    // A usage error, not a failure: exit 2.
+    expect(both.body).toMatchObject({
+      success: false,
+      error: { code: "THREAD_AGENT_OPTIONS_CONFLICT" },
+      exitCode: 2,
+      outcome: "usage_error",
+    });
+    expect(both.body.error.message).toContain("--clean-context and --agent cannot be used together");
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    const clean = await createThread({ message: "Review the PR", cleanContext: true });
+    expect(clean.status).toBe(200);
+    expect(clean.body.child).toMatchObject({ cleanContext: true, agentId: null });
   });
 });

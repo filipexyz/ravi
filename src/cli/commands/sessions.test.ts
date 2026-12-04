@@ -3822,8 +3822,8 @@ describe("SessionCommands attach hints", () => {
         initialPrompt: expect.stringContaining(`SHA a revisar: ${sha}`),
         providerOverride: "claude",
         effortOverride: "high",
-        // The reviewer runs in the reviewer agent's workspace, not the parent's orchestration one.
-        workspaceAgentId: "reviewer",
+        // The reviewer runs as the reviewer agent, not as the parent with its orchestration instructions.
+        childAgentId: "reviewer",
       });
       expect(createdSlackThreadLifecycles.at(-1)?.workspaceInstructions).toBeUndefined();
       expect(reportedSlackThreads.at(-1)?.message).toContain("Revisão despachada pelo runtime:");
@@ -3879,16 +3879,16 @@ describe("SessionCommands attach hints", () => {
       const [securityOpen, correctnessOpen] = createdSlackThreadLifecycles.slice(-2);
       const securityPrompt = String(securityOpen?.initialPrompt);
       const correctnessPrompt = String(correctnessOpen?.initialPrompt);
-      // Both lenses start in the reviewer workspace, never in the orchestrator's.
+      // Both lenses run as the reviewer agent, never as the orchestrator.
       expect(securityOpen).toMatchObject({
         modelOverride: "opus",
         effortOverride: "high",
-        workspaceAgentId: "reviewer",
+        childAgentId: "reviewer",
       });
       expect(correctnessOpen).toMatchObject({
         modelOverride: "sonnet",
         effortOverride: "high",
-        workspaceAgentId: "reviewer",
+        childAgentId: "reviewer",
       });
       expect(securityPrompt).toContain("L2. ADVERSARIAL");
       expect(securityPrompt).not.toContain("L4. DOIS EIXOS");

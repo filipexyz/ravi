@@ -30643,6 +30643,7 @@ public struct SessionsConversationsSendReturn: Codable, Sendable {
 }
 
 public struct SessionsCreateThreadOptions: Codable, Sendable {
+  public var agent: String?
   public var cleanContext: Bool?
   public var effort: String?
   public var from: String?
@@ -30651,9 +30652,9 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
   public var provider: String?
   public var session: String?
   public var thinking: String?
-  public var workspaceFrom: String?
 
-  public init(cleanContext: Bool? = nil, effort: String? = nil, from: String? = nil, idempotencyKey: String? = nil, model: String? = nil, provider: String? = nil, session: String? = nil, thinking: String? = nil, workspaceFrom: String? = nil) {
+  public init(agent: String? = nil, cleanContext: Bool? = nil, effort: String? = nil, from: String? = nil, idempotencyKey: String? = nil, model: String? = nil, provider: String? = nil, session: String? = nil, thinking: String? = nil) {
+    self.agent = agent
     self.cleanContext = cleanContext
     self.effort = effort
     self.from = from
@@ -30662,10 +30663,10 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
     self.provider = provider
     self.session = session
     self.thinking = thinking
-    self.workspaceFrom = workspaceFrom
   }
 
   enum CodingKeys: String, CodingKey {
+    case agent = "agent"
     case cleanContext = "cleanContext"
     case effort = "effort"
     case from = "from"
@@ -30674,10 +30675,12 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
     case provider = "provider"
     case session = "session"
     case thinking = "thinking"
-    case workspaceFrom = "workspaceFrom"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.cleanContext {
       body["cleanContext"] = try RaviJSON.fromEncodable(value)
     }
@@ -30701,9 +30704,6 @@ public struct SessionsCreateThreadOptions: Codable, Sendable {
     }
     if let value = self.thinking {
       body["thinking"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.workspaceFrom {
-      body["workspaceFrom"] = try RaviJSON.fromEncodable(value)
     }
   }
 }

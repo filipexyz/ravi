@@ -4,6 +4,8 @@ const actualCliContextModule = await import("../context.js");
 const actualRuntimeContextRegistryModule = await import("../../runtime/context-registry.js");
 const actualRouterDbModule = await import("../../router/router-db.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
+const actualAllowedSkillsModule = await import("../../runtime/allowed-skills.js");
+const actualWorkspaceInstructionsModule = await import("../../runtime/workspace-instructions-mode.js");
 
 type FakeContext = {
   contextId: string;
@@ -51,6 +53,27 @@ mock.module("../../runtime/context-registry.js", () => ({
     if (!resolvedContext) throw new Error("Context not found");
     return resolvedContext;
   },
+}));
+
+// The session of these tests is not a thread child, so the real answer is always `load`; `skip` is set by a test.
+let workspaceSource: { mode: "load" } | { mode: "skip"; reason?: string } | null = null;
+
+mock.module("../../runtime/workspace-instructions-mode.js", () => ({
+  ...actualWorkspaceInstructionsModule,
+  resolveSessionWorkspaceInstructions: () => workspaceSource ?? { mode: "load" },
+}));
+
+// The skills the session's agent sees: resolved from the agent's capabilities and grants in the real code; fixed here.
+let agentSkills: { hasConfiguration: boolean; allowlist: string[] } = { hasConfiguration: false, allowlist: [] };
+mock.module("../../runtime/allowed-skills.js", () => ({
+  ...actualAllowedSkillsModule,
+  resolveAgentSkills: () => ({
+    ...agentSkills,
+    fromSkillCapabilitiesOnly: [],
+    libraryGrants: [],
+    libraryPins: [],
+    provenance: { baseline: [], fromCapabilities: [], fromGrants: [], fromPins: [] },
+  }),
 }));
 
 mock.module("../../router/sessions.js", () => ({
@@ -293,6 +316,37 @@ describe("SelfCommands", () => {
     expect(payload.identity.contextId).toBe("ctx_env_123");
     expect(resolvedContextOptions).toEqual({ touch: false, readOnly: true });
     expect(JSON.stringify(payload)).not.toContain("rctx_env_secret");
+  });
+
+  it("shows the session's instruction source and visible skills next to its agent and working directory", () => {
+    workspaceSource = null;
+    const own = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+    expect(own.session.data).toMatchObject({ agentId: "main", agentCwd: "/Users/luis/ravi/main" });
+    expect(own.session.data.workspaceInstructions).toEqual({
+      mode: "load",
+      cwd: "/Users/luis/ravi/main",
+      reason: null,
+    });
+    expect(own.session.data.skills).toEqual({ mode: "all", names: [] });
+    agentSkills = { hasConfiguration: true, allowlist: ["ravi-system:sessions", "ravi-system:artifacts"] };
+    const limited = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+    expect(limited.session.data.skills).toEqual({
+      mode: "allowlist",
+      names: ["ravi-system:artifacts", "ravi-system:sessions"],
+    });
+    agentSkills = { hasConfiguration: false, allowlist: [] };
+
+    workspaceSource = { mode: "skip", reason: "thread request unreadable: boom" };
+    try {
+      const skipped = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+      expect(skipped.session.data.workspaceInstructions).toEqual({
+        mode: "skip",
+        cwd: "/Users/luis/ravi/main",
+        reason: "thread request unreadable: boom",
+      });
+    } finally {
+      workspaceSource = null;
+    }
   });
 
   it("keeps recent message lookup bounded by --limit", () => {

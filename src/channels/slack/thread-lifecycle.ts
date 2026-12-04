@@ -1,3 +1,4 @@
+import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
 import { reviewGithubRead } from "../../handoffs/review-dispatch.js";
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
@@ -27,6 +28,7 @@ import { describeThreadOutcomeForPeople, type ThreadTurnOutcome } from "../../th
 import {
   attachChatToSession,
   ensureUniqueName,
+  expandHome,
   generateThreadForkSessionName,
   getAgent,
   getOrCreateSession,
@@ -186,8 +188,10 @@ export const SLACK_THREAD_ERROR_CODES = [
   "THREAD_IDEMPOTENCY_KEY_REUSED",
   "THREAD_CLOSED",
   "THREAD_STALE",
-  "THREAD_WORKSPACE_AGENT_NOT_FOUND",
-  "THREAD_WORKSPACE_AGENT_NOT_ALLOWED",
+  "THREAD_AGENT_NOT_FOUND",
+  "THREAD_AGENT_NOT_ALLOWED",
+  "THREAD_AGENT_EXCEEDS_CALLER",
+  "THREAD_AGENT_OPTIONS_CONFLICT",
 ] as const;
 export type SlackThreadErrorCode = (typeof SLACK_THREAD_ERROR_CODES)[number];
 
@@ -457,6 +461,9 @@ function buildReviewLivenessPorts(
         model: runtime.model,
         effort: runtime.effort,
         idempotencyKey,
+        ...(record.childAgentId
+          ? { childAgent: record.childAgentId, childAgentCeiling: record.childAgentCeiling ?? [] }
+          : {}),
       });
     },
     stop: async (record) => {
@@ -2202,6 +2209,42 @@ export function splitSlackThreadPlatformChatId(
   return root && thread ? { platformChatId: root, providerThreadId: thread } : null;
 }
 
+/** The agent a thread child runs as: the one asked for with `--agent`, otherwise the parent's. */
+export function resolveSlackThreadChildAgent(
+  record: Pick<SlackThreadLifecycleRecord, "requestId" | "childAgentId">,
+  parent: Pick<SessionEntry, "agentId" | "agentCwd">,
+): { agentId: string; agentCwd: string } {
+  if (!record.childAgentId) return { agentId: parent.agentId, agentCwd: parent.agentCwd };
+  const agent = getAgent(record.childAgentId) ?? loadRouterConfig().agents[record.childAgentId] ?? null;
+  if (!agent?.cwd) {
+    throw new Error(
+      `The agent this thread runs as no longer exists: ${record.childAgentId} (request ${record.requestId}). Open the thread again with an existing agent.`,
+    );
+  }
+  return { agentId: agent.id ?? record.childAgentId, agentCwd: expandHome(agent.cwd) };
+}
+
+/**
+ * A child materialized after its request (a pending creation reconciled later, after a restart) runs as the agent
+ * as it is now. It may never hold a grant the agent did not have when the caller was checked: refuse before any
+ * session, chat or attachment is written.
+ */
+function assertChildAgentWithinRequestCeiling(
+  record: Pick<SlackThreadLifecycleRecord, "requestId" | "childAgentId" | "childAgentCeiling">,
+  agentId: string,
+): void {
+  if (!record.childAgentId) return;
+  const beyond = threadAgentBeyondSnapshot(record.childAgentCeiling ?? [], agentId);
+  if (beyond.length === 0) return;
+  const shown = beyond
+    .slice(0, 5)
+    .map((capability) => `${capability.permission} ${capability.objectType}:${capability.objectId}`)
+    .join(", ");
+  throw new Error(
+    `The agent this thread runs as changed its grants after the request was checked (${shown}): ${record.childAgentId} (request ${record.requestId}). Open the thread again.`,
+  );
+}
+
 function materializeSlackThreadChild(record: SlackThreadLifecycleRecord): {
   childSessionKey: string;
   childSessionName: string;
@@ -2219,7 +2262,12 @@ function materializeSlackThreadChild(record: SlackThreadLifecycleRecord): {
     existingChild?.name ??
     ensureUniqueName(generateThreadForkSessionName(parent.name ?? parent.sessionKey, record.providerThreadId));
   const isGroup = !record.platformChatId.startsWith("D");
-  const child = getOrCreateSession(childSessionKey, parent.agentId, parent.agentCwd, {
+  // `create-thread --agent`: the child runs as that agent, in that agent's directory, so its instructions, skills,
+  // runtime defaults and permissions are the agent's. The request was checked when it was made (the caller sees the
+  // agent and holds every capability it has); a removed agent fails here instead of falling back to the parent's.
+  const childAgent = resolveSlackThreadChildAgent(record, parent);
+  assertChildAgentWithinRequestCeiling(record, childAgent.agentId);
+  const child = getOrCreateSession(childSessionKey, childAgent.agentId, childAgent.agentCwd, {
     name: childSessionName,
     chatType: parent.chatType,
     channel: "slack",

@@ -491,6 +491,49 @@ describe("Slack parent thread runtime configuration", () => {
     ).toBe("ultra");
   });
 
+  it("accepts a child that runs as the agent its thread was opened as (--agent), not the parent's", async () => {
+    if (!dbGetAgent("reviewer")) dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-runtime" });
+    const fixture = await seedThread({ childAgentId: "reviewer" });
+    expect(fixture.child.agentId).toBe("reviewer");
+    const result = configureSlackThreadRuntime(
+      { parentSession: fixture.parent, ref: fixture.requestId, effort: "low" },
+      mock(() => {}),
+    );
+    expect(result).toMatchObject({ status: "configured", after: { effort: "low" } });
+  });
+
+  it("refuses a child whose agent is not the one its thread was opened as", async () => {
+    if (!dbGetAgent("reviewer")) dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-runtime" });
+    // Opened as `reviewer` but the session now runs as the parent's agent: the thread was handed back.
+    const chosen = await seedThread({ childAgentId: "reviewer" });
+    getDb().prepare("UPDATE sessions SET agent_id = ? WHERE session_key = ?").run("ravi", chosen.child.sessionKey);
+    expectErrorCode(
+      () =>
+        configureSlackThreadRuntime(
+          { parentSession: chosen.parent, ref: chosen.requestId, effort: "low" },
+          mock(() => {}),
+        ),
+      "THREAD_IDENTITY_MISMATCH",
+    );
+    // Opened as the parent's agent but the session now runs as another one.
+    const plain = await seedThread({
+      parentKey: "ravi-parent-2",
+      requestId: "slack-thread:req-2",
+      threadTs: "1713000000.000200",
+    });
+    getDb().prepare("UPDATE sessions SET agent_id = ? WHERE session_key = ?").run("reviewer", plain.child.sessionKey);
+    expectErrorCode(
+      () =>
+        configureSlackThreadRuntime(
+          { parentSession: plain.parent, ref: plain.requestId, effort: "low" },
+          mock(() => {}),
+        ),
+      "THREAD_IDENTITY_MISMATCH",
+    );
+    expect(getSession(chosen.child.sessionKey)?.effortOverride).toBe("high");
+    expect(getSession(plain.child.sessionKey)?.effortOverride).toBe("high");
+  });
+
   it("refuses a root without a persisted Slack root binding", async () => {
     const fixture = await seedThread();
     runThreadMutation(
@@ -688,6 +731,7 @@ async function seedThread(
     threadTs?: string;
     parentChannel?: "slack" | "whatsapp";
     slackOutput?: boolean;
+    childAgentId?: string;
   } = {},
 ) {
   const parentKey = input.parentKey ?? "ravi-parent";
@@ -736,6 +780,7 @@ async function seedThread(
     modelOverride: "gpt-5.6",
     effortOverride: "high",
     thinkingLevel: "verbose",
+    ...(input.childAgentId ? { childAgentId: input.childAgentId } : {}),
   });
   markSlackThreadRootDelivered({ requestId, providerThreadId: threadTs, canonicalRootMessageId: `root:${requestId}` });
   const dependencies = {
