@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
 import { isChatOnlyAgent, isToolOrExecCapability } from "../permissions/agent-default-capabilities-provider.js";
-import { canWithCapabilityContext, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../permissions/source/resource-ask.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import {
   recordAndEmitPermissionDenial,
   listPermissionDenials,
@@ -995,7 +997,12 @@ export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions)
     return denyRuntimeContext(opts, reason, "runtime_chat_only_ceiling");
   }
 
-  if (canWithCapabilityContext(context, permission, objectType, objectId)) {
+  // Asked of the permission source. A half-asked capability is not held (it goes to the approval below, as for anyone who
+  // does not hold it) and a source that cannot answer is a NO: the turn is never granted on a failed read.
+  if (
+    isCompleteCandidate({ permission, objectType, objectId }) &&
+    askResourceSourceOrRefuse({ kind: "context", context }, permission, objectType, [objectId])
+  ) {
     return { allowed: true, approved: false, inherited: true, context };
   }
 
@@ -1101,7 +1108,8 @@ function directChatRequesterCannotGrant(
   if (actor?.type !== "contact" || surface?.type !== "chat") return false;
   if (dbGetChat(surface.id)?.chatType !== "dm") return false;
   const capabilities = materializeSubjectCapabilities("contact", actor.id);
-  return !canWithCapabilities(capabilities, capability.permission, capability.objectType, capability.objectId);
+  // A half-asked capability is held by nobody, so nobody who sees the prompt could decide it either: refuse.
+  return !(isCompleteCandidate(capability) && askSnapshotSource(capabilities, [capability]));
 }
 
 export function buildNoApproverInDirectChatReason(capability: {
