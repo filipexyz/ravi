@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
+import { guardedRuntimeArgv } from "../runtime/bun-cwd-guard.js";
 import {
   DEFAULT_DETACH_AFTER_MS,
   MIN_DETACH_AFTER_MS,
@@ -16,7 +18,12 @@ import {
   shouldWrapBashCommand,
   signalFromExitCode,
 } from "./detach.js";
-import { renderDetachScript, resetDetachScriptCache, resolveDetachScriptPath } from "./detach-script.js";
+import {
+  renderDetachScript,
+  resetDetachScriptCache,
+  resolveDetachCliCommand,
+  resolveDetachScriptPath,
+} from "./detach-script.js";
 
 const tempDirs: string[] = [];
 
@@ -185,6 +192,67 @@ describe("renderDetachScript", () => {
     expect(rendered).toContain("RAVI_CLI_BIN='/usr/local/bin/bun'");
     expect(rendered).toContain("RAVI_CLI_ARG='/opt/ravi/bundle/index.js'");
     expect(rendered).toContain("DETACH_AFTER_MS_DEFAULT=4000");
+  });
+
+  it("bakes the Bun guard flags next to the bundle, and none for a CLI that is not Bun", () => {
+    const withFlags = renderDetachScript({
+      cli: { bin: "/usr/local/bin/bun", arg: "/opt/ravi/bundle/index.js", flags: "--no-env-file --config=/dev/null" },
+      detachAfterMs: 4000,
+    });
+    expect(withFlags).toContain("RAVI_CLI_FLAGS='--no-env-file --config=/dev/null'");
+    expect(withFlags).not.toContain("@@");
+    const without = renderDetachScript({ cli: { bin: "ravi", arg: null }, detachAfterMs: 4000 });
+    expect(without).toContain("RAVI_CLI_FLAGS=''");
+  });
+
+  it("resolves the CLI of a running bundle with the Bun guard flags, and none without a bundle", () => {
+    const previous = process.argv[1];
+    try {
+      process.argv[1] = "/opt/ravi/bundle/index.js";
+      const running = resolveDetachCliCommand({});
+      expect(running.bin).toBe(process.execPath);
+      expect(running.arg).toBe("/opt/ravi/bundle/index.js");
+      expect(running.flags).toBe(guardedRuntimeArgv(process.execPath).slice(1).join(" "));
+      expect(running.flags).toBe("--no-env-file --config=/dev/null");
+      process.argv[1] = "/usr/local/bin/ravi";
+      expect(resolveDetachCliCommand({ RAVI_BIN: "/usr/local/bin/ravi" }).flags).toBeUndefined();
+    } finally {
+      process.argv[1] = previous!;
+    }
+  });
+
+  it("starts Bun with the guard when the script calls the CLI from a turn's cwd", () => {
+    const root = mkdtempSync(join(tmpdir(), "ravi-detach-guard-"));
+    const bundle = join(root, "index.js");
+    writeFileSync(
+      bundle,
+      'require("node:fs").writeFileSync(require("node:path").join(process.cwd(), "seen-dotenv"), String(process.env.FROM_DOTENV));\n',
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-detach-turn-cwd-"));
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+    try {
+      const rendered = renderDetachScript({
+        cli: { bin: process.execPath, arg: bundle, flags: guardedRuntimeArgv(process.execPath).slice(1).join(" ") },
+        detachAfterMs: 4000,
+      });
+      const scriptPath = join(root, "ravi-jobs-exec.sh");
+      writeFileSync(scriptPath, rendered);
+      // Only the variables and `run_cli`: the rest of the script is the job runner.
+      const harness = `eval "$(sed -n '/^RAVI_CLI_BIN=/,/^RAVI_CLI_FLAGS=/p;/^run_cli() {/,/^}/p' ${JSON.stringify(scriptPath)})"; run_cli jobs register`;
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.FROM_DOTENV;
+      delete env.RAVI_JOBS_CLI;
+      const result = spawnSync("bash", ["-c", harness], { cwd, encoding: "utf8", env });
+      expect(result.status).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(join(cwd, "seen-dotenv"), "utf8")).toBe("undefined");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it("escapes a quote in the CLI path", () => {

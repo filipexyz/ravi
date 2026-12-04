@@ -55,6 +55,7 @@ import {
 import { logger } from "../utils/logger.js";
 import { assertStoreAppRunnable } from "./store/run-guard.js";
 import { AppStoreError } from "./store/types.js";
+import { appLivesInHeldWorkspace, heldInLineage } from "../permissions/source/held-workspace.js";
 import { AppScriptError, runAppScript } from "./script-sandbox.js";
 import { checkThenArgs, collectScriptInput, readScriptSource, stageScriptOutput } from "./script-operation.js";
 import { rmSync } from "node:fs";
@@ -117,6 +118,18 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
       throw new RaviAppRefusalError("APP_MANIFEST_INVALID", `App manifest is missing for ${app.id}`);
     }
     assertStoreAppRunnable(app, options.env);
+    if (
+      callerContext &&
+      heldInLineage(callerContext) &&
+      appLivesInHeldWorkspace(app, callerContext, { cwd: options.cwd })
+    ) {
+      throw new AppStoreError(
+        "APP_IN_HELD_WORKSPACE",
+        `App ${app.id} lives inside the agent's workspace, which this turn can edit, so it does not run from this turn. Keep the app's code outside the workspace (for example in the Ravi state apps directory) or run it from a turn that is not held.`,
+        3,
+        { appId: app.id },
+      );
+    }
 
     const invocation = resolveOperationInvocation(app, operationName, options.args ?? []);
     result = await dispatchResolvedOperation(app, invocation.resolved, {
