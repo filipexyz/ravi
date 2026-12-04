@@ -548,6 +548,7 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
         session: logRef(landingSessionKey),
         reviewKind: "contact",
         isNew,
+        reason: ownerGuard.reason,
       });
       if (isNew) {
         emitPendingReviewEvent({
@@ -558,13 +559,18 @@ export function resolveInboundRoute(input: InboundRouteInput): InboundRouteOutco
           isGroup: false,
         });
       }
-      rejectRoute("dm_owner_session_non_owner", {
+      // An installation with no owner after the grace period is told apart from a colleague held by an owner's
+      // session: the trace and the result carry the cause (NO_OWNER), not the generic one.
+      const noOwnerClosed = ownerGuard.reason === "no_owner_dm_closed";
+      const heldReason = noOwnerClosed ? "dm_no_owner_closed" : "dm_owner_session_non_owner";
+      rejectRoute(heldReason, {
         senderPhone,
         accountId: effectiveAccountId,
         sessionKey: landingSessionKey,
         contactId: effectiveActorType === "contact" ? (effectiveContactId ?? null) : null,
+        ...(noOwnerClosed ? { code: "NO_OWNER" } : {}),
       });
-      return { kind: "ignored", reason: "dm_owner_session_non_owner" };
+      return { kind: "ignored", reason: heldReason };
     }
   }
 

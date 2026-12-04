@@ -54,6 +54,8 @@ export type RouteRejectionReason =
   | "dm_closed"
   | "dm_pairing_pending"
   | "dm_owner_session_non_owner"
+  /** The installation has no owner, its grace period is over and the close switch is on (error code NO_OWNER). */
+  | "dm_no_owner_closed"
   | "agent_contact_scope_denied"
   | "agent_actor_observed";
 
