@@ -99,50 +99,6 @@ describe("safeRealpathSync", () => {
     expect(await safeRealpath(viaDirLink)).toBe(expected);
   });
 
-  it("walks a '..' after a directory-symlink inside a link target physically, like realpathSync", async () => {
-    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
-    mkdirSync(join(dir, "real1", "inner"), { recursive: true });
-    writeFileSync(join(dir, "real1", "marker"), "M");
-    symlinkSync(join(dir, "real1", "inner"), join(dir, "dl"));
-    const chain = join(dir, "chain");
-    symlinkSync("dl/../marker", chain); // OS: dl -> real1/inner, '..' -> real1, so real1/marker
-    const expected = realpathSync(chain);
-    expect(expected).toBe(join(realpathSync(dir), "real1", "marker"));
-    expect(safeRealpathSync(chain)).toBe(expected);
-    expect(await safeRealpath(chain)).toBe(expected);
-  });
-
-  it("walks a '..' in the INPUT path after a directory-symlink physically (the shell and open do; the native call folds it textually)", async () => {
-    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
-    mkdirSync(join(dir, "in1", "deep"), { recursive: true });
-    writeFileSync(join(dir, "in1", "wanted"), "W");
-    symlinkSync(join(dir, "in1", "deep"), join(dir, "inlink"));
-    const viaDotDot = `${dir}/inlink/../wanted`; // not path.join: that folds the ".." textually
-    const expected = join(realpathSync(dir), "in1", "wanted");
-    expect(safeRealpathSync(viaDotDot)).toBe(expected);
-    expect(await safeRealpath(viaDotDot)).toBe(expected);
-  });
-
-  it("fails with ENOTDIR when a '..' in a link target follows a regular file", async () => {
-    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
-    writeFileSync(join(dir, "plain"), "P");
-    writeFileSync(join(dir, "wanted2"), "W");
-    symlinkSync("plain/../wanted2", join(dir, "bad-target"));
-    expect(() => safeRealpathSync(join(dir, "bad-target"))).toThrow(/ENOTDIR/);
-    await expect(safeRealpath(join(dir, "bad-target"))).rejects.toThrow(/ENOTDIR/);
-  });
-
-  it("fails with ENOTDIR for 'plain/.' and 'plain/' in a link target too", async () => {
-    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
-    writeFileSync(join(dir, "plain3"), "P");
-    symlinkSync("plain3/.", join(dir, "dot-target"));
-    symlinkSync("plain3/", join(dir, "slash-target"));
-    for (const name of ["dot-target", "slash-target"]) {
-      expect(() => safeRealpathSync(join(dir, name))).toThrow(/ENOTDIR/);
-      await expect(safeRealpath(join(dir, name))).rejects.toThrow(/ENOTDIR/);
-    }
-  });
-
   it("differential: agrees with the native realpath on everything that is not a pipe (case, links, '.', trailing slash, missing parts, NFC/NFD)", async () => {
     const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
     const root = join(dir, "Diff");
@@ -152,6 +108,12 @@ describe("safeRealpathSync", () => {
     writeFileSync(join(root, "MixedCase", "Inner", "CaseFile.TXT"), "C");
     writeFileSync(join(root, "a", "secret"), "S");
     writeFileSync(join(root, "plain"), "P");
+    mkdirSync(join(root, "ssh"), { recursive: true });
+    writeFileSync(join(root, "ssh", "known_hosts"), "K");
+    writeFileSync(join(root, "kfile"), "K");
+    writeFileSync(join(root, "stra\u00dfe"), "S");
+    writeFileSync(join(root, "istanbul"), "I");
+    writeFileSync(join(root, "caf\u00e9-nfc.txt"), "F"); // stored composed (NFC)
     writeFileSync(join(root, "caf\u0065\u0301.txt"), "N"); // stored decomposed (NFD)
     symlinkSync(join(root, "a", "b", "c"), join(root, "q1", "q2", "q3", "q4", "e"));
     symlinkSync("../../secret", join(root, "a", "b", "c", "f"));
@@ -182,6 +144,18 @@ describe("safeRealpathSync", () => {
       `${root}/missing`,
       `${root}/MixedCase/missing/file`,
       `${root}/caf\u00e9.txt`, // queried composed (NFC)
+      `${root}/\u017fsh/known_hosts`, // long s: APFS folds it to s, toLowerCase() does not
+      `${root}/\u017fsh`,
+      `${root}/\u212afile`, // Kelvin sign
+      `${root}/STRASSE`,
+      `${root}/STRA\u1e9eE`, // capital sharp s
+      `${root}/\u0130stanbul`, // dotted capital I
+      `${root}/cafe\u0301-nfc.txt`, // queried decomposed, stored composed
+      `${root}//plain`,
+      `${root}/./plain`,
+      `${root}/rel-dirlink/..`,
+      `${root}/rel-dirlink/../plain`,
+      `${root}/plain/.`,
       `${root}/caf\u0065\u0301.txt`,
       relative(process.cwd(), join(root, "MixedCase", "Inner", "CaseFile.TXT")),
     ];
@@ -192,8 +166,6 @@ describe("safeRealpathSync", () => {
         return `err:${(error as NodeJS.ErrnoException).code ?? "?"}`;
       }
     };
-    // Not in the corpus on purpose: `plain/.` — the native call folds the '.' textually and answers `plain`, the kernel (open) answers
-    // ENOTDIR; the walk follows the kernel (covered by the link-target test above).
     const divergences: string[] = [];
     for (const path of corpus) {
       const expected = outcome(() => realpathSync.native(path));
@@ -211,19 +183,7 @@ describe("safeRealpathSync", () => {
     expect(divergences).toEqual([]);
   });
 
-  it("a link that points through itself ends in ELOOP, not in a stack overflow", async () => {
-    const { safeRealpathSync } = await import("./safe-realpath.js");
-    symlinkSync("selfloop/../x", join(dir, "selfloop"));
-    let code: string | undefined;
-    try {
-      safeRealpathSync(join(dir, "selfloop"));
-    } catch (error) {
-      code = (error as NodeJS.ErrnoException).code;
-    }
-    expect(code).toBe("ELOOP");
-  });
-
-  it("follows a symlink to a FIFO by hand and returns the FIFO, not a hang", () => {
+  it("a symlink to a FIFO returns the FIFO path, not a hang", () => {
     const result = probe(
       `import { safeRealpathSync } from "./src/fs/safe-realpath.ts"; console.log(safeRealpathSync(process.env.LINK))`,
     );

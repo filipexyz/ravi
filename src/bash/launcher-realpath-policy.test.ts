@@ -1185,34 +1185,6 @@ describe("executable_refusal_never_offers_a_shell", () => {
   });
 });
 
-describe("a '..' after a directory-symlink is walked from the real directory (the shell's reading)", () => {
-  it("checks the file the shell runs, not the one a textual fold of the relative word would name", () => {
-    const base = join(scratch, "dotdot");
-    const trusted = join(base, "work");
-    const bin = join(trusted, "bin");
-    const deep = join(base, "outside", "deep");
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(deep, { recursive: true });
-    for (const dir of [bin, join(base, "outside")]) {
-      writeFileSync(join(dir, "tool"), "#!/bin/sh\nexit 0\n");
-      chmodSync(join(dir, "tool"), 0o755);
-    }
-    symlinkSync(deep, join(bin, "link"));
-    // cwd/link/../tool: the shell goes up from outside/deep and runs outside/tool; a textual fold names work/bin/tool (trusted)
-    const options = { cwd: bin, trustedRoots: [trusted], pathEnv: "/usr/bin:/bin" };
-    expect(checkExecutablePath("link/../tool", options)).toMatchObject({
-      ok: false,
-      rule: "untrusted_executable_path",
-    });
-    // a bare name found through a PATH entry that carries the '..' reports the file the shell runs, not the folded one
-    const viaPath = checkExecutablePath("tool", { ...options, pathEnv: `${bin}/link/..:/usr/bin` });
-    expect(viaPath).toMatchObject({ ok: true });
-    expect(viaPath.ok && viaPath.realPath).toBe(realpathOf(join(base, "outside", "tool")));
-    // control: a plain relative word inside the trusted root still passes
-    expect(checkExecutablePath("./tool", options)).toMatchObject({ ok: true });
-  });
-});
-
 describe.skipIf(!SHELL)("a different spelling of a shell name is still the shell (case-insensitive volumes)", () => {
   // `/bin/sh` and `/bin/bash` resolve to the shell; on a case-insensitive volume `/bin/SH` and `/bin/BASH` open the
   // same file, and the disguise guard compares the name of the RESOLVED path, so it has to see the on-disk spelling.

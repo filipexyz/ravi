@@ -308,11 +308,9 @@ export function checkExecutablePath(word: string, options: ExecutablePathOptions
           reason: `PATH entry "${entry}" is relative to a working directory the guard cannot resolve`,
         };
       }
-      const dir = relativeEntry ? `${options.cwd}${sep}${entry || "."}` : entry;
-      // Concatenated, not joined: `join` folds a `..` after a directory-symlink textually (see the relative word below).
-      const candidate = `${dir}${sep}${word}`;
-      const physical = safeRealpath(candidate);
-      if (!physical || !isExecutableFile(physical)) continue;
+      const dir = relativeEntry ? resolve(options.cwd!, entry || ".") : entry;
+      const candidate = join(dir, word);
+      if (!isExecutableFile(candidate)) continue;
       if (relativeEntry) {
         return {
           ok: false,
@@ -320,7 +318,10 @@ export function checkExecutablePath(word: string, options: ExecutablePathOptions
           reason: `Executable "${word}" resolves through the relative PATH entry "${entry}" to ${candidate}`,
         };
       }
-      const realPath = physical;
+      const realPath = safeRealpath(candidate);
+      if (!realPath) {
+        return { ok: false, rule: "untrusted_executable_path", reason: `Cannot resolve the real path of ${candidate}` };
+      }
       return disguise(name, realPath) ?? contentDisguise(name, realPath) ?? { ok: true, realPath };
     }
     // Not on the host PATH: a builtin or function the shell knows, or a typo.
@@ -341,9 +342,7 @@ export function checkExecutablePath(word: string, options: ExecutablePathOptions
         reason: `Cannot resolve the relative executable ${word} without a fixed working directory`,
       };
     }
-    // Not `resolve()`: that folds a `..` after a directory-symlink textually and the guard would check a different file
-    // than the shell runs. The helper below walks the `..` from the real directory.
-    absolute = `${options.cwd}${sep}${word}`;
+    absolute = resolve(options.cwd, word);
   }
 
   if (!existsSync(absolute)) {

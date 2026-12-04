@@ -7,9 +7,9 @@
  * or session temp), so any such call on a caller path is a denial of service. Everything that
  * resolves or reads a path that may come from a caller goes through this module:
  *
- * - {@link safeRealpathSync}: `realpathSync` that never touches a special file (FIFO, socket,
- *   character or block device) with the blocking call; it resolves the directory and keeps
- *   the special final name.
+ * - {@link safeRealpathSync}: the native `realpathSync` with a guard in front: a `stat` (never opens)
+ *   names the final target, and a special file (FIFO, socket, character or block device) is never
+ *   handed to the blocking call; its directory is resolved and the special name kept.
  * - {@link assertRegularFile}: refuse anything that is not a regular file (`NOT_A_REGULAR_FILE`).
  * - {@link readRegularFileSync}: open with `O_NONBLOCK`, `fstat` the OPEN descriptor (so a path
  *   swapped for a FIFO after a check is still caught), then read that descriptor.
@@ -22,12 +22,12 @@ import {
   lstatSync,
   openSync,
   readFileSync,
-  readdirSync,
   readlinkSync,
+  realpathSync,
   statSync,
 } from "node:fs";
-import { lstat, readdir, readlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { lstat, readlink, realpath as realpathAsync, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export const NOT_A_REGULAR_FILE = "NOT_A_REGULAR_FILE";
 
@@ -88,136 +88,56 @@ function elooped(path: string): NodeJS.ErrnoException {
   return error;
 }
 
-function enotdir(path: string): NodeJS.ErrnoException {
-  const error = new Error(`ENOTDIR: not a directory, realpath '${path}'`) as NodeJS.ErrnoException;
-  error.code = "ENOTDIR";
-  return error;
-}
-
 /**
- * The segments still to walk, innermost first, so `pop()` takes the next one. A relative path starts under the working
- * directory, whose own segments go through the same walk. Nothing is folded textually.
+ * The path of something whose final target is a special file, WITHOUT asking the native `realpath` about that file (it
+ * opens what it resolves and parks on a pipe). The symlink chain to it is followed by hand with `lstat`/`readlink`
+ * (bounded); a relative target is relative to the REAL directory that holds the link, and the native call is only ever
+ * pointed at directories. Rare path: every regular file and directory goes straight to the native call.
  */
-function pendingSegments(path: string): string[] {
-  const segments = isAbsolute(path) ? path.split(sep) : [...process.cwd().split(sep), ...path.split(sep)];
-  return segments.reverse();
+function specialTargetSync(path: string): string {
+  let current = resolve(path);
+  for (let links = 0; links <= MAX_LINKS; links += 1) {
+    if (!lstatSync(current).isSymbolicLink()) return join(realpathSync(dirname(current)), basename(current));
+    const target = readlinkSync(current);
+    current = isAbsolute(target) ? resolve(target) : resolve(realpathSync(dirname(current)), target);
+  }
+  throw elooped(path);
+}
+
+async function specialTargetAsync(path: string): Promise<string> {
+  let current = resolve(path);
+  for (let links = 0; links <= MAX_LINKS; links += 1) {
+    if (!(await lstat(current)).isSymbolicLink()) return join(await realpathAsync(dirname(current)), basename(current));
+    const target = await readlink(current);
+    current = isAbsolute(target) ? resolve(target) : resolve(await realpathAsync(dirname(current)), target);
+  }
+  throw elooped(path);
 }
 
 /**
- * The on-disk spelling of `name` inside `parent` (what the native `realpath` returns on a case-insensitive volume), read from
- * the directory listing: nothing opens the file, so a regular file swapped for a pipe cannot park it. An exact entry wins
- * (also on a case-sensitive volume); otherwise the one entry that matches ignoring case; otherwise the name as given.
- */
-function pickSpelling(entries: string[], name: string): string {
-  if (entries.includes(name)) return name;
-  // Case-insensitive volumes keep the spelling that was written, and APFS keeps the Unicode form it was given: compare
-  // folded (NFC, lower case) on both sides and accept only an unambiguous match.
-  const fold = (value: string): string => value.normalize("NFC").toLowerCase();
-  const wanted = fold(name);
-  const matches = entries.filter((entry) => fold(entry) === wanted);
-  return matches.length === 1 ? matches[0]! : name;
-}
-
-function canonicalName(parent: string, name: string): string {
-  try {
-    return pickSpelling(readdirSync(parent), name);
-  } catch (error) {
-    // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
-    void error;
-    return name;
-  }
-}
-
-async function canonicalNameAsync(parent: string, name: string): Promise<string> {
-  try {
-    return pickSpelling(await readdir(parent), name);
-  } catch (error) {
-    // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
-    void error;
-    return name;
-  }
-}
-
-/**
- * `realpathSync` that cannot park on a special file, because it NEVER calls the native `realpath`: the whole path is walked
- * by hand, one component at a time, with `lstat` (which never opens) and `readlink`. Every step looks at one name inside
- * a directory that is already physical, so there is no moment where the OS is asked to open something that a concurrent
- * process may have replaced with a pipe: at worst the answer is stale, never a hang.
+ * `realpathSync` that cannot park on a special file. It IS the native `realpathSync`, with one guard in front: a `stat`
+ * (it follows every link and never opens anything, so it cannot block) names the kind of the final target. A regular
+ * file, a directory, a missing path or any error goes to the native call, which answers exactly as before (the on-disk
+ * spelling, the link semantics, the `ENOENT`/`ENOTDIR`/`ELOOP` codes: no table of ours). Only when the final target is a
+ * FIFO, socket or device does the native call stay away from it ({@link specialTargetSync}).
  *
- * It reads the path the way the shell and `open` do: a relative link target is relative to the REAL directory that holds
- * the link, a `..` goes up from the directory the walk is physically in (so `dirlink/..` leaves the link's TARGET, not
- * the link's parent), and `.`, `..` or a trailing separator after a regular file fail with `ENOTDIR`. One budget of
- * {@link MAX_LINKS} links bounds the walk (`ELOOP`). Each name takes its ON-DISK spelling from the directory listing
- * (what matters on a case-insensitive volume, where the native call returns the written spelling and the refusal lists
- * compare text), so there is one resolution and no mode. Missing paths throw `ENOENT`.
+ * Known limit: a regular file swapped for a pipe between the `stat` and the native call still parks the call.
  */
 export function safeRealpathSync(path: string): string {
-  const stack = pendingSegments(path);
-  let acc: string = sep;
-  let accIsDir = true;
-  let links = 0;
-  while (stack.length > 0) {
-    const segment = stack.pop()!;
-    const last = stack.length === 0;
-    if (segment === "") {
-      if (last && !accIsDir) throw enotdir(path);
-      continue;
-    }
-    if (!accIsDir) throw enotdir(path);
-    if (segment === ".") continue;
-    if (segment === "..") {
-      acc = dirname(acc);
-      continue;
-    }
-    const next = join(acc, segment);
-    const stats = lstatSync(next);
-    if (stats.isSymbolicLink()) {
-      links += 1;
-      if (links > MAX_LINKS) throw elooped(path);
-      const target = readlinkSync(next);
-      if (isAbsolute(target)) acc = sep;
-      stack.push(...target.split(sep).reverse());
-      continue;
-    }
-    acc = join(acc, canonicalName(acc, segment));
-    accIsDir = stats.isDirectory();
-  }
-  return acc;
+  if (followedSpecialFileKind(path) === null) return realpathSync(path);
+  return specialTargetSync(path);
 }
 
-/** Async twin of {@link safeRealpathSync}: same walk, same result, never parks on a special file. */
+/** Async twin of {@link safeRealpathSync}: same guard, same native answer, never opens a special file. */
 export async function safeRealpath(path: string): Promise<string> {
-  const stack = pendingSegments(path);
-  let acc: string = sep;
-  let accIsDir = true;
-  let links = 0;
-  while (stack.length > 0) {
-    const segment = stack.pop()!;
-    const last = stack.length === 0;
-    if (segment === "") {
-      if (last && !accIsDir) throw enotdir(path);
-      continue;
-    }
-    if (!accIsDir) throw enotdir(path);
-    if (segment === ".") continue;
-    if (segment === "..") {
-      acc = dirname(acc);
-      continue;
-    }
-    const next = join(acc, segment);
-    const stats = await lstat(next);
-    if (stats.isSymbolicLink()) {
-      links += 1;
-      if (links > MAX_LINKS) throw elooped(path);
-      const target = await readlink(next);
-      if (isAbsolute(target)) acc = sep;
-      stack.push(...target.split(sep).reverse());
-      continue;
-    }
-    acc = join(acc, await canonicalNameAsync(acc, segment));
-    accIsDir = stats.isDirectory();
+  let special = false;
+  try {
+    special = specialKind(await stat(path)) !== null;
+  } catch (error) {
+    // no-cause: a path that cannot be examined (missing, no access, a loop) is not a special file; the native call below answers with the real error.
+    void error;
   }
-  return acc;
+  return special ? specialTargetAsync(path) : realpathAsync(path);
 }
 
 /** Refuse anything that is not a regular file (directories included); follows symlinks. */
