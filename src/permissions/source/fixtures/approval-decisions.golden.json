@@ -1,0 +1,2131 @@
+{
+  "covers|chain=default|set=admin-but-denied|required=admin-system": "false",
+  "covers|chain=default|set=admin-but-denied|required=empty": "true",
+  "covers|chain=default|set=admin-but-denied|required=execute-sleep": "true",
+  "covers|chain=default|set=admin-but-denied|required=incomplete-object": "true",
+  "covers|chain=default|set=admin-but-denied|required=incomplete-permission": "true",
+  "covers|chain=default|set=admin-but-denied|required=tool-read": "true",
+  "covers|chain=default|set=admin-but-denied|required=toolgroup-named": "true",
+  "covers|chain=default|set=admin-but-denied|required=toolgroup-star": "true",
+  "covers|chain=default|set=admin-but-denied|required=two-capabilities": "true",
+  "covers|chain=default|set=admin-system|required=admin-system": "true",
+  "covers|chain=default|set=admin-system|required=empty": "true",
+  "covers|chain=default|set=admin-system|required=execute-sleep": "true",
+  "covers|chain=default|set=admin-system|required=incomplete-object": "true",
+  "covers|chain=default|set=admin-system|required=incomplete-permission": "true",
+  "covers|chain=default|set=admin-system|required=tool-read": "true",
+  "covers|chain=default|set=admin-system|required=toolgroup-named": "true",
+  "covers|chain=default|set=admin-system|required=toolgroup-star": "true",
+  "covers|chain=default|set=admin-system|required=two-capabilities": "true",
+  "covers|chain=default|set=all-wildcard|required=admin-system": "false",
+  "covers|chain=default|set=all-wildcard|required=empty": "true",
+  "covers|chain=default|set=all-wildcard|required=execute-sleep": "false",
+  "covers|chain=default|set=all-wildcard|required=incomplete-object": "false",
+  "covers|chain=default|set=all-wildcard|required=incomplete-permission": "false",
+  "covers|chain=default|set=all-wildcard|required=tool-read": "false",
+  "covers|chain=default|set=all-wildcard|required=toolgroup-named": "false",
+  "covers|chain=default|set=all-wildcard|required=toolgroup-star": "false",
+  "covers|chain=default|set=all-wildcard|required=two-capabilities": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=admin-system": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=empty": "true",
+  "covers|chain=default|set=execute-any-but-denied|required=execute-sleep": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=incomplete-object": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=incomplete-permission": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=tool-read": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=toolgroup-named": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=toolgroup-star": "false",
+  "covers|chain=default|set=execute-any-but-denied|required=two-capabilities": "false",
+  "covers|chain=default|set=execute-any|required=admin-system": "false",
+  "covers|chain=default|set=execute-any|required=empty": "true",
+  "covers|chain=default|set=execute-any|required=execute-sleep": "true",
+  "covers|chain=default|set=execute-any|required=incomplete-object": "true",
+  "covers|chain=default|set=execute-any|required=incomplete-permission": "false",
+  "covers|chain=default|set=execute-any|required=tool-read": "false",
+  "covers|chain=default|set=execute-any|required=toolgroup-named": "false",
+  "covers|chain=default|set=execute-any|required=toolgroup-star": "false",
+  "covers|chain=default|set=execute-any|required=two-capabilities": "false",
+  "covers|chain=default|set=execute-sleep|required=admin-system": "false",
+  "covers|chain=default|set=execute-sleep|required=empty": "true",
+  "covers|chain=default|set=execute-sleep|required=execute-sleep": "true",
+  "covers|chain=default|set=execute-sleep|required=incomplete-object": "false",
+  "covers|chain=default|set=execute-sleep|required=incomplete-permission": "false",
+  "covers|chain=default|set=execute-sleep|required=tool-read": "false",
+  "covers|chain=default|set=execute-sleep|required=toolgroup-named": "false",
+  "covers|chain=default|set=execute-sleep|required=toolgroup-star": "false",
+  "covers|chain=default|set=execute-sleep|required=two-capabilities": "false",
+  "covers|chain=default|set=none|required=admin-system": "false",
+  "covers|chain=default|set=none|required=empty": "true",
+  "covers|chain=default|set=none|required=execute-sleep": "false",
+  "covers|chain=default|set=none|required=incomplete-object": "false",
+  "covers|chain=default|set=none|required=incomplete-permission": "false",
+  "covers|chain=default|set=none|required=tool-read": "false",
+  "covers|chain=default|set=none|required=toolgroup-named": "false",
+  "covers|chain=default|set=none|required=toolgroup-star": "false",
+  "covers|chain=default|set=none|required=two-capabilities": "false",
+  "covers|chain=default|set=tool-only|required=admin-system": "false",
+  "covers|chain=default|set=tool-only|required=empty": "true",
+  "covers|chain=default|set=tool-only|required=execute-sleep": "false",
+  "covers|chain=default|set=tool-only|required=incomplete-object": "false",
+  "covers|chain=default|set=tool-only|required=incomplete-permission": "false",
+  "covers|chain=default|set=tool-only|required=tool-read": "false",
+  "covers|chain=default|set=tool-only|required=toolgroup-named": "false",
+  "covers|chain=default|set=tool-only|required=toolgroup-star": "false",
+  "covers|chain=default|set=tool-only|required=two-capabilities": "false",
+  "covers|chain=default|set=toolgroup-and-tools|required=admin-system": "false",
+  "covers|chain=default|set=toolgroup-and-tools|required=empty": "true",
+  "covers|chain=default|set=toolgroup-and-tools|required=execute-sleep": "false",
+  "covers|chain=default|set=toolgroup-and-tools|required=incomplete-object": "false",
+  "covers|chain=default|set=toolgroup-and-tools|required=incomplete-permission": "false",
+  "covers|chain=default|set=toolgroup-and-tools|required=tool-read": "true",
+  "covers|chain=default|set=toolgroup-and-tools|required=toolgroup-named": "true",
+  "covers|chain=default|set=toolgroup-and-tools|required=toolgroup-star": "true",
+  "covers|chain=default|set=toolgroup-and-tools|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=empty": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=execute-sleep": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=incomplete-object": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=incomplete-permission": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=tool-read": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=toolgroup-named": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=toolgroup-star": "true",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=two-capabilities": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=admin-system": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=empty": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=execute-sleep": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=incomplete-object": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=incomplete-permission": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=tool-read": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=toolgroup-named": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=toolgroup-star": "true",
+  "covers|chain=external-authority-only|set=admin-system|required=two-capabilities": "true",
+  "covers|chain=external-authority-only|set=all-wildcard|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=empty": "true",
+  "covers|chain=external-authority-only|set=all-wildcard|required=execute-sleep": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=incomplete-object": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=tool-read": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=toolgroup-named": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=toolgroup-star": "false",
+  "covers|chain=external-authority-only|set=all-wildcard|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=empty": "true",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=execute-sleep": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=incomplete-object": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=tool-read": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=toolgroup-named": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=toolgroup-star": "false",
+  "covers|chain=external-authority-only|set=execute-any-but-denied|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=execute-any|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=execute-any|required=empty": "true",
+  "covers|chain=external-authority-only|set=execute-any|required=execute-sleep": "true",
+  "covers|chain=external-authority-only|set=execute-any|required=incomplete-object": "true",
+  "covers|chain=external-authority-only|set=execute-any|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=execute-any|required=tool-read": "false",
+  "covers|chain=external-authority-only|set=execute-any|required=toolgroup-named": "false",
+  "covers|chain=external-authority-only|set=execute-any|required=toolgroup-star": "false",
+  "covers|chain=external-authority-only|set=execute-any|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=empty": "true",
+  "covers|chain=external-authority-only|set=execute-sleep|required=execute-sleep": "true",
+  "covers|chain=external-authority-only|set=execute-sleep|required=incomplete-object": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=tool-read": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=toolgroup-named": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=toolgroup-star": "false",
+  "covers|chain=external-authority-only|set=execute-sleep|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=none|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=none|required=empty": "true",
+  "covers|chain=external-authority-only|set=none|required=execute-sleep": "false",
+  "covers|chain=external-authority-only|set=none|required=incomplete-object": "false",
+  "covers|chain=external-authority-only|set=none|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=none|required=tool-read": "false",
+  "covers|chain=external-authority-only|set=none|required=toolgroup-named": "false",
+  "covers|chain=external-authority-only|set=none|required=toolgroup-star": "false",
+  "covers|chain=external-authority-only|set=none|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=empty": "true",
+  "covers|chain=external-authority-only|set=tool-only|required=execute-sleep": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=incomplete-object": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=tool-read": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=toolgroup-named": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=toolgroup-star": "false",
+  "covers|chain=external-authority-only|set=tool-only|required=two-capabilities": "false",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=admin-system": "false",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=empty": "true",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=execute-sleep": "false",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=incomplete-object": "false",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=incomplete-permission": "false",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=tool-read": "true",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=toolgroup-named": "true",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=toolgroup-star": "true",
+  "covers|chain=external-authority-only|set=toolgroup-and-tools|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=empty": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=execute-sleep": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=incomplete-object": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=incomplete-permission": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=tool-read": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=toolgroup-named": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=toolgroup-star": "true",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=two-capabilities": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=admin-system": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=empty": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=execute-sleep": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=incomplete-object": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=incomplete-permission": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=tool-read": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=toolgroup-named": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=toolgroup-star": "true",
+  "covers|chain=unknown-provider|set=admin-system|required=two-capabilities": "true",
+  "covers|chain=unknown-provider|set=all-wildcard|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=empty": "true",
+  "covers|chain=unknown-provider|set=all-wildcard|required=execute-sleep": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=incomplete-object": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=tool-read": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=toolgroup-named": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=toolgroup-star": "false",
+  "covers|chain=unknown-provider|set=all-wildcard|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=empty": "true",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=execute-sleep": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=incomplete-object": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=tool-read": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=toolgroup-named": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=toolgroup-star": "false",
+  "covers|chain=unknown-provider|set=execute-any-but-denied|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=execute-any|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=execute-any|required=empty": "true",
+  "covers|chain=unknown-provider|set=execute-any|required=execute-sleep": "true",
+  "covers|chain=unknown-provider|set=execute-any|required=incomplete-object": "true",
+  "covers|chain=unknown-provider|set=execute-any|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=execute-any|required=tool-read": "false",
+  "covers|chain=unknown-provider|set=execute-any|required=toolgroup-named": "false",
+  "covers|chain=unknown-provider|set=execute-any|required=toolgroup-star": "false",
+  "covers|chain=unknown-provider|set=execute-any|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=empty": "true",
+  "covers|chain=unknown-provider|set=execute-sleep|required=execute-sleep": "true",
+  "covers|chain=unknown-provider|set=execute-sleep|required=incomplete-object": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=tool-read": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=toolgroup-named": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=toolgroup-star": "false",
+  "covers|chain=unknown-provider|set=execute-sleep|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=none|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=none|required=empty": "true",
+  "covers|chain=unknown-provider|set=none|required=execute-sleep": "false",
+  "covers|chain=unknown-provider|set=none|required=incomplete-object": "false",
+  "covers|chain=unknown-provider|set=none|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=none|required=tool-read": "false",
+  "covers|chain=unknown-provider|set=none|required=toolgroup-named": "false",
+  "covers|chain=unknown-provider|set=none|required=toolgroup-star": "false",
+  "covers|chain=unknown-provider|set=none|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=empty": "true",
+  "covers|chain=unknown-provider|set=tool-only|required=execute-sleep": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=incomplete-object": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=tool-read": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=toolgroup-named": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=toolgroup-star": "false",
+  "covers|chain=unknown-provider|set=tool-only|required=two-capabilities": "false",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=admin-system": "false",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=empty": "true",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=execute-sleep": "false",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=incomplete-object": "false",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=incomplete-permission": "false",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=tool-read": "true",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=toolgroup-named": "true",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=toolgroup-star": "true",
+  "covers|chain=unknown-provider|set=toolgroup-and-tools|required=two-capabilities": "false",
+  "decide|chain=default|scenario=admin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "admin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=blocked-admin-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=card-delivered-to-nobody": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=card-of-another-person": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=empty-sender": {
+    "kind": "refused",
+    "reason": "unknown_actor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=expired": {
+    "kind": "refused",
+    "reason": "expired",
+    "status": "expired",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=grantee-tries-own-access": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=lead-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=owner-approves-chat-plan": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=pending-admin-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=raise-executor-admin-not-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=default|scenario=raise-executor-owner": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=default|scenario=second-admin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "second-admin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=superadmin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "superadmin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=unknown-sender": {
+    "kind": "refused",
+    "reason": "unknown_actor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=default|scenario=widen-admin-not-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=default|scenario=widen-blocked-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=default|scenario=widen-owner": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=default|scenario=widen-pending-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=default|scenario=widen-superadmin": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=admin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "admin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=blocked-admin-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=card-delivered-to-nobody": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=card-of-another-person": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=empty-sender": {
+    "kind": "refused",
+    "reason": "unknown_actor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=expired": {
+    "kind": "refused",
+    "reason": "expired",
+    "status": "expired",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=grantee-tries-own-access": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=lead-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=owner-approves-chat-plan": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=pending-admin-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=raise-executor-admin-not-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=raise-executor-owner": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=second-admin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "second-admin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=superadmin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "superadmin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=unknown-sender": {
+    "kind": "refused",
+    "reason": "unknown_actor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=widen-admin-not-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=widen-blocked-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=widen-owner": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=widen-pending-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=external-authority-only|scenario=widen-superadmin": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=admin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "admin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=blocked-admin-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=card-delivered-to-nobody": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=card-of-another-person": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=empty-sender": {
+    "kind": "refused",
+    "reason": "unknown_actor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=expired": {
+    "kind": "refused",
+    "reason": "expired",
+    "status": "expired",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=grantee-tries-own-access": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=lead-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=owner-approves-chat-plan": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=pending-admin-tries": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=raise-executor-admin-not-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=raise-executor-owner": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=second-admin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "second-admin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=superadmin-approves": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "superadmin",
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=unknown-sender": {
+    "kind": "refused",
+    "reason": "unknown_actor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "admin",
+      "second-admin",
+      "owner",
+      "superadmin"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=widen-admin-not-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=widen-blocked-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=widen-owner": {
+    "kind": "decided",
+    "reason": null,
+    "status": "approved",
+    "decidedBy": "owner",
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=widen-pending-owner": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "decide|chain=unknown-provider|scenario=widen-superadmin": {
+    "kind": "refused",
+    "reason": "not_grantor",
+    "status": "pending",
+    "decidedBy": null,
+    "offeredTo": [
+      "owner"
+    ]
+  },
+  "grantor|chain=default|sender=admin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=admin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=admin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=admin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=admin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=admin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=admin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-admin|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=blocked-owner|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=default|sender=empty-sender|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=empty-sender|asks=execute-any": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=empty-sender|asks=full-access": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=empty-sender|asks=half-no-object": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=empty-sender|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=empty-sender|asks=nothing": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=empty-sender|asks=tool-bash": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=default|sender=lead|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=lead|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=lead|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=lead|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=lead|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=lead|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=lead|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=default|sender=owner|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=owner|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=owner|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=owner|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=owner|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=owner|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=owner|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-admin|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=pending-owner|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=default|sender=second-admin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=second-admin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=second-admin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=second-admin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=second-admin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=second-admin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=second-admin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=superadmin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=default|sender=unknown|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=default|sender=unknown|asks=execute-any": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=default|sender=unknown|asks=full-access": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=default|sender=unknown|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=default|sender=unknown|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=default|sender=unknown|asks=nothing": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=default|sender=unknown|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=admin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-admin|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=blocked-owner|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=execute-any": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=full-access": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=half-no-object": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=nothing": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=empty-sender|asks=tool-bash": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=lead|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=owner|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-admin|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=pending-owner|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=second-admin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=superadmin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=execute-any": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=full-access": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=nothing": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=external-authority-only|sender=unknown|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=admin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-admin|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-admin"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=blocked-owner|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "blocked-owner"
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=execute-any": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=full-access": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=half-no-object": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=nothing": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=empty-sender|asks=tool-bash": {
+    "allowed": false,
+    "reason": "missing_actor",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=lead|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "lead"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=owner|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-admin|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-admin"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=pending-owner|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "pending-owner"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=second-admin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "second-admin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=blank-spaces": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=execute-any": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=full-access": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=half-no-object": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=half-no-permission": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=nothing": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=superadmin|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "superadmin"
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=execute-any": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=full-access": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=nothing": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "grantor|chain=unknown-provider|sender=unknown|asks=tool-bash": {
+    "allowed": false,
+    "reason": "unresolved_identity",
+    "subject": null
+  },
+  "holds-admin|chain=default|contact=admin": "true",
+  "holds-admin|chain=default|contact=blocked-admin": "false",
+  "holds-admin|chain=default|contact=blocked-owner": "false",
+  "holds-admin|chain=default|contact=lead": "false",
+  "holds-admin|chain=default|contact=owner": "true",
+  "holds-admin|chain=default|contact=pending-admin": "false",
+  "holds-admin|chain=default|contact=pending-owner": "false",
+  "holds-admin|chain=default|contact=second-admin": "true",
+  "holds-admin|chain=default|contact=superadmin": "true",
+  "holds-admin|chain=external-authority-only|contact=admin": "true",
+  "holds-admin|chain=external-authority-only|contact=blocked-admin": "false",
+  "holds-admin|chain=external-authority-only|contact=blocked-owner": "false",
+  "holds-admin|chain=external-authority-only|contact=lead": "false",
+  "holds-admin|chain=external-authority-only|contact=owner": "true",
+  "holds-admin|chain=external-authority-only|contact=pending-admin": "false",
+  "holds-admin|chain=external-authority-only|contact=pending-owner": "false",
+  "holds-admin|chain=external-authority-only|contact=second-admin": "true",
+  "holds-admin|chain=external-authority-only|contact=superadmin": "true",
+  "holds-admin|chain=unknown-provider|contact=admin": "true",
+  "holds-admin|chain=unknown-provider|contact=blocked-admin": "false",
+  "holds-admin|chain=unknown-provider|contact=blocked-owner": "false",
+  "holds-admin|chain=unknown-provider|contact=lead": "false",
+  "holds-admin|chain=unknown-provider|contact=owner": "true",
+  "holds-admin|chain=unknown-provider|contact=pending-admin": "false",
+  "holds-admin|chain=unknown-provider|contact=pending-owner": "false",
+  "holds-admin|chain=unknown-provider|contact=second-admin": "true",
+  "holds-admin|chain=unknown-provider|contact=superadmin": "true",
+  "holds-full-access-in-chat|chain=default|contact=admin": "true",
+  "holds-full-access-in-chat|chain=default|contact=blocked-admin": "false",
+  "holds-full-access-in-chat|chain=default|contact=blocked-owner": "false",
+  "holds-full-access-in-chat|chain=default|contact=lead": "false",
+  "holds-full-access-in-chat|chain=default|contact=owner": "true",
+  "holds-full-access-in-chat|chain=default|contact=pending-admin": "false",
+  "holds-full-access-in-chat|chain=default|contact=pending-owner": "false",
+  "holds-full-access-in-chat|chain=default|contact=second-admin": "true",
+  "holds-full-access-in-chat|chain=default|contact=superadmin": "true",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=admin": "true",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=blocked-admin": "false",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=blocked-owner": "false",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=lead": "false",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=owner": "true",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=pending-admin": "false",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=pending-owner": "false",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=second-admin": "true",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=superadmin": "true",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=admin": "true",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=blocked-admin": "false",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=blocked-owner": "false",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=lead": "false",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=owner": "true",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=pending-admin": "false",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=pending-owner": "false",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=second-admin": "true",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=superadmin": "true",
+  "is-installation-owner|contact=admin": "false",
+  "is-installation-owner|contact=blocked-admin": "false",
+  "is-installation-owner|contact=blocked-owner": "true",
+  "is-installation-owner|contact=lead": "false",
+  "is-installation-owner|contact=none": "false",
+  "is-installation-owner|contact=owner": "true",
+  "is-installation-owner|contact=pending-admin": "false",
+  "is-installation-owner|contact=pending-owner": "true",
+  "is-installation-owner|contact=second-admin": "false",
+  "is-installation-owner|contact=superadmin": "false",
+  "is-installation-owner|contact=unknown-id": "false",
+  "offered|chain=default|plan=contact-chat": "ok:[\"admin\",\"second-admin\",\"owner\",\"superadmin\"]",
+  "offered|chain=default|plan=contact-chat-raises-executor": "ok:[\"owner\"]",
+  "offered|chain=default|plan=widens-an-agent": "ok:[\"owner\"]",
+  "offered|chain=external-authority-only|plan=contact-chat": "ok:[\"admin\",\"second-admin\",\"owner\",\"superadmin\"]",
+  "offered|chain=external-authority-only|plan=contact-chat-raises-executor": "ok:[\"owner\"]",
+  "offered|chain=external-authority-only|plan=widens-an-agent": "ok:[\"owner\"]",
+  "offered|chain=unknown-provider|plan=contact-chat": "ok:[\"admin\",\"second-admin\",\"owner\",\"superadmin\"]",
+  "offered|chain=unknown-provider|plan=contact-chat-raises-executor": "ok:[\"owner\"]",
+  "offered|chain=unknown-provider|plan=widens-an-agent": "ok:[\"owner\"]"
+}
