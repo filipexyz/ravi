@@ -87,7 +87,7 @@ function issue(capabilities: ContextCapability[], extra: Partial<ContextRecord> 
   return createRuntimeContext({ kind: "turn-runtime", agentId: AGENT, capabilities, ...extra });
 }
 
-/** The code the broker raises, or "allowed": what the caller of the broker sees. */
+/** The code and message the broker raises, or "allowed": what the caller of the broker sees. */
 function outcome(context: ContextRecord, action: string): string {
   try {
     runWithContext({ context, contextId: context.contextId, agentId: AGENT, transport: "tool" }, () =>
@@ -95,7 +95,8 @@ function outcome(context: ContextRecord, action: string): string {
     );
     return "allowed";
   } catch (error) {
-    return (error as { code?: string }).code ?? `error:${(error as Error).name}`;
+    // The message too: the two denials of the broker share a code, and which check said no is part of the answer.
+    return `${(error as { code?: string }).code ?? `error:${(error as Error).name}`}: ${(error as Error).message}`;
   }
 }
 
