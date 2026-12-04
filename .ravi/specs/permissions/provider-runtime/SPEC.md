@@ -110,6 +110,18 @@ Required capability materializers:
 
 ## Runtime Tool Calls
 
+- A runtime turn that lacks a capability (a tool, an executable, a group,
+  any `authorizeRuntimeContext` check) MUST be refused at once, with a reason
+  that names the missing capability and how the operator grants it ahead of
+  time. It MUST NOT post an approval request anywhere: no Slack card, no
+  "react to approve" text in the turn's chat, nothing to the owner or to any
+  other person in the session. The action passes because the policy already
+  grants it, or fails. Why: 04/12/2026, the owner: "essas autorizações não
+  podem mais chegar. ou passa, ou falha", about prompts that reached other
+  people in a shared session (a WhatsApp group saw the "react to approve"
+  text; Slack cards reached the owner for turns of other people). Proof:
+  `src/approval/service.test.ts` "no approval is asked in a chat"; mutants
+  "pass instead of deny" and "ask before deny" each fail 7 tests.
 - On a runtime with host session hooks (Claude Code), every tool call MUST be
   authorized as `use:tool:<name>`, by the name the runtime reports for the call.
 - The check MUST NOT consult a list of known tool names. A name no list holds
@@ -328,7 +340,7 @@ Required capability materializers:
   trailing backslash, so the shell runs `--set` as a command) MUST be refused
   without an approval card, with a reason that names the flag and the fix. The
   refusal stops the whole command, so a flag line cannot hide a real executable
-  after it. It only refuses: an executable that needs approval still asks. Why:
+  after it. Why:
   `page-chat`, 09/10, two cards asked to approve `--set` and
   `--idempotency-key` as executables (`runtime_executable_flag_as_command`).
 - The bootstrap floor MUST hold `node` next to `bun`. Both run arbitrary
