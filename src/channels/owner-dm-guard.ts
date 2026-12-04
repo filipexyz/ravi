@@ -22,8 +22,7 @@
 // session.
 //
 // With no contact tagged `permission-owner` the guard admits everything
-// (fail-open) until the installation's grace period is over and the operator
-// switched `permissions.no_owner.close_dm` on; then the DM is closed (NO_OWNER).
+// (fail-open) until the installation's grace period is over; then the DM is closed (NO_OWNER), with no switch.
 
 import { decideNoOwnerDm, type OwnerReading, readOwnerPresence } from "../permissions/source/no-owner.js";
 import { parseSessionKey } from "../router/session-key.js";
@@ -40,16 +39,14 @@ export interface OwnerDmGuardInput {
 export interface OwnerDmGuardDeps {
   /** The owner question, answered by the permission source (default: the local one). The one definition of "owner". */
   ownerPresence?: () => OwnerReading;
-  /** The owner ids, when the caller has only those (non-blocked owners): read as an owner presence. */
-  ownerContactIds?: () => string[];
-  /** Whether the DM of an installation with no owner is closed (default: the switch and the grace period). */
+  /** Whether the DM of an installation with no owner is closed (default: the grace period is over). */
   noOwnerClosed?: (presence: OwnerReading) => boolean;
 }
 
 export type OwnerDmGuardResult =
   | { blocked: false; reason: "not_dm" | "not_owner_session" | "owner" | "no_owner_configured" }
   | { blocked: true; reason: "non_owner_dm_to_owner_session"; ownerCount: number }
-  /** No owner after the grace period, with the close switched on (error code `NO_OWNER`). */
+  /** No owner after the grace period (error code `NO_OWNER`). */
   | { blocked: true; reason: "no_owner_dm_closed"; ownerCount: 0; code: "NO_OWNER" };
 
 /** Whether the session key is an agent's shared DM session (`agent:<id>:main`) or a thread under it. */
@@ -75,9 +72,9 @@ export function evaluateOwnerDmGuard(input: OwnerDmGuardInput, deps: OwnerDmGuar
     // No owner tagged yet (a fresh installation before its operator is
     // known). Until the operator claims ownership the legacy behaviour stays:
     // fail-open. It is reported at boot and in `ravi doctor`, and once the grace
-    // period is over, with `permissions.no_owner.close_dm` = `on`, the DM is closed
-    // (error code NO_OWNER); the owner claim is read at the channel before this
-    // guard, so the operator can always come back with a code.
+    // period is over the DM is closed (error code NO_OWNER); the owner claim is
+    // read at the channel before this guard, so the operator can always come back
+    // with a code.
     const closed = deps.noOwnerClosed ? deps.noOwnerClosed(presence) : decideNoOwnerDm({ presence }).closed;
     if (closed) return { blocked: true, reason: "no_owner_dm_closed", ownerCount: 0, code: "NO_OWNER" };
     return { blocked: false, reason: "no_owner_configured" };
@@ -89,19 +86,5 @@ export function evaluateOwnerDmGuard(input: OwnerDmGuardInput, deps: OwnerDmGuar
 }
 
 function readPresence(deps: OwnerDmGuardDeps): OwnerReading {
-  if (deps.ownerPresence) return deps.ownerPresence();
-  if (deps.ownerContactIds) {
-    try {
-      const ids = deps
-        .ownerContactIds()
-        .map((id) => id.trim())
-        .filter(Boolean);
-      return ids.length > 0
-        ? { kind: "owner", ownerContactIds: ids, blockedOwnerCount: 0 }
-        : { kind: "no_owner", blockedOwnerCount: 0 };
-    } catch (error) {
-      return { kind: "unreadable", cause: error instanceof Error ? error.message : String(error) };
-    }
-  }
-  return readOwnerPresence();
+  return deps.ownerPresence ? deps.ownerPresence() : readOwnerPresence();
 }

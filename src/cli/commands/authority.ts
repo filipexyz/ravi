@@ -75,11 +75,11 @@ function parseDays(value: string | undefined): number {
   return days;
 }
 
-/** The live sources: the daemon's database, the runtime's turn authority and the reader's document. */
+/** The live sources: the daemon's database, the permission source's turn authority and the reader's document. */
 async function defaultParityDeps(): Promise<ParityDeps> {
-  const [router, runtime, reader, contacts, cron, triggers] = await Promise.all([
+  const [router, permissionSource, reader, contacts, cron, triggers] = await Promise.all([
     import("../../router/router-db.js"),
-    import("../../runtime/runtime-request-context.js"),
+    import("../../permissions/source/local-default.js"),
     import("../../cloud-auth/authority-reader.js"),
     import("../../contacts.js"),
     import("../../cron/cron-db.js"),
@@ -101,7 +101,10 @@ async function defaultParityDeps(): Promise<ParityDeps> {
     now: Date.now,
     listActiveContactSessions: router.dbListActiveContactSessions,
     sessionChatId: router.dbGetSessionDefaultChatId,
-    contactTurnAuthority: runtime.contactTurnAuthority,
+    contactTurnAuthority: (input) => {
+      const decision = permissionSource.getLocalPermissionSource().decide({ kind: "person-turn", ...input });
+      return { today: [...decision.capabilities], ceiling: [...decision.ceiling] };
+    },
     document: () => source,
     contactName: (contactId) => contacts.getContactById(contactId)?.name ?? null,
     listCronJobs: () => cron.dbListCronJobs(),

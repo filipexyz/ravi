@@ -94,6 +94,15 @@ export function assertIdentityNotOfBlockedContact(
  * leaves a half-done revocation behind.
  */
 export function assertMayBlock(contact: { id: string; status: string | null; tags: readonly string[] }): void {
+  // Blocking a contact that is already blocked is not a status change, so the transition judgement lets it through,
+  // yet the command would still take its access away: that is the owner's too.
+  if (contact.status === "blocked" && !callerIsOwnerSide()) {
+    throw refusal(
+      "OWNER_REQUIRED_TO_BLOCK",
+      `Blocking contact ${contact.id} needs the installation owner.`,
+      "Ask the owner to block it, or revoke only the access you granted: ravi permissions deny <profile> --to contact:<id> --chat <chat> --apply.",
+    );
+  }
   assertBlockTransitionAllowed({
     contactId: contact.id,
     previousStatus: contact.status,

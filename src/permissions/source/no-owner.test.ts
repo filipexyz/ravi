@@ -2,11 +2,10 @@ import { describe, expect, it } from "bun:test";
 import { createLocalPermissionSource } from "./local.js";
 import {
   DEFAULT_NO_OWNER_GRACE_DAYS,
-  NO_OWNER_CLOSE_DM_SETTING,
   NO_OWNER_GRACE_DAYS_SETTING,
   NO_OWNER_SINCE_SETTING,
+  clearNoOwnerClock,
   decideNoOwnerDm,
-  noOwnerCloseEnabled,
   noOwnerNotice,
   observeNoOwner,
   readOwnerPresence,
@@ -190,33 +189,8 @@ describe("the owner question goes through the permission source", () => {
 });
 
 describe("closing the DM of an installation with no owner", () => {
-  it("only the exact value `on` switches it on; anything else, an unreadable switch included, is off", () => {
-    for (const value of ["on", " on "]) expect(noOwnerCloseEnabled(() => value)).toBe(true);
-    for (const value of ["", "off", "ON", "true", "1", "yes", null])
-      expect(noOwnerCloseEnabled(() => value)).toBe(false);
-    expect(
-      noOwnerCloseEnabled(() => {
-        throw new Error("db locked");
-      }),
-    ).toBe(false);
-  });
-
-  it("with the switch off nothing is read and no clock is touched", () => {
-    let writes = 0;
-    const decision = decideNoOwnerDm({
-      ...sourceOf(() => []),
-      getSetting: () => null,
-      setSetting: () => {
-        writes += 1;
-      },
-      now: () => NOW + 400 * DAY,
-    });
-    expect(decision).toEqual({ closed: false, why: "switch_off" });
-    expect(writes).toBe(0);
-  });
-
-  it("with the switch on it stays open during the grace period and closes exactly when it ends", () => {
-    const mem = memory({ [NO_OWNER_CLOSE_DM_SETTING]: "on", [NO_OWNER_SINCE_SETTING]: String(NOW) });
+  it("it stays open during the grace period and closes exactly when it ends, with no switch to turn on", () => {
+    const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW) });
     const open = decideNoOwnerDm({ ...mem, ...sourceOf(() => []), now: () => NOW + 14 * DAY - 1 });
     const closed = decideNoOwnerDm({ ...mem, ...sourceOf(() => []), now: () => NOW + 14 * DAY });
     expect(open).toEqual({ closed: false, why: "in_grace" });
@@ -224,7 +198,7 @@ describe("closing the DM of an installation with no owner", () => {
   });
 
   it("an owner of any non-blocked status, or an unreadable owner set, never closes it", () => {
-    const mem = memory({ [NO_OWNER_CLOSE_DM_SETTING]: "on", [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
+    const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
     expect(decideNoOwnerDm({ ...mem, ...sourceOf(() => [{ id: "c1", status: "pending" }]), now: () => NOW })).toEqual({
       closed: false,
       why: "has_owner",
@@ -241,7 +215,7 @@ describe("closing the DM of an installation with no owner", () => {
   });
 
   it("a blocked-only owner set is no usable owner: it closes after the grace period like no owner at all", () => {
-    const mem = memory({ [NO_OWNER_CLOSE_DM_SETTING]: "on", [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
+    const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
     expect(
       decideNoOwnerDm({ ...mem, ...sourceOf(() => [{ id: "c1", status: "blocked" }]), now: () => NOW }),
     ).toMatchObject({ closed: true });
@@ -253,7 +227,6 @@ describe("the message path writes nothing (the DM guard asks decideNoOwnerDm for
     const writes: string[] = [];
     const decision = decideNoOwnerDm({
       ...sourceOf(() => []),
-      closeEnabled: () => true,
       getSetting: () => null,
       setSetting: (key) => {
         writes.push(key);
@@ -267,7 +240,6 @@ describe("the message path writes nothing (the DM guard asks decideNoOwnerDm for
   it("never clears the clock either, and a closed decision does not write", () => {
     const writes: string[] = [];
     const base = {
-      closeEnabled: () => true,
       setSetting: (key: string) => {
         writes.push(key);
       },
@@ -304,11 +276,29 @@ describe("the message path writes nothing (the DM guard asks decideNoOwnerDm for
     const decision = decideNoOwnerDm({
       ...source,
       presence: { kind: "no_owner", blockedOwnerCount: 0 },
-      closeEnabled: () => true,
       getSetting: (key) => (key === NO_OWNER_SINCE_SETTING ? String(NOW - 30 * DAY) : null),
       now: () => NOW,
     });
     expect(decision.closed).toBe(true);
     expect(asked).toBe(0);
+  });
+});
+
+describe("clearNoOwnerClock (an owner claimed)", () => {
+  it("empties the clock, so a later loss of the owner starts a fresh grace period", () => {
+    const mem = memory({ [NO_OWNER_SINCE_SETTING]: String(NOW - 30 * DAY) });
+    clearNoOwnerClock(mem.setSetting);
+    expect(mem.store.get(NO_OWNER_SINCE_SETTING)).toBe("");
+    const lost = observeNoOwner({ ...mem, ...sourceOf(() => []), now: () => NOW });
+    expect(lost.kind === "no_owner" && lost.graceExpired).toBe(false);
+    expect(lost.kind === "no_owner" && lost.since).toBe(NOW);
+  });
+
+  it("never throws when the write fails", () => {
+    expect(() =>
+      clearNoOwnerClock(() => {
+        throw new Error("read-only db");
+      }),
+    ).not.toThrow();
   });
 });

@@ -213,6 +213,21 @@ describe("only the owner blocks, and the owner is never blocked", () => {
     expect(getContact(contact.phone)?.status).toBe("allowed");
   });
 
+  it("refuses a limited turn blocking a contact that is already blocked: that block would still take its access away", () => {
+    const contact = seed("5511900008217", "Pedro");
+    runWithContext(OWNER, () => blockContact(contact.phone));
+    dbEnsureContactChatGrant({
+      contactId: contact.id,
+      profileSlug: "permission-chat-reader",
+      scopeType: "chat",
+      scopeId: "chat_a",
+    });
+    runWithContext(LIMITED, () => {
+      expect(codeOf(() => new ContactsCommands().block(contact.phone, true))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+    expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(1);
+  });
+
   it("refuses to block the installation owner, even for the owner", () => {
     const owner = getContact(ownerContactId)!;
     runWithContext(OWNER, () => {

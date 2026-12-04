@@ -513,11 +513,7 @@ function repairOrphanContactChatGrantsAtBoot(): void {
   }
 }
 
-/**
- * An installation with no owner lets a direct message from anyone land in the operator's own agent session
- * (spec permissions/owner-claim). Say it at every boot, with the way out and how long the grace period still runs,
- * and keep the clock of that period. Never fatal and never changes how a message is handled.
- */
+/** Delete the settings of permission behaviours that no longer have a switch (see `retired-settings.ts`). Never fatal. */
 function retirePermissionSettingsAtBoot(): void {
   try {
     retirePermissionSettings();
@@ -526,6 +522,11 @@ function retirePermissionSettingsAtBoot(): void {
   }
 }
 
+/**
+ * An installation with no owner lets a direct message from anyone land in the operator's own agent session
+ * (spec permissions/owner-claim). Say it at every boot, with the way out and how long the grace period still runs,
+ * and keep the clock of that period. Never fatal and never changes how a message is handled.
+ */
 function noteOwnerPresenceAtBoot(): void {
   try {
     const state = observeNoOwner();
@@ -536,6 +537,25 @@ function noteOwnerPresenceAtBoot(): void {
   } catch (error) {
     log.warn("Could not check the installation owner at boot", { error });
   }
+}
+
+const NO_OWNER_CLOCK_TICK_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Keep the grace-period clock while the daemon runs: an installation that loses its owner AFTER the boot (the tag
+ * removed, a contact merged) starts its clock within hours instead of at the next boot, and one that gained an owner
+ * clears it. The DM guard only reads the clock, so this tick, the boot and `ravi doctor` are the writers. Never fatal,
+ * never keeps the process alive.
+ */
+function startNoOwnerClockTick(): void {
+  const timer = setInterval(() => {
+    try {
+      observeNoOwner();
+    } catch (error) {
+      log.warn("The no-owner clock tick failed; the next tick tries again", { error });
+    }
+  }, NO_OWNER_CLOCK_TICK_MS);
+  timer.unref?.();
 }
 
 export async function startDaemon() {
@@ -554,6 +574,7 @@ export async function startDaemon() {
   repairOrphanContactChatGrantsAtBoot();
   retirePermissionSettingsAtBoot();
   noteOwnerPresenceAtBoot();
+  startNoOwnerClockTick();
 
   // Step 1: Connect to NATS (with retry for PM2 parallel startup)
   const natsUrl = process.env.NATS_URL || "nats://127.0.0.1:4222";

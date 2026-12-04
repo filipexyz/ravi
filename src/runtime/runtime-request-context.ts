@@ -78,6 +78,7 @@ import { isRuntimeContextLive } from "./context-liveness.js";
 import { isWorkHandoff, resolveHumanRequestCaller } from "./human-request.js";
 import { resolvePersonCredentialCaller } from "./person-credential.js";
 import { MCP_CALL_ID_PATTERN } from "../mcp/calls-db.js";
+import { getLocalPermissionSource } from "../permissions/source/local-default.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -501,7 +502,7 @@ function deriveRuntimeContextForPrompt(options: {
     const bridge = resolveBridgeInvocation(options.prompt._bridgeTurnId, options.sessionKey, options.agentId);
     return { ...bridge, metadata: { ...options.metadata, ...bridge.metadata } };
   }
-  const identity = buildAgentIdentityRuntimeContextInputForPrompt(options);
+  const identity = deriveAgentIdentityForTurn(options);
   const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
   const callerContextId = turnOrigin?.callerContextId;
   // A relay that is not the caller's own conversation (an answer through an Ask) narrows the turn
@@ -568,28 +569,16 @@ function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextR
   if (keptKey) target.contextKey = keptKey;
 }
 
-function buildAgentIdentityRuntimeContextInputForPrompt(options: {
-  agentId: string;
-  sessionKey?: string;
-  prompt: RuntimeLaunchPrompt;
-  resolvedSource?: RuntimeMessageTarget;
-  capabilities: ContextCapability[];
-}): {
+function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTurnInput): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
   agentIdentityCapabilities: ContextCapability[];
 } {
-  const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
-  const actorPrincipal = resolveActorPrincipal(actorMetadata);
-  const surfacePrincipal = resolveSurfacePrincipal(actorMetadata);
+  const facts = resolveTurnActorFacts(options);
+  const { actorMetadata, actorPrincipal, surfacePrincipal, actorResolution } = facts;
   const consoleBinding = resolveConsoleBindingMetadata(actorPrincipal);
   const actorDisplayName = cleanStringValue(actorMetadata?.senderName);
   const surfaceDisplayName = cleanStringValue(actorMetadata?.groupName);
-  const actorResolution = resolveActorResolution(
-    actorMetadata,
-    actorPrincipal,
-    hasPromptExternalAuthoritySurface(options.prompt),
-  );
   const userOverlay =
     resolveStoredAutomationCreatorOverlay(options.prompt) ??
     resolveUserOverlay(actorPrincipal, surfacePrincipal, actorMetadata);
@@ -600,13 +589,80 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: {
     capabilities: options.capabilities,
     actorPrincipal,
     actorResolution,
-    directHumanTurn: isDirectHumanTurn(options.prompt, actorPrincipal, actorResolution, options.resolvedSource),
+    directHumanTurn: facts.directHumanTurn,
     surfacePrincipal,
     actorDisplayName,
     surfaceDisplayName,
     consoleBinding,
     userOverlay,
   });
+}
+
+/** Who acted and where, as the issuer reads it from the prompt, and whether the host stamped it a direct human turn. */
+function resolveTurnActorFacts(options: AgentIdentityTurnInput) {
+  const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
+  const actorPrincipal = resolveActorPrincipal(actorMetadata);
+  const surfacePrincipal = resolveSurfacePrincipal(actorMetadata);
+  const actorResolution = resolveActorResolution(
+    actorMetadata,
+    actorPrincipal,
+    hasPromptExternalAuthoritySurface(options.prompt),
+  );
+  return {
+    actorMetadata,
+    actorPrincipal,
+    surfacePrincipal,
+    actorResolution,
+    directHumanTurn: isDirectHumanTurn(options.prompt, actorPrincipal, actorResolution, options.resolvedSource),
+  };
+}
+
+/**
+ * The person and chat of a direct human turn (the host-stamped kind: no relay, job, observation or bridge), or null.
+ * Only such a turn is a person's turn the permission source can be asked about with ids alone.
+ */
+function directHumanTurnRef(
+  options: AgentIdentityTurnInput,
+): { contactId: string; chatId: string; channel?: string; accountId?: string } | null {
+  const facts = resolveTurnActorFacts(options);
+  if (!facts.directHumanTurn || facts.actorPrincipal?.subjectType !== "contact") return null;
+  if (facts.surfacePrincipal?.subjectType !== "chat") return null;
+  const channel = cleanStringValue(facts.actorMetadata?.channel);
+  const accountId = cleanStringValue(facts.actorMetadata?.accountId);
+  return {
+    contactId: facts.actorPrincipal.subjectId,
+    chatId: facts.surfacePrincipal.subjectId,
+    ...(channel ? { channel } : {}),
+    ...(accountId ? { accountId } : {}),
+  };
+}
+
+/**
+ * The identity derivation of a turn. A direct human turn is a question to the permission source (the one place that
+ * decides what a person's turn may do), asked with the turn itself; every other kind of turn (job, relay, cron, trigger,
+ * observation, task, bridge) is still derived here and moves behind the source one kind at a time.
+ */
+function deriveAgentIdentityForTurn(options: AgentIdentityTurnInput): {
+  capabilities: ContextCapability[];
+  metadata: Record<string, unknown>;
+  agentIdentityCapabilities: ContextCapability[];
+} {
+  const ref = directHumanTurnRef(options);
+  if (!ref) return buildAgentIdentityRuntimeContextInputForPrompt(options);
+  const decision = getLocalPermissionSource().decide({
+    kind: "person-turn",
+    agentId: options.agentId,
+    ...ref,
+    turn: options,
+  });
+  if (!decision.issuance) {
+    throw new Error("The permission source answered a person's turn without the metadata its context is issued with.");
+  }
+  return {
+    capabilities: [...decision.capabilities],
+    metadata: { ...decision.issuance.metadata },
+    agentIdentityCapabilities: [...decision.ceiling],
+  };
 }
 
 /**
@@ -657,19 +713,45 @@ export function issueTurnAuthorityForAppHook(options: {
   });
 }
 
+/** What the identity derivation reads of a turn: the prompt as it is, with the session and the agent's capabilities. */
+interface AgentIdentityTurnInput {
+  agentId: string;
+  sessionKey?: string;
+  prompt: RuntimeLaunchPrompt;
+  resolvedSource?: RuntimeMessageTarget;
+  capabilities: ContextCapability[];
+}
+
+function isAgentIdentityTurnInput(value: unknown): value is AgentIdentityTurnInput {
+  if (!value || typeof value !== "object") return false;
+  const turn = value as Partial<AgentIdentityTurnInput>;
+  return typeof turn.agentId === "string" && Boolean(turn.prompt) && Array.isArray(turn.capabilities);
+}
+
 /**
- * For the authority parity report (spec cloud/authority), which decides nothing: what a turn of `contactId` in the
- * Ravi chat `chatId` gets from `agentId` today, computed as a live turn from that person is (agent identity, their chat
- * grants, owner authority, break-glass), with no relay, automation or observation; and the agent identity's own
- * capabilities there, the ceiling any person's power is cut by.
+ * The authority the permission source answers for a person's turn: what a turn of `contactId` in the Ravi chat `chatId`
+ * is issued by `agentId` (agent identity, their chat grants, owner authority, break-glass) and the agent identity's own
+ * capabilities there, the ceiling any person's power is cut by, with the metadata the issuer records in the same pass.
+ *
+ * When the turn itself asks (`turn`), this is the derivation of that real prompt: the same call that issues its
+ * context. Without `turn` (the authority parity report, `permissions show`, the replay) it is the derivation of a
+ * direct turn of that person, built from the ids alone: no relay, automation, observation or task.
  */
-export function contactTurnAuthority(input: {
+export function deriveTurnAuthority(input: {
   agentId: string;
   contactId: string;
   chatId: string;
   channel?: string;
   accountId?: string;
-}): { today: ContextCapability[]; ceiling: ContextCapability[] } {
+  turn?: unknown;
+}): { today: ContextCapability[]; ceiling: ContextCapability[]; metadata: Record<string, unknown> } {
+  if (input.turn !== undefined) {
+    if (!isAgentIdentityTurnInput(input.turn) || input.turn.agentId !== input.agentId) {
+      throw new Error("The turn handed to the permission source is not the turn of the agent that asks.");
+    }
+    const result = buildAgentIdentityRuntimeContextInputForPrompt(input.turn);
+    return { today: result.capabilities, ceiling: result.agentIdentityCapabilities, metadata: result.metadata };
+  }
   const prompt: RuntimeLaunchPrompt = {
     prompt: "",
     source: {
@@ -686,7 +768,7 @@ export function contactTurnAuthority(input: {
     prompt,
     capabilities: buildRuntimeContextCapabilities(input.agentId),
   });
-  return { today: result.capabilities, ceiling: result.agentIdentityCapabilities };
+  return { today: result.capabilities, ceiling: result.agentIdentityCapabilities, metadata: result.metadata };
 }
 
 /**

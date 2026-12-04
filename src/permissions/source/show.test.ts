@@ -19,6 +19,7 @@ function decisionOf(capabilities: ReturnType<typeof cap>[], ceiling: ReturnType<
     sources: [...new Set(capabilities.map((c) => c.source ?? "unlabeled"))].sort(),
     hash: capabilitySetHash(capabilities),
     ceilingHash: capabilitySetHash(ceiling),
+    issuance: null,
     decidedAt: 1,
   };
 }

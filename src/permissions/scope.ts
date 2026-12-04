@@ -318,6 +318,24 @@ export function getScopeContext(): ScopeContext {
 // ============================================================================
 
 /**
+ * The local operator is a scope with no issued context and no agent (the terminal of the person who runs Ravi). A
+ * context issued without an agent (a voice device or worker key, for one) is NOT the operator: it carries what it was
+ * issued, and the capability checks below read it. Before, `!ctx.agentId` alone made it the operator, and the operator
+ * provider always allows.
+ */
+/** What an audit line says for a denial of a context issued without an agent. */
+const NO_AGENT_AUDIT_ID = "<no-agent>";
+
+function scopePrincipalLabel(ctx: Pick<ScopeContext, "agentId" | "context">): string {
+  if (ctx.agentId) return `agent:${ctx.agentId}`;
+  return ctx.context ? `context:${ctx.context.contextId}` : "local operator";
+}
+
+export function isLocalOperatorScope(ctx: Pick<ScopeContext, "agentId" | "context">): boolean {
+  return !ctx.agentId && !ctx.context;
+}
+
+/**
  * Check if scope enforcement is active.
  * Returns false (no enforcement) when:
  * - Explicit operator-control authorization is available
@@ -325,7 +343,7 @@ export function getScopeContext(): ScopeContext {
  */
 export function isScopeEnforced(ctx: ScopeContext): boolean {
   if (currentConsoleInvocation()) return true;
-  if (!ctx.agentId) return !localOperatorCan("admin", "system", "*");
+  if (isLocalOperatorScope(ctx)) return !localOperatorCan("admin", "system", "*");
   return !scopeCan(ctx, "admin", "system", "*");
 }
 
@@ -370,7 +388,7 @@ export function scopeHasCapability(
 export function canAccessSession(ctx: ScopeContext, targetNameOrKey: string): boolean {
   if (currentConsoleInvocation()) return Boolean(consoleSessionTarget(targetNameOrKey));
   if (isBridgeSessionRef(targetNameOrKey)) return false;
-  if (!ctx.agentId) return localOperatorCan("access", "session", targetNameOrKey);
+  if (isLocalOperatorScope(ctx)) return localOperatorCan("access", "session", targetNameOrKey);
 
   // Own session
   if (ctx.sessionName && ctx.sessionName === targetNameOrKey) return true;
@@ -384,7 +402,7 @@ export function canAccessSession(ctx: ScopeContext, targetNameOrKey: string): bo
  */
 export function filterAccessibleSessions(ctx: ScopeContext, sessions: SessionEntry[]): SessionEntry[] {
   sessions = sessions.filter((session) => !isBridgeSession(session));
-  if (!ctx.agentId) return sessions;
+  if (isLocalOperatorScope(ctx)) return sessions;
 
   return sessions.filter((s) => {
     const name = s.name ?? s.sessionKey;
@@ -403,7 +421,7 @@ export function filterAccessibleSessions(ctx: ScopeContext, sessions: SessionEnt
 export function canModifySession(ctx: ScopeContext, targetNameOrKey: string): boolean {
   if (currentConsoleInvocation()) return Boolean(consoleSessionTarget(targetNameOrKey));
   if (isBridgeSessionRef(targetNameOrKey)) return false;
-  if (!ctx.agentId) return localOperatorCan("modify", "session", targetNameOrKey);
+  if (isLocalOperatorScope(ctx)) return localOperatorCan("modify", "session", targetNameOrKey);
 
   // Own session
   if (ctx.sessionName && ctx.sessionName === targetNameOrKey) return true;
@@ -426,7 +444,7 @@ export function canAccessContact(
   _agentConfig?: unknown,
   contactSessions?: { agentId: string }[],
 ): boolean {
-  if (!ctx.agentId) return localOperatorCan("access", "contact", contact.id);
+  if (isLocalOperatorScope(ctx)) return localOperatorCan("access", "contact", contact.id);
 
   // write_contacts implies read
   if (scopeCan(ctx, "write_contacts", "system", "*")) return true;
@@ -460,7 +478,7 @@ export function canAccessContact(
  * 3. Agent has 'view' relation on agent:<targetId>
  */
 export function canViewAgent(ctx: ScopeContext, targetAgentId: string): boolean {
-  if (!ctx.agentId) return localOperatorCan("access", "agent", targetAgentId);
+  if (isLocalOperatorScope(ctx)) return localOperatorCan("access", "agent", targetAgentId);
 
   // Own agent
   if (ctx.agentId === targetAgentId) return true;
@@ -472,7 +490,7 @@ export function canViewAgent(ctx: ScopeContext, targetAgentId: string): boolean 
  * Filter a list of agents to only those visible by the current context.
  */
 export function filterVisibleAgents<T extends { id: string }>(ctx: ScopeContext, agents: T[]): T[] {
-  if (!ctx.agentId) return agents;
+  if (isLocalOperatorScope(ctx)) return agents;
 
   return agents.filter((a) => canViewAgent(ctx, a.id));
 }
@@ -519,7 +537,7 @@ export function canAccessResource(
   resourceAgentId: string | undefined,
   mode: ResourceAccessMode,
 ): boolean {
-  if (!ctx.agentId) {
+  if (isLocalOperatorScope(ctx)) {
     return localOperatorCan(mode === "mutate" ? "modify" : "access", "agent", resourceAgentId ?? "*");
   }
 
@@ -562,7 +580,11 @@ export function recordResourceAccessDenial(input: {
   const { ctx, resourceAgentId, mode, resourceLabel, command } = input;
   const relation = resourceAccessRelation(mode);
   const verb = mode === "mutate" ? "modify" : "read";
-  const principal = ctx.agentId ? `agent:${ctx.agentId}` : "local operator";
+  const principal = ctx.agentId
+    ? `agent:${ctx.agentId}`
+    : ctx.context
+      ? `context:${ctx.context.contextId}`
+      : "local operator";
   const ownerDisclosable = canAccessResource(ctx, resourceAgentId, "read");
   const capability = { permission: relation, objectType: "agent", objectId: resourceAgentId };
   const canonicalCapability = formatCanonicalCapability(capability);
@@ -636,7 +658,7 @@ export function enforceScopeCheck(
   const ctx = getScopeContext();
 
   if (scope === "open") {
-    if (!ctx.agentId) {
+    if (isLocalOperatorScope(ctx)) {
       const allowed = localOperatorCan("execute", "group", groupName ?? "*");
       return {
         allowed,
@@ -650,7 +672,7 @@ export function enforceScopeCheck(
 
     const target = commandName && groupName ? `group:${groupName}_${commandName}` : `group:${groupName ?? "*"}`;
     const objectId = commandName && groupName ? `${groupName}_${commandName}` : (groupName ?? "*");
-    const reason = `Permission denied: agent:${ctx.agentId} requires execute on ${target}`;
+    const reason = `Permission denied: ${scopePrincipalLabel(ctx)} requires execute on ${target}`;
     const denial = recordScopeDenial({
       ctx,
       relation: "execute",
@@ -674,7 +696,7 @@ export function enforceScopeCheck(
     case "superadmin": {
       const allowed = scopeCan(ctx, "admin", "system", "*");
       if (!allowed) {
-        const reason = `Permission denied: agent:${ctx.agentId} requires admin on system:*`;
+        const reason = `Permission denied: ${scopePrincipalLabel(ctx)} requires admin on system:*`;
         const denial = recordScopeDenial({
           ctx,
           relation: "admin",
@@ -685,7 +707,7 @@ export function enforceScopeCheck(
         });
         emitPermissionDeniedAudit({
           type: "scope",
-          agentId: ctx.agentId!,
+          agentId: ctx.agentId ?? NO_AGENT_AUDIT_ID,
           denied: "system:*",
           reason,
           ...scopeAuditMetadata(ctx, denial, { relation: "admin", objectType: "system", objectId: "*" }),
@@ -694,7 +716,7 @@ export function enforceScopeCheck(
       }
       return {
         allowed,
-        errorMessage: allowed ? "" : `Permission denied: agent:${ctx.agentId} requires admin on system:*`,
+        errorMessage: allowed ? "" : `Permission denied: ${scopePrincipalLabel(ctx)} requires admin on system:*`,
       };
     }
     case "admin": {
@@ -710,7 +732,7 @@ export function enforceScopeCheck(
 
       const target = commandName && groupName ? `group:${groupName}_${commandName}` : `group:${groupName ?? "*"}`;
       const objectId = commandName && groupName ? `${groupName}_${commandName}` : (groupName ?? "*");
-      const reason = `Permission denied: agent:${ctx.agentId} requires execute on ${target}`;
+      const reason = `Permission denied: ${scopePrincipalLabel(ctx)} requires execute on ${target}`;
       const denial = recordScopeDenial({
         ctx,
         relation: "execute",
@@ -721,7 +743,7 @@ export function enforceScopeCheck(
       });
       emitPermissionDeniedAudit({
         type: "scope",
-        agentId: ctx.agentId!,
+        agentId: ctx.agentId ?? NO_AGENT_AUDIT_ID,
         denied: target,
         reason,
         ...scopeAuditMetadata(ctx, denial, { relation: "execute", objectType: "group", objectId }),
@@ -729,13 +751,13 @@ export function enforceScopeCheck(
       });
       return {
         allowed: false,
-        errorMessage: `Permission denied: agent:${ctx.agentId} requires execute on ${target}`,
+        errorMessage: `Permission denied: ${scopePrincipalLabel(ctx)} requires execute on ${target}`,
       };
     }
     case "writeContacts": {
       const wcAllowed = canWriteContacts(ctx);
       if (!wcAllowed) {
-        const reason = `Permission denied: agent:${ctx.agentId} requires write_contacts`;
+        const reason = `Permission denied: ${scopePrincipalLabel(ctx)} requires write_contacts`;
         const denial = recordScopeDenial({
           ctx,
           relation: "write_contacts",
@@ -746,7 +768,7 @@ export function enforceScopeCheck(
         });
         emitPermissionDeniedAudit({
           type: "scope",
-          agentId: ctx.agentId!,
+          agentId: ctx.agentId ?? NO_AGENT_AUDIT_ID,
           denied: "write_contacts",
           reason,
           ...scopeAuditMetadata(ctx, denial, { relation: "write_contacts", objectType: "system", objectId: "*" }),
@@ -755,14 +777,14 @@ export function enforceScopeCheck(
       }
       return {
         allowed: wcAllowed,
-        errorMessage: wcAllowed ? "" : `Permission denied: agent:${ctx.agentId} requires write_contacts`,
+        errorMessage: wcAllowed ? "" : `Permission denied: ${scopePrincipalLabel(ctx)} requires write_contacts`,
       };
     }
     default:
       // Fail-secure: unknown scope = deny
       return {
         allowed: false,
-        errorMessage: `Permission denied: agent:${ctx.agentId} — unknown scope "${scope}"`,
+        errorMessage: `Permission denied: ${scopePrincipalLabel(ctx)} — unknown scope "${scope}"`,
       };
   }
 }

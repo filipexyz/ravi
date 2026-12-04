@@ -1,0 +1,2353 @@
+{
+  "no-grant-ungoverned-chat": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009001@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Ungoverned"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009001@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Ungoverned"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "invoke-only",
+      "userOverlay": "inactive",
+      "userOverlayChat": "chat:<chat>",
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Ungoverned",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 50
+    }
+  },
+  "profile-grant-governed-chat": {
+    "capabilities": [
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009002@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Governed"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009002@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Governed"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "user-overlay",
+      "userOverlay": "active",
+      "userOverlayChat": "chat:<chat>",
+      "userOverlayContact": "contact:<contact>",
+      "userOverlayGrants": [
+        "permission-image@chat:<chat>"
+      ],
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Governed",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 2,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 1
+    }
+  },
+  "no-grant-in-chat-someone-else-governs": {
+    "capabilities": [],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009003@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Someone else's"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009003@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Someone else's"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "user-overlay",
+      "userOverlay": "active",
+      "userOverlayChat": "chat:<chat>",
+      "userOverlayContact": "contact:<contact>",
+      "userOverlayGrants": [],
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Someone else's",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 0
+    }
+  },
+  "blocked-contact": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009005@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Blocked"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009005@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Blocked"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "invoke-only",
+      "userOverlay": "inactive",
+      "userOverlayChat": "chat:<chat>",
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Blocked",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 50
+    }
+  },
+  "unknown-contact-id": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009006@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Unknown"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009006@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Unknown"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "invoke-only",
+      "userOverlay": "inactive",
+      "userOverlayChat": "chat:<chat>",
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Unknown",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 50
+    }
+  },
+  "installation-owner": {
+    "capabilities": [
+      {
+        "permission": "admin",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009007@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Owner"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009007@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Owner"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "invoke-only",
+      "userOverlay": "inactive",
+      "userOverlayChat": "chat:<chat>",
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Owner",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 50,
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "ownerAuthority": "contact:<contact>",
+      "effectiveCapabilityCount": 51
+    }
+  },
+  "with-task-barrier": {
+    "capabilities": [
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "curl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "image",
+        "objectId": "generate",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "task",
+        "objectId": "<task>",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "task",
+        "objectId": "<task>",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "task",
+        "background": true,
+        "automationOriginated": true,
+        "automationId": "task:<task>",
+        "reason": "prompt.taskBarrierTaskId"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009008@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Task",
+        "identityProvenance": {
+          "source": "task",
+          "taskId": "<task>"
+        }
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009008@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Task",
+        "identityProvenance": {
+          "source": "task",
+          "taskId": "<task>"
+        }
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "invoke-only",
+      "userOverlay": "inactive",
+      "userOverlayChat": "chat:<chat>",
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Task",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 52,
+      "taskSelfCapabilityCount": 2,
+      "taskSelfTaskId": "<task>",
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 52
+    }
+  },
+  "full-access-agent-no-grant": {
+    "capabilities": [
+      {
+        "permission": "admin",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "deny_admin",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "*",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "cat",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "date",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "find",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "head",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ls",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "pwd",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "ravi",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "rg",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sed",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "sort",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "tail",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "uniq",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "doctor",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "identity",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "self",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "sessions",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "skills",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "specs",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "group",
+        "objectId": "tasks",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.calls",
+        "objectId": "cancel",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "mcp.tools",
+        "objectId": "call",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "ack",
+        "source": "effective"
+      },
+      {
+        "permission": "mutate",
+        "objectType": "signals",
+        "objectId": "raise",
+        "source": "effective"
+      },
+      {
+        "permission": "read_own_contacts",
+        "objectType": "system",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "data",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.charts",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "query",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "bases.views",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "context",
+        "objectId": "codex-bash-hook",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.calls",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.skills",
+        "objectId": "read",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "mcp.tools",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "budget",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "explain",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "list",
+        "source": "effective"
+      },
+      {
+        "permission": "read",
+        "objectType": "signals",
+        "objectId": "show",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "skill",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "tool",
+        "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "use",
+        "objectType": "toolgroup",
+        "objectId": "*",
+        "source": "effective"
+      }
+    ],
+    "metadata": {
+      "runtimeProvider": "codex",
+      "runtimeModel": "gpt-5",
+      "runtimeModelSource": null,
+      "turnProvenance": {
+        "origin": "human",
+        "background": false,
+        "automationOriginated": false,
+        "reason": "source.actorType=contact"
+      },
+      "runtimeEffortSource": null,
+      "runtimeThinkingSource": null,
+      "actor": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009009@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Full access"
+      },
+      "actorMetadata": {
+        "canonicalChatId": "<chat>",
+        "channel": "whatsapp",
+        "channelId": "whatsapp",
+        "accountId": "main",
+        "chatId": "120363400000009009@g.us",
+        "actorType": "contact",
+        "contactId": "<contact>",
+        "senderId": "<contact>",
+        "senderName": "Golden Sender",
+        "groupName": "Full access"
+      },
+      "authorityMode": "agent-identity",
+      "authorityResolver": "agent-identity-v1",
+      "executorAgentId": "golden-agent",
+      "actorPrincipal": "contact:<contact>",
+      "actorResolution": "resolved",
+      "directHumanTurn": true,
+      "actorAuthorizationMode": "invoke-only",
+      "userOverlay": "inactive",
+      "userOverlayChat": "chat:<chat>",
+      "actorDisplayName": "Golden Sender",
+      "surfacePrincipal": "chat:<chat>",
+      "surfaceDisplayName": "Full access",
+      "surfaceAuthorizationMode": "compartment",
+      "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
+      "agentIdentityCompartment": "chat:<chat>",
+      "agentIdentityCapabilityCount": 51,
+      "actorBreakGlassWithheld": [
+        "admin:system:*",
+        "execute:executable:*"
+      ],
+      "actorCapabilityCount": 0,
+      "surfaceCapabilityCount": 0,
+      "turnCapabilityCount": 0,
+      "effectiveCapabilityCount": 51
+    }
+  }
+}
