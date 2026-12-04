@@ -496,6 +496,7 @@ const permissionsDiffReturnSchema = z.object({
     }),
   ),
   recordingStartedAt: z.number().nullable(),
+  excludedTaskSelf: z.number(),
   coveredDays: z.number(),
   windowCovered: z.boolean(),
   truncated: z.boolean(),
@@ -3413,6 +3414,11 @@ export function printPermissionDiff(report: ReplayReport): void {
   for (const row of report.missingDecision.slice(0, 20)) {
     console.log(
       `  NO USABLE DECISION (${MISSING_REASON_TEXT[row.reason]}) turn ${row.turnId} agent ${row.agentId} person ${row.contactId} chat ${row.chatId}`,
+    );
+  }
+  if (report.excludedTaskSelf > 0) {
+    console.log(
+      `  ${report.excludedTaskSelf} turn(s) with a task barrier left out of the comparison: part of their authority comes from the task session, which the replay cannot rebuild from ids (by design, not a difference).`,
     );
   }
   if (report.recordingStartedAt === null) {

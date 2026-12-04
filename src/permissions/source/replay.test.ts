@@ -24,6 +24,7 @@ function record(input: {
   noHash?: boolean;
   channel?: string;
   accountId?: string;
+  taskSelf?: boolean;
 }): void {
   recordSessionEvent({
     sessionKey: `agent:${input.agentId}:chat:${input.chatId}`,
@@ -41,6 +42,7 @@ function record(input: {
       ...(input.noHash ? {} : { hash: input.hash }),
       capabilityCount: 1,
       turnOrigin: input.origin === undefined ? "human" : input.origin,
+      ...(input.taskSelf === undefined ? {} : { taskSelf: input.taskSelf }),
     },
     timestamp: input.at ?? NOW,
     createdAt: input.at ?? NOW,
@@ -166,6 +168,48 @@ describe("the parity replay", () => {
     expect(replayPermissionDecisions({ source, days: 7, now: NOW }).windowCovered).toBe(false);
     record({ agentId: "a", contactId: "c3", chatId: "chat_1", hash, at: NOW - 6.9 * DAY });
     expect(replayPermissionDecisions({ source, days: 7, now: NOW }).windowCovered).toBe(true);
+  });
+
+  it("leaves out turns that carried a task's capabilities, counts them, and still compares the person's other turns", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    // The person's older normal turn is the one compared: a newer task turn (a hash the ids cannot rebuild) is left out.
+    record({
+      agentId: "a",
+      contactId: "c1",
+      chatId: "chat_1",
+      hash,
+      at: NOW - 3000,
+      turnId: "normal",
+      taskSelf: false,
+    });
+    record({
+      agentId: "a",
+      contactId: "c1",
+      chatId: "chat_1",
+      hash: "7".repeat(64),
+      at: NOW - 1000,
+      turnId: "task-1",
+      taskSelf: true,
+    });
+    record({
+      agentId: "a",
+      contactId: "c2",
+      chatId: "chat_1",
+      hash: "8".repeat(64),
+      at: NOW - 2000,
+      turnId: "task-2",
+      taskSelf: true,
+    });
+    // A decision from before the field existed has no taskSelf: it is compared, as it always was.
+    record({ agentId: "a", contactId: "c3", chatId: "chat_1", hash, at: NOW - 500, turnId: "old-shape" });
+    const report = replayPermissionDecisions({ source, days: 30, now: NOW });
+    expect(report.excludedTaskSelf).toBe(2);
+    expect(report.compared).toBe(2);
+    expect(report.same).toBe(2);
+    expect(report.different).toEqual([]);
+    // A person with only task turns has nothing compared and nothing reported as missing or different.
+    expect(report.missingDecision).toEqual([]);
   });
 
   it("a payload it cannot read does not stop the replay: the turn is reported with its reason", () => {
