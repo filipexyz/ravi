@@ -200,10 +200,16 @@ describe("refresh under a concurrent writer", () => {
     };
   }
 
+  /** A new index created after the last ANALYZE: it has no statistics, so `PRAGMA optimize` wants to write. */
   function freshIndexWithoutStats(name: string): void {
+    getDb().exec("ANALYZE");
     getDb().exec(`CREATE INDEX IF NOT EXISTS ${name} ON session_events(event_group, timestamp)`);
-    getDb().exec(`DELETE FROM sqlite_stat1 WHERE idx = '${name}'`);
   }
+
+  // A fresh router connection: a read snapshot left open by an earlier test would make every write here SQLITE_BUSY_SNAPSHOT.
+  beforeAll(() => {
+    closeRouterDb();
+  });
 
   it("skips at once instead of holding the loop, restores the connection's timeout, and refreshes once the writer is gone", () => {
     freshIndexWithoutStats("idx_planner_probe_a");
