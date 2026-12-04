@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { runWithContext, type ToolContext } from "../cli/context.js";
 import { createRuntimeContext, issueRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { receiptPath } from "./store/receipts.js";
 import {
   flushPermissionAuditEvents,
   listPermissionDenials,
@@ -48,6 +51,12 @@ function contextWith(capabilities: ContextCapability[]): ToolContext {
   return { agentId: "dev", context };
 }
 
+/** A context issued with no agent anywhere: not on the tool context and not on the record (the voice device key). */
+function contextWithNoAgent(capabilities: ContextCapability[]): ToolContext {
+  const { agentId: _recordAgent, ...record } = contextWith(capabilities).context as ContextRecord;
+  return { context: record as ContextRecord };
+}
+
 describe("app permission gate", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-app-permissions-test-");
@@ -75,6 +84,41 @@ describe("app permission gate", () => {
   it("allows everything for a direct operator with no agent principal", () => {
     expect(canUseApp("apps")).toBe(true);
     expect(canExecuteApp("apps")).toBe(true);
+  });
+
+  it("hides a store app from an agent that holds a wildcard grant, and not from a context with no agent", () => {
+    // An install receipt that cannot be read fails closed: the app stays hidden from agents (spec apps/store).
+    const path = receiptPath("blog");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "not a receipt");
+    const wildcard = [appCapability("use", "*"), appCapability("execute", "*")];
+    runWithContext(contextWith(wildcard), () => {
+      expect(canUseApp("blog")).toBe(false);
+      expect(canExecuteApp("blog")).toBe(false);
+      // An app that is not a store app is not hidden by it.
+      expect(canUseApp("alpha")).toBe(true);
+    });
+    // The gate is about which AGENT an app is exposed to: a context issued with no agent has none to be exposed to and
+    // is judged by what it carries, as before.
+    runWithContext(contextWithNoAgent(wildcard), () => {
+      expect(canUseApp("blog")).toBe(true);
+    });
+  });
+
+  it("a context issued with no agent (the voice device key) gets the apps it carries, not every app", () => {
+    runWithContext(contextWithNoAgent([appCapability("use", "alpha")]), () => {
+      expect(canUseApp("alpha")).toBe(true);
+      expect(canUseApp("beta")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+      expect(filterVisibleAppManifests([{ id: "alpha" }, { id: "beta" }] as never).map((record) => record.id)).toEqual([
+        "alpha",
+      ]);
+    });
+    // And with nothing in it, it gets none: before, it was read as the local operator and got them all.
+    runWithContext(contextWithNoAgent([]), () => {
+      expect(canUseApp("alpha")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+    });
   });
 
   it("denies an agent with no app grant (fail closed)", () => {

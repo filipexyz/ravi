@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { buildRegistry } from "../../../cli/registry-snapshot.js";
+import * as localDefault from "../../../permissions/source/local-default.js";
+import { PermissionSourceError, type PermissionSource } from "../../../permissions/source/types.js";
 import type { ContextRecord } from "../../../router/router-db.js";
 import { createRuntimeContext, revokeRuntimeContext } from "../../../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../../test/ravi-state.js";
@@ -188,5 +190,157 @@ describe("open SSE streams follow their context", () => {
 
     await readAll(reader);
     expect(audits.find((event) => event.type === "sdk.gateway.stream.closed")?.reason).toBe("permission_revoked");
+  });
+});
+
+describe("stream audit events do not carry secret query values", () => {
+  it("keeps the key and redacts the value of a secret, on the opening and on the closing, and keeps a plain filter", async () => {
+    const audits: StreamAuditEvent[] = [];
+    const feed = pushChannel();
+    const url = "http://gateway.test/api/v1/_stream/events?token=abc123&api_key=k-9&instanceId=inst-1";
+    const response = await handleStreamingRequest(
+      new Request(url, { headers: { authorization: "Bearer rctx_stream_live" } }),
+      new URL(url),
+      {
+        auth: { resolveContext: () => liveContext() },
+        authFailureMessage: () => "unauthorized",
+        streaming: { channels: [feed.channel], authRecheckMs: 60_000, emitAudit: (event) => void audits.push(event) },
+      },
+    );
+    await response?.body?.cancel();
+    expect(audits.length).toBeGreaterThan(0);
+    for (const event of audits) {
+      expect(event.filters).toEqual({ token: "[redacted]", api_key: "[redacted]", instanceId: "inst-1" });
+      expect(JSON.stringify(event)).not.toContain("abc123");
+      expect(JSON.stringify(event)).not.toContain("k-9");
+    }
+  });
+
+  it("does the same on the refusal of a source that cannot answer", async () => {
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+      kind: "local",
+      decide() {
+        throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "the read failed");
+      },
+    } as unknown as PermissionSource);
+    try {
+      const audits: StreamAuditEvent[] = [];
+      const feed = pushChannel();
+      const url = "http://gateway.test/api/v1/_stream/events?token=abc123";
+      await handleStreamingRequest(
+        new Request(url, { headers: { authorization: "Bearer rctx_stream_live" } }),
+        new URL(url),
+        {
+          auth: { resolveContext: () => liveContext() },
+          authFailureMessage: () => "unauthorized",
+          streaming: { channels: [feed.channel], emitAudit: (event) => void audits.push(event) },
+        },
+      );
+      expect(audits).toHaveLength(1);
+      expect(audits[0]?.filters).toEqual({ token: "[redacted]" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("a permission source that cannot answer", () => {
+  function unavailableSource(): PermissionSource {
+    return {
+      kind: "local",
+      decide() {
+        throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "the read failed");
+      },
+    } as unknown as PermissionSource;
+  }
+
+  it("does not open the stream and says so (503), not 'permission denied'", async () => {
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue(unavailableSource());
+    try {
+      const feed = pushChannel();
+      const audits: StreamAuditEvent[] = [];
+      const response = await handleStreamingRequest(
+        new Request("http://gateway.test/api/v1/_stream/events", {
+          headers: { authorization: "Bearer rctx_stream_live" },
+        }),
+        new URL("http://gateway.test/api/v1/_stream/events"),
+        {
+          auth: { resolveContext: () => liveContext() },
+          authFailureMessage: () => "unauthorized",
+          streaming: { channels: [feed.channel], emitAudit: (event) => void audits.push(event) },
+        },
+      );
+      expect(response?.status).toBe(503);
+      const body = (await response!.json()) as GatewayContractErrorBody;
+      expect(body.error.code).toBe("AUTHORITY_UNAVAILABLE");
+      // The attempt is in the stream audit trail with its own reason, and no stream was opened.
+      expect(audits.map((event) => [event.type, event.reason])).toEqual([
+        ["sdk.gateway.stream.denied", "authority_unavailable"],
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a malformed question is not transient: 500, do not retry, and its own audit reason", async () => {
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+      kind: "local",
+      decide() {
+        throw new PermissionSourceError("ACCESS_QUERY_INVALID", "objectId is empty");
+      },
+    } as unknown as PermissionSource);
+    try {
+      const feed = pushChannel();
+      const audits: StreamAuditEvent[] = [];
+      const response = await handleStreamingRequest(
+        new Request("http://gateway.test/api/v1/_stream/events", {
+          headers: { authorization: "Bearer rctx_stream_live" },
+        }),
+        new URL("http://gateway.test/api/v1/_stream/events"),
+        {
+          auth: { resolveContext: () => liveContext() },
+          authFailureMessage: () => "unauthorized",
+          streaming: { channels: [feed.channel], emitAudit: (event) => void audits.push(event) },
+        },
+      );
+      expect(response?.status).toBe(500);
+      const body = (await response!.json()) as GatewayContractErrorBody;
+      expect(body.error.code).toBe("UNHANDLED_ERROR");
+      expect(JSON.stringify(body)).not.toContain("Retry;");
+      expect(audits.map((event) => [event.type, event.reason])).toEqual([
+        ["sdk.gateway.stream.denied", "authority_query_invalid"],
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("an open stream whose question turns out malformed closes with its own reason too", async () => {
+    const record = { current: liveContext() as ContextRecord | null };
+    const { reader, audits } = await openStream(record, 10);
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+      kind: "local",
+      decide() {
+        throw new PermissionSourceError("ACCESS_QUERY_INVALID", "objectId is empty");
+      },
+    } as unknown as PermissionSource);
+    try {
+      await readAll(reader);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(audits.find((event) => event.type === "sdk.gateway.stream.closed")?.reason).toBe("authority_query_invalid");
+  });
+
+  it("ends an open stream with its own reason, not as a revocation", async () => {
+    const record = { current: liveContext() as ContextRecord | null };
+    const { reader, audits } = await openStream(record, 10);
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue(unavailableSource());
+    try {
+      await readAll(reader);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(audits.find((event) => event.type === "sdk.gateway.stream.closed")?.reason).toBe("authority_unavailable");
   });
 });

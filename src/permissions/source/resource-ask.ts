@@ -46,8 +46,32 @@ export function askResourceSource(
       log.warn("The permission source could not answer a resource check", {
         code: error.code,
         error: error.message,
+        permission,
+        objectType,
       });
     }
+    throw error;
+  }
+}
+
+/**
+ * The same question for a check that builds what a turn or an app is issued, or that filters what it may use: a gate
+ * that can only OPEN something ("may this app hold this capability?"). A source that cannot answer is a NO there,
+ * logged with its cause, never a yes (invariant I6), and never an exception that breaks the turn or the listing; an
+ * error that is not a permission failure is raised, never hidden. The commands that answer a person ask
+ * `askResourceSource` instead and say "authority unavailable".
+ */
+export function askResourceSourceOrRefuse(
+  subject: ResourceSubject,
+  permission: string,
+  objectType: string,
+  objectIds: readonly string[],
+  source?: PermissionSource,
+): boolean {
+  try {
+    return askResourceSource(subject, permission, objectType, objectIds, source);
+  } catch (error) {
+    if (error instanceof PermissionSourceError) return false;
     throw error;
   }
 }

@@ -261,6 +261,8 @@ function invalidQueryReason(query: AccessQuery): string | null {
       return typeof subject.agentId === "string" && subject.agentId ? null : "agentId is empty";
     if (subject.kind === "context")
       return subject.context && typeof subject.context === "object" ? null : "context is missing";
+    if (subject.kind === "capabilities")
+      return Array.isArray(subject.capabilities) ? null : "capabilities is not a list";
     return "unknown subject kind";
   }
   if (query.kind !== "person-turn") return "unknown query kind";

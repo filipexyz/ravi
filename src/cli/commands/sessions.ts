@@ -131,7 +131,7 @@ import {
 import { DEFAULT_RUNTIME_PROBE_TIMEOUT_MS, type RuntimeProbeResult } from "../../runtime/runtime-probe.js";
 import { getRuntimeModelPreset } from "../../runtime/model-preset-store.js";
 import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../command-access.js";
-import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import {
   decisionHeadline,
   formatDecisionQuestion,
@@ -1830,19 +1830,15 @@ function buildSessionActionsPayload(session: SessionEntry, options: { limit?: nu
     surfaces.some((surface) => surface.channel.toLowerCase() === "slack" && surface.chatType !== "thread") &&
     (!isScopeEnforced(scopeCtx) || canModifySession(scopeCtx, ref)) &&
     (!runtimeContext ||
-      listCliCommandAccessCandidates({
-        group: "sessions",
-        command: "thread-configure",
-        access: THREAD_CONFIGURE_COMMAND_ACCESS,
-        input: {},
-        source: "tool",
-      }).some((candidate) =>
-        canWithCapabilities(
-          runtimeContext.capabilities ?? [],
-          candidate.permission,
-          candidate.objectType,
-          candidate.objectId,
-        ),
+      askSnapshotSource(
+        runtimeContext.capabilities ?? [],
+        listCliCommandAccessCandidates({
+          group: "sessions",
+          command: "thread-configure",
+          access: THREAD_CONFIGURE_COMMAND_ACCESS,
+          input: {},
+          source: "tool",
+        }),
       ));
   const configureThreadHints = toolHints.configureThread;
   if (!canConfigureThread) delete toolHints.configureThread;

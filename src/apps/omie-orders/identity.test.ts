@@ -357,6 +357,67 @@ test("native identity lookup supports only configured aliases and rejects confli
   ).toBeNull();
 });
 
+for (const [name, capabilities, expected] of [
+  [
+    "a contact chat overlay that holds everything the query needs lets it run",
+    [{ permission: "admin", objectType: "system", objectId: "*" }],
+    true,
+  ],
+  ["a contact chat overlay that holds none of it refuses, even when the child's own grants allow", [], false],
+] as const) {
+  test(name, async () => {
+    const f = fixture();
+    f.root.metadata!.actorAuthorizationMode = "user-overlay";
+    const runtime = nativeRuntime("produtos/pedido:ListarPedidos", {
+      scope: SCOPE,
+      identities: f.store,
+      allowed: () => true, // the child's own capabilities allow everything: only the overlay can refuse
+      contactOverlay: () => ({ active: true, eligible: true, capabilities: [...capabilities] }) as any,
+      authority: withMembers(f, { conversationsMembers: async () => ({ members: ["USYNTHETIC1"] }) }),
+    });
+    expect(await runtime.canInvokeApp(verifiedCaller(f.store), false)).toBe(expected);
+  });
+}
+
+for (const [name, capabilities, expected] of [
+  [
+    "the default check lets a child context that holds everything run the query",
+    [{ permission: "admin", objectType: "system", objectId: "*" }],
+    true,
+  ],
+  ["the default check refuses a child context that holds nothing", [], false],
+] as const) {
+  test(name, async () => {
+    const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../../test/ravi-state.js");
+    const { createRuntimeContext } = await import("../../runtime/context-registry.js");
+    const { dbCreateAgent } = await import("../../router/router-db.js");
+    const { runWithContext } = await import("../../cli/context.js");
+    const state = await createIsolatedRaviState("omie-default-allowed-");
+    try {
+      const f = fixture();
+      dbCreateAgent({ id: SCOPE.executor, cwd: "/tmp/omie-default-allowed" });
+      const child = createRuntimeContext({
+        kind: "test-runtime",
+        agentId: SCOPE.executor,
+        capabilities: [...capabilities],
+      });
+      // No `allowed` handed in: the host asks the permission source about the context the call runs under.
+      const runtime = nativeRuntime("produtos/pedido:ListarPedidos", {
+        scope: SCOPE,
+        identities: f.store,
+        contactOverlay: () => ({ active: false }) as any,
+        authority: withMembers(f, { conversationsMembers: async () => ({ members: ["USYNTHETIC1"] }) }),
+      });
+      const allowed = await runWithContext({ agentId: SCOPE.executor, context: child }, () =>
+        runtime.canInvokeApp(verifiedCaller(f.store), false),
+      );
+      expect(allowed).toBe(expected);
+    } finally {
+      await cleanupIsolatedRaviState(state);
+    }
+  });
+}
+
 for (const timing of ["before-call", "during-membership"] as const) {
   test(`contact untag revokes an existing child while Slack membership remains: ${timing}`, async () => {
     const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../../test/ravi-state.js");

@@ -2,7 +2,8 @@ import { emitCliAuditEvent } from "../../../cli/audit.js";
 import { currentConsoleInvocation } from "../console-context.js";
 import { buildAuditContextProvenance } from "../../../permissions/audit-provenance.js";
 import { flushPermissionAuditEvents, recordAndEmitPermissionDenial } from "../../../permissions/denials.js";
-import { canWithCapabilityContext } from "../../../permissions/provider-runtime.js";
+import { askResourceSource } from "../../../permissions/source/resource-ask.js";
+import { PermissionSourceError } from "../../../permissions/source/types.js";
 import { publish } from "../../../nats.js";
 import type { ContextRecord } from "../../../router/router-db.js";
 import { errorResponse, methodNotAllowed, notFound, permissionDenied, unauthorized } from "../errors.js";
@@ -59,12 +60,37 @@ export async function handleStreamingRequest(
     return notFound(url.pathname);
   }
 
-  const allowed = canWithCapabilityContext(
-    resolved.contextRecord,
-    matched.match.scope.permission,
-    matched.match.scope.objectType,
-    matched.match.scope.objectId,
-  );
+  // A source that cannot answer is neither a yes nor a no: the stream does not open, and the reply says so (503),
+  // not "permission denied".
+  let allowed: boolean;
+  try {
+    allowed = askResourceSource(
+      { kind: "context", context: resolved.contextRecord },
+      matched.match.scope.permission,
+      matched.match.scope.objectType,
+      [matched.match.scope.objectId],
+    );
+  } catch (error) {
+    if (!(error instanceof PermissionSourceError)) throw error;
+    // The attempt reaches the stream audit trail under the `denied` event type (there is no `unavailable` one yet) with
+    // its own reason. It is not a permission denial (nothing was denied), so it is not written to the denials table.
+    await emitStreamAudit(
+      buildAuditEvent(
+        "sdk.gateway.stream.denied",
+        matched.channel,
+        matched.match,
+        url,
+        contextRecord,
+        0,
+        error.retryable ? "authority_unavailable" : "authority_query_invalid",
+      ),
+      options.streaming?.emitAudit,
+    );
+    // A failed read may work on the next try (503, retry); a malformed question never will (500, do not retry).
+    return error.retryable
+      ? errorResponse(503, "AuthorityUnavailable", { reason: error.message })
+      : errorResponse(500, "InternalError", { reason: error.message });
+  }
   if (!allowed) {
     const audit = buildAuditEvent(
       "sdk.gateway.stream.denied",
@@ -103,15 +129,23 @@ export async function handleStreamingRequest(
       authLoss = "revoked";
     } else if (live.expiresAt && live.expiresAt <= now) {
       authLoss = "expired";
-    } else if (
-      !canWithCapabilityContext(
-        live,
-        matched.match.scope.permission,
-        matched.match.scope.objectType,
-        matched.match.scope.objectId,
-      )
-    ) {
-      authLoss = "permission_revoked";
+    } else {
+      // A source that cannot answer ends the stream (nothing may stay open on a read that failed) but is not called a
+      // revocation: the close reason says what happened.
+      try {
+        if (
+          !askResourceSource(
+            { kind: "context", context: live },
+            matched.match.scope.permission,
+            matched.match.scope.objectType,
+            [matched.match.scope.objectId],
+          )
+        )
+          authLoss = "permission_revoked";
+      } catch (error) {
+        if (!(error instanceof PermissionSourceError)) throw error;
+        authLoss = error.retryable ? "authority_unavailable" : "authority_query_invalid";
+      }
     }
     if (authLoss) streamAbort.abort();
     return !authLoss;
@@ -183,6 +217,14 @@ function safeDecodePathSegment(segment: string): string | null {
   }
 }
 
+/**
+ * A stream accepts any query string on a matched path, and the audit copies it as `filters`. The values of keys that
+ * carry a secret (a token, a password, a key, a signature, a code, a cookie, an authorization) never reach the audit
+ * trail: the key stays, so the trail still says it was sent.
+ */
+const SENSITIVE_QUERY_KEY =
+  /token|secret|pass(word|wd)?|pwd|key|auth|bearer|signature|sig|code|cookie|credential|session/i;
+
 function buildAuditEvent(
   type: StreamAuditEvent["type"],
   channel: StreamChannel,
@@ -195,7 +237,8 @@ function buildAuditEvent(
   const parentContextId =
     typeof contextRecord.metadata?.parentContextId === "string" ? contextRecord.metadata.parentContextId : null;
   const filters: Record<string, string> = {};
-  for (const [key, value] of url.searchParams.entries()) filters[key] = value;
+  for (const [key, value] of url.searchParams.entries())
+    filters[key] = SENSITIVE_QUERY_KEY.test(key) ? "[redacted]" : value;
   return {
     type,
     channel: channel.name,

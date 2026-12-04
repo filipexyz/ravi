@@ -5,12 +5,7 @@
     "capability-evaluation": {
       "src/approval/grantor.ts": 3,
       "src/approval/service.ts": 4,
-      "src/apps/composition.ts": 2,
-      "src/apps/hooks/context-key.ts": 2,
-      "src/apps/omie-orders/native.ts": 3,
-      "src/apps/permissions.ts": 2,
       "src/apps/restricted-turn.ts": 2,
-      "src/apps/router.ts": 2,
       "src/bash/hook.ts": 8,
       "src/bot.live.fixture.ts": 2,
       "src/bot.runtime-guards.fixture.ts": 2,
@@ -18,12 +13,7 @@
       "src/bridge/native.ts": 5,
       "src/bridge/service.ts": 2,
       "src/cli/caller-cwd.ts": 2,
-      "src/cli/commands/agents.ts": 2,
-      "src/cli/commands/context.ts": 2,
-      "src/cli/commands/doctor.ts": 2,
-      "src/cli/commands/mcp.ts": 2,
       "src/cli/commands/permissions.ts": 3,
-      "src/cli/commands/sessions.ts": 2,
       "src/credentials/authorization.ts": 3,
       "src/cron/shell-context.ts": 2,
       "src/knowledge/prompt-section.ts": 1,
@@ -43,8 +33,7 @@
       "src/runtime/context-registry.ts": 3,
       "src/runtime/host-services.ts": 7,
       "src/runtime/runtime-request-context.ts": 3,
-      "src/runtime/skill-capability-implication.ts": 4,
-      "src/sdk/gateway/streaming/handler.ts": 3
+      "src/runtime/skill-capability-implication.ts": 4
     },
     "chat-grants": {
       "src/cli/commands/permissions.ts": 1,

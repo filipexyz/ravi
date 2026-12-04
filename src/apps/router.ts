@@ -23,11 +23,8 @@ import { runWithCliAudit } from "../cli/audit.js";
 import { getContext } from "../cli/context.js";
 import { getCallerCwd } from "../cli/caller-cwd.js";
 import { CliExpectedError } from "../cli/expected-error.js";
-import {
-  AppPermissionProviderDeniedError,
-  canWithCapabilityContext,
-  evaluateAppPermissionProvider,
-} from "../permissions/provider-runtime.js";
+import { AppPermissionProviderDeniedError, evaluateAppPermissionProvider } from "../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../permissions/source/resource-ask.js";
 import {
   getRuntimeContextFromEnv,
   issueRuntimeContext,
@@ -662,11 +659,11 @@ function planComposition(
  */
 const APPS_RUN_ACCESS_FORMS = ["mutate:apps:run", "mutate:apps.run:*", "execute:group:apps_run"] as const;
 
-function publicRoutingCapability(invoker: ContextRecord | undefined): string | undefined {
+export function publicRoutingCapability(invoker: ContextRecord | undefined): string | undefined {
   if (!invoker) return undefined;
   const held = APPS_RUN_ACCESS_FORMS.find((form) => {
     const [permission, objectType, objectId] = form.split(":") as [string, string, string];
-    return canWithCapabilityContext(invoker, permission, objectType, objectId);
+    return askResourceSourceOrRefuse({ kind: "context", context: invoker }, permission, objectType, [objectId]);
   });
   return held ?? APPS_RUN_ACCESS_FORMS[0];
 }

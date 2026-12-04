@@ -226,6 +226,27 @@ describe("LocalPermissionSource, snapshot-any questions", () => {
     expect((caught as PermissionSourceError).code).toBe("AUTHORITY_UNAVAILABLE");
   });
 
+  it("hands a snapshot of capabilities to the calculation untouched, so the configured chain judges it", () => {
+    const seen: unknown[] = [];
+    const wired = createLocalPermissionSource({
+      resourceAccess(subject) {
+        seen.push(subject);
+        return false;
+      },
+    });
+    const capabilities = [{ permission: "use", objectType: "tool", objectId: "ToolSearch" }];
+    expect(
+      wired.decide({
+        kind: "resource-access",
+        subject: { kind: "capabilities", capabilities },
+        permission: "use",
+        objectType: "tool",
+        objectIds: ["ToolSearch"],
+      }),
+    ).toMatchObject({ allowed: false, matched: null });
+    expect(seen).toEqual([{ kind: "capabilities", capabilities }]);
+  });
+
   it("answers a resource question with the injected calculation, in order, and fails closed when it is missing or throws", () => {
     const asked: string[] = [];
     const wired = createLocalPermissionSource({
@@ -278,6 +299,7 @@ describe("LocalPermissionSource, snapshot-any questions", () => {
       { ...resourceQuery, objectIds: [""] },
       { ...resourceQuery, subject: { kind: "agent" as const, agentId: "" } },
       { ...resourceQuery, subject: { kind: "nobody" } as never },
+      { ...resourceQuery, subject: { kind: "capabilities", capabilities: "all of them" } as never },
     ]) {
       expect(codeOf(() => wired.decide(bad))).toBe("ACCESS_QUERY_INVALID");
     }
