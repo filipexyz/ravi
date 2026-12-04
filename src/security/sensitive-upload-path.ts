@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, resolve, sep } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
-import { safeRealpathSync } from "../fs/safe-realpath.js";
+import { followedSpecialFileKind, safeRealpathSync } from "../fs/safe-realpath.js";
 
 /**
  * Files Ravi never uploads or sends as media to a channel, whoever asks.
@@ -36,7 +36,8 @@ export type SensitiveUploadReason =
   | "credential_directory"
   | "credential_file"
   | "secret_file_name"
-  | "hard_link";
+  | "hard_link"
+  | "not_regular_file";
 
 export class SensitiveUploadPathError extends Error {
   constructor(
@@ -55,6 +56,8 @@ const PRIVATE_KEY_NAMES = new Set(["id_rsa", "id_ecdsa", "id_ed25519", "id_dsa"]
 const SECRET_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"];
 
 const MESSAGES: Record<Exclude<SensitiveUploadReason, "not_found" | "unresolvable">, string> = {
+  not_regular_file:
+    "A named pipe, socket or device cannot be uploaded or sent as media; send a regular file (reading a pipe would block).",
   ravi_state: "A file inside the Ravi state directory cannot be uploaded or sent as media.",
   credential_directory:
     "A file inside a credentials directory (~/.ssh, ~/.aws, ...) cannot be uploaded or sent as media.",
@@ -129,8 +132,8 @@ export function sensitiveUploadReason(
 /** True for the reasons that name a protected file; `not_found` and `unresolvable` are not among them. */
 function isSensitiveReason(
   reason: SensitiveUploadReason | null,
-): reason is Exclude<SensitiveUploadReason, "not_found" | "unresolvable"> {
-  return reason !== null && reason !== "not_found" && reason !== "unresolvable";
+): reason is Exclude<SensitiveUploadReason, "not_found" | "unresolvable" | "not_regular_file"> {
+  return reason !== null && reason !== "not_found" && reason !== "unresolvable" && reason !== "not_regular_file";
 }
 
 /**
@@ -156,5 +159,11 @@ export function assertUploadablePath(filePath: string, options: { home?: string;
     throw new SensitiveUploadPathError(reason, "The file cannot be resolved.");
   }
   if (reason) throw new SensitiveUploadPathError(reason, MESSAGES[reason]);
-  return safeRealpathSync(resolve(filePath));
+  const real = safeRealpathSync(resolve(filePath));
+  // A pipe, socket or device passes every refusal above (it is not a protected file) but the reader that follows would
+  // park on it: refuse it here, where every uploader already passes, so no caller has to remember to.
+  if (followedSpecialFileKind(real)) {
+    throw new SensitiveUploadPathError("not_regular_file", MESSAGES.not_regular_file);
+  }
+  return real;
 }

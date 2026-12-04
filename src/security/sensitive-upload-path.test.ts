@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import {
   SensitiveUploadPathError,
   assertNotSensitiveUploadPath,
@@ -59,6 +60,23 @@ describe("files Ravi never uploads or sends as media", () => {
     expect(realpathSync(viaLinks)).toBe(realpathSync(credentials));
     expect(sensitiveUploadReason(viaLinks, options())).toBe("credential_directory");
   });
+
+  it("refuses a named pipe, and a link to one, without blocking (real mkfifo, child process with a hard timeout)", () => {
+    const pipe = join(outside, "pipe");
+    makeFifo(pipe);
+    const viaLink = join(outside, "link-to-pipe");
+    symlinkSync(pipe, viaLink);
+    for (const path of [pipe, viaLink]) {
+      const result = probeInChild(
+        `import { assertUploadablePath } from "./src/security/sensitive-upload-path.ts";
+try { assertUploadablePath(process.env.P!); console.log("UPLOADABLE"); }
+catch (e) { console.log((e as { reason?: string }).reason ?? "error"); }`,
+        { P: path },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("not_regular_file");
+    }
+  }, 20_000);
 
   it("refuses every credentials directory under home", () => {
     for (const dir of [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh"]) {
