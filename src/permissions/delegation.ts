@@ -1,6 +1,8 @@
 import { resolveToolGroup } from "../cli/tool-registry.js";
 import type { ContextCapability } from "../router/router-db.js";
-import { canWithCapabilities, toolObjectIdsReachOneTool } from "./capability-snapshot.js";
+import { toolObjectIdsReachOneTool } from "./capability-snapshot.js";
+import { isCompleteCandidate } from "./source/candidate.js";
+import { askSnapshotSource } from "./source/snapshot-ask.js";
 
 export const DELEGATED_AUTHORITY_MODE = "delegated";
 export const TURN_SCOPED_AUTHORITY_KIND = "turn-runtime";
@@ -180,14 +182,19 @@ export function capabilitySetCovers(capabilities: ContextCapability[], required:
 }
 
 function capabilitySetAllows(capabilities: ContextCapability[], candidate: ContextCapability): boolean {
-  if (canWithCapabilities(capabilities, candidate.permission, candidate.objectType, candidate.objectId)) {
+  // Asked of the permission source (the snapshot rule is its own). A half-asked capability is covered by nobody.
+  if (!isCompleteCandidate(candidate)) return false;
+  if (askSnapshotSource(capabilities, [candidate])) {
     return true;
   }
 
   if (candidate.permission === "use" && candidate.objectType === "toolgroup" && candidate.objectId !== "*") {
     const members = resolveToolGroup(candidate.objectId);
     return Boolean(
-      members?.length && members.every((toolName) => canWithCapabilities(capabilities, "use", "tool", toolName)),
+      members?.length &&
+        members.every((toolName) =>
+          askSnapshotSource(capabilities, [{ permission: "use", objectType: "tool", objectId: toolName }]),
+        ),
     );
   }
 

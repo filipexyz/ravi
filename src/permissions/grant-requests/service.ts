@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { actorCanGrantRequestedPermission } from "../../approval/grantor.js";
 import { logger } from "../../utils/logger.js";
 import { applyPermissionGrant } from "../apply-grant.js";
-import { canWithCapabilities } from "../capability-snapshot.js";
+import { installationOwnerContactIds } from "../source/owner-contacts.js";
+import { askSnapshotSource } from "../source/snapshot-ask.js";
 import { resolveContactChatOverlay } from "../contact-policy-permissions-provider.js";
 import { emitPermissionGrantAudit } from "../denials.js";
 import { materializeSubjectCapabilities } from "../provider-runtime.js";
-import { findContactsByTag } from "../../contacts.js";
 import {
   agentContactSandboxOf,
   agentRuntimeProfileOf,
@@ -149,12 +149,7 @@ const defaultDependencies: GrantRequestServiceDependencies = {
 
 /** The gate a contact must pass to approve full access, independent of channel. */
 export function contactHoldsAdmin(contactId: string): boolean {
-  return canWithCapabilities(
-    materializeSubjectCapabilities("contact", contactId),
-    FULL_ACCESS_CAPABILITY.permission,
-    FULL_ACCESS_CAPABILITY.objectType,
-    FULL_ACCESS_CAPABILITY.objectId,
-  );
+  return askSnapshotSource(materializeSubjectCapabilities("contact", contactId), [FULL_ACCESS_CAPABILITY]);
 }
 
 /**
@@ -176,26 +171,7 @@ export function contactHoldsAdmin(contactId: string): boolean {
 export function contactHoldsFullAccessInChat(contactId: string, chatId: string): boolean {
   const overlay = resolveContactChatOverlay({ contactId, chatId });
   if (!overlay.active) return contactHoldsAdmin(contactId);
-  return (
-    overlay.eligible &&
-    canWithCapabilities(
-      overlay.capabilities,
-      FULL_ACCESS_CAPABILITY.permission,
-      FULL_ACCESS_CAPABILITY.objectType,
-      FULL_ACCESS_CAPABILITY.objectId,
-    )
-  );
-}
-
-/** Contacts tagged `permission-owner`: the only approvers of a plan that widens an agent. */
-function ownerContactIds(): Set<string> {
-  // A pending or blocked contact holds no capability, so it is no owner either (checked here
-  // too, not only through the admin gate, so the rule does not rest on another layer).
-  return new Set(
-    findContactsByTag("permission-owner")
-      .filter((contact) => contact.status === "allowed")
-      .map((contact) => contact.id),
-  );
+  return overlay.eligible && askSnapshotSource(overlay.capabilities, [FULL_ACCESS_CAPABILITY]);
 }
 
 /** The plan would change nothing: the contact already holds it there, or the agent is already full-access. */
@@ -226,7 +202,7 @@ function resolveGrantorTargets(plan: GrantRequestPlan, candidates: readonly Gran
   const targets: GrantorTarget[] = [];
   const adminByContact = new Map<string, boolean>();
   // Widening an agent reaches every chat it serves: only the installation owner is asked.
-  const owners = planNeedsOwner(plan) ? ownerContactIds() : null;
+  const owners = planNeedsOwner(plan) ? installationOwnerContactIds() : null;
   for (const adapter of candidates) {
     for (const contact of adapter.listReachableContacts()) {
       if (isContactChatGrantPlan(plan) && contact.contactId === plan.contactId) continue;
@@ -363,7 +339,7 @@ export async function requestGrant(
   const open = findOpenGrantRequest(input.plan, now);
   if (open) {
     // An open request nobody can decide any more (its approvers lost the owner tag) is closed, not reused.
-    const owners = planNeedsOwner(open.plan) ? ownerContactIds() : null;
+    const owners = planNeedsOwner(open.plan) ? installationOwnerContactIds() : null;
     if (!owners || open.grantorContactIds.some((contactId) => owners.has(contactId))) {
       return { request: open, deliveries: listGrantRequestDeliveries(open.id), reused: true };
     }
@@ -488,7 +464,7 @@ export function decideGrantRequest(
   }
   // A plan that widens an agent is decided by the owner as they are NOW: a contact who lost the
   // owner tag (or was blocked) since the request was offered no longer decides it.
-  if (planNeedsOwner(record.plan) && !ownerContactIds().has(approverContactId)) {
+  if (planNeedsOwner(record.plan) && !installationOwnerContactIds().has(approverContactId)) {
     return { kind: "refused", reason: "not_grantor", request: record };
   }
 

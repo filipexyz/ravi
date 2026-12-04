@@ -143,10 +143,41 @@ const DECLARED_CHANGES: ReadonlyArray<string> = [
   "issue|chain=default|parent=execute-any|asks=incomplete-object",
 ];
 
+/**
+ * The delegation algebra asks the permission source since PR 1e-2: a half-asked requirement (an empty permission or object id)
+ * that a set holding a wildcard used to "cover" is now covered by nobody. Every one of these rows moves from true to false,
+ * toward NO; any other `covers` row is byte for byte the same. Declared with the golden of who may approve, which owns the rule.
+ */
+const DECLARED_COVERS_CHANGES: ReadonlyArray<string> = [
+  "covers|chain=default|set=admin-but-denied|required=incomplete-object",
+  "covers|chain=default|set=admin-but-denied|required=incomplete-permission",
+  "covers|chain=default|set=admin-system|required=incomplete-object",
+  "covers|chain=default|set=admin-system|required=incomplete-permission",
+  "covers|chain=default|set=execute-any|required=incomplete-object",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=incomplete-object",
+  "covers|chain=external-authority-only|set=admin-but-denied|required=incomplete-permission",
+  "covers|chain=external-authority-only|set=admin-system|required=incomplete-object",
+  "covers|chain=external-authority-only|set=admin-system|required=incomplete-permission",
+  "covers|chain=external-authority-only|set=execute-any|required=incomplete-object",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=incomplete-object",
+  "covers|chain=unknown-provider|set=admin-but-denied|required=incomplete-permission",
+  "covers|chain=unknown-provider|set=admin-system|required=incomplete-object",
+  "covers|chain=unknown-provider|set=admin-system|required=incomplete-permission",
+  "covers|chain=unknown-provider|set=execute-any|required=incomplete-object",
+];
+
 function check(rows: Record<string, unknown>) {
   const next = sorted(rows);
   if (process.env.UPDATE_GOLDEN === "1") {
-    writeFileSync(GOLDEN_PATH, `${JSON.stringify(next, null, 2)}\n`);
+    // The declared rows are the answers of the code BEFORE the move: a refresh must keep what the fixture already
+    // stores for them, or the normal check ("before" is true / throws:?:) could never pass again.
+    if (existsSync(GOLDEN_PATH)) {
+      const stored = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>;
+      for (const key of [...DECLARED_CHANGES, ...DECLARED_COVERS_CHANGES]) {
+        if (key in stored) next[key] = stored[key];
+      }
+    }
+    writeFileSync(GOLDEN_PATH, `${JSON.stringify(sorted(next), null, 2)}\n`);
     return;
   }
   expect(existsSync(GOLDEN_PATH)).toBe(true);
@@ -157,6 +188,12 @@ function check(rows: Record<string, unknown>) {
     expect(String(next[key]).startsWith("throws:PERMISSION_DENIED:Capability not granted by parent context:")).toBe(
       true,
     );
+    delete golden[key];
+    delete next[key];
+  }
+  for (const key of DECLARED_COVERS_CHANGES) {
+    expect(golden[key]).toBe("true");
+    expect(next[key]).toBe("false");
     delete golden[key];
     delete next[key];
   }
