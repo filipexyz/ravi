@@ -91,6 +91,19 @@ function turn(
 
 afterEach(() => unregisterOmieConversationAuthority("examplechat"));
 
+test("the caller is governed by a contact's chat grants only when the verified turn is the overlay mode the issuer wrote", () => {
+  const governed = (mode: unknown) => {
+    const state = { channelOk: true, identityOk: true, member: true, calls: [] as string[] };
+    const { store, contexts } = turn(OTHER, fakeAuthority(state));
+    if (mode !== undefined) contexts.get("root")!.metadata!.actorAuthorizationMode = mode;
+    return verifiedCaller(store).contactGoverned;
+  };
+  expect(governed("user-overlay")).toBe(true);
+  for (const mode of [undefined, "invoke-only", "console-bridge", "USER-OVERLAY", 1, null]) {
+    expect(governed(mode), String(mode)).toBe(false);
+  }
+});
+
 test("a turn from another registered channel type is verified by that channel's adapter", () => {
   const state = { channelOk: true, identityOk: true, member: true, calls: [] as string[] };
   const { store } = turn(OTHER, fakeAuthority(state));

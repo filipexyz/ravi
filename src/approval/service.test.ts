@@ -38,6 +38,7 @@ import {
   type PersonAnswerRequest,
 } from "./service.js";
 import { resolvePersonDirectChatTarget } from "./direct-chat-target.js";
+import { buildPermissionGrantMetadata } from "./grant-metadata.js";
 import { setApprovalGrantorRouterConfigForTest } from "../channels/slack/grantors.js";
 import {
   SLACK_APPROVAL_ACTION_APPROVE,
@@ -2640,5 +2641,47 @@ describe("person-bound answers", () => {
       });
       expect(sent).toEqual([]);
     });
+  });
+});
+
+describe("the chat a permission card may grant in, for a turn a contact's chat grants governed", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-grant-metadata-overlay-");
+  });
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("falls back to the chat the overlay was issued for, with or without the `chat:` prefix, and to none when there is none", () => {
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "120363400000004001@g.us",
+      chatType: "group",
+      title: "Overlay chat",
+    });
+    const context = (userOverlayChat?: string) =>
+      ({
+        contextId: "ctx_grant_meta",
+        kind: "turn-runtime",
+        agentId: "grant-meta-agent",
+        capabilities: [],
+        metadata: {
+          actorPrincipal: "contact:c1",
+          actorAuthorizationMode: "user-overlay",
+          ...(userOverlayChat === undefined ? {} : { userOverlayChat }),
+        },
+      }) as unknown as Parameters<typeof buildPermissionGrantMetadata>[0]["context"];
+    const input = (ctx: ReturnType<typeof context>) => ({
+      context: ctx,
+      capability: { permission: "use", objectType: "tool", objectId: "Read" },
+      adminUserIds: ["U1"],
+    });
+    expect(buildPermissionGrantMetadata(input(context(`chat:${chat.id}`)))?.targets.chatId).toBe(chat.id);
+    expect(buildPermissionGrantMetadata(input(context(chat.id)))?.targets.chatId).toBe(chat.id);
+    // No canonical chat, no overlay chat: nothing to key a grant on, so no buttons.
+    expect(buildPermissionGrantMetadata(input(context()))).toBeNull();
+    expect(buildPermissionGrantMetadata(input(context("")))).toBeNull();
   });
 });

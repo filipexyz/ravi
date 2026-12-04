@@ -17,7 +17,7 @@ import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { resolveRuntimePromptSource } from "../../runtime/runtime-request-builder.js";
 import { issueTurnAuthorityForAppHook } from "../../runtime/runtime-request-context.js";
 import { resolveRuntimeTurnOrigin } from "../../runtime/turn-origin.js";
-import { canWithCapabilityContext } from "../../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../../permissions/source/resource-ask.js";
 import { tryParseRaviAppCapability } from "../command.js";
 import type { RaviAppManifestRecord } from "../types.js";
 import { appHookErrorCause } from "./runner.js";
@@ -122,7 +122,9 @@ export function issueAppHookContextKey(
     const capability = tryParseRaviAppCapability(entry);
     if (
       capability &&
-      canWithCapabilityContext(authority, capability.permission, capability.objectType, capability.objectId)
+      askResourceSourceOrRefuse({ kind: "context", context: authority }, capability.permission, capability.objectType, [
+        capability.objectId,
+      ])
     ) {
       granted.push(capability);
     } else {

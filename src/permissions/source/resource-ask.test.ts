@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createLocalPermissionSource } from "./local.js";
-import { askResourceSource, resourceSubjectOf } from "./resource-ask.js";
+import { askResourceSource, askResourceSourceOrRefuse, resourceSubjectOf } from "./resource-ask.js";
 import { PermissionSourceError, type PermissionSource } from "./types.js";
 
 const operator = { kind: "local-operator" as const };
@@ -45,6 +45,37 @@ describe("askResourceSource", () => {
       },
     } as unknown as PermissionSource;
     expect(() => askResourceSource(operator, "read", "mailbox", ["m1"], bug)).toThrow("a bug");
+  });
+});
+
+describe("askResourceSourceOrRefuse", () => {
+  it("returns what the source decides, like the question that raises", () => {
+    const yes = createLocalPermissionSource({
+      resourceAccess(_s, _p, _t, id) {
+        return id === "m2";
+      },
+    });
+    expect(askResourceSourceOrRefuse(operator, "use", "app", ["m1", "m2"], yes)).toBe(true);
+    expect(askResourceSourceOrRefuse(operator, "use", "app", ["m1"], yes)).toBe(false);
+  });
+
+  it("a source that cannot answer is a NO, never a yes and never an exception that breaks the turn", () => {
+    const locked = createLocalPermissionSource({
+      resourceAccess() {
+        throw new Error("database is locked");
+      },
+    });
+    expect(askResourceSourceOrRefuse(operator, "use", "app", ["a"], locked)).toBe(false);
+  });
+
+  it("an error that is not a permission failure is raised, never hidden", () => {
+    const bug = {
+      kind: "local",
+      decide() {
+        throw new TypeError("a bug");
+      },
+    } as unknown as PermissionSource;
+    expect(() => askResourceSourceOrRefuse(operator, "use", "app", ["a"], bug)).toThrow("a bug");
   });
 });
 

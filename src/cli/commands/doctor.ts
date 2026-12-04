@@ -40,10 +40,10 @@ import type { AgentConfig } from "../../router/types.js";
 import { resolveAgentRuntimeDefaultProvider } from "../../runtime/agent-session-runtime-sync.js";
 import {
   authorizePermission,
-  canWithCapabilities,
   localOperatorCan,
   materializeSubjectCapabilities,
 } from "../../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../../permissions/source/resource-ask.js";
 import { inspectAgentInstructionFiles, type AgentInstructionState } from "../../runtime/agent-instructions.js";
 import {
   inspectExecutionPlane,
@@ -2274,7 +2274,7 @@ export function buildContactSandboxCheck(
   };
 }
 
-function buildAgentVisibilityMigrationCheck(
+export function buildAgentVisibilityMigrationCheck(
   agents: ReturnType<typeof dbListAgents>,
   deps: DoctorDeps,
 ): LegacyDoctorCheck {
@@ -2307,7 +2307,8 @@ function buildAgentVisibilityMigrationCheck(
   const capabilities = deps.materializeSubjectCapabilities("agent", defaultAgentId);
   const invisible = agents
     .filter((agent) => agent.id !== defaultAgentId)
-    .filter((agent) => !canWithCapabilities(capabilities, "view", "agent", agent.id))
+    // Judged by the configured provider chain, as it always was: a chain that names a missing provider fails the check.
+    .filter((agent) => !askResourceSourceOrRefuse({ kind: "capabilities", capabilities }, "view", "agent", [agent.id]))
     .map((agent) => agent.id);
 
   if (invisible.length > 0) {

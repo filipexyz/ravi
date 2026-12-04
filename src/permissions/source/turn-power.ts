@@ -50,7 +50,7 @@ export interface TurnPowerInput {
   actorDisplayName?: string;
   surfaceDisplayName?: string;
   consoleBinding?: { consoleUserId?: string; consoleOrgId?: string };
-  userOverlay?: ContactChatOverlay | null;
+  contactOverlay?: ContactChatOverlay | null;
   /** The caller a relayed turn borrows from; read once, at the point the derivation needs it. */
   relayCaller: () => RelayCaller;
 }
@@ -95,7 +95,7 @@ export function deriveTurnPower(options: TurnPowerInput): TurnPower {
   // In a chat governed by contact grants the sender's chat caps replace the
   // agent identity as the actor branch: agent_ceiling ∩ contact_chat_caps,
   // unless the sender's own power holds full access (`contactPowerCoversAgent`).
-  const governingOverlay = shouldMaterializeIdentity && options.userOverlay?.active ? options.userOverlay : null;
+  const governingOverlay = shouldMaterializeIdentity && options.contactOverlay?.active ? options.contactOverlay : null;
   const overlayLifted = governingOverlay !== null && contactPowerCoversAgent(governingOverlay);
   const userOverlay = overlayLifted ? null : governingOverlay;
   const relayCaller = options.relayCaller();
@@ -158,8 +158,11 @@ export function deriveTurnPower(options: TurnPowerInput): TurnPower {
         : options.actorResolution === "not_applicable"
           ? "not-applicable"
           : "invoke-only",
-      ...(options.userOverlay
-        ? buildUserOverlayMetadata(options.userOverlay, userOverlay ? "active" : overlayLifted ? "lifted" : "inactive")
+      ...(options.contactOverlay
+        ? buildUserOverlayMetadata(
+            options.contactOverlay,
+            userOverlay ? "active" : overlayLifted ? "lifted" : "inactive",
+          )
         : {}),
       ...(options.actorDisplayName ? { actorDisplayName: options.actorDisplayName } : {}),
       ...(options.surfacePrincipal ? { surfacePrincipal: formatPrincipal(options.surfacePrincipal) } : {}),

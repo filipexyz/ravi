@@ -65,7 +65,7 @@ import {
   writeCredentialsFile,
   type CredentialsFile,
 } from "../../runtime/credentials-store.js";
-import { canWithCapabilityContext } from "../../permissions/provider-runtime.js";
+import { askResourceSource } from "../../permissions/source/resource-ask.js";
 import { authorizeRuntimeContext } from "../../approval/service.js";
 import type { ContextCapability } from "../../router/router-db.js";
 import { buildPreToolUseDenyResult, emitBashDeniedAudit, evaluateBashPermission } from "../../bash/hook.js";
@@ -363,7 +363,7 @@ export class ContextCommands {
       permission,
       objectType,
       objectId,
-      allowed: canWithCapabilityContext(context, permission, objectType, objectId),
+      allowed: askResourceSource({ kind: "context", context }, permission, objectType, [objectId]),
       capabilitiesCount: context.capabilities.length,
     };
 

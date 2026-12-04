@@ -76,3 +76,12 @@ export function relayCallerContextIdOf(metadata: MetadataLike): unknown {
     ? (turnOrigin as Record<string, unknown>).callerContextId
     : undefined;
 }
+
+/**
+ * The limits are host-owned like the lineage: a derived context drops whatever the caller supplied, then takes the parent's
+ * (`inheritedTurnLimits`), so caller-supplied metadata can neither forge nor drop them.
+ */
+export function dropCallerSuppliedTurnLimits(derived: Record<string, unknown>): void {
+  for (const key of TURN_LIMIT_METADATA_KEYS) delete derived[key];
+  if (derived.actorAuthorizationMode === "user-overlay") delete derived.actorAuthorizationMode;
+}

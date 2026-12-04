@@ -29,7 +29,8 @@ export const PERMISSION_CODE_FAMILIES = [
     // `isActorBreakGlassLimitedContext`) is the target state, so those calls are not counted.
     id: "turn-marks",
     label: "Turn marks",
-    pattern: /actorBreakGlassWithheld|relayCallerUnrestricted|ownerAuthority|relayNarrowing|userOverlay/,
+    pattern:
+      /actorBreakGlassWithheld|relayCallerUnrestricted|ownerAuthority|relayNarrowing|userOverlay|actorAuthorizationMode|turnCapabilityCount|turnCapabilities/,
   },
 ] as const;
 

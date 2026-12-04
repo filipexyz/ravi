@@ -11,7 +11,7 @@ import {
 import { requestDigest } from "./auth.js";
 import { conversationDto, type BridgeStore, type Enrollment, type ConversationRow } from "./store.js";
 import { bridgeTurnAuthority } from "./authority.js";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 
 const MUTATIONS = new Set(["create", "send", "cancel", "decide"]);
 export interface BridgeRuntime {
@@ -323,7 +323,11 @@ export class BridgeService {
           throw new BridgeError("APPROVAL_STALE");
         const capability = JSON.parse(row.capability);
         const permitted = grant.agents.find((a) => a.id === conversation!.agent_id)!.approvalCapabilities;
-        if (!canWithCapabilities(permitted, capability.permission, capability.objectType, capability.objectId))
+        if (
+          !askSnapshotSource(permitted, [
+            { permission: capability.permission, objectType: capability.objectType, objectId: capability.objectId },
+          ])
+        )
           throw new BridgeError("NOT_FOUND_OR_DENIED");
         // The decision is bound to this invocation; the Console's current grant replaces the stale snapshot.
         this.store.db

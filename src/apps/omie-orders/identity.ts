@@ -3,6 +3,7 @@ import { AppError } from "./domain.js";
 import { type VerifiedIdentity } from "./access.js";
 import type { ConversationAuthority } from "./conversation-authority.js";
 import type { OmieScope } from "./scope.js";
+import { isOverlayTurn } from "../../permissions/source/issued-marks.js";
 
 export interface IdentityStore {
   scope: OmieScope;
@@ -79,7 +80,7 @@ export function verifiedCaller(store: IdentityStore): VerifiedIdentity {
   if (typeof verdict.platformUserId !== "string" || !verdict.platformUserId) deny();
   return {
     verified: true,
-    contactGoverned: context.metadata?.actorAuthorizationMode === "user-overlay",
+    contactGoverned: isOverlayTurn(context.metadata),
     contextId: child.contextId,
     source: { channel: SCOPE.channelType, account: SCOPE.account, rootChannel: SCOPE.channel },
     actor: { kind: "human", id: actor.contactId, platformUserId: verdict.platformUserId },

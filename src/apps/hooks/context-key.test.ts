@@ -162,6 +162,28 @@ describe("app hook context key: never more than the turn", () => {
     result.key.revoke();
   });
 
+  it("drops an entry a deny capability withholds, even when a wildcard grant would allow it", () => {
+    const result = issueAppHookContextKey(
+      {
+        app: app(["execute:group:bases", "execute:group:sessions"]),
+        appId: "crm",
+        agentId: agent.id,
+        sessionName: SESSION,
+        prompt: contactPrompt("c_1"),
+        timeoutMs: 1_500,
+      },
+      {
+        issueAuthority: turnAuthority([cap("admin", "system", "*"), cap("deny_execute", "group", "sessions")]),
+        resolveSource: () => undefined,
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.key.capabilities).toEqual(["execute:group:bases"]);
+    expect(result.key.dropped).toEqual(["execute:group:sessions"]);
+    result.key.revoke();
+  });
+
   it("never more than the manifest: a turn with admin gives the hook only what context.allow names", () => {
     const result = issueAppHookContextKey(
       {
