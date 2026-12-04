@@ -39,6 +39,8 @@ const NOT_A_TURN_CWD: Record<string, string> = {
   "cli/commands/daemon.ts": "detached restart of the daemon, started with the install directory as cwd",
   "cli/commands/service.ts": "the operator's own terminal (`ravi service tui`), cwd is the operator's",
   "cli/tui-launcher.ts": "the operator's own terminal (`ravi tui`), cwd is the operator's",
+  "fs/fifo-probe.ts":
+    "test helper (imported by *.test.ts only) that runs a snippet in a child bun against a mkfifo it made itself",
 };
 
 /**

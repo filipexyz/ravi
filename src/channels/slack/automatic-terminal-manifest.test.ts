@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../../fs/fifo-probe.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { getDb } from "../../router/router-db.js";
 import { reserveSlackAutomaticOutput } from "./automatic-output-circuit.js";
@@ -196,4 +197,23 @@ describe("frozen Slack automatic terminal", () => {
       assertSlackAutomaticTerminalPart(frozen, { type: "media", index: -1, media: source.media[0]! }),
     ).toThrow("ordinal");
   });
+});
+
+describe("a named pipe never parks the frozen Slack terminal", () => {
+  it("freezes a FIFO attachment as unavailable and reads nothing from it (real mkfifo, child process with a hard timeout)", () => {
+    const pipe = join(mediaDir, "pipe.png");
+    makeFifo(pipe);
+    const result = probeInChild(
+      `import { freezeSlackAutomaticTerminalManifest } from "./src/channels/slack/automatic-terminal-manifest.ts";
+const frozen = freezeSlackAutomaticTerminalManifest({
+  turnId: "turn-fifo", sourceId: "source:turn-fifo", sourceReceivedAt: 1000, scope: "installation:C123", kind: "final_answer",
+  target: { channel: "slack", accountId: "account", instanceId: "installation", chatId: "C123", threadId: "1.000001" },
+  text: "t", media: [{ type: "image", filePath: process.env.PIPE!, filename: "pipe.png", idempotencyKey: "image:pipe:hash" }],
+});
+console.log(JSON.stringify(frozen.mediaAvailabilityErrors));`,
+      { PIPE: pipe, RAVI_STATE_DIR: stateDir ?? "" },
+    );
+    expect(result.blocked).toBe(false);
+    expect(result.stdout.split("\n").pop()).toBe('["file_unavailable"]');
+  }, 20_000);
 });

@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
 import { configStore } from "../../config-store.js";
 import type { CredentialBrokerAuthority } from "../../credentials/broker.js";
 import type { ChannelConfig } from "../../router/router-db.js";
+import { readRegularFileSync } from "../../fs/safe-realpath.js";
 import { assertUploadablePath } from "../../security/sensitive-upload-path.js";
 import { findNativeChannelAccount } from "../account-resolution.js";
 import { resolveSlackCredentialConfigFromEnv, type SlackCredentialResolver } from "./credentials.js";
@@ -99,7 +99,7 @@ export async function sendSlackMedia(
     throw new Error(`Slack credentials not configured for channel "${channel.name}".`);
   }
 
-  const bytes = input.fileBytes ?? (await readFile(source ?? input.filePath));
+  const bytes = input.fileBytes ?? readRegularFileSync(source ?? input.filePath);
   const fetchImpl = dependencies.fetchImpl ?? fetch;
   const apiBaseUrl = (dependencies.apiBaseUrl ?? credentials.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL).replace(
     /\/+$/,

@@ -10,7 +10,6 @@ import {
   openSync,
   readdirSync,
   readSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -19,6 +18,7 @@ import {
 import { basename, join, sep } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CHANNEL_OUTBOUND_MAX_AGE_MS } from "./outbound-stream.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /**
  * The outbound media area: the one place a channel runner reads a file it was asked to send.
@@ -273,7 +273,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
   const root = input.root ?? outboundMediaRoot();
   let realRoot: string;
   try {
-    realRoot = realpathSync(root);
+    realRoot = safeRealpathSync(root);
   } catch (error) {
     throw missingFileError(error);
   }
@@ -291,7 +291,7 @@ export function resolveStagedOutboundMedia(input: ResolveStagedMediaInput): stri
 
   let real: string;
   try {
-    real = realpathSync(path);
+    real = safeRealpathSync(path);
   } catch (error) {
     throw missingFileError(error);
   }

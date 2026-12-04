@@ -18,9 +18,10 @@
  * the same tools it would need to touch them directly.
  */
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
+import { followedSpecialFileKind, NOT_A_REGULAR_FILE, safeRealpathSync } from "../fs/safe-realpath.js";
 import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
 import {
   providerConfigWriteDenial,
@@ -66,6 +67,17 @@ export function resolveCallerPath(path: string, mode: CallerPathMode = "read"): 
   const trimmed = path.trim().replace(/^~(?=\/|$)/, homedir());
   const resolved = !trimmed || isAbsolute(trimmed) ? trimmed : resolve(getCallerCwd(), trimmed);
   assertCallerFileAccess(resolved || getCallerCwd(), mode);
+  // The daemon reads or writes this path itself: a named pipe, socket or device (also behind a
+  // symlink) would park the whole process on `open`, so it is refused before any handler opens it.
+  const special = resolved ? followedSpecialFileKind(resolved) : null;
+  if (special) {
+    throw new CliExpectedError(
+      `${resolved} is a ${special}, not a regular file.`,
+      NOT_A_REGULAR_FILE,
+      1,
+      "Pass a regular file, or use stdout",
+    );
+  }
   return resolved;
 }
 
@@ -160,12 +172,12 @@ export interface CallerFileReadHooks {
  * resolution and the open; the check after the open narrows it, it does not close it (the spec says so).
  */
 export function readCallerFileOnce(path: string, hooks: CallerFileReadHooks = {}): Buffer {
-  // A FIFO (or a device) at the path would block `realpathSync` itself, which opens what it resolves: look at the
-  // type first with a stat, which opens nothing, so the daemon never waits on a writer that does not exist.
+  // A FIFO (or a device) at the path is refused by its type first, with a stat that opens nothing, and the resolution
+  // below is `safeRealpathSync` (lstat/readlink only), so the daemon never waits on a writer that does not exist.
   if (!statSync(path).isFile()) {
     throw new CliExpectedError(`Permission denied: ${path} is not a regular file`, "PERMISSION_DENIED", 1);
   }
-  const real = realpathSync(path);
+  const real = safeRealpathSync(path);
   assertCallerFileAccess(real, "read");
   hooks.beforeOpen?.();
   // O_NONBLOCK: a FIFO swapped in for the file would otherwise block this open until a writer shows up (a hang of the
@@ -185,7 +197,7 @@ export function readCallerFileOnce(path: string, hooks: CallerFileReadHooks = {}
       );
     }
     const now = lstatSync(real);
-    if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) {
+    if (safeRealpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) {
       throw new CliExpectedError(
         `Permission denied: ${path} changed while it was being read`,
         "PERMISSION_DENIED",

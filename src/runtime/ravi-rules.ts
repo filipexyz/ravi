@@ -1,8 +1,9 @@
 import { constants } from "node:fs";
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import type { PromptContextSection } from "../prompt-builder.js";
+import { safeRealpath } from "../fs/safe-realpath.js";
 
 const RAVI_RULES_SEGMENTS = [".ravi", "rules"] as const;
 const RAVI_RULES_SECTION_PRIORITY = 30;
@@ -99,7 +100,7 @@ async function realPathInside(path: string, root: string): Promise<string | null
   let realPath: string;
   let realRoot: string;
   try {
-    [realPath, realRoot] = await Promise.all([realpath(path), realpath(root)]);
+    [realPath, realRoot] = await Promise.all([safeRealpath(path), safeRealpath(root)]);
   } catch (error) {
     // no-cause: a path that cannot be resolved (missing, dangling link, no access) is treated as outside; nothing is reported.
     void error;

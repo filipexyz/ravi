@@ -1,15 +1,6 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
@@ -17,6 +8,7 @@ import { canonicalAssetIdsForTag, canonicalTagSlugsForAsset, replaceMirroredTagS
 import { buildSqlWhereClause, countRows, normalizeLimitOffsetPage, type ListPage } from "../utils/pagination.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { emitArtifactLifecycleEvent } from "./events.js";
+import { readRegularFileSync, safeRealpathSync } from "../fs/safe-realpath.js";
 
 const ARTIFACT_ID_PATTERN = /^art_[a-z0-9]+_[a-z0-9]+$/;
 const KIND_PATTERN = /^[a-z][a-z0-9._:-]{0,79}$/;
@@ -630,7 +622,7 @@ function inferMimeType(path: string): string | undefined {
 }
 
 function hashFile(path: string): string {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+  return createHash("sha256").update(readRegularFileSync(path)).digest("hex");
 }
 
 function blobPathFor(hash: string, sourcePath: string): string {
@@ -707,7 +699,7 @@ function collectPackageFiles(rootRealPath: string): Array<{ absolutePath: string
           { field: "path" },
         );
       }
-      const resolvedPath = realpathSync(absolutePath);
+      const resolvedPath = safeRealpathSync(absolutePath);
       if (resolvedPath !== rootRealPath && !resolvedPath.startsWith(`${rootRealPath}${sep}`)) {
         throw new ArtifactInputError(`Refusing to create artifact package from path outside root: ${absolutePath}`, {
           field: "path",
@@ -1325,7 +1317,7 @@ export function createArtifactPackage(input: CreateArtifactPackageInput): Create
       field: "path",
     });
   }
-  const rootRealPath = realpathSync(rootPath);
+  const rootRealPath = safeRealpathSync(rootPath);
   const rootStat = statSync(rootRealPath);
   if (!rootStat.isDirectory()) {
     throw new ArtifactInputError(`Artifact package path is not a directory: ${rootRealPath}`, { field: "path" });

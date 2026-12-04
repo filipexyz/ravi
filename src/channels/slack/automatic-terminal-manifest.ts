@@ -5,6 +5,7 @@ import { getDb } from "../../router/router-db.js";
 import type { MessageTarget, ResponseMediaAttachment } from "../../runtime/message-types.js";
 import { reportErrorDiagnostic } from "../../utils/error-reporting.js";
 import { logger } from "../../utils/logger.js";
+import { assertNotSpecialFile } from "../../fs/safe-realpath.js";
 import { assertNotSensitiveUploadPath } from "../../security/sensitive-upload-path.js";
 
 const log = logger.child("channels:slack:automatic-terminal-manifest");
@@ -208,6 +209,7 @@ export function readSlackAutomaticTerminalMediaBytes(
   // The same upload refusal as every other Slack upload, before reading; a
   // missing file is still reported by the read below.
   assertNotSensitiveUploadPath(part.media.filePath);
+  assertNotSpecialFile(part.media.filePath);
   const bytes = readFileSync(part.media.filePath);
   if (createHash("sha256").update(bytes).digest("hex") !== manifest.mediaByteFingerprints[part.index]) {
     throw new Error("Media bytes changed after the Slack automatic terminal was frozen");
@@ -221,6 +223,8 @@ export function readSlackAutomaticTerminalMediaBytes(
  * not lock the file or retain a byte snapshot against concurrent modification.
  */
 function fingerprintMediaFile(filePath: string): string {
+  // A pipe, socket or device is refused here (NOT_A_REGULAR_FILE), never opened for a read that would wait on a writer.
+  assertNotSpecialFile(filePath);
   const descriptor = openSync(filePath, "r");
   try {
     const hash = createHash("sha256");

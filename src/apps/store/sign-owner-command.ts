@@ -11,7 +11,7 @@
  * gets signed.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { shown } from "../../permissions/grant-requests/describe-app.js";
@@ -20,6 +20,7 @@ import type { OwnerCommandGrantPlan } from "../../permissions/grant-requests/typ
 import { writeFileAtomic } from "./paths.js";
 import { ed25519PublicKeyFromPrivatePem, signDetached, verifyDetachedSignature } from "./trust.js";
 import { AppStoreError, appBlocklistFileSchema, appIndexFileSchema } from "./types.js";
+import { safeRealpathSync } from "../../fs/safe-realpath.js";
 
 export const APPS_INDEX_SIGN_COMMAND = "apps.index.sign";
 const SIGNABLE_FROM_TURN = new Set(["index.json", "blocklist.json"]);
@@ -40,8 +41,8 @@ const readBytes = (path: string): Uint8Array => readFileSync(path);
 function insideKeysDir(keyPath: string): boolean {
   const dir = appSigningKeysDir();
   if (!existsSync(dir) || !existsSync(keyPath)) return false;
-  const real = realpathSync(keyPath);
-  const rel = relative(realpathSync(dir), real);
+  const real = safeRealpathSync(keyPath);
+  const rel = relative(safeRealpathSync(dir), real);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
@@ -159,7 +160,7 @@ export function buildAppsIndexSignPlan(file: string, keyPath: string): OwnerComm
       { suggestedAction: "Put the key in that folder (or set RAVI_APP_SIGNING_KEYS_DIR on the host) and ask again." },
     );
   }
-  const resolved = realpathSync(file);
+  const resolved = safeRealpathSync(file);
   const data = readBytes(resolved);
   const summary = summarize(name, data);
   return {
@@ -175,7 +176,7 @@ export function buildAppsIndexSignPlan(file: string, keyPath: string): OwnerComm
       count: summary.count,
       entries: summary.entries,
       contentsDigest: summary.contentsDigest,
-      keyPath: realpathSync(keyPath),
+      keyPath: safeRealpathSync(keyPath),
       publicKey: publicKeyOf(keyPath),
     },
   };
