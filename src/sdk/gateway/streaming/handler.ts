@@ -71,9 +71,25 @@ export async function handleStreamingRequest(
       [matched.match.scope.objectId],
     );
   } catch (error) {
-    if (error instanceof PermissionSourceError)
-      return errorResponse(503, "AuthorityUnavailable", { reason: error.message });
-    throw error;
+    if (!(error instanceof PermissionSourceError)) throw error;
+    // The attempt reaches the stream audit trail with its own reason. It is not a permission denial (nothing was
+    // denied), so it is not recorded as one.
+    await emitStreamAudit(
+      buildAuditEvent(
+        "sdk.gateway.stream.denied",
+        matched.channel,
+        matched.match,
+        url,
+        contextRecord,
+        0,
+        error.retryable ? "authority_unavailable" : "authority_query_invalid",
+      ),
+      options.streaming?.emitAudit,
+    );
+    // A failed read may work on the next try (503, retry); a malformed question never will (500, do not retry).
+    return error.retryable
+      ? errorResponse(503, "AuthorityUnavailable", { reason: error.message })
+      : errorResponse(500, "InternalError", { reason: error.message });
   }
   if (!allowed) {
     const audit = buildAuditEvent(
@@ -128,7 +144,7 @@ export async function handleStreamingRequest(
           authLoss = "permission_revoked";
       } catch (error) {
         if (!(error instanceof PermissionSourceError)) throw error;
-        authLoss = "authority_unavailable";
+        authLoss = error.retryable ? "authority_unavailable" : "authority_query_invalid";
       }
     }
     if (authLoss) streamAbort.abort();

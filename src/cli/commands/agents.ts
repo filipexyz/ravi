@@ -46,7 +46,7 @@ import {
   setAgentSpecMode,
 } from "../../router/config.js";
 import { dbGetSetting, DmScopeSchema, getDefaultAgentId, type ContextCapability } from "../../router/router-db.js";
-import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import {
   deleteSession,
   getSessionTurnUsageSummary,
@@ -584,7 +584,7 @@ export function expandsRuntimePermissionAuthority(
   return (after?.capabilities ?? []).some((capability) => {
     const normalized = normalizeRuntimePermissionCapability(capability);
     if (!normalized) return true;
-    return !canWithCapabilities(beforeCapabilities, normalized.permission, normalized.objectType, normalized.objectId);
+    return !askSnapshotSource(beforeCapabilities, [normalized]);
   });
 }
 

@@ -267,10 +267,14 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   way to ask about a snapshot and reads the snapshot and nothing else (media send, Knowledge, thread-configure,
   composition); the two are not interchangeable, and the golden of the command-line checks has rows under three
   non-default chains to keep them apart.
-- The checks that open something (the stream, the hook key, the router's public form, the Omie host) ask
+- The checks that open something (the hook key, the router's public form, the Omie host) ask
   `askResourceSourceOrRefuse`: a source that cannot answer is a NO there, logged with the permission and the object type.
-  The ones that answer a person ask `askResourceSource` and say the authority was unavailable: the stream opens with a
-  503 `AUTHORITY_UNAVAILABLE`, and an open stream closes with the reason `authority_unavailable`, not `permission_revoked`.
+  The ones that answer a person ask `askResourceSource` and say the authority was unavailable: `context check`, and the stream, which opens with a 503 `AUTHORITY_UNAVAILABLE` and the attempt reaches the
+  stream audit trail with the reason `authority_unavailable` (not recorded as a permission denial: nothing was denied), and
+  an open stream closes with the reason `authority_unavailable`, not `permission_revoked`. A malformed question
+  (`ACCESS_QUERY_INVALID`, never transient) is a 500 that says not to retry, with the reason `authority_query_invalid`.
+- The doctor visibility check and the agent-edit check (`agents permissions`) are the 1c-3 moves: the first asks the
+  `capabilities` subject (judged by the chain; a missing provider fails the check), the second asks `snapshot-any`.
 - A context issued with no agent (the voice device key) is what it carries in the app gate, as in mail, calendar and the
   scope checks; it used to be read as the operator.
 - **Declared debt: `src/apps/restricted-turn.ts` (`callable`, "may this context use the app").** It still asks
