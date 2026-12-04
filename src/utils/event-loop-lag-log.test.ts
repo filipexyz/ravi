@@ -228,3 +228,20 @@ describe("long reports and literal values, through the real logger", () => {
     expect(lastLine()).toContain("topSql1=");
   });
 });
+
+describe("a long call site on the slow-query line", () => {
+  it("prints whole at info, warn and error, file and line included", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      const at = "src/channels/slack/real-sqlite-call-sites/a-rather-long-directory-name/another-level/lookup-4.ts:3";
+      for (const level of ["info", "warn", "error"] as const) {
+        logger[level]("slow db query", { ms: 700, method: "get", sql: "SELECT ?", at });
+        expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).toContain(`at=${at}`);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
