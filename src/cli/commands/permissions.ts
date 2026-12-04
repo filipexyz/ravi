@@ -497,6 +497,7 @@ const permissionsDiffReturnSchema = z.object({
   ),
   recordingStartedAt: z.number().nullable(),
   excludedTaskSelf: z.number(),
+  readyToMove: z.boolean(),
   coveredDays: z.number(),
   windowCovered: z.boolean(),
   truncated: z.boolean(),
@@ -3428,14 +3429,12 @@ export function printPermissionDiff(report: ReplayReport): void {
       `  the recording covers ${report.coveredDays} of ${report.days} day(s): too short to move an area; run it again when it covers the window.`,
     );
   }
-  if (
-    report.different.length === 0 &&
-    report.unavailable.length === 0 &&
-    report.missingDecision.length === 0 &&
-    report.recordingStartedAt !== null &&
-    report.windowCovered &&
-    !report.truncated
-  ) {
+  if (report.compared === 0 && report.recordingStartedAt !== null) {
+    console.log(
+      `  nothing compared${report.excludedTaskSelf > 0 ? ` (${report.excludedTaskSelf} turn(s) left out by a task barrier)` : ""}: the criterion to move an area is NOT met, a window with no turn compared proves nothing.`,
+    );
+  }
+  if (report.readyToMove) {
     console.log("  zero difference: the source decides what these turns ran with.");
   }
 }
