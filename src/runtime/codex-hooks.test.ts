@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -88,5 +89,69 @@ describe("codex hook materialization", () => {
     expect(inspection.staleCommand).toBe(false);
     expect(inspection.matcherOk).toBe(true);
     expect(inspection.preferredCommand).toBe(true);
+  });
+});
+
+describe("codex hook commands ignore the turn cwd's Bun configuration (#1089 B1b)", () => {
+  // Codex runs the hook outside the command sandbox, in the turn's cwd, which a
+  // held turn can write: Bun must not load a planted bunfig.toml preload or .env.
+  it("runs the bridge hook entry without loading a planted bunfig.toml or .env", () => {
+    const root = mkdtempSync(join(tmpdir(), "ravi-hook-bin-"));
+    mkdirSync(join(root, "bin"), { recursive: true });
+    mkdirSync(join(root, "dist", "bundle"), { recursive: true });
+    writeFileSync(
+      join(root, "dist", "bundle", "bridge-hook.js"),
+      'console.log("HOOK", String(process.env.FROM_DOTENV));\n',
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-held-turn-cwd-"));
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+
+    const previous = process.env.RAVI_BIN;
+    process.env.RAVI_BIN = join(root, "bin", "ravi");
+    let command: string;
+    try {
+      const config = upsertRaviCodexBashHook({ hooks: {} }, true);
+      const group = (config.hooks as { PreToolUse: Array<{ hooks: Array<{ command: string }> }> }).PreToolUse[0];
+      command = group!.hooks[0]!.command;
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_BIN;
+      else process.env.RAVI_BIN = previous;
+    }
+    expect(command).toContain("--no-env-file");
+    expect(command).toContain("--config=/dev/null");
+
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    const result = spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8", env });
+    expect(result.stdout.trim()).toBe("HOOK undefined");
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("asks to rewrite a hooks.json whose command starts Bun without the guard", () => {
+    const unguarded = {
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: RAVI_CODEX_BASH_HOOK_MATCHER,
+            hooks: [
+              {
+                type: "command",
+                command: `'/home/ravi/.bun/bin/bun' '/x/dist/bundle/index.js' 'context' '${RAVI_CODEX_BASH_HOOK_COMMAND}'`,
+                statusMessage: "ravi codex bash permission gate",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const inspection = inspectParsedCodexHookConfig(unguarded, "/tmp/hooks.json");
+    expect(inspection.ok).toBe(false);
+    expect(inspection.reasons.join(" ")).toContain("--no-env-file");
+    const guarded = JSON.parse(JSON.stringify(unguarded));
+    guarded.hooks.PreToolUse[0].hooks[0].command = `'/home/ravi/.bun/bin/bun' '--no-env-file' '--config=/dev/null' '/x/dist/bundle/index.js' 'context' '${RAVI_CODEX_BASH_HOOK_COMMAND}'`;
+    expect(inspectParsedCodexHookConfig(guarded, "/tmp/hooks.json").ok).toBe(true);
   });
 });

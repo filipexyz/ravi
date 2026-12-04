@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ import {
 } from "./codex-provider.js";
 import type { RuntimeEvent, RuntimeHostServices, RuntimePromptMessage, RuntimeStartRequest } from "./types.js";
 import { CodexBashGateUnverifiedError, ensureCodexHookGuard } from "./codex-hook-guard.js";
-import { ensureCodexBashHookConfig, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
+import { buildRaviCodexHookCommand, ensureCodexBashHookConfig, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
 
 type TransportRequest = {
   cwd: string;
@@ -4899,6 +4900,40 @@ describe("Codex Bash permission gate verification", () => {
     const mine = { ...gate, command: "log-it", key: "user:log", currentHash: "other" };
     const send = async () => ({ data: [{ cwd: dir, errors: [], hooks: [mine, gate] }] });
     await expect(ensureCodexHookGuard(send, dir, dir)).resolves.toMatchObject({ key: "user:ravi" });
+  });
+
+  it("starts the bundle hook with Bun ignoring the turn cwd's bunfig.toml and .env (#1089 B1)", () => {
+    // The hook command of a daemon started from the bundle: `<bun> <flags> <dist/bundle/index.js> context codex-bash-hook`.
+    const root = mkdtempSync(join(tmpdir(), "ravi-codex-bundle-hook-"));
+    mkdirSync(join(root, "dist", "bundle"), { recursive: true });
+    const bundle = join(root, "dist", "bundle", "index.js");
+    writeFileSync(bundle, 'console.log("HOOK", String(process.env.FROM_DOTENV));\n');
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-cwd-"));
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+
+    const previousBin = process.env.RAVI_BIN;
+    const previousEntry = process.argv[1];
+    delete process.env.RAVI_BIN;
+    process.argv[1] = bundle;
+    let command: string;
+    try {
+      command = buildRaviCodexHookCommand();
+    } finally {
+      process.argv[1] = previousEntry!;
+      if (previousBin !== undefined) process.env.RAVI_BIN = previousBin;
+    }
+    expect(command).toContain(bundle);
+    expect(command).toContain("--no-env-file");
+    expect(command).toContain("--config=/dev/null");
+
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    const result = spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8", env });
+    expect(result.stdout.trim()).toBe("HOOK undefined");
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("refuses a missing, changed, disabled, async or untrusted gate", async () => {

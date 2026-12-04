@@ -14,6 +14,7 @@
  * dentro do próprio trabalho longo.
  */
 
+import { guardedRuntimeArgv } from "../runtime/bun-cwd-guard.js";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
@@ -32,6 +33,8 @@ export interface DetachCliCommand {
   bin: string;
   /** Argumento fixo antes dos subcomandos: o bundle, quando o CLI é `bun <bundle>`. */
   arg: string | null;
+  /** Flags de guarda do Bun entre o executável e o bundle (vazio quando o executável não é Bun). */
+  flags?: string;
 }
 
 /**
@@ -44,7 +47,11 @@ export interface DetachCliCommand {
 export function resolveDetachCliCommand(env: NodeJS.ProcessEnv = process.env): DetachCliCommand {
   const entrypoint = process.argv[1];
   if (entrypoint && /\.(?:js|ts)$/.test(entrypoint)) {
-    return { bin: process.execPath, arg: entrypoint };
+    return {
+      bin: process.execPath,
+      arg: entrypoint,
+      flags: guardedRuntimeArgv(process.execPath).slice(1).join(" "),
+    };
   }
   const explicit = env.RAVI_BIN?.trim();
   return { bin: explicit || "ravi", arg: null };
@@ -61,6 +68,7 @@ export function renderDetachScript(options: RenderDetachScriptOptions = {}): str
   const detachAfterMs = options.detachAfterMs ?? resolveDetachAfterMs();
   return DETACH_SCRIPT_SOURCE.replaceAll("@@CLI_BIN@@", shellQuoteInner(cli.bin))
     .replaceAll("@@CLI_ARG@@", shellQuoteInner(cli.arg ?? ""))
+    .replaceAll("@@CLI_FLAGS@@", shellQuoteInner(cli.flags ?? ""))
     .replaceAll("@@DETACH_AFTER_MS@@", String(detachAfterMs || DEFAULT_DETACH_AFTER_MS));
 }
 

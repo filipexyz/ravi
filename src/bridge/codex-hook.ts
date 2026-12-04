@@ -14,6 +14,9 @@ try {
   const child = spawn(
     [
       process.execPath,
+      // Codex runs this hook in the turn's cwd, which a held turn can write: Bun must not load a bunfig.toml
+      // (`preload`) or .env from there. Standalone on purpose (no imports), so the flags are written out.
+      ...(process.execPath.split("/").pop()?.startsWith("bun") ? ["--no-env-file", "--config=/dev/null"] : []),
       new URL("./index.js", import.meta.url).pathname,
       "context",
       "bridge-tool-hook",
