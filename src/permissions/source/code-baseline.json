@@ -105,19 +105,14 @@
     },
     "turn-marks": {
       "src/approval/grant-metadata.ts": 1,
-      "src/apps/restricted-turn.ts": 4,
-      "src/bash/hook.ts": 5,
-      "src/cli/caller-cwd.ts": 2,
-      "src/cli/commands/cron.ts": 4,
+      "src/bash/hook.ts": 2,
+      "src/cli/commands/cron.ts": 2,
       "src/cli/commands/permissions.ts": 3,
-      "src/cli/commands/sessions.ts": 2,
       "src/decisions/org-tag.ts": 1,
       "src/permissions/audit-provenance.ts": 10,
       "src/permissions/scope.ts": 2,
-      "src/permissions/user-overlay-automation.ts": 3,
       "src/runtime/context-registry.ts": 1,
-      "src/runtime/host-services.ts": 2,
-      "src/runtime/runtime-request-context.ts": 8,
+      "src/runtime/runtime-request-context.ts": 6,
       "src/runtime/turn-acting-for.ts": 5,
       "src/sessions/clone-seed-turn.ts": 1
     }
