@@ -17,6 +17,7 @@
 import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import ts from "typescript";
 
 const SRC_DIR = join(import.meta.dir, "..");
 const BASELINE_PATH = join(import.meta.dir, "realpath-baseline.json");
@@ -39,20 +40,32 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-/** Drop comments and the inside of string literals, so a mention is not counted as a call. */
-export function stripNoise(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/.*$/gm, "$1")
-    .replace(/`(?:\\.|[^`\\])*`/g, "``")
-    .replace(/"(?:\\.|[^"\\\n])*"/g, '""')
-    .replace(/'(?:\\.|[^'\\\n])*'/g, "''");
-}
+const NATIVE_NAMES = new Set(["realpath", "realpathSync"]);
 
-const NATIVE_REALPATH = /(?<![A-Za-z0-9_$])realpath(?:Sync)?(?:\.native)?\s*\(/g;
-
+/**
+ * Count the calls to the native `realpath` / `realpathSync` / `realpathSync.native`, bare or through any object
+ * (`fs.realpathSync(`, `require("node:fs").realpathSync(`, `fsPromises.realpath(`). Syntax-aware on purpose: a text
+ * scan cannot tell a backtick inside a regex literal from a template delimiter and loses the call that follows it.
+ */
 export function countNativeRealpath(source: string): number {
-  return (stripNoise(source).match(NATIVE_REALPATH) ?? []).length;
+  const file = ts.createSourceFile("scan.ts", source, ts.ScriptTarget.Latest, true);
+  let count = 0;
+  const calleeName = (node: ts.Expression): string | null =>
+    ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : null;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = calleeName(callee);
+      const viaNative =
+        name === "native" &&
+        ts.isPropertyAccessExpression(callee) &&
+        NATIVE_NAMES.has(calleeName(callee.expression) ?? "");
+      if ((name !== null && NATIVE_NAMES.has(name)) || viaNative) count += 1;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return count;
 }
 
 function scan(): Record<string, number> {
@@ -101,9 +114,15 @@ describe("native realpath ratchet (self-tests)", () => {
     expect(countNativeRealpath(`const a = require("node:fs").realpathSync(p);`)).toBe(1);
   });
 
+  it("a backtick inside a regex literal does not hide the call that follows it", () => {
+    expect(countNativeRealpath("const marker = /[`]/; realpathSync(p); const label = `x`;")).toBe(1);
+    expect(countNativeRealpath("const re = /`/g; const a = fs.realpathSync.native(p); const b = `y`;")).toBe(1);
+  });
+
   it("does not count the safe helpers, comments or strings", () => {
     expect(countNativeRealpath(`const a = safeRealpathSync(p); const b = await safeRealpath(p);`)).toBe(0);
     expect(countNativeRealpath(`// realpathSync(p)\nconst a = 1;`)).toBe(0);
     expect(countNativeRealpath(`/* realpathSync(p) */ const a = "realpathSync(p)";`)).toBe(0);
+    expect(countNativeRealpath("const a = `realpathSync(" + "$" + "{p})`;")).toBe(0);
   });
 });

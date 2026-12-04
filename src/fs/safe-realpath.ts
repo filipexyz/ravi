@@ -27,7 +27,7 @@ import {
   statSync,
 } from "node:fs";
 import { lstat, readlink, realpath as realpathAsync } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 
 export const NOT_A_REGULAR_FILE = "NOT_A_REGULAR_FILE";
 
@@ -120,34 +120,57 @@ async function foldTargetAsync(
   return acc;
 }
 
-/** The walk; `budget` is shared with the nested prefix walks so a link that points through itself ends in ELOOP. */
-function walkSync(path: string, real: (p: string) => string, budget: { left: number }): string {
-  let current = resolve(path);
+function enotdir(path: string): NodeJS.ErrnoException {
+  const error = new Error(`ENOTDIR: not a directory, realpath '${path}'`) as NodeJS.ErrnoException;
+  error.code = "ENOTDIR";
+  return error;
+}
+
+/**
+ * The walk; `budget` is shared with the nested prefix walks so a link that points through itself ends in ELOOP.
+ *
+ * The INPUT path is folded the same physical way as a link target (a `..` after a directory-symlink goes up from the
+ * directory the link points to, as the shell and `open` do), starting from the real working directory.
+ *
+ * A final component that is not a symlink is returned as `real(parent)/name` and the native call never touches it: a
+ * regular file swapped for a pipe between the `lstat` and a native `realpath` of that same name would otherwise park the
+ * process. Only `native` (the case-canonicalizing variant, used on an already physical path) still asks the OS about the
+ * final component itself.
+ */
+function walkSync(path: string, real: (p: string) => string, native: boolean, budget: { left: number }): string {
+  const directoryPrefix = (prefix: string): string => {
+    const resolved = walkSync(prefix, real, native, budget);
+    if (!lstatSync(resolved).isDirectory()) throw enotdir(prefix);
+    return resolved;
+  };
+  let current = foldTarget(process.cwd(), path, directoryPrefix);
   for (;;) {
     const stats = lstatSync(current);
     if (stats.isSymbolicLink()) {
       if (budget.left-- <= 0) throw elooped(path);
-      current = foldTarget(real(dirname(current)), readlinkSync(current), (prefix) => walkSync(prefix, real, budget));
+      current = foldTarget(real(dirname(current)), readlinkSync(current), directoryPrefix);
       continue;
     }
-    if (specialKind(stats)) return join(real(dirname(current)), basename(current));
-    return real(current);
+    if (native && !specialKind(stats)) return real(current);
+    return join(real(dirname(current)), basename(current));
   }
 }
 
 async function walkAsync(path: string, budget: { left: number }): Promise<string> {
-  let current = resolve(path);
+  const directoryPrefix = async (prefix: string): Promise<string> => {
+    const resolved = await walkAsync(prefix, budget);
+    if (!(await lstat(resolved)).isDirectory()) throw enotdir(prefix);
+    return resolved;
+  };
+  let current = await foldTargetAsync(process.cwd(), path, directoryPrefix);
   for (;;) {
     const stats = await lstat(current);
     if (stats.isSymbolicLink()) {
       if (budget.left-- <= 0) throw elooped(path);
-      current = await foldTargetAsync(await realpathAsync(dirname(current)), await readlink(current), (prefix) =>
-        walkAsync(prefix, budget),
-      );
+      current = await foldTargetAsync(await realpathAsync(dirname(current)), await readlink(current), directoryPrefix);
       continue;
     }
-    if (specialKind(stats)) return join(await realpathAsync(dirname(current)), basename(current));
-    return realpathAsync(current);
+    return join(await realpathAsync(dirname(current)), basename(current));
   }
 }
 
@@ -155,13 +178,13 @@ async function walkAsync(path: string, budget: { left: number }): Promise<string
  * `realpathSync` that does not block on a special file. A symlink chain is walked by hand with
  * `lstat`/`readlink` (bounded by one budget of {@link MAX_LINKS} links, nested walks included); only a final component
  * that is a regular file or directory goes through the native `realpath`. A special final component keeps its name
- * under the real directory. Missing paths throw `ENOENT` exactly as `realpathSync` does. The INPUT path is normalized
- * lexically first (`..` after a directory-symlink folds textually), the same as the native call does; link TARGETS are
- * read physically (see {@link foldTarget}).
+ * under the real directory. Missing paths throw `ENOENT` exactly as `realpathSync` does. Both the INPUT path and every link
+ * TARGET are read physically (see {@link foldTarget}): a `..` after a directory-symlink goes up from the real directory,
+ * which is what the shell and `open` do (the native call folds it textually).
  */
 export function safeRealpathSync(path: string, options: { native?: boolean } = {}): string {
   const real = options.native ? realpathSync.native : realpathSync;
-  return walkSync(path, real, { left: MAX_LINKS });
+  return walkSync(path, real, Boolean(options.native), { left: MAX_LINKS });
 }
 
 /** Async twin of {@link safeRealpathSync}: same walk, same result, never parks on a special file. */

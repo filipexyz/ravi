@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import {
   DEFAULT_DETACH_AFTER_MS,
   MIN_DETACH_AFTER_MS,
@@ -194,4 +195,22 @@ describe("renderDetachScript", () => {
   it("resolves the script under the state dir", () => {
     expect(resolveDetachScriptPath({ RAVI_STATE_DIR: "/tmp/state" })).toBe("/tmp/state/jobs/ravi-jobs-exec.sh");
   });
+});
+
+describe("a named pipe never parks the remote job registration", () => {
+  it("isDetachRunLogPath answers false for a FIFO log path without blocking (real mkfifo, child process with a hard timeout)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-detach-fifo-"));
+    try {
+      const pipe = join(dir, "log");
+      makeFifo(pipe);
+      const result = probeInChild(
+        `import { isDetachRunLogPath } from "./src/jobs/detach.ts"; console.log(String(isDetachRunLogPath(process.env.P!, process.env.S!)));`,
+        { P: pipe, S: dir },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("false");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

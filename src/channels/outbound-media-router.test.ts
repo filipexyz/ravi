@@ -507,7 +507,7 @@ catch (e) { console.log((e as { code?: string }).code ?? "error"); }`,
         { PIPE: pipe },
       );
       expect(result.blocked).toBe(false);
-      expect(result.stdout).not.toBe("resolved");
+      expect(result.stdout).toBe("invalid_media");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

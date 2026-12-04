@@ -112,6 +112,38 @@ describe("safeRealpathSync", () => {
     expect(await safeRealpath(chain)).toBe(expected);
   });
 
+  it("walks a '..' in the INPUT path after a directory-symlink physically (the shell and open do; the native call folds it textually)", async () => {
+    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
+    mkdirSync(join(dir, "in1", "deep"), { recursive: true });
+    writeFileSync(join(dir, "in1", "wanted"), "W");
+    symlinkSync(join(dir, "in1", "deep"), join(dir, "inlink"));
+    const viaDotDot = `${dir}/inlink/../wanted`; // not path.join: that folds the ".." textually
+    const expected = join(realpathSync(dir), "in1", "wanted");
+    expect(safeRealpathSync(viaDotDot)).toBe(expected);
+    expect(await safeRealpath(viaDotDot)).toBe(expected);
+  });
+
+  it("fails with ENOTDIR when a '..' in a link target follows a regular file", async () => {
+    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
+    writeFileSync(join(dir, "plain"), "P");
+    writeFileSync(join(dir, "wanted2"), "W");
+    symlinkSync("plain/../wanted2", join(dir, "bad-target"));
+    expect(() => safeRealpathSync(join(dir, "bad-target"))).toThrow(/ENOTDIR/);
+    await expect(safeRealpath(join(dir, "bad-target"))).rejects.toThrow(/ENOTDIR/);
+  });
+
+  it("a link that points through itself ends in ELOOP, not in a stack overflow", async () => {
+    const { safeRealpathSync } = await import("./safe-realpath.js");
+    symlinkSync("selfloop/../x", join(dir, "selfloop"));
+    let code: string | undefined;
+    try {
+      safeRealpathSync(join(dir, "selfloop"));
+    } catch (error) {
+      code = (error as NodeJS.ErrnoException).code;
+    }
+    expect(code).toBe("ELOOP");
+  });
+
   it("follows a symlink to a FIFO by hand and returns the FIFO, not a hang", () => {
     const result = probe(
       `import { safeRealpathSync } from "./src/fs/safe-realpath.ts"; console.log(safeRealpathSync(process.env.LINK))`,

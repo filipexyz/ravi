@@ -27,7 +27,7 @@
       "reason": "resolves the real path of the app binary and of `ravi` (shell `command -v ravi`) to authorize a literal call from a restricted turn: the paths come from the app manifest and the daemon's shell, not from the caller"
     },
     "apps/restricted-turn.ts::restrictedRaviCliArgv": {
-      "count": 2,
+      "count": 1,
       "reason": "resolves the real path of the app binary and of `ravi` (shell `command -v ravi`) to authorize a literal call from a restricted turn: the paths come from the app manifest and the daemon's shell, not from the caller"
     },
     "apps/router.ts::spawnExecutable": {

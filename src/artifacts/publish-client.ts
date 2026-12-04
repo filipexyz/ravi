@@ -379,6 +379,10 @@ async function listPublishSourceEntries(target: string): Promise<PublishSourceEn
   const rootRealPath = await safeRealpath(rootPath);
   const rootStat = await lstat(rootRealPath);
   const isDirectory = rootStat.isDirectory();
+  if (!isDirectory && !rootStat.isFile()) {
+    // A pipe, socket or device would park the hash read that follows.
+    throw new CloudAuthError("PAYLOAD_INVALID", "Artifact package target must be a directory or a regular file.");
+  }
   const entries = isDirectory
     ? await collectDirectoryFiles(rootRealPath)
     : [{ absolutePath: rootRealPath, packagePath: basename(rootRealPath) }];
