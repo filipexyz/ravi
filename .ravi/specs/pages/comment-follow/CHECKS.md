@@ -32,6 +32,7 @@
 - Inbox `eventType: page.comment.created` MUST publish `ravi.watch.console.page.comment.created` in addition to `ravi.console.inbox.item`.
 - Inbox `eventType: page.comment.resolved` MUST publish `ravi.watch.console.page.comment.resolved`. Ship MUST NOT create a trigger on that topic.
 - A matching comment MUST publish one prompt to the bound creator. The prompt MUST contain the comment body and MUST NOT contain a raw `Data:` JSON dump.
+- Through the trigger runner, with the trigger stored under the old one-line template, the prompt MUST carry the anchor text, tag and selector, the author, the comment id, the page URL and, for a safe `*.ravi.page` https URL, `ravi pages read <url>`; a URL with a shell metacharacter, a blank, a glob, a query, plain http, credentials or a host outside Ravi Pages MUST get no read command; a reply MUST name the parent id; no anchor MUST be said; a body or anchor with a line break MUST stay on one line (`src/triggers/__tests__/runner-page-comment-notice.test.ts`; mutants: renderer not used, anchor dropped, author dropped, reply not marked, no one-line sanitizing, host check off, shell-safe character check off, resolved renderer off).
 - A non-empty inbox `payload.url` MUST be copied unchanged onto the watch event.
 - A missing or blank `payload.url` MUST be filled from inbox links: label `Page`, else the first http(s) link, else label `Console`.
 - An inbox item with no links MUST leave `payload.url` unset and MUST NOT throw.

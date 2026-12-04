@@ -134,6 +134,14 @@ export function finishThreadTurnNotice(requestId: string, claimId: string, deliv
   );
 }
 
+/**
+ * Ends a claimed notice that can never be published for its turn (THREAD_ATTENTION_AUTHORITY_UNAVAILABLE): the turn
+ * counts as handled and is not retried. Nothing was delivered; the caller logs why. A new turn resets the notice.
+ */
+export function settleThreadTurnNotice(requestId: string, claimId: string, now: number): void {
+  finishThreadTurnNotice(requestId, claimId, true, now);
+}
+
 /** Fair, bounded batches; closed threads leave the batch after one final observation. */
 export function listThreadTurnHealthCandidates(): string[] {
   return (

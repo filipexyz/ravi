@@ -499,6 +499,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/watch/local-state.test.ts",
     "src/watch/operations.test.ts",
     "src/watch/events.test.ts",
+    // The page comment notice is built in src/watch/page-comment.ts and read
+    // by the trigger runner.
+    "src/triggers/__tests__/runner-page-comment-notice.test.ts",
   ],
   "src/hooks/": [
     // Secret stripping moved from a Bash PreToolUse hook to the runtime spawn env.
@@ -541,6 +544,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/triggers/__tests__/runner-delete.test.ts",
     // Named/templated trigger sessions: one session per resolved name, skip, per-session cooldown.
     "src/triggers/__tests__/runner-named-session.test.ts",
+    // Page comment notice through the runner: anchor, author, reply and one-line
+    // quoting, also for triggers saved with the old one-line template.
+    "src/triggers/__tests__/runner-page-comment-notice.test.ts",
     // Cooldown off and debounce: bursts batched into one fire, held (not dropped) during cooldown.
     "src/triggers/__tests__/runner-debounce.test.ts",
     "src/triggers/__tests__/debounce.test.ts",
