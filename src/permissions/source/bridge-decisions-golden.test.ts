@@ -15,7 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SignJWT, importPKCS8 } from "jose";
-import { BridgeStore, type Enrollment } from "../../bridge/store.js";
+import { getBridgeStore, type BridgeStore, type Enrollment } from "../../bridge/store.js";
 import { BridgeService } from "../../bridge/service.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
 import { type BridgeRequest, type BridgeResult } from "../../bridge/protocol.js";
@@ -187,7 +187,9 @@ beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-bridge-golden-");
   dir = mkdtempSync(join(tmpdir(), "bridge-golden-"));
   issuer = runtimeIdentity(dir);
-  store = new BridgeStore(join(dir, "bridge.db"));
+  // The process-wide store: `bridgeCapabilityAllowed` reads the turn from it, not from a store handed in. A private
+  // store made every row of that check "no" for the wrong reason (no turn was found), and nothing could tell.
+  store = getBridgeStore();
   project = randomUUID();
   owner = randomUUID();
   connection = randomUUID();
@@ -213,7 +215,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   service.stop();
-  store.close();
   rmSync(dir, { recursive: true, force: true });
   dbDeleteSetting(PERMISSION_PROVIDER_IDS_SETTING);
   await cleanupIsolatedRaviState(stateDir);
