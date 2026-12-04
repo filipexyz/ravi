@@ -451,8 +451,9 @@ const rl = createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 rl.on("line", (line) => {
   const message = JSON.parse(line);
-  // The app-server dies instead of answering the status check.
-  if (message.id && message.method === "mcpServerStatus/list") process.exit(1);
+  // The app-server stays alive and never answers the status check: the
+  // bounded wait times out with no answer, which may pass on a retry.
+  if (message.id && message.method === "mcpServerStatus/list") return;
   if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
   if (message.method === "initialized") return;
   if (message.id && message.method === "thread/start") {
@@ -472,8 +473,9 @@ rl.on("line", (line) => {
     const events = await collectEvents(session.events);
     const failed = findEventsByType(events, "turn.failed");
     expect(failed).toHaveLength(1);
-    expect(failed[0]?.recoverable).toBe(true);
-  }, 20_000);
+    expect(failed[0]).toMatchObject({ recoverable: true, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+    expect(failed[0]?.error).toContain("não respondeu a tempo");
+  }, 40_000);
 
   it("does not pass dynamic tools when bootstrapping a resumed app-server thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-tools-"));
