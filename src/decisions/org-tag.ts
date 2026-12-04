@@ -3,6 +3,7 @@ import { findContactsByTag } from "../contacts.js";
 import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import { callerIsAgentOrRemote } from "../permissions/break-glass.js";
 import { getScopeContext } from "../permissions/scope.js";
+import { ownerContactOfTurn } from "../permissions/source/issued-marks.js";
 import { dbGetAgent, dbGetSetting, dbSetSetting } from "../router/router-db.js";
 import { dbEnsureTagBinding, tryNormalizeTagSlug } from "../tags/tag-db.js";
 
@@ -26,9 +27,8 @@ export function isInstallationOwner(contactId: string | null | undefined): boole
 export function assertOrgInternalTagWriteAllowed(action: string, slug: string): void {
   if (tryNormalizeTagSlug(slug) !== ORG_DECISIONS_AGENT_TAG) return;
   if (!callerIsAgentOrRemote()) return;
-  const owner = getScopeContext().context?.metadata?.ownerAuthority;
-  if (typeof owner === "string" && owner.startsWith("contact:") && isInstallationOwner(owner.slice("contact:".length)))
-    return;
+  const owner = ownerContactOfTurn(getScopeContext().context?.metadata);
+  if (owner !== undefined && isInstallationOwner(owner)) return;
   throw new CliExpectedError(
     `${action}: ${ORG_DECISIONS_AGENT_TAG} decides which agents read the org's decisions; only the installation owner or the local operator sets it.`,
     "PERMISSION_DENIED",

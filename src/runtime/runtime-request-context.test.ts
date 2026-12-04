@@ -3,7 +3,7 @@ import "../permissions/source/owner-check.js";
 import { existsSync } from "node:fs";
 import { sessionCloneSeedPublisher } from "../cli/commands/sessions.js";
 import { buildSessionCloneSeedTurn } from "../sessions/clone-seed-turn.js";
-import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/source/hold.js";
 import {
   assertAutomationStoreWrite,
   assertNoUserOverlayAutomationWrite,
@@ -2483,6 +2483,13 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(turnRunsBelowAgentExecution({ metadata: { userOverlay: "active" }, capabilities: [] })).toBe(true);
     // Outside an active overlay, a turn without a held marker keeps the agent's sandbox.
     expect(turnRunsBelowAgentExecution({ metadata: { userOverlay: "lifted" }, capabilities: [] })).toBe(false);
+    // Only the state the issuer writes counts: anything else in the mark is not an active overlay.
+    for (const state of ["inactive", "ACTIVE", 1, true, null, undefined]) {
+      expect(turnRunsBelowAgentExecution({ metadata: { userOverlay: state }, capabilities: [] }), String(state)).toBe(
+        false,
+      );
+    }
+    expect(turnRunsBelowAgentExecution({ metadata: null, capabilities: null })).toBe(false);
   });
 
   it("marks the runtime env of a held person's turn and clears it on the next turn", () => {

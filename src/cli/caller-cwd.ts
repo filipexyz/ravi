@@ -21,7 +21,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
 import {
   providerConfigWriteDenial,
   providerFileReadDenial,

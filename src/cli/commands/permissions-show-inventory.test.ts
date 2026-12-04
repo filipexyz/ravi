@@ -191,6 +191,8 @@ describe("ravi permissions show and inventory", () => {
       unavailable: [],
       missingDecision: [],
       recordingStartedAt: 1,
+      excludedTaskSelf: 0,
+      readyToMove: true,
       coveredDays: 30,
       windowCovered: true,
       truncated: false,
@@ -208,11 +210,12 @@ describe("ravi permissions show and inventory", () => {
       return lines.join("\n");
     };
     expect(printed(base)).toContain("zero difference");
-    const short = printed({ ...base, coveredDays: 2, windowCovered: false });
+    const short = printed({ ...base, coveredDays: 2, windowCovered: false, readyToMove: false });
     expect(short).toContain("too short");
     expect(short).not.toContain("zero difference");
     const unreadable = printed({
       ...base,
+      readyToMove: false,
       missingDecision: [
         {
           agentId: "a",
@@ -226,7 +229,16 @@ describe("ravi permissions show and inventory", () => {
     } as never);
     expect(unreadable).toContain("origin is unknown");
     expect(unreadable).not.toContain("zero difference");
-    const cut = printed({ ...base, truncated: true });
+    // Task turns left out are said, with how many, and do not stop a clean report.
+    const left = printed({ ...base, excludedTaskSelf: 3 });
+    expect(left).toContain("3 turn(s) with a task barrier left out");
+    expect(left).toContain("zero difference");
+    // A window where nothing was compared is not "zero difference": it says so and is not ready.
+    const nothing = printed({ ...base, compared: 0, same: 0, excludedTaskSelf: 3, readyToMove: false });
+    expect(nothing).toContain("nothing compared (3 turn(s) left out by a task barrier)");
+    expect(nothing).toContain("NOT met");
+    expect(nothing).not.toContain("zero difference");
+    const cut = printed({ ...base, truncated: true, readyToMove: false });
     expect(cut).toContain("truncated");
     expect(cut).not.toContain("zero difference");
   });

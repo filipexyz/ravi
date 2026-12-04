@@ -18,6 +18,7 @@ import {
 } from "../permissions/apply-grant.js";
 import { resolvePermissionChatScope } from "../permissions/contact-policy-permissions-provider.js";
 import type { ContextRecord } from "../router/router-db.js";
+import { overlayChatRef } from "../permissions/source/issued-marks.js";
 
 export interface PermissionGrantCapability {
   readonly permission: string;
@@ -66,7 +67,7 @@ export function buildPermissionGrantMetadata(input: {
   const provenance = buildAuditContextProvenance({ context: input.context });
   const chatRef =
     clean(input.context.source?.canonicalChatId) ??
-    stripChatPrefix(clean(provenance?.userOverlayChat)) ??
+    stripChatPrefix(clean(overlayChatRef(provenance))) ??
     clean(input.context.source?.chatId);
   if (!chatRef) return null;
 

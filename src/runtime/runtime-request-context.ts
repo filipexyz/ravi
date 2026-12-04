@@ -17,42 +17,24 @@ import {
 } from "../router/router-db.js";
 import {
   buildEffectiveCapabilities,
-  capabilitySetCovers,
-  DENY_RELATION_PREFIX,
-  hasAnyCapability,
   TURN_SCOPED_AUTHORITY_KIND,
   type AuthorityPrincipal,
 } from "../permissions/delegation.js";
 import {
   AGENT_IDENTITY_AUTHORITY_MODE,
-  AGENT_IDENTITY_AUTHORITY_RESOLVER,
-  AGENT_IDENTITY_SUBJECT_TYPE,
-  buildAgentIdentitySubjectId,
   type AgentIdentityCompartment,
 } from "../permissions/agent-identity-permissions-provider.js";
 import {
-  formatContactGrantScope,
-  materializeContactPolicyCapabilities,
   resolveContactChatOverlay,
-  USER_OVERLAY_AUTHORIZATION_MODE,
   type ContactChatOverlay,
 } from "../permissions/contact-policy-permissions-provider.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
-import { normalizePermissionTag } from "../permissions/permission-tags.js";
-
-const OWNER_PERMISSION_TAG = "permission-owner";
-import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
 import {
-  isRelayHeldBelowAgent,
   isTurnHeldBelowAgent,
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
-} from "../permissions/actor-limit.js";
-import {
-  breakGlassDeniesForContact,
-  dedupeBreakGlassDenies,
-  isActorBreakGlassDeny,
-} from "../permissions/actor-break-glass.js";
+} from "../permissions/source/hold.js";
+import { isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
 import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
@@ -79,6 +61,19 @@ import { isWorkHandoff, resolveHumanRequestCaller } from "./human-request.js";
 import { resolvePersonCredentialCaller } from "./person-credential.js";
 import { MCP_CALL_ID_PATTERN } from "../mcp/calls-db.js";
 import { getLocalPermissionSource } from "../permissions/source/local-default.js";
+import {
+  resolveActorPrincipal,
+  resolveActorResolution,
+  resolveSurfacePrincipal,
+} from "../permissions/source/turn-actor.js";
+import { deriveRelayCaller, type RelayCaller } from "../permissions/source/relay-caller.js";
+import { deriveTurnPower } from "../permissions/source/turn-power.js";
+import {
+  carriesOwnerAuthority,
+  isNarrowedRelay,
+  isOverlayActive,
+  issuedIdentityStillHolds,
+} from "../permissions/source/issued-marks.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -187,19 +182,7 @@ export function startActiveRuntimeRequestContextLease(
         capabilities: buildRuntimeContextCapabilities(options.agent.id, options.sessionName, prompt),
         metadata: issued.metadata ?? {},
       });
-      const identityFields = ["actorPrincipal", "actorResolution", "actorAuthorizationMode", "agentIdentityPrincipal"];
-      // An overlay turn whose overlay is lifted now (the contact gained full access mid-turn) gained
-      // authority and lost none: it keeps its issued overlay snapshot, mode and holds until it ends,
-      // and the lift applies from the next turn. The reverse (lifted, then the power is withdrawn)
-      // still changes the mode and revokes.
-      const liftedSinceIssued =
-        issued.metadata?.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE &&
-        current.metadata.userOverlay === "lifted";
-      const sameIdentity = identityFields.every(
-        (field) =>
-          current.metadata[field] === issued.metadata?.[field] ||
-          (field === "actorAuthorizationMode" && liftedSinceIssued),
-      );
+      const sameIdentity = issuedIdentityStillHolds(issued.metadata, current.metadata);
       // `deny_*` (a person held below break-glass) is never fed to the
       // intersection: a deny of the admin shortcut would erase every key.
       const positive = (capabilities: ContextCapability[]) =>
@@ -257,7 +240,7 @@ export function startActiveRuntimeRequestContextLease(
   // Relay narrowing carries historical caller snapshots. Their individual
   // grant revocation is not fully represented in relay lineage, so preserve
   // the original bounded lifetime until that authority can be revalidated.
-  else if (issued.metadata?.relayNarrowing !== true) {
+  else if (!isNarrowedRelay(issued.metadata)) {
     timer = setInterval(renew, 60_000);
     timer.unref();
   }
@@ -574,19 +557,20 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTu
   metadata: Record<string, unknown>;
   agentIdentityCapabilities: ContextCapability[];
 } {
-  const facts = resolveTurnActorFacts(options);
+  const facts = options.facts ?? resolveTurnActorFacts(options);
   const { actorMetadata, actorPrincipal, surfacePrincipal, actorResolution } = facts;
   const consoleBinding = resolveConsoleBindingMetadata(actorPrincipal);
   const actorDisplayName = cleanStringValue(actorMetadata?.senderName);
   const surfaceDisplayName = cleanStringValue(actorMetadata?.groupName);
-  const userOverlay =
+  const contactOverlay =
     resolveStoredAutomationCreatorOverlay(options.prompt) ??
     resolveUserOverlay(actorPrincipal, surfacePrincipal, actorMetadata);
 
-  return buildAgentIdentityRuntimeContextInput({
+  return deriveTurnPower({
     agentId: options.agentId,
-    prompt: options.prompt,
     capabilities: options.capabilities,
+    observationCapabilities: parseObservationPermissionGrants(options.prompt._observation?.permissionGrants),
+    compartment: resolveAgentIdentityCompartment(options.prompt, actorPrincipal, surfacePrincipal),
     actorPrincipal,
     actorResolution,
     directHumanTurn: facts.directHumanTurn,
@@ -594,7 +578,8 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTu
     actorDisplayName,
     surfaceDisplayName,
     consoleBinding,
-    userOverlay,
+    contactOverlay,
+    relayCaller: () => resolveRelayCaller(options.prompt),
   });
 }
 
@@ -603,11 +588,10 @@ function resolveTurnActorFacts(options: AgentIdentityTurnInput) {
   const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
   const actorPrincipal = resolveActorPrincipal(actorMetadata);
   const surfacePrincipal = resolveSurfacePrincipal(actorMetadata);
-  const actorResolution = resolveActorResolution(
-    actorMetadata,
-    actorPrincipal,
-    hasPromptExternalAuthoritySurface(options.prompt),
-  );
+  const actorResolution = resolveActorResolution(actorPrincipal, {
+    promptHasExternalSurface: hasPromptExternalAuthoritySurface(options.prompt),
+    actorHasExternalSurface: isExternalAuthoritySurface(actorMetadata),
+  });
   return {
     actorMetadata,
     actorPrincipal,
@@ -622,9 +606,8 @@ function resolveTurnActorFacts(options: AgentIdentityTurnInput) {
  * Only such a turn is a person's turn the permission source can be asked about with ids alone.
  */
 function directHumanTurnRef(
-  options: AgentIdentityTurnInput,
+  facts: TurnActorFacts,
 ): { contactId: string; chatId: string; channel?: string; accountId?: string } | null {
-  const facts = resolveTurnActorFacts(options);
   if (!facts.directHumanTurn || facts.actorPrincipal?.subjectType !== "contact") return null;
   if (facts.surfacePrincipal?.subjectType !== "chat") return null;
   const channel = cleanStringValue(facts.actorMetadata?.channel);
@@ -647,13 +630,14 @@ function deriveAgentIdentityForTurn(options: AgentIdentityTurnInput): {
   metadata: Record<string, unknown>;
   agentIdentityCapabilities: ContextCapability[];
 } {
-  const ref = directHumanTurnRef(options);
-  if (!ref) return buildAgentIdentityRuntimeContextInputForPrompt(options);
+  const facts = resolveTurnActorFacts(options);
+  const ref = directHumanTurnRef(facts);
+  if (!ref) return buildAgentIdentityRuntimeContextInputForPrompt({ ...options, facts });
   const decision = getLocalPermissionSource().decide({
     kind: "person-turn",
     agentId: options.agentId,
     ...ref,
-    turn: options,
+    turn: { ...options, facts },
   });
   if (!decision.issuance) {
     throw new Error("The permission source answered a person's turn without the metadata its context is issued with.");
@@ -720,7 +704,11 @@ interface AgentIdentityTurnInput {
   prompt: RuntimeLaunchPrompt;
   resolvedSource?: RuntimeMessageTarget;
   capabilities: ContextCapability[];
+  /** The actor facts of this prompt when the caller already resolved them: they are read once per turn, not twice. */
+  facts?: TurnActorFacts;
 }
+
+type TurnActorFacts = ReturnType<typeof resolveTurnActorFacts>;
 
 function isAgentIdentityTurnInput(value: unknown): value is AgentIdentityTurnInput {
   if (!value || typeof value !== "object") return false;
@@ -749,7 +737,19 @@ export function deriveTurnAuthority(input: {
     if (!isAgentIdentityTurnInput(input.turn) || input.turn.agentId !== input.agentId) {
       throw new Error("The turn handed to the permission source is not the turn of the agent that asks.");
     }
-    const result = buildAgentIdentityRuntimeContextInputForPrompt(input.turn);
+    // The turn must be the one of the person and the chat the question names: a source answers for who it was asked.
+    const facts = input.turn.facts ?? resolveTurnActorFacts(input.turn);
+    if (
+      facts.actorPrincipal?.subjectType !== "contact" ||
+      facts.actorPrincipal.subjectId !== input.contactId ||
+      facts.surfacePrincipal?.subjectType !== "chat" ||
+      facts.surfacePrincipal.subjectId !== input.chatId
+    ) {
+      throw new Error(
+        "The turn handed to the permission source is not the turn of the person and chat that were asked.",
+      );
+    }
+    const result = buildAgentIdentityRuntimeContextInputForPrompt({ ...input.turn, facts });
     return { today: result.capabilities, ceiling: result.agentIdentityCapabilities, metadata: result.metadata };
   }
   const prompt: RuntimeLaunchPrompt = {
@@ -800,363 +800,19 @@ function resolveUserOverlay(
   });
 }
 
-function buildAgentIdentityRuntimeContextInput(options: {
-  agentId: string;
-  prompt: RuntimeLaunchPrompt;
-  capabilities: ContextCapability[];
-  actorPrincipal: AuthorityPrincipal | null;
-  actorResolution: "resolved" | "missing_contact" | "not_applicable";
-  /** Host-set, see `isDirectHumanTurn`; absent (the safe default) for every other caller. */
-  directHumanTurn?: boolean;
-  surfacePrincipal: AuthorityPrincipal | null;
-  actorDisplayName?: string;
-  surfaceDisplayName?: string;
-  consoleBinding?: { consoleUserId?: string; consoleOrgId?: string };
-  userOverlay?: ContactChatOverlay | null;
-}): {
-  capabilities: ContextCapability[];
-  metadata: Record<string, unknown>;
-  /** The agent identity's own capabilities in this compartment: the ceiling a person's power is cut by. */
-  agentIdentityCapabilities: ContextCapability[];
-} {
-  const observationCapabilities = parseObservationPermissionGrants(options.prompt._observation?.permissionGrants);
-  const compartment = resolveAgentIdentityCompartment(options.prompt, options.actorPrincipal, options.surfacePrincipal);
-  const agentIdentitySubjectId = buildAgentIdentitySubjectId(options.agentId, compartment);
-  const agentIdentityPrincipal = {
-    subjectType: AGENT_IDENTITY_SUBJECT_TYPE,
-    subjectId: agentIdentitySubjectId,
-  };
-  const shouldMaterializeIdentity = options.actorResolution !== "missing_contact";
-  const agentIdentityCapabilities = shouldMaterializeIdentity
-    ? materializeSubjectCapabilities(AGENT_IDENTITY_SUBJECT_TYPE, agentIdentitySubjectId, {
-        executorAgentId: options.agentId,
-        executorCapabilities: options.capabilities,
-        compartmentType: compartment.type,
-        compartmentId: compartment.id,
-        authorityModel: AGENT_IDENTITY_AUTHORITY_MODE,
-      })
-    : [];
-  const taskSelfCapabilityCount = countTaskSelfCapabilities(options.capabilities);
-  const taskSelfTaskId = resolveTaskSelfTaskId(options.capabilities);
-  const taskSelfCapabilities = options.capabilities.filter(isTaskSelfCapability);
-  // What the agent identity holds on this turn through an actor branch, before any relay or
-  // observation narrowing; with no branch, the agent identity is its own actor. The relay stamp
-  // compares against it.
-  const authorityThrough = (actorCapabilities?: ContextCapability[]): ContextCapability[] =>
-    buildEffectiveCapabilities({
-      agentCapabilities: agentIdentityCapabilities,
-      actorCapabilities: actorCapabilities ?? agentIdentityCapabilities,
-      ...(actorCapabilities ? { actorOverrideCapabilities: taskSelfCapabilities } : {}),
-    });
-  // In a chat governed by contact grants the sender's chat caps replace the
-  // agent identity as the actor branch: agent_ceiling ∩ contact_chat_caps,
-  // unless the sender's own power holds full access (`contactPowerCoversAgent`).
-  const governingOverlay = shouldMaterializeIdentity && options.userOverlay?.active ? options.userOverlay : null;
-  const overlayLifted = governingOverlay !== null && contactPowerCoversAgent(governingOverlay);
-  const userOverlay = overlayLifted ? null : governingOverlay;
-  const relayCaller = resolveRelayCaller(options.prompt);
-  const relayNarrowing = relayCaller.narrowing;
-  const turnCapabilities =
-    relayNarrowing ?? (hasAnyCapability(observationCapabilities) ? observationCapabilities : undefined);
-  // Owner authority (`permissions/owner-authority`): the installation's verified owner acts with
-  // their own power, not with the agent's ceiling. Same for a relay whose caller
-  // was such a person acting unrestricted. Anyone else keeps the agent ∩ person rule.
-  const ownerAuthorityContactId = resolveOwnerAuthorityContact({
-    actorPrincipal: options.actorPrincipal,
-    actorResolution: options.actorResolution,
-    chatNarrowsActor: userOverlay !== null,
-    relayCaller,
-  });
-  // The agent's own `deny_*` are part of its ceiling, which the owner is not under: kept, any of them
-  // would drop the owner's admin from the snapshot (Devin on #1029). The owner's own denies stay.
-  const ownerAuthority = ownerAuthorityContactId
-    ? [
-        ...materializeContactPolicyCapabilities(ownerAuthorityContactId),
-        ...agentIdentityCapabilities.filter((capability) => !capability.permission.startsWith("deny_")),
-      ]
-    : null;
-  const effectiveCapabilities = buildEffectiveCapabilities({
-    agentCapabilities: ownerAuthority ?? agentIdentityCapabilities,
-    actorCapabilities: ownerAuthority ?? (userOverlay ? userOverlay.capabilities : agentIdentityCapabilities),
-    ...(userOverlay && !ownerAuthority ? { actorOverrideCapabilities: taskSelfCapabilities } : {}),
-    turnCapabilities,
-  });
-
-  // The stamp says the relay narrows lineage, not power. A caller whose ceiling does not cover the
-  // target agent's own authority (a plain contact relaying to a full-access agent) reduces it: held.
-  const relayReducesAgent =
-    Boolean(relayNarrowing) && !capabilitySetCovers(effectiveCapabilities, authorityThrough(userOverlay?.capabilities));
-
-  // A person's turn in a chat with no contact grants (or with a lifted overlay):
-  // everything of the agent except break-glass the person does not hold.
-  // Autonomous turns are unchanged.
-  const breakGlassDenies = dedupeBreakGlassDenies([
-    ...(!userOverlay && options.actorPrincipal?.subjectType === "contact"
-      ? breakGlassDeniesForContact(effectiveCapabilities, options.actorPrincipal.subjectId)
-      : []),
-    ...(relayCaller.breakGlassDenies ?? []),
-  ]);
-  const turnScopedCapabilities =
-    breakGlassDenies.length > 0 ? [...effectiveCapabilities, ...breakGlassDenies] : effectiveCapabilities;
-
-  return {
-    capabilities: turnScopedCapabilities,
-    agentIdentityCapabilities,
-    metadata: {
-      authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
-      authorityResolver: AGENT_IDENTITY_AUTHORITY_RESOLVER,
-      executorAgentId: options.agentId,
-      actorPrincipal: options.actorPrincipal ? formatPrincipal(options.actorPrincipal) : "unknown",
-      actorResolution: options.actorResolution,
-      ...(options.directHumanTurn ? { directHumanTurn: true } : {}),
-      actorAuthorizationMode: userOverlay
-        ? USER_OVERLAY_AUTHORIZATION_MODE
-        : options.actorResolution === "not_applicable"
-          ? "not-applicable"
-          : "invoke-only",
-      ...(options.userOverlay
-        ? buildUserOverlayMetadata(options.userOverlay, userOverlay ? "active" : overlayLifted ? "lifted" : "inactive")
-        : {}),
-      ...(options.actorDisplayName ? { actorDisplayName: options.actorDisplayName } : {}),
-      ...(options.surfacePrincipal ? { surfacePrincipal: formatPrincipal(options.surfacePrincipal) } : {}),
-      ...(options.surfaceDisplayName ? { surfaceDisplayName: options.surfaceDisplayName } : {}),
-      surfaceAuthorizationMode: "compartment",
-      agentIdentityPrincipal: formatPrincipal(agentIdentityPrincipal),
-      agentIdentityCompartment: `${compartment.type}:${compartment.id}`,
-      agentIdentityCapabilityCount: agentIdentityCapabilities.length,
-      ...(breakGlassDenies.length > 0
-        ? {
-            actorBreakGlassWithheld: breakGlassDenies.map(
-              (deny) => `${deny.permission.slice("deny_".length)}:${deny.objectType}:${deny.objectId}`,
-            ),
-          }
-        : {}),
-      ...(taskSelfCapabilityCount > 0 ? { taskSelfCapabilityCount } : {}),
-      ...(taskSelfTaskId ? { taskSelfTaskId } : {}),
-      actorCapabilityCount: userOverlay ? userOverlay.capabilities.length : 0,
-      surfaceCapabilityCount: 0,
-      turnCapabilityCount: turnCapabilities?.length ?? 0,
-      ...(turnCapabilities && turnCapabilities.length > 0 ? { turnCapabilities } : {}),
-      ...(ownerAuthorityContactId ? { ownerAuthority: `contact:${ownerAuthorityContactId}` } : {}),
-      ...(relayNarrowing ? { relayNarrowing: true } : {}),
-      ...(relayNarrowing && relayCaller.unrestricted && !relayReducesAgent ? { relayCallerUnrestricted: true } : {}),
-      ...(relayCaller.contactId ? { relayCallerContactId: relayCaller.contactId } : {}),
-      effectiveCapabilityCount: effectiveCapabilities.length,
-      ...(options.consoleBinding?.consoleUserId ? { consoleUserId: options.consoleBinding.consoleUserId } : {}),
-      ...(options.consoleBinding?.consoleOrgId ? { consoleOrgId: options.consoleBinding.consoleOrgId } : {}),
-    },
-  };
-}
-
 /**
  * A turn another turn produced (a session relay, a Slack thread bootstrap,
  * report or return) never holds more than that turn when it was narrowed to a
  * contact's chat grants. The caller context is looked up in ravi.db; one that
  * no longer exists or whose profile authority was reduced narrows to nothing.
  */
-function resolveRelayCaller(prompt: RuntimeLaunchPrompt): {
-  narrowing?: ContextCapability[];
-  /** The producing turn's withheld break-glass (`deny_*`), carried as-is to the relayed turn. */
-  breakGlassDenies?: ContextCapability[];
-  /** The contact the producing turn acted for, so Console calls stay attributed to them. */
-  contactId?: string;
-  /** The producing turn held the agent's whole authority: the relay narrows its lineage, not its power. */
-  unrestricted?: boolean;
-  /**
-   * The owner whose authority the producing turn carried (`permissions/owner-authority`), still valid now:
-   * that turn's chat does not narrow them today. Never set for a person credential (a paired device or
-   * a call lends a person's turn, not the owner's authority: a guest can speak on it).
-   */
-  ownerContactId?: string;
-} {
+function resolveRelayCaller(prompt: RuntimeLaunchPrompt): RelayCaller {
   const origin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
-  const callerContextId = origin?.callerContextId;
-  if (!callerContextId) return {};
-  const caller = dbGetContext(callerContextId);
-  if (!caller) return { narrowing: [] };
-  // A person's credential lends nothing of its own: the relay is that person's
-  // turn (resolveAuthorityActorMetadata), built from their grants and with the
-  // break-glass they do not hold withheld. A dead credential lends nothing.
-  const person = resolvePersonCredentialCaller(prompt);
-  if (person) return person.usable ? { contactId: person.contactId } : { narrowing: [], contactId: person.contactId };
-  const metadata = caller.metadata ?? {};
-  const human = resolveHumanRequestCaller(prompt);
-  // A lost/revoked human handoff must not fall back to the agent's ambient
-  // ceiling. The requester is explicit even when its proof no longer passes.
-  const humanHandoffRefused = Boolean(
-    origin &&
-      isWorkHandoff(origin) &&
-      (String(metadata.actorPrincipal).startsWith("contact:") || metadata.humanRequest) &&
-      !human,
-  );
-  // Ordinary turn rotation revokes the key but intentionally keeps queued relays
-  // usable. A profile reduction invalidates the authority snapshot as well.
-  const profileRevoked = typeof metadata.permissionProfileRevokedAt === "number";
-  // A lifted caller lent the agent's authority because its contact's own full access lifted the
-  // chat overlay. A relay built later (an inform, answer or return queued after that turn, or any
-  // handoff) re-validates the lift as the grants and tags stand now: once the full access is
-  // withdrawn (an untag or `permissions deny`) or a grant in the chat narrows the contact, the
-  // caller lends nothing, as a profile withdrawal does (review of #990, N2).
-  const liftWithdrawn = metadata.userOverlay === "lifted" && !callerLiftStillHolds(metadata);
-  const narrowed =
-    metadata.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE ||
-    metadata.relayNarrowing === true ||
-    human !== null;
-  const actorPrincipal = typeof metadata.actorPrincipal === "string" ? metadata.actorPrincipal : "";
-  const contactId = actorPrincipal.startsWith("contact:")
-    ? actorPrincipal.slice("contact:".length)
-    : typeof metadata.relayCallerContactId === "string"
-      ? metadata.relayCallerContactId
-      : undefined;
-  // A person's turn in an ungoverned chat carries `deny_*` for withheld
-  // break-glass. They are never a positive narrowing (a deny of the admin
-  // shortcut would erase everything): the relayed turn gets the caller's
-  // positive capabilities and re-applies the same denies, whether or not the
-  // relay is a narrowed work handoff.
-  const breakGlassDenies = caller.capabilities.filter(isActorBreakGlassDeny);
-  const positiveCapabilities = caller.capabilities.filter((capability) => !isActorBreakGlassDeny(capability));
-  // `narrowed` also covers a verified human handoff whose person (the operator) holds the agent's
-  // whole authority: that relay carries its caller's capabilities as a ceiling, nothing less.
-  // Held means the caller was narrowed to a contact's grants, held below break-glass, revoked or
-  // itself a held relay; automation guards refuse only those (`isRelayHeldBelowAgent`).
-  const callerHeld =
-    profileRevoked ||
-    humanHandoffRefused ||
-    liftWithdrawn ||
-    metadata.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE ||
-    breakGlassDenies.length > 0 ||
-    isRelayHeldBelowAgent(metadata);
-  // A caller held below break-glass also caps the relay at its own positive
-  // authority (even for inform/answer), so the target agent's own admin does
-  // not reopen what the caller's denies withheld.
-  const narrowedByCaller = narrowed || breakGlassDenies.length > 0;
-  const lendsNothing = profileRevoked || humanHandoffRefused || liftWithdrawn;
-  // Owner authority travels only from a turn that carried it, for the same contact, and only while the
-  // chat that turn ran in still does not narrow the owner: a `deny_*` added there after a queued inform
-  // was produced withdraws it (Devin on #1029).
-  const callerOwner =
-    typeof metadata.ownerAuthority === "string" && metadata.ownerAuthority.startsWith("contact:")
-      ? metadata.ownerAuthority.slice("contact:".length)
-      : undefined;
-  const callerChat =
-    typeof metadata.surfacePrincipal === "string" && metadata.surfacePrincipal.startsWith("chat:")
-      ? metadata.surfacePrincipal.slice("chat:".length)
-      : undefined;
-  const ownerStillHolds = callerOwner !== undefined && !ownerNarrowedInChat(callerOwner, callerChat);
-  const ownerContactId = callerOwner === contactId && !lendsNothing && ownerStillHolds ? callerOwner : undefined;
-  return {
-    ...(lendsNothing || narrowedByCaller ? { narrowing: lendsNothing ? [] : positiveCapabilities } : {}),
-    ...(narrowed && !callerHeld ? { unrestricted: true } : {}),
-    ...(ownerContactId ? { ownerContactId } : {}),
-    ...(breakGlassDenies.length > 0 ? { breakGlassDenies } : {}),
-    ...(contactId ? { contactId } : {}),
-  };
-}
-
-/**
- * The contact whose own authority this turn carries, or null. A person holds owner authority when
- * their identity resolved, they carry the installation owner's global `permission-owner` tag (never
- * a chat grant, never `admin`/`superadmin`), and nothing in this chat narrows them (a chat `deny_*` keeps the overlay). A
- * relay carries it when its caller acted unrestricted for such a person. The owner's own power is
- * re-read now, so an untag or `permissions deny` takes effect on the next turn.
- */
-function resolveOwnerAuthorityContact(input: {
-  actorPrincipal: AuthorityPrincipal | null;
-  actorResolution: "resolved" | "missing_contact" | "not_applicable";
-  chatNarrowsActor: boolean;
-  relayCaller: {
-    contactId?: string;
-    unrestricted?: boolean;
-    narrowing?: ContextCapability[];
-    ownerContactId?: string;
-  };
-}): string | null {
-  // The installation's owner only: the global `permission-owner` tag. `admin`/`superadmin` are other
-  // people's full access and keep the agent ∩ person rule.
-  const holdsFullAccess = (contactId: string): boolean => {
-    const policy = getContactDetails(contactId)?.policy;
-    if (!policy || policy.status !== "allowed" || policy.optOut) return false;
-    return policy.tags.some((tag) => normalizePermissionTag(tag) === OWNER_PERMISSION_TAG);
-  };
-  // A chat that narrows this turn's actor keeps its overlay, relayed or not.
-  if (input.chatNarrowsActor) return null;
-  if (input.relayCaller.narrowing !== undefined || input.relayCaller.contactId) {
-    // A relay lends owner authority only when the producing turn carried it (never a person
-    // credential: a paired device or a call), that turn was not held (not narrowed at all, or narrowed
-    // only as a verified handoff of someone holding the agent's whole authority), and the owner still is.
-    const caller = input.relayCaller.ownerContactId;
-    const callerNotHeld = input.relayCaller.narrowing === undefined || input.relayCaller.unrestricted === true;
-    return caller && callerNotHeld && holdsFullAccess(caller) ? caller : null;
-  }
-  if (input.actorPrincipal?.subjectType !== "contact" || input.actorResolution !== "resolved") return null;
-  return holdsFullAccess(input.actorPrincipal.subjectId) ? input.actorPrincipal.subjectId : null;
-}
-
-/**
- * Lifted overlay (`permissions/user-overlay`). A governed chat narrows each sender to their chat
- * grants, but a contact whose own power covers the agent loses nothing to that: like the operator
- * relaying a thread, the turn takes the ungoverned path (agent identity, nothing withheld), so
- * automation it writes and the threads it opens are not held. Both must hold:
- *
- * - The contact's own power, held wherever it acts (global permission tags), holds full access
- *   (`admin:system:*`, the capability `permissions request full-access` grants). Admin on system
- *   short-circuits every check of the core matcher, in the issued snapshot and in the Bash hook's
- *   live executor ceiling alike, so it covers this agent, every agent a relay or a job of this turn
- *   can reach, and this agent raised later. Covering the agent's current effective set is not
- *   enough: an agent `deny_*` drops admin from that set while the live ceiling keeps the admin
- *   shortcut, and an inform relay or a job reaches a stronger agent (Devin on #990). A chat grant
- *   never counts, full access included: automation written under it would outlive the grant.
- * - Nothing in the overlay narrows the contact: no `deny_*` in a grant covering this chat, nor in
- *   the contact's own tags. With admin of its own, positive grants reduce nothing, so a deny is the
- *   only way the chat can hold the contact below the agent, and it keeps the overlay. Comparing
- *   effective sets cannot see it: an agent `deny_*` drops admin from both sides, while the live
- *   ceiling would hand back what the chat denied (CodeRabbit on #990).
- */
-function contactPowerCoversAgent(overlay: ContactChatOverlay): boolean {
-  if (!canWithCapabilities(overlay.globalCapabilities, "admin", "system", "*")) return false;
-  return !overlay.capabilities.some((capability) => capability.permission.startsWith(DENY_RELATION_PREFIX));
-}
-
-/**
- * Whether a lifted caller's lift still holds: the same rule, read from the owner and chat its
- * context recorded, against the grants and tags as they are now. A lifted context without both
- * fails closed.
- */
-/** The chat (if any) holds this owner below the agent now: a governing overlay with a `deny_*` that keeps it. */
-function ownerNarrowedInChat(contactId: string, chatId: string | undefined): boolean {
-  if (!chatId) return false;
-  const overlay = resolveContactChatOverlay({ contactId, chatId });
-  return overlay.active && !contactPowerCoversAgent(overlay);
-}
-
-function callerLiftStillHolds(metadata: Record<string, unknown>): boolean {
-  const owner = typeof metadata.userOverlayContact === "string" ? metadata.userOverlayContact : "";
-  const chat = typeof metadata.userOverlayChat === "string" ? metadata.userOverlayChat : "";
-  if (!owner.startsWith("contact:") || !chat.startsWith("chat:")) return false;
-  return contactPowerCoversAgent(
-    resolveContactChatOverlay({ contactId: owner.slice("contact:".length), chatId: chat.slice("chat:".length) }),
-  );
-}
-
-function buildUserOverlayMetadata(
-  overlay: ContactChatOverlay,
-  state: "active" | "inactive" | "lifted",
-): Record<string, unknown> {
-  return {
-    userOverlay: state,
-    userOverlayChat: `chat:${overlay.scope.chatId}`,
-    ...(overlay.scope.threadChatId ? { userOverlayThreadChat: `chat:${overlay.scope.threadChatId}` } : {}),
-    ...(state === "active" && !overlay.eligible ? { userOverlayEligible: false } : {}),
-    // A lifted overlay rests on the same grants: revoking one (`permissions deny`) or narrowing its
-    // profile revokes the live turn, as it does an applied overlay. The grants' owner is recorded
-    // too: a cron run acts as `automation:cron:<id>`, so revocation finds it by the owner.
-    ...(state !== "inactive"
-      ? {
-          userOverlayContact: `contact:${overlay.contactId}`,
-          userOverlayGrants: overlay.grants.map((grant) => `${grant.profile}@${formatContactGrantScope(grant.scope)}`),
-        }
-      : {}),
-  };
+  return deriveRelayCaller({
+    origin: origin ? { callerContextId: origin.callerContextId, workHandoff: isWorkHandoff(origin) } : null,
+    personCredential: () => resolvePersonCredentialCaller(prompt),
+    humanRequest: () => resolveHumanRequestCaller(prompt) !== null,
+  });
 }
 
 function resolveConsoleBindingMetadata(actorPrincipal: AuthorityPrincipal | null): {
@@ -1169,18 +825,6 @@ function resolveConsoleBindingMetadata(actorPrincipal: AuthorityPrincipal | null
   } catch {
     return {};
   }
-}
-
-function countTaskSelfCapabilities(capabilities: ContextCapability[]): number {
-  return capabilities.filter(isTaskSelfCapability).length;
-}
-
-function resolveTaskSelfTaskId(capabilities: ContextCapability[]): string | undefined {
-  return capabilities.find(isTaskSelfCapability)?.objectId;
-}
-
-function isTaskSelfCapability(capability: ContextCapability): boolean {
-  return capability.source?.startsWith("task-runtime:self:") === true;
 }
 
 function resolveAgentIdentityCompartment(
@@ -1332,16 +976,6 @@ function isExternalAuthoritySurface(
   );
 }
 
-function resolveActorResolution(
-  actorMetadata: MessageActorMetadata | undefined,
-  actorPrincipal: AuthorityPrincipal | null,
-  promptHasExternalAuthoritySurface: boolean,
-): "resolved" | "missing_contact" | "not_applicable" {
-  if (actorPrincipal) return "resolved";
-  if (promptHasExternalAuthoritySurface && isExternalAuthoritySurface(actorMetadata)) return "missing_contact";
-  return "not_applicable";
-}
-
 function hasPromptExternalAuthoritySurface(prompt: RuntimeLaunchPrompt): boolean {
   // A resolved source may be only the session's persisted reply target. Missing
   // actor identity is fail-closed only when the producer supplied the surface.
@@ -1368,30 +1002,6 @@ function isDirectHumanTurn(
   const relay = resolveRelayCaller(prompt);
   if (relay.narrowing !== undefined || relay.contactId || relay.ownerContactId) return false;
   return hasPromptExternalAuthoritySurface(prompt);
-}
-
-function resolveActorPrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
-  if (actorMetadata?.actorType === "contact" && actorMetadata.contactId) {
-    return { subjectType: "contact", subjectId: actorMetadata.contactId };
-  }
-  if (actorMetadata?.actorType === "agent" && actorMetadata.actorAgentId) {
-    return { subjectType: "agent", subjectId: actorMetadata.actorAgentId };
-  }
-  if (actorMetadata?.actorType === "automation" && actorMetadata.automationId) {
-    return { subjectType: "automation", subjectId: actorMetadata.automationId };
-  }
-  return null;
-}
-
-function resolveSurfacePrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
-  const rawChatId = (actorMetadata as (MessageActorMetadata & { chatId?: unknown }) | undefined)?.chatId;
-  const chatId = actorMetadata?.canonicalChatId ?? (typeof rawChatId === "string" ? rawChatId : undefined);
-  if (!chatId) return null;
-  return { subjectType: "chat", subjectId: chatId };
-}
-
-function formatPrincipal(principal: AuthorityPrincipal): string {
-  return `${principal.subjectType}:${principal.subjectId}`;
 }
 
 function buildRuntimeContextMetadata(options: {
@@ -1817,8 +1427,7 @@ export function turnRunsBelowAgentExecution(context: {
 }): boolean {
   if (isTurnHeldBelowAgent(context)) return true;
   return (
-    context.metadata?.userOverlay === "active" &&
-    !canWithCapabilities(context.capabilities ?? [], "execute", "executable", "*")
+    isOverlayActive(context.metadata) && !canWithCapabilities(context.capabilities ?? [], "execute", "executable", "*")
   );
 }
 
@@ -1885,7 +1494,7 @@ function buildRaviRuntimeEnv(options: {
   // person held below the agent runs without execution power the provider would grant.
   if (turnRunsBelowAgentExecution(runtimeContext)) raviEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] = "1";
   // The owner acts with their own power, so the provider does not apply the agent profile's sandbox.
-  else if (typeof runtimeContext.metadata?.ownerAuthority === "string") {
+  else if (carriesOwnerAuthority(runtimeContext.metadata)) {
     raviEnv[RAVI_TURN_OWNER_AUTHORITY_ENV] = "1";
   }
 

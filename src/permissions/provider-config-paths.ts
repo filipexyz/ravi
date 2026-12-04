@@ -5,7 +5,6 @@ import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:p
 import { normalizeRuntimeBuiltinToolName } from "../cli/tool-registry.js";
 import type { CapabilityContextLike } from "./capability-context.js";
 import { getRaviStateDir } from "../utils/paths.js";
-import { type ActorLimitContextLike, isActorBreakGlassLimitedContext } from "./actor-limit.js";
 import { canWithCapabilityContext } from "./provider-runtime.js";
 
 /**
@@ -208,11 +207,6 @@ export function sessionTempRoot(sessionKey: string | undefined | null): string |
     canonicalCase(base),
     `ravi-session-${createHash("sha256").update(sessionKey).digest("hex").slice(0, 16)}`,
   );
-}
-
-/** Whether a turn is a person held below the agent's break-glass (metadata or inherited `deny_*`). */
-export function isActorBreakGlassLimited(context: ActorLimitContextLike | null | undefined): boolean {
-  return isActorBreakGlassLimitedContext(context);
 }
 
 function tempRoots(): string[] {

@@ -395,6 +395,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-context.test.ts",
     // Golden of the authority a direct human turn is issued, byte for byte.
     "src/runtime/turn-authority-golden.test.ts",
+    // Golden of the authority a relayed turn is issued, byte for byte.
+    "src/runtime/turn-authority-relay-golden.test.ts",
+    "src/runtime/turn-metadata-golden.test.ts",
+    "src/runtime/context-lineage-golden.test.ts",
     // Active-turn lease: renewal, revocation on reduced authority, limited (deny_*) turns.
     "src/runtime/runtime-request-context-lifetime.test.ts",
     // Slack thread and task turns keep the verified requester for Bases.
@@ -509,6 +513,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/hooks/tool-safety.test.ts",
     // Ravi Page links: browser, WebFetch and shell fetches go to `ravi pages read`.
     "src/hooks/pages-link-guard.test.ts",
+    // The PR read of a waiting thread: state, checks, conflict and the fingerprint the parent was told.
+    "src/hooks/gh-pr-ci-state.test.ts",
   ],
   "src/pr/": [
     "src/pr/service.test.ts",

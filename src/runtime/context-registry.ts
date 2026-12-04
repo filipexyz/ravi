@@ -15,6 +15,13 @@ import {
   type RevokeContextResult,
 } from "../router/router-db.js";
 import { canWithCapabilityContext, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import {
+  contextRestsOnContactGrant,
+  contextRestsOnProfile,
+  dropCallerSuppliedTurnLimits,
+  inheritedTurnLimits,
+  relayCallerContextIdOf,
+} from "../permissions/source/lineage.js";
 import { TURN_SCOPED_AUTHORITY_KIND } from "../permissions/delegation.js";
 import { isRuntimeContextLive } from "./context-liveness.js";
 import { isJobContinuationContext } from "./job-continuation-meta.js";
@@ -183,7 +190,7 @@ export function revokeLiveRuntimeContextsForAgent(
 /**
  * Revoke live authority snapshots whose user overlay used one contact grant.
  *
- * `grantRef` is the `<profile>@<scope>` entry recorded in `userOverlayGrants`.
+ * `grantRef` is the `<profile>@<scope>` entry the turn recorded for the contact grants that governed it.
  * Like agent permission reductions, a revoked grant must stop authorizing
  * immediately instead of lasting until the turn ends.
  */
@@ -192,15 +199,9 @@ export function revokeLiveRuntimeContextsForContactGrant(
   grantRef: string,
   options: RevokeRuntimeContextOptions = {},
 ): RevokeContextResult[] {
-  const actorPrincipal = `contact:${contactId}`;
-  const contexts = dbListContexts({ includeInactive: false }).filter((context) => {
-    const grants = context.metadata?.userOverlayGrants;
-    // The grants' owner is the actor of a chat turn, and `userOverlayContact` of a cron run, whose
-    // actor is the job (`automation:cron:<id>`) while it runs under its owner's overlay.
-    const owner =
-      context.metadata?.actorPrincipal === actorPrincipal || context.metadata?.userOverlayContact === actorPrincipal;
-    return owner && Array.isArray(grants) && grants.includes(grantRef);
-  });
+  const contexts = dbListContexts({ includeInactive: false }).filter((context) =>
+    contextRestsOnContactGrant(context.metadata, contactId, grantRef),
+  );
   const matchingIds = new Set(contexts.map((context) => context.contextId));
   const roots = contexts.filter((context) => {
     const parentContextId = context.metadata?.parentContextId;
@@ -221,29 +222,14 @@ export function revokeLiveRuntimeContextsForPermissionProfile(profile: string): 
   // Turn rotation can leave issued children alive after their root is revoked.
   // Retain historical lineage while finding every still-live dependent.
   const all = dbListContexts({ includeInactive: true });
-  const contexts = all.filter((context) => {
-    const grants = context.metadata?.userOverlayGrants;
-    return (
-      (Array.isArray(grants) && grants.some((grant) => typeof grant === "string" && grant.startsWith(`${profile}@`))) ||
-      context.capabilities.some(
-        ({ source }) =>
-          source?.match(/^contact-policy:contact:[^:]+:tag:(.+)$/)?.[1] === profile ||
-          source?.match(/^contact-policy:contact:[^:]+:chat:[^:]+:profile:(.+)$/)?.[1] === profile,
-      )
-    );
-  });
+  const contexts = all.filter((context) => contextRestsOnProfile(context, profile));
   const matchingIds = new Set(contexts.map((context) => context.contextId));
   const dependents = new Map<string, string[]>();
   for (const context of all) {
-    const turnOrigin = context.metadata?.turnOrigin;
-    const relayCaller =
-      context.metadata?.relayNarrowing === true && turnOrigin && typeof turnOrigin === "object"
-        ? (turnOrigin as Record<string, unknown>).callerContextId
-        : undefined;
     for (const parent of [
       context.metadata?.parentContextId,
       readActorProjectionSourceContextId(context.metadata),
-      relayCaller,
+      relayCallerContextIdOf(context.metadata),
     ]) {
       if (typeof parent !== "string") continue;
       const children = dependents.get(parent) ?? [];
@@ -643,8 +629,7 @@ function buildDerivedContextMetadata(
 
   // The marks that hold a turn below its agent are host-owned like the lineage:
   // a child carries the parent's, and caller-supplied metadata cannot forge or drop them.
-  for (const key of TURN_LIMIT_METADATA_KEYS) delete derived[key];
-  if (derived.actorAuthorizationMode === "user-overlay") delete derived.actorAuthorizationMode;
+  dropCallerSuppliedTurnLimits(derived);
   Object.assign(derived, inheritedTurnLimits(parent).metadata);
 
   // A child cannot discard or replace the parent's live bridge lease.
@@ -655,34 +640,6 @@ function buildDerivedContextMetadata(
     derived.authorityResolver = "console-bridge-v2";
   }
   return derived;
-}
-
-const TURN_LIMIT_METADATA_KEYS = [
-  "actorBreakGlassWithheld",
-  "relayNarrowing",
-  "relayCallerUnrestricted",
-  "userOverlayChat",
-] as const;
-
-/**
- * The marks that hold a turn below its agent, as a child context must carry
- * them: the parent's `deny_*` capabilities (break-glass withheld) and the
- * metadata the automation, cron and Bash guards read (`actorBreakGlassWithheld`,
- * the relay marks, the contact chat overlay). Those guards read the caller's own
- * context, not its lineage, so a child issued without them (an app hook's key,
- * an app operation, `context issue`) would write automation as the whole agent
- * from a turn held below it (review of #1260, B1; the class of #953 and #962).
- */
-export function inheritedTurnLimits(parent: Pick<ContextRecord, "capabilities" | "metadata">): {
-  capabilities: ContextCapability[];
-  metadata: Record<string, unknown>;
-} {
-  const capabilities = (parent.capabilities ?? []).filter((capability) => capability.permission.startsWith("deny_"));
-  const metadata: Record<string, unknown> = {};
-  const source = parent.metadata ?? {};
-  for (const key of TURN_LIMIT_METADATA_KEYS) if (source[key] !== undefined) metadata[key] = source[key];
-  if (source.actorAuthorizationMode === "user-overlay") metadata.actorAuthorizationMode = "user-overlay";
-  return { capabilities, metadata };
 }
 
 const PROJECTED_SESSION_ACTOR_KEYS = [

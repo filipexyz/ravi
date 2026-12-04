@@ -16,6 +16,7 @@
 import type { RuntimeTurnOriginPrincipal } from "../runtime/message-types.js";
 import { createRuntimeContext } from "../runtime/context-registry.js";
 import { buildChannelTurnOrigin } from "../runtime/turn-origin.js";
+import { narrowedRelayMark } from "../permissions/source/issued-marks.js";
 
 export const SESSION_CLONE_SEED_CONTEXT_KIND = "clone-seed";
 /** Long enough for a queued seed to start; the turn narrows to nothing either way once it is gone. */
@@ -40,7 +41,7 @@ export function buildSessionCloneSeedTurn(input: SessionCloneSeedTurnInput): Rec
     sessionName: input.sessionName,
     capabilities: [],
     metadata: {
-      relayNarrowing: true,
+      ...narrowedRelayMark(),
       cloneSeed: true,
       cloneRequestedBy: `${input.requestedBy.type}:${input.requestedBy.id}`,
     },

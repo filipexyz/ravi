@@ -22472,13 +22472,15 @@ class PermissionsDiffOptions {
 }
 
 class PermissionsDiffReturn {
-  const PermissionsDiffReturn({required this.compared, required this.coveredDays, required this.days, required this.different, required this.missingDecision, required this.recordingStartedAt, required this.same, required this.sinceMs, required this.truncated, required this.unavailable, required this.windowCovered});
+  const PermissionsDiffReturn({required this.compared, required this.coveredDays, required this.days, required this.different, required this.excludedTaskSelf, required this.missingDecision, required this.readyToMove, required this.recordingStartedAt, required this.same, required this.sinceMs, required this.truncated, required this.unavailable, required this.windowCovered});
 
   final double compared;
   final double coveredDays;
   final double days;
   final List<RaviJson> different;
+  final double excludedTaskSelf;
   final List<RaviJson> missingDecision;
+  final bool readyToMove;
   final RaviJson recordingStartedAt;
   final double same;
   final double sinceMs;
@@ -22492,7 +22494,9 @@ class PermissionsDiffReturn {
       coveredDays: raviJsonAsDouble(json["coveredDays"]),
       days: raviJsonAsDouble(json["days"]),
       different: raviJsonAsList(json["different"], RaviJson.from),
+      excludedTaskSelf: raviJsonAsDouble(json["excludedTaskSelf"]),
       missingDecision: raviJsonAsList(json["missingDecision"], RaviJson.from),
+      readyToMove: raviJsonAsBool(json["readyToMove"]),
       recordingStartedAt: RaviJson.from(json["recordingStartedAt"]),
       same: raviJsonAsDouble(json["same"]),
       sinceMs: raviJsonAsDouble(json["sinceMs"]),

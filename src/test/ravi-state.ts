@@ -45,6 +45,26 @@ export const RAVI_RUNTIME_CONTEXT_ENV_KEYS = [
   "RAVI_TURN_SCOPED_AUTHORITY",
 ] as const;
 
+/**
+ * Clears the variables a running turn exports to its children (the actor, the chat, the context key...) and returns the
+ * function that puts them back. A test that derives what a turn is issued must not read the turn that is running it.
+ */
+export function clearInheritedRuntimeContextEnv(): () => void {
+  const saved = new Map<string, string>();
+  for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) saved.set(key, value);
+    delete process.env[key];
+  }
+  return () => {
+    for (const key of RAVI_RUNTIME_CONTEXT_ENV_KEYS) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
 async function acquireRaviStateLock(): Promise<void> {
   const deadline = Date.now() + RAVI_STATE_LOCK_TIMEOUT_MS;
 

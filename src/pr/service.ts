@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ContractError } from "../cli/agent-contract.js";
 import { CliExpectedError } from "../cli/expected-error.js";
-import { isAutomationHoldCause } from "../permissions/automation-hold.js";
+import { isAutomationHoldCause } from "../permissions/source/hold.js";
 import { logger } from "../utils/logger.js";
 import { publishGhPr, type GhPrPublicationDeps } from "../hooks/gh-pr-publish.js";
 import type { GhWatchFollowContext } from "../hooks/gh-watch.js";

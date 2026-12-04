@@ -37,6 +37,23 @@ describe("scanPermissionCode", () => {
     expect(family("turn-marks")).toMatchObject({ files: 2, lines: 2 });
   });
 
+  it("counts the raw mode and the raw capability narrowing of a turn too, not only the five marks", () => {
+    put("src/mode.ts", "const g = m?.actorAuthorizationMode === 'user-overlay'\n");
+    put("src/narrow.ts", "const n = m.turnCapabilityCount > 0 || m.turnCapabilities.length\n");
+    const inv = scanPermissionCode(root);
+    expect(inv.families.find((f) => f.id === "turn-marks")).toMatchObject({ files: 2, lines: 2 });
+  });
+
+  it("does not count asking the source whether a turn is held: only the raw names of the marks", () => {
+    put(
+      "src/asks.ts",
+      "isTurnHeldBelowAgent(ctx)\nisActorBreakGlassLimitedContext(ctx)\nisRelayHeldBelowAgent(meta)\n",
+    );
+    put("src/reads.ts", "ctx.metadata?.relayNarrowing\nctx.metadata?.ownerAuthority\n");
+    const inv = scanPermissionCode(root);
+    expect(inv.families.find((f) => f.id === "turn-marks")).toMatchObject({ files: 1, lines: 2 });
+  });
+
   it("leaves out tests, test helpers, declarations and the permission source itself", () => {
     put("src/real.ts", "canWithCapabilities(x)\n");
     put("src/real.test.ts", "canWithCapabilities(x)\n");

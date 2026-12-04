@@ -104398,6 +104398,9 @@ class RaviSchemas {
       },
       "type": "array"
     },
+    "excludedTaskSelf": {
+      "type": "number"
+    },
     "missingDecision": {
       "items": {
         "additionalProperties": false,
@@ -104438,6 +104441,9 @@ class RaviSchemas {
         "type": "object"
       },
       "type": "array"
+    },
+    "readyToMove": {
+      "type": "boolean"
     },
     "recordingStartedAt": {
       "anyOf": [
@@ -104543,6 +104549,8 @@ class RaviSchemas {
     "unavailable",
     "missingDecision",
     "recordingStartedAt",
+    "excludedTaskSelf",
+    "readyToMove",
     "coveredDays",
     "windowCovered",
     "truncated"

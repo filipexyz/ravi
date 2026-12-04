@@ -26451,7 +26451,9 @@ public struct PermissionsDiffReturn: Codable, Sendable {
   public var coveredDays: Double
   public var days: Double
   public var different: [RaviJSON]
+  public var excludedTaskSelf: Double
   public var missingDecision: [RaviJSON]
+  public var readyToMove: Bool
   public var recordingStartedAt: RaviJSON
   public var same: Double
   public var sinceMs: Double
@@ -26459,12 +26461,14 @@ public struct PermissionsDiffReturn: Codable, Sendable {
   public var unavailable: [RaviJSON]
   public var windowCovered: Bool
 
-  public init(compared: Double, coveredDays: Double, days: Double, different: [RaviJSON], missingDecision: [RaviJSON], recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON], windowCovered: Bool) {
+  public init(compared: Double, coveredDays: Double, days: Double, different: [RaviJSON], excludedTaskSelf: Double, missingDecision: [RaviJSON], readyToMove: Bool, recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON], windowCovered: Bool) {
     self.compared = compared
     self.coveredDays = coveredDays
     self.days = days
     self.different = different
+    self.excludedTaskSelf = excludedTaskSelf
     self.missingDecision = missingDecision
+    self.readyToMove = readyToMove
     self.recordingStartedAt = recordingStartedAt
     self.same = same
     self.sinceMs = sinceMs
@@ -26478,7 +26482,9 @@ public struct PermissionsDiffReturn: Codable, Sendable {
     case coveredDays = "coveredDays"
     case days = "days"
     case different = "different"
+    case excludedTaskSelf = "excludedTaskSelf"
     case missingDecision = "missingDecision"
+    case readyToMove = "readyToMove"
     case recordingStartedAt = "recordingStartedAt"
     case same = "same"
     case sinceMs = "sinceMs"
