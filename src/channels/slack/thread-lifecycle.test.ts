@@ -39,6 +39,8 @@ import {
   slackThreadTitle,
   summarizeSlackThreadRuntime,
   reconcileSlackThreadLifecycle,
+  SLACK_THREAD_ERROR_CODES,
+  slackThreadError,
   THREAD_SEND_DEFAULT_DELIVERY_BARRIER,
   updateReopenedSlackThreadCard,
   updateSlackThreadCard,
@@ -2030,3 +2032,16 @@ function seedPendingCreation(
   });
   return { requestId, threadTs };
 }
+
+describe("create-thread refusals for a chat outside Slack", () => {
+  it("exposes the two typed codes and carries the next step, exit 1 (a refusal, not a usage error)", () => {
+    expect(SLACK_THREAD_ERROR_CODES).toContain("THREAD_NO_SLACK_SURFACE");
+    expect(SLACK_THREAD_ERROR_CODES).toContain("THREAD_HOME_NOT_OPERATOR");
+    const refusal = slackThreadError("THREAD_HOME_NOT_OPERATOR", "only the operator", "ask from your own DM");
+    expect(refusal).toMatchObject({
+      code: "THREAD_HOME_NOT_OPERATOR",
+      exitCode: 1,
+      suggestedAction: "ask from your own DM",
+    });
+  });
+});
