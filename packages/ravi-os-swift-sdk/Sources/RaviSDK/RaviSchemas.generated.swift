@@ -104398,6 +104398,9 @@ public enum RaviSchemas {
         },
         "type": "array"
       },
+      "excludedTaskSelf": {
+        "type": "number"
+      },
       "missingDecision": {
         "items": {
           "additionalProperties": false,
@@ -104543,6 +104546,7 @@ public enum RaviSchemas {
       "unavailable",
       "missingDecision",
       "recordingStartedAt",
+      "excludedTaskSelf",
       "coveredDays",
       "windowCovered",
       "truncated"

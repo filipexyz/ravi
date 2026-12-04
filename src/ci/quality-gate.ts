@@ -511,6 +511,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/hooks/tool-safety.test.ts",
     // Ravi Page links: browser, WebFetch and shell fetches go to `ravi pages read`.
     "src/hooks/pages-link-guard.test.ts",
+    // The PR read of a waiting thread: state, checks, conflict and the fingerprint the parent was told.
+    "src/hooks/gh-pr-ci-state.test.ts",
   ],
   "src/pr/": [
     "src/pr/service.test.ts",

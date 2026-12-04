@@ -19527,6 +19527,7 @@ export type PermissionsDiffReturn = {
     recordedHash: string;
     turnId: string | null;
   }>;
+  excludedTaskSelf: number;
   missingDecision: Array<{
     agentId: string;
     chatId: string;

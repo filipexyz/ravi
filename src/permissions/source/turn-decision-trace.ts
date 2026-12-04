@@ -21,6 +21,11 @@ export interface TurnPermissionDecisionSummary {
   readonly actorResolution: string | null;
   /** How the turn started (`human`, `cron`, `relay`…): the parity replay only compares direct person turns (`human`). */
   readonly turnOrigin: string | null;
+  /**
+   * The turn also carried the capabilities of the task it runs for (a task barrier on the session). That part of its
+   * authority is built from the session, which the replay cannot rebuild from ids, so the replay leaves the turn out.
+   */
+  readonly taskSelf: boolean;
 }
 
 export function summarizeTurnPermissionDecision(
@@ -41,6 +46,7 @@ export function summarizeTurnPermissionDecision(
     authorityMode: text(context.metadata?.authorityMode),
     actorResolution: text(context.metadata?.actorResolution),
     turnOrigin: text(options.origin),
+    taskSelf: text(context.metadata?.taskSelfTaskId) !== null,
   };
 }
 

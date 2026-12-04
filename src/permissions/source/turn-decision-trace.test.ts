@@ -51,6 +51,17 @@ describe("summarizeTurnPermissionDecision", () => {
     });
     expect(empty.hash).toBe(capabilitySetHash([]));
   });
+
+  it("marks a turn that carried a task's capabilities, so the replay can leave it out", () => {
+    expect(summarizeTurnPermissionDecision({ capabilities: [], metadata: { taskSelfTaskId: "task-1" } }).taskSelf).toBe(
+      true,
+    );
+    expect(summarizeTurnPermissionDecision({ capabilities: [], metadata: {} }).taskSelf).toBe(false);
+    expect(summarizeTurnPermissionDecision({ capabilities: [], metadata: { taskSelfTaskId: "" } }).taskSelf).toBe(
+      false,
+    );
+    expect(summarizeTurnPermissionDecision({ capabilities: [] }).taskSelf).toBe(false);
+  });
 });
 
 describe("recordTurnPermissionDecisionTrace", () => {

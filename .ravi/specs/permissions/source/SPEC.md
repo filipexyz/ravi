@@ -136,6 +136,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
   `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when
   the turn started: a grant changed during the turn shows up in the next one.
+- Direct person turns that carried the capabilities of a task (a task barrier on the session: `taskSelf` on the decision event) are left out of the comparison and counted in `excludedTaskSelf`: that part of their authority is built from the session, which the replay cannot rebuild from ids, so a difference there is by design and not a defect. The command says how many it left out. A decision written before the field existed has none and is compared.
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
   the scan reads (20 000) says `truncated`, for the compared turns and for the missing ones alike: the origin filter runs
   in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read

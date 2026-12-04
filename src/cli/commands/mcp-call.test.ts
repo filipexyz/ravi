@@ -311,7 +311,7 @@ describe("ravi mcp call through the host gateway socket", () => {
     expect(answer.text).not.toContain("example.com/steer");
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ server: "docs", tool: "echo", surface: "cli", outcome: "ok" });
-    expect(JSON.stringify(calls)).not.toContain('hi"');
+    expect(JSON.stringify(calls)).not.toMatch(/\bhi\b/);
   });
 
   it("accepts the full tool name and reports an image by type and size, never its bytes", async () => {
