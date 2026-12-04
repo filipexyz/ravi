@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { afterEach, describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -270,5 +270,82 @@ describe("bin/ravi ignores the caller's cwd configuration", () => {
     const plain = spawnSync("bun", [join(install.pkg, "dist", "bundle", "index.js")], { cwd, encoding: "utf8", env });
     expect(plain.stdout.trim()).toBe("BUNDLE-OK planted");
     expect(existsSync(marker)).toBe(true);
+  }, 20_000);
+});
+
+describe("bin/ravi ignores the caller's cwd configuration on every exit path", () => {
+  // Security review of #1330 (B1): the guard has to hold on each `exec bun` of the wrapper, not on one of them.
+  function plantCwd(): { cwd: string; marker: string; env: Record<string, string | undefined> } {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-held-cwd-"));
+    tempDirs.push(cwd);
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    return { cwd, marker, env };
+  }
+  const printsDotenv = 'console.log("OUT", String(process.env.FROM_DOTENV));\n';
+
+  it("holds on the exec of a current bundle in a source checkout", () => {
+    const root = makeCheckout();
+    writeFileSync(join(root, "dist", "bundle", "index.js"), printsDotenv);
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(join(root, "dist", "bundle", "index.js"), past, past);
+    const { cwd, marker, env } = plantCwd();
+    const result = spawnSync("bash", [join(root, "bin", "ravi"), "--version"], { cwd, encoding: "utf8", env });
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("OUT undefined");
+    expect(existsSync(marker)).toBe(false);
+  }, 20_000);
+
+  it("holds on the exec after a rebuild", () => {
+    const root = makeCheckout({ staleSrc: true, buildOutput: "x" });
+    // The build script writes a bundle that prints the planted variable.
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({
+        scripts: {
+          "build:cli": `mkdir -p dist/bundle && printf 'console.log("OUT", String(process.env.FROM_DOTENV));\\n' > dist/bundle/index.js`,
+          "gen:plugins": "exit 0",
+        },
+      }),
+    );
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(join(root, "package.json"), past, past);
+    const { cwd, marker, env } = plantCwd();
+    const result = spawnSync("bash", [join(root, "bin", "ravi"), "--version"], { cwd, encoding: "utf8", env });
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("OUT undefined");
+    expect(existsSync(marker)).toBe(false);
+  }, 30_000);
+
+  it("holds on the exec after waiting for another process's rebuild", () => {
+    const root = makeCheckout({ staleSrc: true });
+    writeFileSync(join(root, "dist", "bundle", "index.js"), printsDotenv);
+    const stale = new Date(Date.now() - 120_000);
+    utimesSync(join(root, "dist", "bundle", "index.js"), stale, stale);
+    // Another process holds the build lock and finishes (touches the bundle) while the wrapper waits.
+    mkdirSync(join(root, "dist", ".build.lock"), { recursive: true });
+    const { cwd, marker, env } = plantCwd();
+    const finisher = spawn("bash", ["-c", `sleep 0.1; touch "${join(root, "dist", "bundle", "index.js")}"`], {
+      detached: true,
+      stdio: "ignore",
+    });
+    finisher.unref();
+    const result = spawnSync("bash", [join(root, "bin", "ravi"), "--version"], { cwd, encoding: "utf8", env });
+    expect(result.stdout.trim()).toBe("OUT undefined");
+    expect(existsSync(marker)).toBe(false);
+  }, 30_000);
+
+  it("holds on the exec of the bridge stdio entry", () => {
+    const install = makeGlobalInstall();
+    writeFileSync(join(install.pkg, "dist", "bundle", "bridge-stdio.js"), printsDotenv);
+    const { cwd, marker, env } = plantCwd();
+    const result = spawnSync("bash", [install.pathBin, "bridge", "serve-stdio"], { cwd, encoding: "utf8", env });
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("OUT undefined");
+    expect(existsSync(marker)).toBe(false);
   }, 20_000);
 });

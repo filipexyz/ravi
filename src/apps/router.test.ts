@@ -557,6 +557,13 @@ describe("Ravi app router", () => {
     // The same held turn runs it when the app's code is outside the workspace.
     dbUpdateAgent("app-agent", { cwd: join(root, "elsewhere") });
     expect((await run()).ok).toBe(true);
+
+    // The turn's own cwd counts too: the agent's workspace is elsewhere, but this turn runs inside the app's folder.
+    const viaTurnCwd = await runWithContext({ agentId: "app-agent", context: held }, () =>
+      runAppOperation({ appId: "khal-tasks", operation: "check", json: true, cwd: root }),
+    );
+    expect(viaTurnCwd.ok).toBe(false);
+    expect(viaTurnCwd.errorCode).toBe("APP_IN_HELD_WORKSPACE");
   });
 
   it("refuses the workspace app for a child context of a held turn (composition)", async () => {
@@ -3117,8 +3124,8 @@ describe("Ravi app composition", () => {
       operationId: "md-render.html",
     });
 
-    // A context whose parent is gone cannot be placed at all: it could be an app's, so an app that offers services
-    // answers it for no operation.
+    // A context whose parent is gone cannot be placed at all: it could be an app's or a held turn's. It is treated as
+    // held, so an app that lives in the agent's workspace refuses it before any operation is resolved.
     const orphan = createRuntimeContext({
       kind: "cli-runtime",
       agentId: "main",
@@ -3128,7 +3135,7 @@ describe("Ravi app composition", () => {
     for (const operation of ["admin", "html"]) {
       expect(await callAsContext(root, orphan, "md-render", operation, ["x"])).toMatchObject({
         ok: false,
-        errorCode: "APP_OPERATION_NOT_PROVIDED",
+        errorCode: "APP_IN_HELD_WORKSPACE",
       });
     }
     expect(existsSync(contextOf(root, "md-render").runFile("ran-admin"))).toBe(false);

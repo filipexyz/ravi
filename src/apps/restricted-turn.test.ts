@@ -452,6 +452,22 @@ describe("app inside the held turn's writable workspace (#1089 B2)", () => {
     }
   });
 
+  it("does not approve an app that lives inside the turn's own cwd, even when the agent's workspace is elsewhere", () => {
+    trustApp(record(), env);
+    const inWorkspace = authorizeRestrictedAppCommand("ravi apps run sample read --json", context, {
+      cwd: join(dir, "workspace"),
+      env,
+      raviBin,
+    });
+    expect(inWorkspace.approved).toBe(true);
+    const inTurnCwd = authorizeRestrictedAppCommand("ravi apps run sample read --json", context, {
+      cwd: dir,
+      env,
+      raviBin,
+    });
+    expect(inTurnCwd.approved).toBe(false);
+  });
+
   it("also looks at the turn's own cwd", () => {
     expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
     expect(appLivesInHeldWorkspace(record(), context, { cwd: dir })).toBe(true);

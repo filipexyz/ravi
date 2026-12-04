@@ -33,7 +33,9 @@ function isInside(path: string, root: string): boolean {
 /** Literal import, export-from, dynamic import and require specifiers of a source file. */
 const IMPORT_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["'`]([^"'`]+)["'`]/g;
 const APP_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"];
-const APP_SCAN_FILE_LIMIT = 500;
+export const APP_SCAN_FILE_LIMIT = 500;
+/** A composition chain deeper than this is not proven unheld. */
+export const HELD_LINEAGE_MAX_DEPTH = 32;
 
 /**
  * True when a relative or absolute import in the app's own source files resolves
@@ -100,14 +102,19 @@ export function appLivesInHeldWorkspace(
   return appImportsReachRoots(appDir, roots);
 }
 
-/** Is this turn, or any context it was composed from, held below its agent? A chain deeper than any real composition is not proven unheld. */
+/**
+ * Is this turn, or any context it was composed from, held below its agent? Fails closed: a parent id whose
+ * record cannot be found, or a chain deeper than any real composition, is not proven unheld.
+ */
 export function heldInLineage(context: ContextRecord): boolean {
-  let current: ContextRecord | null = context;
-  for (let depth = 0; current && depth < 32; depth++) {
+  let current: ContextRecord = context;
+  for (let depth = 0; depth < HELD_LINEAGE_MAX_DEPTH; depth++) {
     if (isTurnHeldBelowAgent(current)) return true;
     const parentId: unknown = current.metadata?.parentContextId;
     if (typeof parentId !== "string" || !parentId) return false;
-    current = dbGetContext(parentId);
+    const parent = dbGetContext(parentId);
+    if (!parent) return true;
+    current = parent;
   }
-  return current !== null;
+  return true;
 }
