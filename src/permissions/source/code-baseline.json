@@ -9,7 +9,6 @@
       "src/bot.runtime-guards.fixture.ts": 2,
       "src/cli/caller-cwd.ts": 2,
       "src/cli/commands/permissions.ts": 3,
-      "src/cron/shell-context.ts": 2,
       "src/knowledge/prompt-section.ts": 1,
       "src/permissions/actor-break-glass.ts": 3,
       "src/permissions/agent-default-capabilities-provider.ts": 2,
@@ -19,10 +18,7 @@
       "src/permissions/context-capabilities-provider.ts": 2,
       "src/permissions/provider-config-paths.ts": 2,
       "src/permissions/provider-runtime.ts": 2,
-      "src/permissions/scope.ts": 2,
-      "src/permissions/shell-automation.ts": 3,
       "src/permissions/turn-executable.ts": 3,
-      "src/runtime/context-registry.ts": 3,
       "src/runtime/host-services.ts": 7,
       "src/runtime/runtime-request-context.ts": 3,
       "src/runtime/skill-capability-implication.ts": 4

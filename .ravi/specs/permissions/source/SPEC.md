@@ -350,6 +350,37 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   person knows whom to ask. The mutant "a half-asked requirement is covered" survives by design: the caller's guard and the source's
   own refusal give the same answer (the guard only keeps a half-asked question out of the source's log).
 
+## Automation and delegation (area 1e, first step)
+
+- Four of the places that decide "may this context, or this capability set, do that?" ask the source instead of calling the
+  matcher: `assertShellAutomationAuthorized` (a shell cron job or trigger needs `execute:executable:*` or `admin:system:*`,
+  asked of the issued context and answered to the person), `scopeCronShellCapabilities` (which allowlisted commands the
+  job's agent may run: the agent's set judged by the configured provider chain, the `capabilities` subject), the scope gate
+  `isScopeEnforced` through `scopeCan` (a context carries what it was issued; the agent of the scope is the one the source
+  uses for a context that carries none), and `issueRuntimeContext` with its identity delegation (a child holds only what
+  the parent holds; delegating an identity needs the parent's `admin:system:*`).
+- Every answer equals the golden `automation-delegation-decisions.golden.json`, taken before the move, under three provider
+  chains, with and without an agent in the context and in the scope. The only rows that differ are five, declared in the
+  test (`DECLARED_CHANGES`): a half-formed capability asked of a child context (an empty permission or object id) that the
+  parent's wildcard would cover failed in the context's own schema with no code; it is now refused as `PERMISSION_DENIED`
+  ("Capability not granted by parent context") before anything is asked. Both refuse; the change is the error.
+- The resource questions are answered by `getResourcePermissionSource()` (`source/local-resource.ts`), the same calculation the
+  default local source runs (`resourceAccessCalculation`, shared) but with no person-turn calculation wired, so it never reaches
+  into the runtime. The modules the runtime itself imports (the scope gate, the context registry, shell automation, the cron-shell
+  allowlist) cannot ask the default source: it imports the runtime, and the cycle makes a module read a constant before it
+  exists (`Cannot access 'X' before initialization`, found by the CI on this PR). A person-turn question to the resource source
+  fails with `AUTHORITY_UNAVAILABLE`.
+- A source that cannot answer is never a yes. The commands that answer a person (`assertShellAutomationAuthorized`, the
+  child context) raise the source's error; the scope gate and the cron-shell allowlist refuse (a door that can only open stays
+  shut).
+- Declared debt of this step: `permissions/delegation.ts` (3 lines of the matcher) is the algebra the source itself runs
+  (`buildEffectiveCapabilities`), so it moves into the source rather than asking it; the approval service, the grantor and the
+  grant-request service (areas 1e-2) and the owner tag reads (1e-3 / 1f) are the next steps.
+- The mutant "the agent of the scope is not merged into the context" survives by design: the golden rows with the agent in the
+  context, in the scope, in both and in opposite order, under a chat-only ceiling, answer the same, because a context that
+  carries capabilities does not read its agent's ceiling. The merge is kept because the source applies it for a context that
+  carries none.
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving the remaining callers. Each is a later PR of the same design: the caller moves and its old code is deleted in that PR.

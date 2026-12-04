@@ -213,7 +213,13 @@ describe("approval service on a runtime context: the decisions before the move",
       chatType: "group",
     });
 
-    type Surface = { name: string; build: () => { source: Record<string, string>; metadata: Record<string, unknown> } };
+    type Surface = {
+      name: string;
+      build: () => {
+        source: { channel: string; accountId: string; chatId: string };
+        metadata: Record<string, unknown>;
+      };
+    };
     const whatsapp = (platformChatId: string, chatId: string, actor: string | null, resolution: string) => ({
       source: { channel: "whatsapp", accountId: "main", chatId: platformChatId },
       metadata: {
