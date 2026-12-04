@@ -33,8 +33,8 @@ export function isDelegatedAuthorityContext(context: Pick<CapabilityContextLike,
 }
 
 /**
- * Parse a `ContextCapability[]` out of untyped context metadata (e.g. serialized
- * `turnCapabilities`). Shared by provider adapters and explain so they read context
+ * Parse a `ContextCapability[]` out of untyped context metadata (e.g. the serialized
+ * capabilities a turn carries). Shared by provider adapters and explain so they read context
  * capability snapshots the same way.
  */
 export function parseContextCapabilities(value: unknown): ContextCapability[] {

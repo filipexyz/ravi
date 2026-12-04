@@ -121,7 +121,7 @@ describe("what a turn is issued, derived in the source", () => {
       scopeId: chat.id,
     });
     const overlay = resolveContactChatOverlay({ contactId: ana.id, chatId: chat.id });
-    const governed = deriveTurnPower(turnOf(ana.id, chat.id, { capabilities: fullAccess, userOverlay: overlay }));
+    const governed = deriveTurnPower(turnOf(ana.id, chat.id, { capabilities: fullAccess, contactOverlay: overlay }));
     // The overlay is the person's whole power here: nothing is withheld on top of it, and nothing is lent beyond it.
     expect(governed.metadata.actorBreakGlassWithheld).toBeUndefined();
     expect(has(governed.capabilities, "deny_admin", "system", "*")).toBe(false);

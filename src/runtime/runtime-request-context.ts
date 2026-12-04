@@ -26,7 +26,6 @@ import {
 } from "../permissions/agent-identity-permissions-provider.js";
 import {
   resolveContactChatOverlay,
-  USER_OVERLAY_AUTHORIZATION_MODE,
   type ContactChatOverlay,
 } from "../permissions/contact-policy-permissions-provider.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
@@ -69,6 +68,12 @@ import {
 } from "../permissions/source/turn-actor.js";
 import { deriveRelayCaller, type RelayCaller } from "../permissions/source/relay-caller.js";
 import { deriveTurnPower } from "../permissions/source/turn-power.js";
+import {
+  carriesOwnerAuthority,
+  isNarrowedRelay,
+  isOverlayActive,
+  issuedIdentityStillHolds,
+} from "../permissions/source/issued-marks.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -177,19 +182,7 @@ export function startActiveRuntimeRequestContextLease(
         capabilities: buildRuntimeContextCapabilities(options.agent.id, options.sessionName, prompt),
         metadata: issued.metadata ?? {},
       });
-      const identityFields = ["actorPrincipal", "actorResolution", "actorAuthorizationMode", "agentIdentityPrincipal"];
-      // An overlay turn whose overlay is lifted now (the contact gained full access mid-turn) gained
-      // authority and lost none: it keeps its issued overlay snapshot, mode and holds until it ends,
-      // and the lift applies from the next turn. The reverse (lifted, then the power is withdrawn)
-      // still changes the mode and revokes.
-      const liftedSinceIssued =
-        issued.metadata?.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE &&
-        current.metadata.userOverlay === "lifted";
-      const sameIdentity = identityFields.every(
-        (field) =>
-          current.metadata[field] === issued.metadata?.[field] ||
-          (field === "actorAuthorizationMode" && liftedSinceIssued),
-      );
+      const sameIdentity = issuedIdentityStillHolds(issued.metadata, current.metadata);
       // `deny_*` (a person held below break-glass) is never fed to the
       // intersection: a deny of the admin shortcut would erase every key.
       const positive = (capabilities: ContextCapability[]) =>
@@ -247,7 +240,7 @@ export function startActiveRuntimeRequestContextLease(
   // Relay narrowing carries historical caller snapshots. Their individual
   // grant revocation is not fully represented in relay lineage, so preserve
   // the original bounded lifetime until that authority can be revalidated.
-  else if (issued.metadata?.relayNarrowing !== true) {
+  else if (!isNarrowedRelay(issued.metadata)) {
     timer = setInterval(renew, 60_000);
     timer.unref();
   }
@@ -569,7 +562,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTu
   const consoleBinding = resolveConsoleBindingMetadata(actorPrincipal);
   const actorDisplayName = cleanStringValue(actorMetadata?.senderName);
   const surfaceDisplayName = cleanStringValue(actorMetadata?.groupName);
-  const userOverlay =
+  const contactOverlay =
     resolveStoredAutomationCreatorOverlay(options.prompt) ??
     resolveUserOverlay(actorPrincipal, surfacePrincipal, actorMetadata);
 
@@ -585,7 +578,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTu
     actorDisplayName,
     surfaceDisplayName,
     consoleBinding,
-    userOverlay,
+    contactOverlay,
     relayCaller: () => resolveRelayCaller(options.prompt),
   });
 }
@@ -1434,8 +1427,7 @@ export function turnRunsBelowAgentExecution(context: {
 }): boolean {
   if (isTurnHeldBelowAgent(context)) return true;
   return (
-    context.metadata?.userOverlay === "active" &&
-    !canWithCapabilities(context.capabilities ?? [], "execute", "executable", "*")
+    isOverlayActive(context.metadata) && !canWithCapabilities(context.capabilities ?? [], "execute", "executable", "*")
   );
 }
 
@@ -1502,7 +1494,7 @@ function buildRaviRuntimeEnv(options: {
   // person held below the agent runs without execution power the provider would grant.
   if (turnRunsBelowAgentExecution(runtimeContext)) raviEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] = "1";
   // The owner acts with their own power, so the provider does not apply the agent profile's sandbox.
-  else if (typeof runtimeContext.metadata?.ownerAuthority === "string") {
+  else if (carriesOwnerAuthority(runtimeContext.metadata)) {
     raviEnv[RAVI_TURN_OWNER_AUTHORITY_ENV] = "1";
   }
 

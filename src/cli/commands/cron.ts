@@ -4,6 +4,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
  */
 
 import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../../permissions/source/hold.js";
+import { bindableOverlayChat } from "../../permissions/source/issued-marks.js";
 import "reflect-metadata";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import {
@@ -498,13 +499,7 @@ function cronOwnerUpdateForSet(
  * overlay mode alone.
  */
 function currentUserOverlayChat(options: { includeLifted?: boolean } = {}): string | undefined {
-  const metadata = getContext()?.context?.metadata;
-  const bindable =
-    metadata?.actorAuthorizationMode === "user-overlay" ||
-    (options.includeLifted === true && metadata?.userOverlay === "lifted");
-  if (!bindable) return undefined;
-  const chat = typeof metadata.userOverlayChat === "string" ? metadata.userOverlayChat.replace(/^chat:/, "") : "";
-  return chat || undefined;
+  return bindableOverlayChat(getContext()?.context?.metadata, options);
 }
 
 /**

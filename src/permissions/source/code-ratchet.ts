@@ -12,6 +12,67 @@ export interface PermissionCodeBaseline {
   readonly method: string;
   /** family id -> file -> lines allowed. */
   readonly families: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /**
+   * Files that stay in a family for good, each with the lines it holds and WHY it is not a decision to move: a number
+   * alone never explains a file. Only a family a migration has finished is listed here (`turn-marks` since 1b-3b); the
+   * other families are still numbers that go down.
+   */
+  readonly allowlist?: Readonly<Record<string, Readonly<Record<string, AllowlistedFile>>>>;
+}
+
+export interface AllowlistedFile {
+  readonly lines: number;
+  readonly reason: string;
+}
+
+/** Families whose every remaining file must be allowlisted with a reason (the migration of that family is finished). */
+export const FINISHED_FAMILIES = ["turn-marks"] as const;
+
+/**
+ * What is wrong with the allowlist of a finished family: a file the baseline still counts without an entry or without a
+ * reason, an entry whose line count differs from the baseline's, an entry for a file the baseline no longer counts.
+ */
+export function allowlistProblems(baseline: PermissionCodeBaseline): string[] {
+  const problems: string[] = [];
+  for (const family of FINISHED_FAMILIES) {
+    const counted = baseline.families[family] ?? {};
+    const listed = baseline.allowlist?.[family] ?? {};
+    for (const [file, lines] of Object.entries(counted)) {
+      const entry = listed[file];
+      if (!entry) problems.push(`${family}: ${file} (${lines} line(s)) is counted but not allowlisted with a reason`);
+      else if (entry.reason.trim().length < 20) problems.push(`${family}: ${file} has no real reason`);
+      else if (entry.lines !== lines)
+        problems.push(`${family}: ${file} is allowlisted for ${entry.lines} but counted ${lines}`);
+    }
+    for (const file of Object.keys(listed)) {
+      if (counted[file] === undefined)
+        problems.push(`${family}: ${file} is allowlisted but no longer counted: remove it`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * The baseline a scan writes, keeping the allowlist the people wrote: an entry follows its file's current count and is
+ * dropped when the file no longer matches. A new file in a finished family gets no entry, so the test that reads
+ * `allowlistProblems` fails until someone writes its reason.
+ */
+export function withAllowlistCarried(
+  next: PermissionCodeBaseline,
+  previous: PermissionCodeBaseline | null,
+): PermissionCodeBaseline {
+  if (!previous?.allowlist) return next;
+  const allowlist: Record<string, Record<string, AllowlistedFile>> = {};
+  for (const [family, files] of Object.entries(previous.allowlist)) {
+    const kept: Record<string, AllowlistedFile> = {};
+    for (const [file, entry] of Object.entries(files)) {
+      const lines = next.families[family]?.[file];
+      // A count that rose beyond what the reason was written for keeps no reason: someone writes it again, in the diff.
+      if (lines !== undefined && lines <= entry.lines) kept[file] = { lines, reason: entry.reason };
+    }
+    if (Object.keys(kept).length > 0) allowlist[family] = kept;
+  }
+  return Object.keys(allowlist).length > 0 ? { ...next, allowlist } : next;
 }
 
 export interface RatchetViolation {

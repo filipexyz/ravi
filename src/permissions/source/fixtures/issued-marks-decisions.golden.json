@@ -1,0 +1,2485 @@
+{
+ "overlayTurnAndNarrowing": {
+  "null": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "undefined": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "empty": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:undefined count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:undefined count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:true count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:true count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:false count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:false count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:undefined relay:\"true\" count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:undefined relay:\"true\" count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:undefined caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:undefined caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:undefined caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:0 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:0 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:0 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:2 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:2 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:2 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:\"3\" caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:\"3\" caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:null caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:null caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:undefined count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:undefined count:null caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:true count:undefined caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:undefined caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:undefined caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:0 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:0 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:0 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:2 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:2 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:2 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:\"3\" caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:\"3\" caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:null caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:null caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:true count:null caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:undefined caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:undefined caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:undefined caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:0 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:0 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:0 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:2 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:2 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:2 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:\"3\" caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:\"3\" caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:null caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:null caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:false count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:false count:null caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:undefined caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:undefined caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:undefined caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:0 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:0 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:0 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:2 caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:2 caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:2 caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:\"3\" caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:\"3\" caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:null caps:-": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:null caps:[]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"user-overlay\" relay:\"true\" count:null caps:\"x\"": {
+   "isOverlayTurn": true,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:undefined count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:undefined count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:true count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:true count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:false count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:false count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"invoke-only\" relay:\"true\" count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:undefined count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:undefined count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:true count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:true count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:false count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:false count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:\"console-bridge\" relay:\"true\" count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:undefined count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:undefined count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:true count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:true count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:false count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:false count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:undefined caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:undefined caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:undefined caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:undefined caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:0 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:0 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:0 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:0 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:2 caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:2 caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:2 caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:2 caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:\"3\" caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:\"3\" caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:\"3\" caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:\"3\" caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:null caps:-": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:null caps:[]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  },
+  "mode:5 relay:\"true\" count:null caps:[{\"permission\":\"read\",\"objectType\":\"task\",\"objectId\":\"t1\"}]": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": true
+  },
+  "mode:5 relay:\"true\" count:null caps:\"x\"": {
+   "isOverlayTurn": false,
+   "hasTurnCapabilityNarrowing": false
+  }
+ },
+ "issuedIdentityStillHolds": {
+  "issued:0 current:0 lift:undefined": true,
+  "issued:0 current:0 lift:\"lifted\"": true,
+  "issued:0 current:0 lift:\"active\"": true,
+  "issued:0 current:1 lift:undefined": false,
+  "issued:0 current:1 lift:\"lifted\"": false,
+  "issued:0 current:1 lift:\"active\"": false,
+  "issued:0 current:2 lift:undefined": false,
+  "issued:0 current:2 lift:\"lifted\"": false,
+  "issued:0 current:2 lift:\"active\"": false,
+  "issued:0 current:3 lift:undefined": false,
+  "issued:0 current:3 lift:\"lifted\"": false,
+  "issued:0 current:3 lift:\"active\"": false,
+  "issued:0 current:4 lift:undefined": false,
+  "issued:0 current:4 lift:\"lifted\"": false,
+  "issued:0 current:4 lift:\"active\"": false,
+  "issued:0 current:5 lift:undefined": false,
+  "issued:0 current:5 lift:\"lifted\"": false,
+  "issued:0 current:5 lift:\"active\"": false,
+  "issued:0 current:6 lift:undefined": false,
+  "issued:0 current:6 lift:\"lifted\"": false,
+  "issued:0 current:6 lift:\"active\"": false,
+  "issued:0 current:7 lift:undefined": false,
+  "issued:0 current:7 lift:\"lifted\"": false,
+  "issued:0 current:7 lift:\"active\"": false,
+  "issued:0 current:8 lift:undefined": false,
+  "issued:0 current:8 lift:\"lifted\"": false,
+  "issued:0 current:8 lift:\"active\"": false,
+  "issued:0 current:9 lift:undefined": false,
+  "issued:0 current:9 lift:\"lifted\"": false,
+  "issued:0 current:9 lift:\"active\"": false,
+  "issued:0 current:10 lift:undefined": false,
+  "issued:0 current:10 lift:\"lifted\"": false,
+  "issued:0 current:10 lift:\"active\"": false,
+  "issued:0 current:11 lift:undefined": false,
+  "issued:0 current:11 lift:\"lifted\"": false,
+  "issued:0 current:11 lift:\"active\"": false,
+  "issued:1 current:0 lift:undefined": false,
+  "issued:1 current:0 lift:\"lifted\"": false,
+  "issued:1 current:0 lift:\"active\"": false,
+  "issued:1 current:1 lift:undefined": true,
+  "issued:1 current:1 lift:\"lifted\"": true,
+  "issued:1 current:1 lift:\"active\"": true,
+  "issued:1 current:2 lift:undefined": false,
+  "issued:1 current:2 lift:\"lifted\"": false,
+  "issued:1 current:2 lift:\"active\"": false,
+  "issued:1 current:3 lift:undefined": false,
+  "issued:1 current:3 lift:\"lifted\"": false,
+  "issued:1 current:3 lift:\"active\"": false,
+  "issued:1 current:4 lift:undefined": false,
+  "issued:1 current:4 lift:\"lifted\"": false,
+  "issued:1 current:4 lift:\"active\"": false,
+  "issued:1 current:5 lift:undefined": false,
+  "issued:1 current:5 lift:\"lifted\"": false,
+  "issued:1 current:5 lift:\"active\"": false,
+  "issued:1 current:6 lift:undefined": false,
+  "issued:1 current:6 lift:\"lifted\"": false,
+  "issued:1 current:6 lift:\"active\"": false,
+  "issued:1 current:7 lift:undefined": false,
+  "issued:1 current:7 lift:\"lifted\"": false,
+  "issued:1 current:7 lift:\"active\"": false,
+  "issued:1 current:8 lift:undefined": false,
+  "issued:1 current:8 lift:\"lifted\"": false,
+  "issued:1 current:8 lift:\"active\"": false,
+  "issued:1 current:9 lift:undefined": false,
+  "issued:1 current:9 lift:\"lifted\"": false,
+  "issued:1 current:9 lift:\"active\"": false,
+  "issued:1 current:10 lift:undefined": false,
+  "issued:1 current:10 lift:\"lifted\"": false,
+  "issued:1 current:10 lift:\"active\"": false,
+  "issued:1 current:11 lift:undefined": false,
+  "issued:1 current:11 lift:\"lifted\"": false,
+  "issued:1 current:11 lift:\"active\"": false,
+  "issued:2 current:0 lift:undefined": false,
+  "issued:2 current:0 lift:\"lifted\"": false,
+  "issued:2 current:0 lift:\"active\"": false,
+  "issued:2 current:1 lift:undefined": false,
+  "issued:2 current:1 lift:\"lifted\"": false,
+  "issued:2 current:1 lift:\"active\"": false,
+  "issued:2 current:2 lift:undefined": true,
+  "issued:2 current:2 lift:\"lifted\"": true,
+  "issued:2 current:2 lift:\"active\"": true,
+  "issued:2 current:3 lift:undefined": false,
+  "issued:2 current:3 lift:\"lifted\"": false,
+  "issued:2 current:3 lift:\"active\"": false,
+  "issued:2 current:4 lift:undefined": false,
+  "issued:2 current:4 lift:\"lifted\"": false,
+  "issued:2 current:4 lift:\"active\"": false,
+  "issued:2 current:5 lift:undefined": false,
+  "issued:2 current:5 lift:\"lifted\"": false,
+  "issued:2 current:5 lift:\"active\"": false,
+  "issued:2 current:6 lift:undefined": false,
+  "issued:2 current:6 lift:\"lifted\"": false,
+  "issued:2 current:6 lift:\"active\"": false,
+  "issued:2 current:7 lift:undefined": false,
+  "issued:2 current:7 lift:\"lifted\"": false,
+  "issued:2 current:7 lift:\"active\"": false,
+  "issued:2 current:8 lift:undefined": false,
+  "issued:2 current:8 lift:\"lifted\"": false,
+  "issued:2 current:8 lift:\"active\"": false,
+  "issued:2 current:9 lift:undefined": false,
+  "issued:2 current:9 lift:\"lifted\"": false,
+  "issued:2 current:9 lift:\"active\"": false,
+  "issued:2 current:10 lift:undefined": false,
+  "issued:2 current:10 lift:\"lifted\"": false,
+  "issued:2 current:10 lift:\"active\"": false,
+  "issued:2 current:11 lift:undefined": false,
+  "issued:2 current:11 lift:\"lifted\"": false,
+  "issued:2 current:11 lift:\"active\"": false,
+  "issued:3 current:0 lift:undefined": false,
+  "issued:3 current:0 lift:\"lifted\"": false,
+  "issued:3 current:0 lift:\"active\"": false,
+  "issued:3 current:1 lift:undefined": false,
+  "issued:3 current:1 lift:\"lifted\"": false,
+  "issued:3 current:1 lift:\"active\"": false,
+  "issued:3 current:2 lift:undefined": false,
+  "issued:3 current:2 lift:\"lifted\"": false,
+  "issued:3 current:2 lift:\"active\"": false,
+  "issued:3 current:3 lift:undefined": true,
+  "issued:3 current:3 lift:\"lifted\"": true,
+  "issued:3 current:3 lift:\"active\"": true,
+  "issued:3 current:4 lift:undefined": false,
+  "issued:3 current:4 lift:\"lifted\"": false,
+  "issued:3 current:4 lift:\"active\"": false,
+  "issued:3 current:5 lift:undefined": false,
+  "issued:3 current:5 lift:\"lifted\"": false,
+  "issued:3 current:5 lift:\"active\"": false,
+  "issued:3 current:6 lift:undefined": false,
+  "issued:3 current:6 lift:\"lifted\"": false,
+  "issued:3 current:6 lift:\"active\"": false,
+  "issued:3 current:7 lift:undefined": false,
+  "issued:3 current:7 lift:\"lifted\"": false,
+  "issued:3 current:7 lift:\"active\"": false,
+  "issued:3 current:8 lift:undefined": false,
+  "issued:3 current:8 lift:\"lifted\"": false,
+  "issued:3 current:8 lift:\"active\"": false,
+  "issued:3 current:9 lift:undefined": false,
+  "issued:3 current:9 lift:\"lifted\"": false,
+  "issued:3 current:9 lift:\"active\"": false,
+  "issued:3 current:10 lift:undefined": false,
+  "issued:3 current:10 lift:\"lifted\"": false,
+  "issued:3 current:10 lift:\"active\"": false,
+  "issued:3 current:11 lift:undefined": false,
+  "issued:3 current:11 lift:\"lifted\"": false,
+  "issued:3 current:11 lift:\"active\"": false,
+  "issued:4 current:0 lift:undefined": false,
+  "issued:4 current:0 lift:\"lifted\"": true,
+  "issued:4 current:0 lift:\"active\"": false,
+  "issued:4 current:1 lift:undefined": false,
+  "issued:4 current:1 lift:\"lifted\"": false,
+  "issued:4 current:1 lift:\"active\"": false,
+  "issued:4 current:2 lift:undefined": false,
+  "issued:4 current:2 lift:\"lifted\"": false,
+  "issued:4 current:2 lift:\"active\"": false,
+  "issued:4 current:3 lift:undefined": false,
+  "issued:4 current:3 lift:\"lifted\"": false,
+  "issued:4 current:3 lift:\"active\"": false,
+  "issued:4 current:4 lift:undefined": true,
+  "issued:4 current:4 lift:\"lifted\"": true,
+  "issued:4 current:4 lift:\"active\"": true,
+  "issued:4 current:5 lift:undefined": false,
+  "issued:4 current:5 lift:\"lifted\"": false,
+  "issued:4 current:5 lift:\"active\"": false,
+  "issued:4 current:6 lift:undefined": false,
+  "issued:4 current:6 lift:\"lifted\"": false,
+  "issued:4 current:6 lift:\"active\"": false,
+  "issued:4 current:7 lift:undefined": false,
+  "issued:4 current:7 lift:\"lifted\"": false,
+  "issued:4 current:7 lift:\"active\"": false,
+  "issued:4 current:8 lift:undefined": false,
+  "issued:4 current:8 lift:\"lifted\"": true,
+  "issued:4 current:8 lift:\"active\"": false,
+  "issued:4 current:9 lift:undefined": false,
+  "issued:4 current:9 lift:\"lifted\"": false,
+  "issued:4 current:9 lift:\"active\"": false,
+  "issued:4 current:10 lift:undefined": false,
+  "issued:4 current:10 lift:\"lifted\"": false,
+  "issued:4 current:10 lift:\"active\"": false,
+  "issued:4 current:11 lift:undefined": false,
+  "issued:4 current:11 lift:\"lifted\"": false,
+  "issued:4 current:11 lift:\"active\"": false,
+  "issued:5 current:0 lift:undefined": false,
+  "issued:5 current:0 lift:\"lifted\"": false,
+  "issued:5 current:0 lift:\"active\"": false,
+  "issued:5 current:1 lift:undefined": false,
+  "issued:5 current:1 lift:\"lifted\"": true,
+  "issued:5 current:1 lift:\"active\"": false,
+  "issued:5 current:2 lift:undefined": false,
+  "issued:5 current:2 lift:\"lifted\"": false,
+  "issued:5 current:2 lift:\"active\"": false,
+  "issued:5 current:3 lift:undefined": false,
+  "issued:5 current:3 lift:\"lifted\"": false,
+  "issued:5 current:3 lift:\"active\"": false,
+  "issued:5 current:4 lift:undefined": false,
+  "issued:5 current:4 lift:\"lifted\"": false,
+  "issued:5 current:4 lift:\"active\"": false,
+  "issued:5 current:5 lift:undefined": true,
+  "issued:5 current:5 lift:\"lifted\"": true,
+  "issued:5 current:5 lift:\"active\"": true,
+  "issued:5 current:6 lift:undefined": false,
+  "issued:5 current:6 lift:\"lifted\"": false,
+  "issued:5 current:6 lift:\"active\"": false,
+  "issued:5 current:7 lift:undefined": false,
+  "issued:5 current:7 lift:\"lifted\"": false,
+  "issued:5 current:7 lift:\"active\"": false,
+  "issued:5 current:8 lift:undefined": false,
+  "issued:5 current:8 lift:\"lifted\"": false,
+  "issued:5 current:8 lift:\"active\"": false,
+  "issued:5 current:9 lift:undefined": false,
+  "issued:5 current:9 lift:\"lifted\"": true,
+  "issued:5 current:9 lift:\"active\"": false,
+  "issued:5 current:10 lift:undefined": false,
+  "issued:5 current:10 lift:\"lifted\"": false,
+  "issued:5 current:10 lift:\"active\"": false,
+  "issued:5 current:11 lift:undefined": false,
+  "issued:5 current:11 lift:\"lifted\"": false,
+  "issued:5 current:11 lift:\"active\"": false,
+  "issued:6 current:0 lift:undefined": false,
+  "issued:6 current:0 lift:\"lifted\"": false,
+  "issued:6 current:0 lift:\"active\"": false,
+  "issued:6 current:1 lift:undefined": false,
+  "issued:6 current:1 lift:\"lifted\"": false,
+  "issued:6 current:1 lift:\"active\"": false,
+  "issued:6 current:2 lift:undefined": false,
+  "issued:6 current:2 lift:\"lifted\"": true,
+  "issued:6 current:2 lift:\"active\"": false,
+  "issued:6 current:3 lift:undefined": false,
+  "issued:6 current:3 lift:\"lifted\"": false,
+  "issued:6 current:3 lift:\"active\"": false,
+  "issued:6 current:4 lift:undefined": false,
+  "issued:6 current:4 lift:\"lifted\"": false,
+  "issued:6 current:4 lift:\"active\"": false,
+  "issued:6 current:5 lift:undefined": false,
+  "issued:6 current:5 lift:\"lifted\"": false,
+  "issued:6 current:5 lift:\"active\"": false,
+  "issued:6 current:6 lift:undefined": true,
+  "issued:6 current:6 lift:\"lifted\"": true,
+  "issued:6 current:6 lift:\"active\"": true,
+  "issued:6 current:7 lift:undefined": false,
+  "issued:6 current:7 lift:\"lifted\"": false,
+  "issued:6 current:7 lift:\"active\"": false,
+  "issued:6 current:8 lift:undefined": false,
+  "issued:6 current:8 lift:\"lifted\"": false,
+  "issued:6 current:8 lift:\"active\"": false,
+  "issued:6 current:9 lift:undefined": false,
+  "issued:6 current:9 lift:\"lifted\"": false,
+  "issued:6 current:9 lift:\"active\"": false,
+  "issued:6 current:10 lift:undefined": false,
+  "issued:6 current:10 lift:\"lifted\"": true,
+  "issued:6 current:10 lift:\"active\"": false,
+  "issued:6 current:11 lift:undefined": false,
+  "issued:6 current:11 lift:\"lifted\"": false,
+  "issued:6 current:11 lift:\"active\"": false,
+  "issued:7 current:0 lift:undefined": false,
+  "issued:7 current:0 lift:\"lifted\"": false,
+  "issued:7 current:0 lift:\"active\"": false,
+  "issued:7 current:1 lift:undefined": false,
+  "issued:7 current:1 lift:\"lifted\"": false,
+  "issued:7 current:1 lift:\"active\"": false,
+  "issued:7 current:2 lift:undefined": false,
+  "issued:7 current:2 lift:\"lifted\"": false,
+  "issued:7 current:2 lift:\"active\"": false,
+  "issued:7 current:3 lift:undefined": false,
+  "issued:7 current:3 lift:\"lifted\"": true,
+  "issued:7 current:3 lift:\"active\"": false,
+  "issued:7 current:4 lift:undefined": false,
+  "issued:7 current:4 lift:\"lifted\"": false,
+  "issued:7 current:4 lift:\"active\"": false,
+  "issued:7 current:5 lift:undefined": false,
+  "issued:7 current:5 lift:\"lifted\"": false,
+  "issued:7 current:5 lift:\"active\"": false,
+  "issued:7 current:6 lift:undefined": false,
+  "issued:7 current:6 lift:\"lifted\"": false,
+  "issued:7 current:6 lift:\"active\"": false,
+  "issued:7 current:7 lift:undefined": true,
+  "issued:7 current:7 lift:\"lifted\"": true,
+  "issued:7 current:7 lift:\"active\"": true,
+  "issued:7 current:8 lift:undefined": false,
+  "issued:7 current:8 lift:\"lifted\"": false,
+  "issued:7 current:8 lift:\"active\"": false,
+  "issued:7 current:9 lift:undefined": false,
+  "issued:7 current:9 lift:\"lifted\"": false,
+  "issued:7 current:9 lift:\"active\"": false,
+  "issued:7 current:10 lift:undefined": false,
+  "issued:7 current:10 lift:\"lifted\"": false,
+  "issued:7 current:10 lift:\"active\"": false,
+  "issued:7 current:11 lift:undefined": false,
+  "issued:7 current:11 lift:\"lifted\"": true,
+  "issued:7 current:11 lift:\"active\"": false,
+  "issued:8 current:0 lift:undefined": false,
+  "issued:8 current:0 lift:\"lifted\"": false,
+  "issued:8 current:0 lift:\"active\"": false,
+  "issued:8 current:1 lift:undefined": false,
+  "issued:8 current:1 lift:\"lifted\"": false,
+  "issued:8 current:1 lift:\"active\"": false,
+  "issued:8 current:2 lift:undefined": false,
+  "issued:8 current:2 lift:\"lifted\"": false,
+  "issued:8 current:2 lift:\"active\"": false,
+  "issued:8 current:3 lift:undefined": false,
+  "issued:8 current:3 lift:\"lifted\"": false,
+  "issued:8 current:3 lift:\"active\"": false,
+  "issued:8 current:4 lift:undefined": false,
+  "issued:8 current:4 lift:\"lifted\"": false,
+  "issued:8 current:4 lift:\"active\"": false,
+  "issued:8 current:5 lift:undefined": false,
+  "issued:8 current:5 lift:\"lifted\"": false,
+  "issued:8 current:5 lift:\"active\"": false,
+  "issued:8 current:6 lift:undefined": false,
+  "issued:8 current:6 lift:\"lifted\"": false,
+  "issued:8 current:6 lift:\"active\"": false,
+  "issued:8 current:7 lift:undefined": false,
+  "issued:8 current:7 lift:\"lifted\"": false,
+  "issued:8 current:7 lift:\"active\"": false,
+  "issued:8 current:8 lift:undefined": true,
+  "issued:8 current:8 lift:\"lifted\"": true,
+  "issued:8 current:8 lift:\"active\"": true,
+  "issued:8 current:9 lift:undefined": false,
+  "issued:8 current:9 lift:\"lifted\"": false,
+  "issued:8 current:9 lift:\"active\"": false,
+  "issued:8 current:10 lift:undefined": false,
+  "issued:8 current:10 lift:\"lifted\"": false,
+  "issued:8 current:10 lift:\"active\"": false,
+  "issued:8 current:11 lift:undefined": false,
+  "issued:8 current:11 lift:\"lifted\"": false,
+  "issued:8 current:11 lift:\"active\"": false,
+  "issued:9 current:0 lift:undefined": false,
+  "issued:9 current:0 lift:\"lifted\"": false,
+  "issued:9 current:0 lift:\"active\"": false,
+  "issued:9 current:1 lift:undefined": false,
+  "issued:9 current:1 lift:\"lifted\"": false,
+  "issued:9 current:1 lift:\"active\"": false,
+  "issued:9 current:2 lift:undefined": false,
+  "issued:9 current:2 lift:\"lifted\"": false,
+  "issued:9 current:2 lift:\"active\"": false,
+  "issued:9 current:3 lift:undefined": false,
+  "issued:9 current:3 lift:\"lifted\"": false,
+  "issued:9 current:3 lift:\"active\"": false,
+  "issued:9 current:4 lift:undefined": false,
+  "issued:9 current:4 lift:\"lifted\"": false,
+  "issued:9 current:4 lift:\"active\"": false,
+  "issued:9 current:5 lift:undefined": false,
+  "issued:9 current:5 lift:\"lifted\"": false,
+  "issued:9 current:5 lift:\"active\"": false,
+  "issued:9 current:6 lift:undefined": false,
+  "issued:9 current:6 lift:\"lifted\"": false,
+  "issued:9 current:6 lift:\"active\"": false,
+  "issued:9 current:7 lift:undefined": false,
+  "issued:9 current:7 lift:\"lifted\"": false,
+  "issued:9 current:7 lift:\"active\"": false,
+  "issued:9 current:8 lift:undefined": false,
+  "issued:9 current:8 lift:\"lifted\"": false,
+  "issued:9 current:8 lift:\"active\"": false,
+  "issued:9 current:9 lift:undefined": true,
+  "issued:9 current:9 lift:\"lifted\"": true,
+  "issued:9 current:9 lift:\"active\"": true,
+  "issued:9 current:10 lift:undefined": false,
+  "issued:9 current:10 lift:\"lifted\"": false,
+  "issued:9 current:10 lift:\"active\"": false,
+  "issued:9 current:11 lift:undefined": false,
+  "issued:9 current:11 lift:\"lifted\"": false,
+  "issued:9 current:11 lift:\"active\"": false,
+  "issued:10 current:0 lift:undefined": false,
+  "issued:10 current:0 lift:\"lifted\"": false,
+  "issued:10 current:0 lift:\"active\"": false,
+  "issued:10 current:1 lift:undefined": false,
+  "issued:10 current:1 lift:\"lifted\"": false,
+  "issued:10 current:1 lift:\"active\"": false,
+  "issued:10 current:2 lift:undefined": false,
+  "issued:10 current:2 lift:\"lifted\"": false,
+  "issued:10 current:2 lift:\"active\"": false,
+  "issued:10 current:3 lift:undefined": false,
+  "issued:10 current:3 lift:\"lifted\"": false,
+  "issued:10 current:3 lift:\"active\"": false,
+  "issued:10 current:4 lift:undefined": false,
+  "issued:10 current:4 lift:\"lifted\"": false,
+  "issued:10 current:4 lift:\"active\"": false,
+  "issued:10 current:5 lift:undefined": false,
+  "issued:10 current:5 lift:\"lifted\"": false,
+  "issued:10 current:5 lift:\"active\"": false,
+  "issued:10 current:6 lift:undefined": false,
+  "issued:10 current:6 lift:\"lifted\"": false,
+  "issued:10 current:6 lift:\"active\"": false,
+  "issued:10 current:7 lift:undefined": false,
+  "issued:10 current:7 lift:\"lifted\"": false,
+  "issued:10 current:7 lift:\"active\"": false,
+  "issued:10 current:8 lift:undefined": false,
+  "issued:10 current:8 lift:\"lifted\"": false,
+  "issued:10 current:8 lift:\"active\"": false,
+  "issued:10 current:9 lift:undefined": false,
+  "issued:10 current:9 lift:\"lifted\"": false,
+  "issued:10 current:9 lift:\"active\"": false,
+  "issued:10 current:10 lift:undefined": true,
+  "issued:10 current:10 lift:\"lifted\"": true,
+  "issued:10 current:10 lift:\"active\"": true,
+  "issued:10 current:11 lift:undefined": false,
+  "issued:10 current:11 lift:\"lifted\"": false,
+  "issued:10 current:11 lift:\"active\"": false,
+  "issued:11 current:0 lift:undefined": false,
+  "issued:11 current:0 lift:\"lifted\"": false,
+  "issued:11 current:0 lift:\"active\"": false,
+  "issued:11 current:1 lift:undefined": false,
+  "issued:11 current:1 lift:\"lifted\"": false,
+  "issued:11 current:1 lift:\"active\"": false,
+  "issued:11 current:2 lift:undefined": false,
+  "issued:11 current:2 lift:\"lifted\"": false,
+  "issued:11 current:2 lift:\"active\"": false,
+  "issued:11 current:3 lift:undefined": false,
+  "issued:11 current:3 lift:\"lifted\"": false,
+  "issued:11 current:3 lift:\"active\"": false,
+  "issued:11 current:4 lift:undefined": false,
+  "issued:11 current:4 lift:\"lifted\"": false,
+  "issued:11 current:4 lift:\"active\"": false,
+  "issued:11 current:5 lift:undefined": false,
+  "issued:11 current:5 lift:\"lifted\"": false,
+  "issued:11 current:5 lift:\"active\"": false,
+  "issued:11 current:6 lift:undefined": false,
+  "issued:11 current:6 lift:\"lifted\"": false,
+  "issued:11 current:6 lift:\"active\"": false,
+  "issued:11 current:7 lift:undefined": false,
+  "issued:11 current:7 lift:\"lifted\"": false,
+  "issued:11 current:7 lift:\"active\"": false,
+  "issued:11 current:8 lift:undefined": false,
+  "issued:11 current:8 lift:\"lifted\"": false,
+  "issued:11 current:8 lift:\"active\"": false,
+  "issued:11 current:9 lift:undefined": false,
+  "issued:11 current:9 lift:\"lifted\"": false,
+  "issued:11 current:9 lift:\"active\"": false,
+  "issued:11 current:10 lift:undefined": false,
+  "issued:11 current:10 lift:\"lifted\"": false,
+  "issued:11 current:10 lift:\"active\"": false,
+  "issued:11 current:11 lift:undefined": true,
+  "issued:11 current:11 lift:\"lifted\"": true,
+  "issued:11 current:11 lift:\"active\"": true
+ },
+ "withoutCallerSuppliedTurnLimits": {
+  "empty": {},
+  "mode:undefined withheld:undefined relay:undefined chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:undefined chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:true chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:true chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:false chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:false chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:\"true\" chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:undefined relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:undefined chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:undefined chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:true chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:true chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:false chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:false chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:\"true\" chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:undefined chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:undefined chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:true chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:true chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:false chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:false chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:\"true\" chat:undefined": {
+   "keep": "this"
+  },
+  "mode:undefined withheld:[\"admin:system:*\"] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:undefined chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:undefined chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:true chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:true chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:false chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:false chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:\"true\" chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:undefined relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:undefined chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:undefined chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:true chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:true chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:false chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:false chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:\"true\" chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:undefined chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:undefined chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:true chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:true chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:false chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:false chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:\"true\" chat:undefined": {
+   "keep": "this"
+  },
+  "mode:\"user-overlay\" withheld:[\"admin:system:*\"] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:undefined relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"invoke-only\" withheld:[\"admin:system:*\"] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "invoke-only"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:undefined relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:\"console-bridge\" withheld:[\"admin:system:*\"] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": "console-bridge"
+  },
+  "mode:5 withheld:undefined relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:undefined relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:undefined chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:undefined chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:true chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:true chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:false chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:false chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:\"true\" chat:undefined": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  },
+  "mode:5 withheld:[\"admin:system:*\"] relay:\"true\" chat:\"chat:one\"": {
+   "keep": "this",
+   "actorAuthorizationMode": 5
+  }
+ }
+}

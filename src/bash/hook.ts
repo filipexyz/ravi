@@ -39,6 +39,11 @@ import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../per
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
 import { fileWriteToolTargets, providerConfigWriteDenial } from "../permissions/provider-config-paths.js";
 import { isActorBreakGlassLimitedContext } from "../permissions/source/hold.js";
+import {
+  carriesOwnerAuthority,
+  hasTurnCapabilityNarrowing,
+  isOverlayTurn,
+} from "../permissions/source/issued-marks.js";
 import type { ContextCapability, ContextRecord, ContextSource } from "../router/router-db.js";
 
 const log = logger.child("bash:hook");
@@ -645,10 +650,10 @@ function canUseLiveExecutorCeiling(ctx: BashPermissionContext): boolean {
   if (!ctx.agentId) return false;
   // Owner authority: the turn carries the owner's own power, not the agent's ceiling
   // (`permissions/owner-authority`); the issued snapshot is the bound.
-  if (typeof ctx.metadata?.ownerAuthority === "string") return false;
+  if (carriesOwnerAuthority(ctx.metadata)) return false;
   if (!isDelegatedBashContext(ctx)) return false;
   if (isUnresolvedAgentIdentityActor(ctx)) return false;
-  if (hasTurnCapabilityNarrowing(ctx)) return false;
+  if (hasTurnCapabilityNarrowing(ctx.metadata)) return false;
   return true;
 }
 
@@ -657,14 +662,7 @@ function isUnresolvedAgentIdentityActor(ctx: Pick<BashPermissionContext, "metada
 }
 
 function isUserOverlayTurn(ctx: Pick<BashPermissionContext, "metadata">): boolean {
-  return ctx.metadata?.actorAuthorizationMode === "user-overlay";
-}
-
-function hasTurnCapabilityNarrowing(ctx: Pick<BashPermissionContext, "metadata">): boolean {
-  if (ctx.metadata?.relayNarrowing === true) return true;
-  const count = ctx.metadata?.turnCapabilityCount;
-  if (typeof count === "number" && count > 0) return true;
-  return Array.isArray(ctx.metadata?.turnCapabilities) && ctx.metadata.turnCapabilities.length > 0;
+  return isOverlayTurn(ctx.metadata);
 }
 
 /**
