@@ -13,6 +13,8 @@
  * minutes (`windowMs` says how long).
  */
 
+import { resolve } from "node:path";
+
 export const QUERY_WINDOW_MS = 60_000;
 export const QUERY_CALLER_MIN_MS = 50;
 const MAX_STATEMENTS = 300;
@@ -43,6 +45,8 @@ export interface StatementTimeReport {
 }
 
 export interface QueryTimeReport {
+  /** False when statements are not being timed (`RAVI_DB_SLOW_QUERY_DISABLE=1`): an empty report then means "not measured", not "no time". */
+  recording: boolean;
   /** Wall time the report covers. */
   windowMs: number;
   totalMs: number;
@@ -61,12 +65,26 @@ export function normalizeSql(sql: string): string {
 }
 
 /** The first frame of `stack` that is application code and not the database layer, as `src/path.ts:line`. */
-export function callSiteFromStack(stack: string | undefined): string | null {
+/**
+ * The package root: this module sits in `<root>/src/db/` when running from source and in `<root>/dist/bundle/` when
+ * bundled (the bundle's source map gives stack frames as `<root>/src/...`). Two levels up is the root either way.
+ */
+export const QUERY_PACKAGE_ROOT = resolve(import.meta.dir, "..", "..");
+
+/**
+ * The first frame of `stack` that is this package's own code and not the database layer, as `src/path.ts:line`.
+ * Frames are matched under `<root>/src/`, never by the first `src/` in the path: the installed package lives under
+ * `.../node_modules/ravi.bot/` and a checkout may live under `~/src/`, and both must still name the real file.
+ */
+export function callSiteFromStack(stack: string | undefined, root: string = QUERY_PACKAGE_ROOT): string | null {
   if (!stack) return null;
+  const own = `${root.replace(/\\/g, "/").replace(/\/+$/, "")}/src/`;
   for (const line of stack.split("\n").slice(1)) {
-    const match = /(src\/[^\s():]+\.[cm]?[jt]s):(\d+)/.exec(line);
-    if (!match || line.includes("node_modules/")) continue;
-    const file = match[1]!;
+    const match = /([^\s()]+\.[cm]?[jt]s):(\d+)(?::\d+)?\)?\s*$/.exec(line.trim());
+    if (!match) continue;
+    const path = match[1]!.replace(/\\/g, "/");
+    if (!path.startsWith(own)) continue;
+    const file = `src/${path.slice(own.length)}`;
     if (file === "src/router/router-db.ts" || file === "src/db/query-time-window.ts") continue;
     return `${file}:${match[2]}`;
   }
@@ -77,6 +95,8 @@ export interface QueryTimeWindow {
   record(sql: string, ms: number, captureStack?: () => string | undefined): void;
   report(limit: number): QueryTimeReport;
   reset(): void;
+  /** Marks whether statements are being timed; the router turns it on when it installs its timing. */
+  setRecording(recording: boolean): void;
 }
 
 /** Windows sit on whole periods of the clock, so a report never covers more than the current and the previous one. */
@@ -87,6 +107,7 @@ function periodStart(at: number): number {
 export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWindow {
   let current: Window = { startedAt: periodStart(now()), statements: new Map() };
   let previous: Window | null = null;
+  let recording = false;
 
   const rotateIfOld = (at: number) => {
     const start = periodStart(at);
@@ -157,6 +178,7 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
         }));
       const startedAt = previous?.startedAt ?? current.startedAt;
       return {
+        recording,
         windowMs: at - startedAt,
         totalMs: Math.round(all.reduce((sum, entry) => sum + entry.totalMs, 0)),
         top,
@@ -165,6 +187,9 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
     reset() {
       current = { startedAt: periodStart(now()), statements: new Map() };
       previous = null;
+    },
+    setRecording(value) {
+      recording = value;
     },
   };
 }

@@ -1323,6 +1323,8 @@ export function trackReadIterator<T extends object>(
 }
 
 function instrumentSlowQueries(db: Database, dbPath?: string): void {
+  // Off by configuration: the lag report must say "not measured", not "the database took no time".
+  routerQueryTime.setRecording(!SLOW_QUERY_DISABLED);
   if (SLOW_QUERY_DISABLED) return;
 
   // In-flight registry + WAL pin dump: a reader that never returns pins the

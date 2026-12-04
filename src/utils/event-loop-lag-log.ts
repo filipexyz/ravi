@@ -8,11 +8,17 @@
  * which the logger prints in full.
  */
 
-import type { QueryTimeReport } from "../db/query-time-window.js";
-import type { EventLoopLagReport } from "./event-loop-lag.js";
+import { type QueryTimeReport, type QueryTimeWindow, routerQueryTime } from "../db/query-time-window.js";
+import type { EventLoopLagMonitorOptions, EventLoopLagReport } from "./event-loop-lag.js";
+
+export const EVENT_LOOP_LAG_MESSAGE =
+  "Daemon event loop is running late (in-flight work listed; not necessarily the cause)";
+/** Statements named in each lag line. */
+export const LAG_TOP_STATEMENTS = 3;
 
 /** `1.8 s x2 max 900 ms SELECT ... from src/a.ts:7 1.2 s, src/b.ts:9 600 ms | ...`, most expensive first. */
 export function formatTopSql(report: QueryTimeReport): string {
+  if (!report.recording) return "not measured (database timing is off: RAVI_DB_SLOW_QUERY_DISABLE=1)";
   const ms = (value: number) => (value >= 1000 ? `${Math.round(value / 100) / 10} s` : `${value} ms`);
   const statements = report.top.map((entry) => {
     const callers = entry.callers.map((caller) => `${caller.at} ${ms(caller.ms)}`).join(", ");
@@ -25,4 +31,19 @@ export function formatTopSql(report: QueryTimeReport): string {
 export function eventLoopLagLogFields(report: EventLoopLagReport): Record<string, unknown> {
   const { attribution, ...rest } = report;
   return { ...rest, ...(attribution ?? {}) };
+}
+
+/**
+ * How the daemon reports a late event loop: the line it logs and the attribution it reads. Kept here, not inline in
+ * `daemon.ts`, so the exact assembly the daemon runs (flat fields, `topSql` of the top three statements) is what the
+ * tests exercise; on 04/12 that assembly was the part that lost the attribution.
+ */
+export function daemonEventLoopLagOptions(
+  log: { warn(message: string, data?: unknown): void },
+  queryTime: QueryTimeWindow = routerQueryTime,
+): Pick<EventLoopLagMonitorOptions, "report" | "attribution"> {
+  return {
+    report: (report) => log.warn(EVENT_LOOP_LAG_MESSAGE, eventLoopLagLogFields(report)),
+    attribution: () => ({ topSql: formatTopSql(queryTime.report(LAG_TOP_STATEMENTS)) }),
+  };
 }

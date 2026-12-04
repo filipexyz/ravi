@@ -1,5 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { QUERY_WINDOW_MS, callSiteFromStack, createQueryTimeWindow, normalizeSql } from "./query-time-window.js";
+import {
+  QUERY_PACKAGE_ROOT,
+  QUERY_WINDOW_MS,
+  callSiteFromStack,
+  createQueryTimeWindow,
+  normalizeSql,
+} from "./query-time-window.js";
 
 describe("normalizeSql", () => {
   it("makes one entry of the same statement with other values and spacing", () => {
@@ -19,9 +25,9 @@ describe("callSiteFromStack", () => {
       "    at readThreadTurnOrigin (/opt/ravi/src/channels/slack/thread-parent-return.ts:300:5)",
       "    at tick (/opt/ravi/src/threads/wait.ts:12:1)",
     ].join("\n");
-    expect(callSiteFromStack(stack)).toBe("src/channels/slack/thread-parent-return.ts:300");
-    expect(callSiteFromStack(undefined)).toBeNull();
-    expect(callSiteFromStack("Error\n    at x (/opt/ravi/src/router/router-db.ts:1:1)")).toBeNull();
+    expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/channels/slack/thread-parent-return.ts:300");
+    expect(callSiteFromStack(undefined, "/opt/ravi")).toBeNull();
+    expect(callSiteFromStack("Error\n    at x (/opt/ravi/src/router/router-db.ts:1:1)", "/opt/ravi")).toBeNull();
   });
 });
 
@@ -29,7 +35,7 @@ describe("createQueryTimeWindow", () => {
   it("ranks statements by total time and keeps call sites only for expensive calls", () => {
     const now = 1_000;
     const window = createQueryTimeWindow(() => now);
-    const stackAt = (file: string) => () => `Error\n    at f (/opt/ravi/${file}:7:1)`;
+    const stackAt = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:7:1)`;
     window.record("SELECT 1 FROM a WHERE id = 1", 10, stackAt("src/cheap.ts"));
     window.record("SELECT 1 FROM a WHERE id = 2", 10, stackAt("src/cheap.ts"));
     window.record("SELECT * FROM b", 300, stackAt("src/hot.ts"));
@@ -73,7 +79,7 @@ describe("createQueryTimeWindow", () => {
 });
 
 describe("query time window, each bound and merge", () => {
-  const at = (file: string) => () => `Error\n    at f (/opt/ravi/${file}:3:1)`;
+  const at = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`;
 
   it("returns at most `limit` statements", () => {
     const window = createQueryTimeWindow(() => 0);
@@ -107,6 +113,7 @@ describe("query time window, each bound and merge", () => {
     expect(
       callSiteFromStack(
         "Error\n    at record (/opt/ravi/src/db/query-time-window.ts:99:1)\n    at tick (/opt/ravi/src/threads/wait.ts:4:2)",
+        "/opt/ravi",
       ),
     ).toBe("src/threads/wait.ts:4");
   });
@@ -133,7 +140,7 @@ describe("query time window, each bound and merge", () => {
 });
 
 describe("query time window, review of f0c1bd83 (N2-N4)", () => {
-  const at = (file: string) => () => `Error\n    at f (/opt/ravi/${file}:3:1)`;
+  const at = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`;
 
   it("never covers more than the current and the previous minute", () => {
     let now = 0;
@@ -167,5 +174,33 @@ describe("query time window, review of f0c1bd83 (N2-N4)", () => {
       expect(normalizeSql(a!)).toBe("SELECT ?");
     }
     expect(normalizeSql("SELECT t5.col_2, x1e5 FROM t5")).toBe("SELECT t5.col_2, x1e5 FROM t5");
+  });
+});
+
+describe("call sites are this package's own files, wherever it is installed", () => {
+  it("names the file under the installed package, which lives inside node_modules", () => {
+    const root = "/Users/u/.bun/install/global/node_modules/ravi.bot";
+    const stack = `Error\n    at a (${root}/src/router/router-db.ts:1221:1)\n    at b (${root}/src/threads/wait.ts:12:3)`;
+    expect(callSiteFromStack(stack, root)).toBe("src/threads/wait.ts:12");
+  });
+
+  it("names the file of a checkout under a directory called src, not the first src/ in the path", () => {
+    const root = "/home/u/src/ravi";
+    const stack = `Error\n    at a (${root}/src/router/router-db.ts:1221:1)\n    at b (${root}/src/threads/wait.ts:12:3)`;
+    expect(callSiteFromStack(stack, root)).toBe("src/threads/wait.ts:12");
+  });
+
+  it("skips dependencies and other packages", () => {
+    const root = "/opt/ravi";
+    const stack =
+      "Error\n    at a (/opt/ravi/node_modules/zod/src/parse.ts:9:1)\n    at b (/opt/other/src/x.ts:1:1)\n    at c (/opt/ravi/src/threads/wait.ts:7:1)";
+    expect(callSiteFromStack(stack, root)).toBe("src/threads/wait.ts:7");
+  });
+
+  it("says when statements are not timed instead of reporting no time", () => {
+    const window = createQueryTimeWindow(() => 0);
+    expect(window.report(3).recording).toBe(false);
+    window.setRecording(true);
+    expect(window.report(3).recording).toBe(true);
   });
 });

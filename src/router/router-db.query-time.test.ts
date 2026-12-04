@@ -60,3 +60,10 @@ describe("slow statement lines", () => {
     }
   });
 });
+
+describe("router statement timing", () => {
+  it("marks the router window as recording once the database is open", () => {
+    getDb();
+    expect(routerQueryTime.report(1).recording).toBe(true);
+  });
+});
