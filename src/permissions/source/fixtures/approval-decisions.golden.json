@@ -247,657 +247,420 @@
     "reason": null,
     "status": "approved",
     "decidedBy": "admin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=blocked-admin-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=card-delivered-to-nobody": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=card-of-another-person": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=empty-sender": {
     "kind": "refused",
     "reason": "unknown_actor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=expired": {
     "kind": "refused",
     "reason": "expired",
     "status": "expired",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=grantee-tries-own-access": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=lead-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=owner-approves-chat-plan": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=pending-admin-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=raise-executor-admin-not-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=default|scenario=raise-executor-owner": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=default|scenario=second-admin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "second-admin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=superadmin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "superadmin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=unknown-sender": {
     "kind": "refused",
     "reason": "unknown_actor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=default|scenario=widen-admin-not-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=default|scenario=widen-blocked-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=default|scenario=widen-owner": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=default|scenario=widen-pending-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=default|scenario=widen-superadmin": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=admin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "admin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=blocked-admin-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=card-delivered-to-nobody": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=card-of-another-person": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=empty-sender": {
     "kind": "refused",
     "reason": "unknown_actor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=expired": {
     "kind": "refused",
     "reason": "expired",
     "status": "expired",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=grantee-tries-own-access": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=lead-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=owner-approves-chat-plan": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=pending-admin-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=raise-executor-admin-not-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=raise-executor-owner": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=second-admin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "second-admin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=superadmin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "superadmin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=unknown-sender": {
     "kind": "refused",
     "reason": "unknown_actor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=external-authority-only|scenario=widen-admin-not-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=widen-blocked-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=widen-owner": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=widen-pending-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=external-authority-only|scenario=widen-superadmin": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=admin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "admin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=blocked-admin-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=card-delivered-to-nobody": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=card-of-another-person": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=empty-sender": {
     "kind": "refused",
     "reason": "unknown_actor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=expired": {
     "kind": "refused",
     "reason": "expired",
     "status": "expired",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=grantee-tries-own-access": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=lead-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=owner-approves-chat-plan": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=pending-admin-tries": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=raise-executor-admin-not-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=raise-executor-owner": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=second-admin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "second-admin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=superadmin-approves": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "superadmin",
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=unknown-sender": {
     "kind": "refused",
     "reason": "unknown_actor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "admin",
-      "second-admin",
-      "owner",
-      "superadmin"
-    ]
+    "offeredTo": ["admin", "second-admin", "owner", "superadmin"]
   },
   "decide|chain=unknown-provider|scenario=widen-admin-not-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=widen-blocked-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=widen-owner": {
     "kind": "decided",
     "reason": null,
     "status": "approved",
     "decidedBy": "owner",
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=widen-pending-owner": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "decide|chain=unknown-provider|scenario=widen-superadmin": {
     "kind": "refused",
     "reason": "not_grantor",
     "status": "pending",
     "decidedBy": null,
-    "offeredTo": [
-      "owner"
-    ]
+    "offeredTo": ["owner"]
   },
   "grantor|chain=default|sender=admin|asks=blank-spaces": {
     "allowed": true,
