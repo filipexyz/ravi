@@ -106,6 +106,14 @@ const QUEUED_PROMPT_GRACE_MS = 30_000;
  * end. If that end never arrives, the indicator is stopped after this long with no runtime activity.
  */
 const RUNNING_TURN_SILENCE_STOP_MS = 5 * 60_000;
+/**
+ * A native status (Slack `assistant.threads.setStatus`) already set on the same anchor is not set again
+ * by runtime activity within this window unless the app posted in the conversation since. Each call
+ * restarts the status animation; the platform keeps the status between posts (measured 2026-12-04: the
+ * longest gap between renewals inside an active turn was 68 s with no loss). Renewals after a post are
+ * never skipped.
+ */
+const NATIVE_STATUS_REFRESH_MS = 60_000;
 const SLACK_THREAD_RECONCILIATION_INTERVAL_MS = 30_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -436,6 +444,11 @@ export class Gateway {
   private lastRuntimeActivityAt = new Map<string, number>();
   private runningTurnSilenceStops = new Map<string, ReturnType<typeof setTimeout>>();
   private runningTurnSilenceMs = RUNNING_TURN_SILENCE_STOP_MS;
+  /** Last native status set active per session: the anchor it went to and when. */
+  private nativeStatusSetAt = new Map<string, { key: string; at: number }>();
+  /** Last time the app posted or edited a message in the session's conversation. */
+  private conversationPostedAt = new Map<string, number>();
+  private nativeStatusRefreshMs = NATIVE_STATUS_REFRESH_MS;
   /**
    * Sessions with a turn the runtime picked up and has not ended, with that turn's message id (null
    * for a turn without one). `activeRuntimeSessions` is not enough: a published (queued) prompt also
@@ -522,6 +535,8 @@ export class Gateway {
     this.receivedPromptMessages.clear();
     this.seenPromptMessages.clear();
     this.lastRuntimeActivityAt.clear();
+    this.nativeStatusSetAt.clear();
+    this.conversationPostedAt.clear();
     for (const timer of this.runningTurnSilenceStops.values()) clearTimeout(timer);
     this.runningTurnSilenceStops.clear();
     this.runningPromptTurns.clear();
@@ -593,11 +608,33 @@ export class Gateway {
     }
   }
 
+  private nativeStatusKey(target: PresenceTarget): string {
+    const anchor = target.threadId ?? target.statusAnchorMessageId ?? target.sourceMessageId ?? "";
+    return `${this.presenceSurfaceKey(target) ?? target.chatId}|${anchor}`;
+  }
+
+  /**
+   * True when runtime activity would set the same native status again with nothing in between: same
+   * anchor, set within the refresh window, and no post by the app since.
+   */
+  private nativeStatusStillShown(sessionName: string, target: PresenceTarget): boolean {
+    if (!this.shouldUseNativePresence(target)) return false;
+    const last = this.nativeStatusSetAt.get(sessionName);
+    if (!last || last.key !== this.nativeStatusKey(target)) return false;
+    if ((this.conversationPostedAt.get(sessionName) ?? 0) >= last.at) return false;
+    return Date.now() - last.at < this.nativeStatusRefreshMs;
+  }
+
   private async sendNativePresence(
     target: PresenceTarget,
     active: boolean,
     metadata: { sessionName?: string; reason: string },
   ): Promise<void> {
+    if (metadata.sessionName) {
+      if (active)
+        this.nativeStatusSetAt.set(metadata.sessionName, { key: this.nativeStatusKey(target), at: Date.now() });
+      else this.nativeStatusSetAt.delete(metadata.sessionName);
+    }
     const sessionName = metadata.sessionName;
     const payload = {
       channelId: target.channel,
@@ -1201,6 +1238,7 @@ export class Gateway {
     this.clearRunningTurnSilenceStop(sessionName);
     this.seenPromptMessages.delete(sessionName);
     this.lastRuntimeActivityAt.delete(sessionName);
+    this.nativeStatusSetAt.delete(sessionName);
 
     const turnState = this.nativePresenceTurns.get(sessionName);
     const preferredTarget =
@@ -1297,6 +1335,10 @@ export class Gateway {
     if (now - lastRenewedAt < PRESENCE_RENEW_THROTTLE_MS) return;
 
     const target = this.runtimePresenceTarget(sessionName, data._source);
+    if (target && this.nativeStatusStillShown(sessionName, target)) {
+      this.presenceRenewedAt.set(sessionName, now);
+      return;
+    }
     const renewed = target
       ? await this.renewActiveTargetIfCurrent(sessionName, target)
       : await this.renewOmniActiveTarget(sessionName);
@@ -1311,6 +1353,8 @@ export class Gateway {
 
   private async handleDeliveryObservationEvent(sessionName: string, data: Record<string, unknown>): Promise<void> {
     if (data.status !== "delivered") return;
+    // Any post or edit by the app may have cleared the native status: the next renewal is never skipped.
+    this.conversationPostedAt.set(sessionName, Date.now());
 
     if (data.actionId === "thread.create") {
       await handleSlackThreadCreationDelivery(data).catch((error) => {

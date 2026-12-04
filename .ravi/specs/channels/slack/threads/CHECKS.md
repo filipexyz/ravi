@@ -241,3 +241,7 @@ bun run build
 
 - `src/channels/slack/thread-lifecycle.test.ts` checks a human initiating context survives durable root delivery into the bootstrap runtime actor, with agent producer provenance retained and Bases attribution restored.
 - `owner_lost` MUST wait `THREAD_OWNER_LOST_GRACE_MS` after the loss and, for an earlier boot's attempt, after the current boot started; an attempt with a recovery claim MUST be `interrupted` and publish no notice (`thread-turn-health.test.ts`).
+- [ ] Three progress reports of the same thread MUST make zero card edits; a
+      change of visible state (a wait that starts or ends, close, reopen) MUST make
+      exactly one; a failed edit MUST be retried on the next change
+      (`src/channels/slack/thread-lifecycle.test.ts`).
