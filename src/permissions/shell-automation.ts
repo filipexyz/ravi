@@ -1,6 +1,6 @@
 import { getContext } from "../cli/context.js";
 import { CliExpectedError } from "../cli/expected-error.js";
-import { canWithCapabilityContext } from "./provider-runtime.js";
+import { askResourceSource } from "./source/resource-ask.js";
 
 /**
  * A shell cron job or trigger runs its command through the system shell as the
@@ -11,9 +11,10 @@ import { canWithCapabilityContext } from "./provider-runtime.js";
 export function assertShellAutomationAuthorized(op: string): void {
   const context = getContext()?.context;
   if (!context) return;
+  const subject = { kind: "context", context } as const;
   if (
-    canWithCapabilityContext(context, "execute", "executable", "*") ||
-    canWithCapabilityContext(context, "admin", "system", "*")
+    askResourceSource(subject, "execute", "executable", ["*"]) ||
+    askResourceSource(subject, "admin", "system", ["*"])
   ) {
     return;
   }

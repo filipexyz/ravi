@@ -1,6 +1,6 @@
 import { logger } from "../../utils/logger.js";
 import type { ScopeContext } from "../scope.js";
-import { getLocalPermissionSource } from "./local-default.js";
+import { getResourcePermissionSource } from "./local-resource.js";
 import { PermissionSourceError, type PermissionSource, type ResourceSubject } from "./types.js";
 
 const log = logger.child("permissions:source");
@@ -34,7 +34,7 @@ export function askResourceSource(
   source?: PermissionSource,
 ): boolean {
   try {
-    return (source ?? getLocalPermissionSource()).decide({
+    return (source ?? getResourcePermissionSource()).decide({
       kind: "resource-access",
       subject,
       permission,

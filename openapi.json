@@ -134235,7 +134235,7 @@
           }
         },
         "security": [],
-        "summary": "Report progress from a Slack thread to its parent session without closing the thread",
+        "summary": "Report progress or the result from a Slack thread to its parent session. Without --awaiting, a report that ends the turn with nothing waited on closes the thread by itself about 2 min later",
         "tags": [
           "sessions"
         ]

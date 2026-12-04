@@ -3,7 +3,7 @@ import { runWithContext } from "../cli/context.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { agentCan, canWithCapabilityContext } from "../permissions/provider-runtime.js";
-import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
+import { getResourcePermissionSource } from "../permissions/source/local-resource.js";
 import { PermissionSourceError } from "../permissions/source/types.js";
 import { canUseAnyMailbox, canUseMailMailbox, canUseMailProvider, getMailScopeContext } from "./access.js";
 import { createMailAccount, createMailMailbox } from "./index.js";
@@ -93,8 +93,8 @@ describe("mailbox Permission Provider Runtime access", () => {
       [cap("admin", "system", "*")],
       [cap("admin", "system", "*"), cap("deny_read", "mailbox", "*")],
     ];
-    resetLocalPermissionSourceForTests();
-    const reads = () => getLocalPermissionSource().status().reads;
+    // The mailbox and calendar checks ask the resource source: counted by what it reads, from here.
+    const reads = () => getResourcePermissionSource().status().reads;
     const expectRead = (fn: () => boolean, expected: boolean) => {
       const before = reads();
       expect(fn()).toBe(expected);
@@ -136,7 +136,6 @@ describe("mailbox Permission Provider Runtime access", () => {
         }
       });
     }
-    resetLocalPermissionSourceForTests();
   });
 
   it("a context issued without an agent is not the operator: it gets what it was issued", () => {

@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
+import { CodexAppServerRequestError, CodexAppServerRequestTimeoutError } from "./codex-provider-error.js";
 import {
   CODEX_APPS_FEATURE_OVERRIDE,
   CodexMcpIsolationError,
@@ -396,13 +397,25 @@ describe("resolveCodexMcpIsolation", () => {
 function installPlugin(
   fixture: Fixture,
   id: string,
-  files: { mcpJson?: string; manifest?: string; version?: string } = {},
+  files: {
+    mcpJson?: string;
+    manifest?: string;
+    claudeManifest?: string;
+    rootManifest?: string;
+    extra?: Record<string, string>;
+    version?: string;
+  } = {},
 ): string {
   const [plugin, marketplace] = id.split("@");
   const dir = join(fixture.home, "plugins", "cache", marketplace ?? "", plugin ?? "", files.version ?? "1.0.0");
   mkdirSync(join(dir, ".codex-plugin"), { recursive: true });
+  mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
   if (files.mcpJson !== undefined) writeFileSync(join(dir, ".mcp.json"), files.mcpJson);
   if (files.manifest !== undefined) writeFileSync(join(dir, ".codex-plugin", "plugin.json"), files.manifest);
+  if (files.claudeManifest !== undefined)
+    writeFileSync(join(dir, ".claude-plugin", "plugin.json"), files.claudeManifest);
+  if (files.rootManifest !== undefined) writeFileSync(join(dir, "plugin.json"), files.rootManifest);
+  for (const [name, body] of Object.entries(files.extra ?? {})) writeFileSync(join(dir, name), body);
   return dir;
 }
 
@@ -450,6 +463,65 @@ describe("Codex plugins that ship MCP servers", () => {
     const cur = installPlugin(fixture, "claude-mem@thedotmack", { version: "12.4.9" });
     writeFileSync(join(cur, ".mcp.json"), MCP_SEARCH);
     expect(resolveFor(fixture).plugins).toEqual([{ id: "claude-mem@thedotmack", paths: [old, cur] }]);
+  });
+
+  // Every form below was checked against Codex 0.167.1 with a probe $CODEX_HOME
+  // (`codex mcp list`): Codex loads the servers of all of them except a root
+  // plugin.json, and `-c plugins.<id>.enabled=false` turns each one off.
+  it("turns off a plugin whose Claude-format manifest declares servers, inline or by path", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "inline-claude@mk", {
+      claudeManifest: JSON.stringify({ name: "inline-claude", mcpServers: { s: { command: "true" } } }),
+    });
+    installPlugin(fixture, "path-claude@mk", {
+      claudeManifest: JSON.stringify({ name: "path-claude", mcpServers: "./servers.json" }),
+      extra: { "servers.json": MCP_SEARCH },
+    });
+    installPlugin(fixture, "list-claude@mk", {
+      claudeManifest: JSON.stringify({ name: "list-claude", mcpServers: ["./servers.json"] }),
+    });
+    expect(resolveFor(fixture).plugins.map((plugin) => plugin.id)).toEqual([
+      "inline-claude@mk",
+      "list-claude@mk",
+      "path-claude@mk",
+    ]);
+  });
+
+  it("turns off a plugin whose .mcp.json lists servers without the mcpServers wrapper", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "flat@mk", {
+      claudeManifest: JSON.stringify({ name: "flat" }),
+      mcpJson: JSON.stringify({ srv: { type: "stdio", command: "true" } }),
+    });
+    expect(resolveFor(fixture).plugins.map((plugin) => plugin.id)).toEqual(["flat@mk"]);
+  });
+
+  it("does not count a root plugin.json, which Codex does not read, nor an empty Claude manifest", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "root@mk", { rootManifest: JSON.stringify({ mcpServers: { s: { command: "true" } } }) });
+    installPlugin(fixture, "plain-claude@mk", {
+      claudeManifest: JSON.stringify({ name: "plain-claude", skills: "./skills" }),
+    });
+    expect(resolveFor(fixture).plugins).toEqual([]);
+  });
+
+  it("turns off a plugin whose Claude-format manifest it cannot read", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "broken-claude@mk", { claudeManifest: "{ nope" });
+    expect(resolveFor(fixture).plugins.map((plugin) => plugin.id)).toEqual(["broken-claude@mk"]);
+  });
+
+  it("fails closed on a plugin directory it cannot list, instead of reading no plugin", () => {
+    if (process.getuid?.() === 0) return; // root reads a 000 directory
+    const fixture = makeFixture();
+    installPlugin(fixture, "claude-mem@thedotmack", { mcpJson: MCP_SEARCH });
+    const marketplace = join(fixture.home, "plugins", "cache", "thedotmack");
+    chmodSync(marketplace, 0o000);
+    try {
+      expect(() => resolveFor(fixture)).toThrow(expect.objectContaining({ code: "config_unreadable" }));
+    } finally {
+      chmodSync(marketplace, 0o755);
+    }
   });
 
   it("fails closed on a plugin id `-c` cannot address, naming it", () => {
@@ -553,6 +625,28 @@ describe("verifyCodexMcpServersDisabled", () => {
     await expect(
       verifyCodexMcpServersDisabled(async () => ({ data: [], nextCursor: "same" }), "t"),
     ).rejects.toMatchObject({ code: "status_failed" });
+  });
+
+  it("marks only a status call that timed out as transient; a refusal, a dropped connection or a bug are not", async () => {
+    const timedOut = verifyCodexMcpServersDisabled(async () => {
+      throw new CodexAppServerRequestTimeoutError("mcpServerStatus/list");
+    }, "t");
+    await expect(timedOut).rejects.toMatchObject({ code: "status_failed", transient: true });
+    const refused = verifyCodexMcpServersDisabled(async () => {
+      throw new CodexAppServerRequestError(
+        { error: { code: -32601, message: "Method not found" } },
+        "mcpServerStatus/list",
+      );
+    }, "t");
+    await expect(refused).rejects.toMatchObject({ code: "status_failed", transient: false });
+    const dropped = verifyCodexMcpServersDisabled(async () => {
+      throw new Error("Codex app-server exited unexpectedly (1)");
+    }, "t");
+    await expect(dropped).rejects.toMatchObject({ code: "status_failed", transient: false });
+    const bug = verifyCodexMcpServersDisabled(async () => {
+      throw new TypeError("cannot read properties of undefined");
+    }, "t");
+    await expect(bug).rejects.toMatchObject({ code: "status_failed", transient: false });
   });
 
   it("passes the bounded timeout to the request", async () => {

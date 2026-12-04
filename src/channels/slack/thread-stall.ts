@@ -269,7 +269,7 @@ export function buildThreadStallNudgePrompt(parentSessionName: string, idleMs: n
     "- The work continues: continue it now in this turn, up to the next result or real wait.",
     '- You wait on that session (a review, a decision, a merge, a dispatch or an instruction): run `ravi sessions report "<state>" --awaiting <kind>` with `--ref <sha or id>` when there is one.',
     "- You wait on CI or a background task: keep its follow trigger or task alive and say so in one `ravi sessions report` line.",
-    '- The work is done: run `ravi sessions close-thread --return "<result>"`.',
+    '- The work is done: hand the result with `ravi sessions report "<result>"`; the thread closes by itself about 2 min after this turn ends.',
     "Do not end this turn with a promise to continue without continuing. End with @@SILENT@@ so nothing new is posted in the thread.",
   ].join("\n");
 }

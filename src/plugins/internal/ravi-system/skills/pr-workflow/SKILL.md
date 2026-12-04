@@ -5,7 +5,7 @@ description: |
   - publicar um branch como PR (turno aberto, `--expect-sha`, erros de timeout ou incompleto)
   - saber se o CI está verde no SHA certo
   - pedir revisão, decisão ou merge ao pai com `sessions report --awaiting`
-  - abrir uma thread (`create-thread` com provider, modelo, effort, workspace) e fechá-la com `close-thread --return`
+  - abrir uma thread (`create-thread` com provider, modelo, effort, workspace) e entregar o resultado com `sessions report` (a thread fecha sozinha)
   - lidar com um comando que virou job destacado (`[detached]`, `ravi jobs`)
 ---
 
@@ -77,8 +77,10 @@ xargs -0 ravi sessions create-thread --model <modelo> --provider <provider> --ef
 ravi sessions thread-send <sessão-da-thread> "<instrução>" [--idempotency-key <k>]
 ravi sessions handoffs                                  # o que está esperando o pai
 ravi sessions handoff-ack <id> --reason "<por quê>"     # fecha uma espera
-ravi sessions close-thread --session <sessão> --return "<resultado curto>"
+ravi sessions close-thread --session <sessão> --return "<resultado curto>"   # só para fechar agora
 ```
+
+- A thread **fecha sozinha** cerca de 2 min depois de um turno que terminou bem com `ravi sessions report` ao pai, quando não espera nada: nenhum `--awaiting` aberto, decisão aberta, follow de CI armado, tarefa em background, outro trigger para ela nem prompt na fila. Ninguém precisa fechar à mão. Quem ainda espera o pai declara com `--awaiting <kind>`; quem segue trabalhando continua no mesmo turno. Uma mensagem do pai para a thread fechada é recusada com `THREAD_CLOSED`: trabalho novo vai para thread nova (`--continue` só para o mesmo objetivo); uma pessoa respondendo na thread a reabre.
 
 - Brief longo vai em arquivo e entra por `xargs -0`; crase e `$()` numa linha de comando **executam**.
 - Modelo de outro provider exige o `--provider` junto, e o modelo vai sem prefixo (`gpt-6-astra`, não `codex/gpt-6-astra`).
