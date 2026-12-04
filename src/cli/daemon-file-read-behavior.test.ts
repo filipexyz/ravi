@@ -14,7 +14,7 @@ import { getOrCreateSession } from "../router/index.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { AgendaCommands } from "./commands/agenda.js";
-import { ArtifactsCommands } from "./commands/artifacts.js";
+import { ArtifactReleaseCommands, ArtifactsCommands } from "./commands/artifacts.js";
 import { DevinSessionCommands } from "./commands/devin.js";
 import { SlackCommands } from "./commands/slack.js";
 import { runWithContext, type ToolContext } from "./context.js";
@@ -288,5 +288,91 @@ describe("commands that read a caller-named file refuse before they read it (tur
       ),
     );
     expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+  });
+
+  describe("a turn held below the agent reads and lists only its own session's artifacts", () => {
+    const OTHER = "agent:support:someone-else";
+    const operator = (): ToolContext => ({ agentId: "support", cwd: workspace, transport: "gateway" as const });
+    let own: { id: string };
+    let foreign: { id: string };
+
+    beforeAll(() => {
+      const base = { kind: "markdown", title: "report" } as const;
+      own = createArtifact({ ...base, title: "mine", sessionKey: SESSION } as never);
+      foreign = createArtifact({ ...base, title: "theirs", sessionKey: OTHER } as never);
+    });
+
+    // A held turn that HAS Read (and the artifacts capabilities), as a contact with a conversation grant has.
+    const reader = (): ToolContext => {
+      const base = heldContext(workspace);
+      return {
+        ...base,
+        transport: "gateway",
+        context: {
+          ...(base.context as NonNullable<ToolContext["context"]>),
+          capabilities: [
+            { permission: "mutate", objectType: "media", objectId: "send" },
+            { permission: "use", objectType: "tool", objectId: "Read" },
+            { permission: "deny_execute", objectType: "executable", objectId: "*" },
+          ],
+        },
+      };
+    };
+    const asHeld = <T>(run: () => T): T => runWithContext(reader(), run);
+    const notFound = (error: { code?: string; message: string }) =>
+      expect(`${error.code ?? ""} ${error.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
+
+    it("show, versions, version and events answer another session's artifact as not found, never with its data", async () => {
+      const commands = new ArtifactsCommands();
+      notFound(await failure(() => asHeld(() => commands.show(foreign.id, true))));
+      notFound(await failure(() => asHeld(() => commands.versions(foreign.id, true))));
+      notFound(await failure(() => asHeld(() => commands.version(foreign.id, undefined, true))));
+      notFound(await failure(() => asHeld(() => commands.events(foreign.id, true))));
+      // the same turn still reads its own artifact
+      expect(asHeld(() => commands.show(own.id, true)).artifact.id).toBe(own.id);
+    });
+
+    it("the not-found for another session's artifact is the one of an unknown id: no suggestions of other sessions' ids", async () => {
+      const commands = new ArtifactsCommands();
+      const foreignError = await failure(() => asHeld(() => commands.show(foreign.id, true)));
+      const unknownError = await failure(() => asHeld(() => commands.show("art_does_not_exist", true)));
+      expect(JSON.stringify(foreignError)).not.toContain(own.id);
+      expect(String(foreignError.message).replace(foreign.id, "ID")).toBe(
+        String(unknownError.message).replace("art_does_not_exist", "ID"),
+      );
+    });
+
+    it("list shows a held turn only its own session's artifacts, whatever --session asks for; the operator sees all", () => {
+      const commands = new ArtifactsCommands();
+      const listed = (run: () => { artifacts: Array<{ id: string }> }) => run().artifacts.map((entry) => entry.id);
+      const call = (session?: string) => () =>
+        commands.list(undefined, session, undefined, undefined, "500", undefined, undefined, undefined, true) as never;
+      const heldIds = listed(() => asHeld(call()));
+      expect(heldIds).toContain(own.id);
+      expect(heldIds).not.toContain(foreign.id);
+      // asking for the other session by key does not widen it
+      expect(listed(() => asHeld(call(OTHER)))).not.toContain(foreign.id);
+      const operatorIds = listed(() => runWithContext(operator(), call()));
+      expect(operatorIds).toContain(own.id);
+      expect(operatorIds).toContain(foreign.id);
+    });
+
+    it("blob answers another session's artifact exactly as an unknown id", async () => {
+      const commands = new ArtifactsCommands();
+      const foreignBlob = await asHeld(() => commands.blob(foreign.id));
+      const unknownBlob = await asHeld(() => commands.blob("art_does_not_exist"));
+      expect(foreignBlob.status).toBe(404);
+      const codeOf = async (response: Response) => ((await response.json()) as { code?: string }).code;
+      expect(await codeOf(foreignBlob)).toBe(await codeOf(unknownBlob));
+    });
+
+    it("release activate refuses another session's artifact for a held turn (it would go live on the hosted site)", async () => {
+      const error = await failure(() =>
+        asHeld(() =>
+          new ArtifactReleaseCommands().activate(foreign.id, undefined, "rel_1", "demo", undefined, true, false),
+        ),
+      );
+      expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*not made by this session/);
+    });
   });
 });
