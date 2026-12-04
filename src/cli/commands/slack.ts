@@ -56,7 +56,8 @@ import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorato
 import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail, getContext } from "../context.js";
 import { assertChannelAgentRequest, ensureChannelAgent, routeChatToAgent } from "../channel-agent.js";
-import { assertCallerFileAccess, resolveCallerPath } from "../caller-cwd.js";
+import { heldTurnArtifactScope } from "../../permissions/source/artifact-publish.js";
+import { assertCallerFileAccess, readCallerFileOnce, resolveCallerPath } from "../caller-cwd.js";
 import { CliExpectedError } from "../expected-error.js";
 import { assertHeldTurnMayPublishArtifact } from "../../permissions/source/artifact-publish.js";
 import { CloudAuthError, isCloudAuthError } from "../../cloud-auth/errors.js";
@@ -1011,10 +1012,28 @@ function resolveSlackCanvasArtifactSource(input: {
   let artifact = inspection.artifact;
   let version = inspection.version;
   let refreshed = false;
-  const liveFileSha256 = artifact.filePath ? hashFileContent(artifact.filePath) : undefined;
+  // A turn held below the agent reads the artifact's file ONCE, from the descriptor it opened after the check
+  // (readCallerFileOnce), and does not refresh by path: the refresh re-ingests the file by its path, a second read.
+  const heldContext = getContext()?.context;
+  const held = heldTurnArtifactScope(heldContext) !== null;
+  const readFileOnce = (path: string): Buffer => (held ? readCallerFileOnce(path) : readFileSync(path));
+  const liveFileSha256 = artifact.filePath
+    ? createHash("sha256").update(readFileOnce(artifact.filePath)).digest("hex")
+    : undefined;
   const sourceFileChanged = Boolean(liveFileSha256 && artifact.sha256 && liveFileSha256 !== artifact.sha256);
 
-  if (input.execute && input.refreshSource && sourceFileChanged && artifact.filePath) {
+  // A held turn cannot refresh by path, and the stored version is older than the file it checked: publishing it would
+  // send stale content while the turn believes it sent the file. Refuse, and say the two ways out.
+  if (held && input.refreshSource && sourceFileChanged) {
+    throw new CliExpectedError(
+      `Permission denied: the source file of artifact ${artifact.id} changed since it was made, and a turn held below the agent cannot refresh an artifact from a path`,
+      "PERMISSION_DENIED",
+      1,
+      "Create a new artifact from the file in this session, or publish the stored version with --skip-refresh",
+    );
+  }
+
+  if (input.execute && input.refreshSource && sourceFileChanged && artifact.filePath && !held) {
     artifact = updateArtifact(
       artifact.id,
       {
@@ -1030,7 +1049,7 @@ function resolveSlackCanvasArtifactSource(input: {
     refreshed = true;
   }
 
-  const markdownSource = readMarkdownFromArtifact(artifact, version);
+  const markdownSource = readMarkdownFromArtifact(artifact, version, held ? readCallerFileOnce : undefined);
   return {
     artifact,
     ...(version ? { version } : {}),
@@ -1141,6 +1160,8 @@ function isWholeCanvasReplace(change: SlackCanvasEditChange): boolean {
 function readMarkdownFromArtifact(
   artifact: ArtifactRecord,
   version: ArtifactVersion | null,
+  /** Reads a path the CALLER's artifact points at (a held turn: once, from the checked descriptor). */
+  readCallerPath?: (path: string) => Buffer,
 ): { markdown: string; sourcePath?: string } {
   if (typeof artifact.output === "string") return { markdown: artifact.output };
   const output = recordValue(artifact.output);
@@ -1152,6 +1173,10 @@ function readMarkdownFromArtifact(
   if (!sourcePath) {
     throw new Error(`Artifact ${artifact.id} does not expose Markdown text, filePath or blobPath`);
   }
+  // The blob of the artifact store is the daemon's own; a file path is the caller's and goes through the reader.
+  const fromCallerFile =
+    sourcePath === (primaryAsset?.filePath ?? artifact.filePath) && sourcePath !== artifact.blobPath;
+  if (readCallerPath && fromCallerFile) return { markdown: readCallerPath(sourcePath).toString("utf8"), sourcePath };
   return { markdown: readFileSync(sourcePath, "utf8"), sourcePath };
 }
 

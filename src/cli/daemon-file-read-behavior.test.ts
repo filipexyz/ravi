@@ -6,7 +6,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createArtifact, getArtifact } from "../artifacts/store.js";
@@ -17,6 +26,8 @@ import { AgendaCommands } from "./commands/agenda.js";
 import { ArtifactReleaseCommands, ArtifactsCommands } from "./commands/artifacts.js";
 import { DevinSessionCommands } from "./commands/devin.js";
 import { SlackCommands } from "./commands/slack.js";
+import { execFileSync } from "node:child_process";
+import { readCallerFileOnce } from "./caller-cwd.js";
 import { runWithContext, type ToolContext } from "./context.js";
 
 const SESSION = "agent:support:behavior";
@@ -289,6 +300,129 @@ describe("commands that read a caller-named file refuse before they read it (tur
       ),
     );
     expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+  });
+
+  // A held turn that HAS Read: the file authority covers its workspace and its session's temp, and nothing else.
+  const reader = (): ToolContext => {
+    const base = held();
+    return {
+      ...base,
+      context: {
+        ...(base.context as NonNullable<ToolContext["context"]>),
+        capabilities: [
+          { permission: "mutate", objectType: "media", objectId: "send" },
+          { permission: "use", objectType: "tool", objectId: "Read" },
+          { permission: "deny_execute", objectType: "executable", objectId: "*" },
+        ],
+      },
+    };
+  };
+
+  it("readCallerFileOnce reads the bytes of the file it checked, from the descriptor it opened", () => {
+    const file = join(workspace, "once.md");
+    writeFileSync(file, "# mine\n");
+    const text = runWithContext(reader(), () => readCallerFileOnce(file).toString("utf8"));
+    expect(text).toBe("# mine\n");
+  });
+
+  it("readCallerFileOnce refuses a path swapped to another file between the open and the read", async () => {
+    const file = join(workspace, "raced.md");
+    writeFileSync(file, "# mine\n");
+    const error = await failure(() =>
+      runWithContext(reader(), () =>
+        readCallerFileOnce(file, {
+          afterOpen: () => {
+            // The race: a link (or another file) takes the checked path after the check and before the read.
+            const evil = join(workspace, "raced-evil.md");
+            symlinkSync(operatorFile, evil);
+            renameSync(evil, file);
+          },
+        }),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*changed while/);
+  });
+
+  it("readCallerFileOnce refuses a path that is a link to an operator file, a directory and a hard-linked file", async () => {
+    const link = join(workspace, "once-link.md");
+    symlinkSync(operatorFile, link);
+    const viaLink = await failure(() => runWithContext(reader(), () => readCallerFileOnce(link)));
+    expect(`${viaLink.code ?? ""} ${viaLink.message}`).toMatch(/PERMISSION_DENIED|workspace|Read/i);
+
+    const dir = join(workspace, "once-dir");
+    mkdirSync(dir, { recursive: true });
+    const viaDir = await failure(() => runWithContext(reader(), () => readCallerFileOnce(dir)));
+    expect(`${viaDir.code ?? ""} ${viaDir.message}`).toMatch(/PERMISSION_DENIED/);
+
+    const original = join(workspace, "once-hard.md");
+    writeFileSync(original, "# hard\n");
+    linkSync(original, join(workspace, "once-hard-2.md"));
+    const viaHard = await failure(() => runWithContext(reader(), () => readCallerFileOnce(original)));
+    expect(`${viaHard.code ?? ""} ${viaHard.message}`).toMatch(/PERMISSION_DENIED/);
+  });
+
+  it("readCallerFileOnce refuses a FIFO at the path, and one swapped in after the check, without blocking", async () => {
+    const fifo = join(workspace, "present.fifo");
+    execFileSync("mkfifo", [fifo]);
+    const present = await failure(() => runWithContext(reader(), () => readCallerFileOnce(fifo)));
+    expect(`${present.code ?? ""} ${present.message}`).toMatch(/PERMISSION_DENIED.*not a regular file/);
+
+    // The race: a regular file passes the check and a FIFO takes its place before the open. Without O_NONBLOCK that
+    // open waits for a writer forever (this test would hang, not fail).
+    const raced = join(workspace, "raced-to-fifo.md");
+    writeFileSync(raced, "# mine\n");
+    const swapped = await failure(() =>
+      runWithContext(reader(), () =>
+        readCallerFileOnce(raced, {
+          beforeOpen: () => {
+            rmSync(raced);
+            execFileSync("mkfifo", [raced]);
+          },
+        }),
+      ),
+    );
+    expect(`${swapped.code ?? ""} ${swapped.message}`).toMatch(/PERMISSION_DENIED.*not a regular file/);
+  }, 5000);
+
+  it("readCallerFileOnce refuses a file that gets a second hard link between the check and the read", async () => {
+    const file = join(workspace, "linked-late.md");
+    writeFileSync(file, "# mine\n");
+    const error = await failure(() =>
+      runWithContext(reader(), () =>
+        readCallerFileOnce(file, { afterOpen: () => linkSync(file, join(workspace, "linked-late-2.md")) }),
+      ),
+    );
+    expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*hard link/);
+  });
+
+  it("canvas-artifact-publish refuses a held turn's refresh when the source file changed, instead of sending the stale stored version", async () => {
+    const file = join(workspace, "canvas-source.md");
+    writeFileSync(file, "# first\n");
+    const artifact = createArtifact({
+      kind: "markdown",
+      title: "canvas source",
+      filePath: file,
+      sessionKey: SESSION,
+    } as never);
+    writeFileSync(file, "# second, written after the artifact was made\n");
+    const publish = (skipRefresh: boolean | undefined) =>
+      runWithContext(reader(), () =>
+        new SlackCommands().canvasArtifactPublish(
+          artifact.id,
+          undefined,
+          "C0TESTCANVAS",
+          undefined,
+          undefined,
+          skipRefresh,
+          true,
+          true,
+        ),
+      );
+    // refreshSource is the default (not --skip-refresh): the refresh cannot run by path, so the publish is refused
+    const refused = await failure(() => publish(undefined));
+    expect(`${refused.code ?? ""} ${refused.message}`).toMatch(
+      /PERMISSION_DENIED.*cannot refresh an artifact from a path/,
+    );
   });
 
   describe("a turn held below the agent reads and lists only its own session's artifacts", () => {
