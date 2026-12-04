@@ -6797,6 +6797,20 @@ describe("Slack owner DM guard", () => {
     expect(published).toHaveLength(0);
   });
 
+  it("an installation with no owner whose close switch is off still delivers a colleague's DM, even past the grace period", async () => {
+    seedContacts({ tagOwner: false });
+    dbSetSetting(NO_OWNER_SINCE_SETTING, String(Date.now() - 30 * 24 * 60 * 60 * 1000));
+    const published: Array<{ sessionName: string }> = [];
+    const slack = service(routerConfig(), published, {
+      postMessage: mock(async () => ({ ok: true, ts: "1713000000.000998" })),
+    });
+
+    await slack.handleEnvelope(dm("Ev-open-1", "D0PEER", peerUser, "1713000000.000980"));
+
+    expect(published).toHaveLength(1);
+    expect(listAccountPendingContacts(accountId)).toEqual([]);
+  });
+
   it("an installation with no owner whose grace period is over and whose DM is closed holds a colleague, and a live code still makes the sender the owner", async () => {
     const { peerId } = seedContacts({ tagOwner: false });
     dbSetSetting(NO_OWNER_CLOSE_DM_SETTING, "on");
