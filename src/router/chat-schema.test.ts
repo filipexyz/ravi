@@ -97,6 +97,7 @@ describe("identity chat schema", () => {
     );
     expect(columns).toContain("workspace_instructions");
     expect(columns).toContain("workspace_agent_id");
+    expect(columns).toContain("child_agent_id");
   });
 
   it("migrates existing chat rows before installing canonical-write indexes", () => {

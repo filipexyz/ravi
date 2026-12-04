@@ -5,7 +5,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 // its size, project and audience without the body.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_USAGE, ContractError } from "../../cli/agent-contract.js";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
@@ -18,6 +18,7 @@ import { readLocal } from "../store/local-index.js";
 import { foldKnowledgeText } from "../text.js";
 import type { ConsoleProposalCreate, ConsoleProposalView, ConsoleRequestedAudience, KnowledgeTurn } from "../types.js";
 import { getKnowledgeItem } from "./store.js";
+import { readRegularFileSync, safeRealpathSync } from "../../fs/safe-realpath.js";
 
 export type KnowledgeProposalKind = "note" | "gap" | "correction" | "transcript";
 
@@ -150,8 +151,8 @@ function readLocalTranscript(op: string, key: string, deps: ProposalPlanDeps): s
   const file = join(meetingsDir, key, "transcription.json");
   if (!existsSync(file)) throw usage(op, `No local transcript for meeting ${key}.`);
   // A symlinked folder must not reach outside the meetings dir or into cloud/.
-  const real = realpathSync(file);
-  const realRoot = realpathSync(meetingsDir);
+  const real = safeRealpathSync(file);
+  const realRoot = safeRealpathSync(meetingsDir);
   const rel = relative(realRoot, real);
   if (rel.startsWith("..") || rel.split(sep)[0] === "cloud") {
     throw usage(op, "That meeting is already in the Console (cloud meetings are captured there).");
@@ -163,7 +164,7 @@ function readLocalTranscript(op: string, key: string, deps: ProposalPlanDeps): s
       `The transcript is ${size} bytes; the limit is ${KNOWLEDGE_PROPOSAL_LIMITS.transcript} bytes (2 MB).`,
     );
   }
-  const body = readFileSync(real, "utf8");
+  const body = readRegularFileSync(real, "utf8");
   if (!body.trim()) throw usage(op, `The transcript of meeting ${key} is empty.`);
   return body;
 }

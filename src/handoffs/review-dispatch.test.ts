@@ -18,7 +18,7 @@ import {
   isFullSha,
   parsePullRequestRef,
   pickReviewerRuntime,
-  pickReviewerWorkspace,
+  pickReviewerAgent,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
@@ -183,31 +183,31 @@ describe("review dispatch", () => {
   });
 });
 
-describe("pickReviewerWorkspace", () => {
-  it("runs the reviewer in the configured agent's workspace when it can be used", () => {
+describe("pickReviewerAgent", () => {
+  it("runs the reviewer as the configured agent when it can be used", () => {
     expect(
-      pickReviewerWorkspace(
+      pickReviewerAgent(
         () => true,
         () => null,
       ),
-    ).toEqual({ workspaceAgentId: "reviewer" });
+    ).toEqual({ agentId: "reviewer" });
     expect(
-      pickReviewerWorkspace(
+      pickReviewerAgent(
         (id) => id === "rev2",
         () => "rev2",
       ),
-    ).toEqual({ workspaceAgentId: "rev2" });
+    ).toEqual({ agentId: "rev2" });
   });
 
   it("falls back to a clean context when the agent is missing, not visible, or the setting is off", () => {
     expect(
-      pickReviewerWorkspace(
+      pickReviewerAgent(
         () => false,
         () => null,
       ),
     ).toEqual({ cleanContext: true });
     expect(
-      pickReviewerWorkspace(
+      pickReviewerAgent(
         () => true,
         () => "off",
       ),

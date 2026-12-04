@@ -293,7 +293,7 @@ function resolveOwnedThread(input: ConfigureSlackThreadRuntimeInput) {
     record.parentSessionName !== (parent.name ?? parent.sessionKey) ||
     record.childSessionKey !== `${parent.sessionKey}:thread:${record.providerThreadId}` ||
     record.childSessionName !== (child.name ?? child.sessionKey) ||
-    child.agentId !== parent.agentId ||
+    child.agentId !== (record.childAgentId ?? parent.agentId) ||
     !threadChat ||
     threadChat.channel !== "slack" ||
     threadChat.chatType !== "thread" ||

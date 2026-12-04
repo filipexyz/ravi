@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookInput } from "@anthropic-ai/claude-agent-sdk";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import { MEMORY_AGENT_TOOLS, createMemoryAgentToolGuard } from "./pre-compact.js";
 
 // Inputs have the shape the SDK delivers to a PreToolUse hook: `tool_name` and a
@@ -120,4 +121,26 @@ describe("PreCompact memory agent tool guard", () => {
   it("lists exactly Read, Edit and Write", () => {
     expect([...MEMORY_AGENT_TOOLS]).toEqual(["Read", "Edit", "Write"]);
   });
+});
+
+describe("a named pipe never parks the memory agent guard", () => {
+  it("decides on a FIFO file_path without blocking (real mkfifo, child process with a hard timeout)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-guard-fifo-"));
+    try {
+      const pipe = join(dir, "pipe");
+      makeFifo(pipe);
+      const result = probeInChild(
+        `import { createMemoryAgentToolGuard } from "./src/hooks/pre-compact.ts";
+const d = process.env.DIR!;
+const guard = createMemoryAgentToolGuard({ agentCwd: d, memoryPath: d + "/MEMORY.md", memoryDir: d + "/memory", transcriptPath: d + "/t.jsonl" });
+const out = await guard({ hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: process.env.PIPE! } } as never);
+console.log(out.decision);`,
+        { DIR: dir, PIPE: pipe },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("approve");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

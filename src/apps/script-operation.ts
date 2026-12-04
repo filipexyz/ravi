@@ -16,7 +16,6 @@ import {
   readdirSync,
   readFileSync,
   readSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -24,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { assertCallerFileAccess } from "../cli/caller-cwd.js";
 import { APP_SCRIPT_LIMITS, AppScriptError, isSafeScriptPath } from "./script-sandbox.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /** Read a regular file without following a symbolic link swapped in after the listing. */
 function readRegularFile(path: string, maxBytes: number): Buffer | null {
@@ -57,11 +57,11 @@ export function readScriptSource(appRoot: string, scriptPath: string): string {
   if (!isSafeScriptPath(scriptPath) || !scriptPath.endsWith(".js")) {
     throw new AppScriptError("APP_SCRIPT_INPUT_INVALID", "The operation's script path is not a package path.");
   }
-  const root = realpathSync(appRoot);
+  const root = safeRealpathSync(appRoot);
   const full = join(root, ...scriptPath.split("/"));
   const stat = lstatSync(full);
   if (!stat.isFile()) throw new AppScriptError("APP_SCRIPT_INPUT_INVALID", "The operation's script is not a file.");
-  if (!inside(root, realpathSync(full))) {
+  if (!inside(root, safeRealpathSync(full))) {
     throw new AppScriptError("APP_SCRIPT_INPUT_INVALID", "The operation's script is outside the app folder.");
   }
   if (stat.size > APP_SCRIPT_LIMITS.sourceBytes) {
@@ -97,11 +97,11 @@ export function collectScriptInput(
   }
   if (value === null) return { args: rest, files: {}, inputDir: null };
 
-  const base = realpathSync(baseDir);
+  const base = safeRealpathSync(baseDir);
   const requested = resolve(base, value);
   let real: string;
   try {
-    real = realpathSync(requested);
+    real = safeRealpathSync(requested);
   } catch (error) {
     throw new AppScriptError("APP_SCRIPT_INPUT_INVALID", `${flag} folder does not exist.`, { cause: error });
   }

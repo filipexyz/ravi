@@ -1,6 +1,6 @@
 ---
 id: sessions/clean-context/runbook
-title: "A Thread Chooses Which Workspace Instructions It Starts With — Runbook"
+title: "A Thread Chooses Which Agent It Runs As, Or Starts Without Workspace Instructions — Runbook"
 kind: capability
 domain: sessions
 capability: clean-context
@@ -10,17 +10,20 @@ normative: false
 
 # Runbook
 
-- Open a reviewer or executor thread with another agent's instructions (the thread still works in its own directory): `ravi sessions create-thread "<brief>" --workspace-from reviewer --model opus --effort high`.
-- Open a thread with no workspace instructions at all: `ravi sessions create-thread "<brief>" --clean-context`.
-- See which workspace a thread is running in: `ravi sessions trace <thread>`. The adapter request carries `cwd`, `workspace_instructions` (`load`|`skip`) and `settings_sources`, and the stored system prompt shows which AGENTS.md was loaded.
-- Choose the reviewer workspace used by the automatic review dispatch: `ravi settings set handoffs.review.workspaceAgent <agent>`. Set it to `off` to start reviewers with a clean context instead.
-- `THREAD_WORKSPACE_AGENT_NOT_FOUND`: the agent does not exist, or it was removed after the request was accepted. Pick another agent with `ravi agents list` and create the thread again.
-- `THREAD_WORKSPACE_AGENT_NOT_ALLOWED`: either the turn is a person held below the agent (only the operator, or an unlimited turn, chooses another workspace), or the session lacks `modify agent:<id>`. Ask the operator to open the thread, ask the owner for that grant, or open it without `--workspace-from`.
-- `workspace_instructions: "skip"` with a `workspace_instructions_reason` in the trace of a thread that asked for `--workspace-from`: the chosen agent was removed, or the thread request could not be read. Recreate the agent, or open the thread again.
+- Open a thread that runs as another agent (its workspace, instructions, skills, runtime defaults and permissions): `ravi sessions create-thread "<brief>" --agent reviewer --model opus --effort high`.
+- Open a thread of the parent's agent with no workspace instructions: `ravi sessions create-thread "<brief>" --clean-context`.
+- See what a thread runs as: `ravi self whoami --json` inside it (`session.data.agentId`, `agentCwd`, `workspaceInstructions`, `skills`) or `ravi sessions trace <thread>` (the adapter request carries `cwd` and `workspace_instructions`; the stored system prompt shows which AGENTS.md was loaded).
+- Choose the reviewer agent of the automatic review dispatch: `ravi settings set handoffs.review.agent <agent>`. Set it to `off` to start reviewers with a clean context instead.
+- `THREAD_AGENT_NOT_FOUND`: the agent does not exist. Pick another with `ravi agents list` and create the thread again.
+- "The agent this thread runs as changed its grants after the request was checked": the agent gained a grant or lost a deny while the thread was being created. Open the thread again (the request is checked again).
+- `THREAD_AGENT_NOT_ALLOWED`: the session cannot see the agent, cannot change it, or the turn is a person held below its agent. Ask for `view agent:<id>` and `modify agent:<id>`, or ask the operator to open the thread.
+- `THREAD_AGENT_EXCEEDS_CALLER`: the agent holds capabilities the caller does not (the error lists up to five). Open it from a session that holds them, or narrow the agent (`ravi agents permissions <id> ...`). There is no switch around this: a thread never runs with more power than the one that opens it.
+- `THREAD_AGENT_OPTIONS_CONFLICT`: `--agent` and `--clean-context` together; pick one.
+- "The agent this thread runs as no longer exists": the chosen agent was removed after the thread was opened. Recreate it, or open the thread again with an existing agent.
 
 ## Setting up the reviewer agent (once per installation)
 
-The automatic review dispatch reads the instructions of the agent named by `handoffs.review.workspaceAgent` (default `reviewer`). Without that agent, reviewers start with a clean context. To create it:
+The automatic review dispatch runs reviewers as the agent named by `handoffs.review.agent` (default `reviewer`). Without that agent, or when the author's turn does not hold every capability it has, reviewers start with a clean context. To create it:
 
 1. Create a directory for its workspace, for example `~/ravi/reviewer`, and put an `AGENTS.md` in it:
 
@@ -36,5 +39,5 @@ The automatic review dispatch reads the instructions of the agent named by `hand
    - Verdict per SHA: MERGEABLE or NOT MERGEABLE, with stable IDs (B1… blocking, N1… non-blocking), file:line, proof and the fix asked.
    ```
 
-2. Register it: `ravi agents create reviewer ~/ravi/reviewer`. It needs no route and no permissions of its own: review threads keep the parent's agent and permissions and only read this workspace's instructions.
-3. Optional: point the dispatch at another agent with `ravi settings set handoffs.review.workspaceAgent <agent>`, or set it to `off` to start reviewers with a clean context.
+2. Register it: `ravi agents create reviewer ~/ravi/reviewer`. It needs no route. Review threads run as this agent, with its own permissions, so give it what a reviewer needs (read, focused tests) and nothing the author's session does not hold, or the dispatch falls back to a clean context.
+3. Optional: point the dispatch at another agent with `ravi settings set handoffs.review.agent <agent>`, or set it to `off` to start reviewers with a clean context.

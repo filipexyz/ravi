@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
 import { ensureCodexBashHookConfig, isRaviCodexHookGroup, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 type GeneratedGroup = { matcher?: string; hooks?: Array<{ command?: unknown }> };
 
@@ -122,7 +122,7 @@ export async function ensureCodexHookGuard(
 
 function safeRealpath(path: string): string | null {
   try {
-    return realpathSync(path);
+    return safeRealpathSync(path);
   } catch {
     // no-cause: an unreadable path only means "not the generated gate file", which the caller refuses.
     return null;

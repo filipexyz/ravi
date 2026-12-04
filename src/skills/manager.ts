@@ -6,7 +6,6 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,6 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadInternalPlugins } from "../plugins/internal-loader.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 const SKILL_FILE = "SKILL.md";
 const DEFAULT_USER_PLUGIN_NAME = "ravi-user-skills";
@@ -461,8 +461,8 @@ export function readSkillFile(skill: RaviSkill, requestedPath: string): RaviSkil
   if (skill.files) return skill.files.find((file) => file.path === path) ?? null;
   if (!listSkillDirectoryFiles(skill.path).includes(path)) return null;
   try {
-    const root = realpathSync(skill.path);
-    const target = realpathSync(join(skill.path, path));
+    const root = safeRealpathSync(skill.path);
+    const target = safeRealpathSync(join(skill.path, path));
     if (!isPathSafe(root, target)) return null;
     return { path, content: readFileSync(target, "utf8") };
   } catch {

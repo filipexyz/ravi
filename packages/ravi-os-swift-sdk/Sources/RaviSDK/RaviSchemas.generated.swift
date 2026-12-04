@@ -115673,8 +115673,12 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "agent": {
+        "description": "Run the child as this agent: its working directory, AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules, skills, instructions, default provider/model/effort (--provider/--model/--effort still override) and its own identity and permissions. Refused unless the caller sees the agent and already holds every capability it has: opening a thread never gives more power. Not with --clean-context",
+        "type": "string"
+      },
       "cleanContext": {
-        "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+        "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --agent",
         "type": "boolean"
       },
       "effort": {
@@ -115708,10 +115712,6 @@ public enum RaviSchemas {
       "thinking": {
         "description": "Thinking level for the child session: off|normal|verbose (claude and pi runtimes)",
         "type": "string"
-      },
-      "workspaceFrom": {
-        "description": "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
-        "type": "string"
       }
     },
     "required": [
@@ -115732,6 +115732,16 @@ public enum RaviSchemas {
       "child": {
         "additionalProperties": false,
         "properties": {
+          "agentId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cleanContext": {
             "type": "boolean"
           },
@@ -115778,16 +115788,6 @@ public enum RaviSchemas {
                 "type": "null"
               }
             ]
-          },
-          "workspaceAgentId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
@@ -115797,7 +115797,7 @@ public enum RaviSchemas {
           "effortOverride",
           "thinkingLevel",
           "cleanContext",
-          "workspaceAgentId"
+          "agentId"
         ],
         "type": "object"
       },
