@@ -47,6 +47,7 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import { RUNTIME_EFFORT_LEVELS } from "../runtime/effort.js";
 import type { AgentConfig, AgentUpdateInput, RouteConfig, DmScope } from "./types.js";
+import { QUERY_CALLER_MIN_MS, callSiteFromStack, routerQueryTime } from "../db/query-time-window.js";
 
 const log = logger.child("router:db");
 
@@ -1216,14 +1217,19 @@ function shortSql(sql: string): string {
 }
 
 function reportSlowQuery(elapsed: number, method: string, sql: string): void {
+  // Every statement adds to the window the lag report reads; the stack is read only for the expensive calls, and a
+  // slow line names its call site (`src/file.ts:line`) so the statement is not the only clue.
+  const stack = elapsed >= QUERY_CALLER_MIN_MS ? new Error().stack : undefined;
+  routerQueryTime.record(sql, elapsed, stack === undefined ? undefined : () => stack);
   if (elapsed >= SLOW_QUERY_ERROR_MS) {
     log.error("very slow db query (possible lock contention)", {
       ms: elapsed,
       method,
       sql: shortSql(sql),
+      at: callSiteFromStack(stack),
     });
   } else if (elapsed >= SLOW_QUERY_WARN_MS) {
-    log.warn("slow db query", { ms: elapsed, method, sql: shortSql(sql) });
+    log.warn("slow db query", { ms: elapsed, method, sql: shortSql(sql), at: callSiteFromStack(stack) });
   }
 }
 
