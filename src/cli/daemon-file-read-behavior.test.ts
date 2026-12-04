@@ -420,6 +420,23 @@ describe("commands that read a caller-named file refuse before they read it (tur
       expect(getArtifact(foreign.id)?.title).toBe("renamed by the operator");
     });
 
+    it("show of the turn's own artifact does not name another session's artifact in its lineage, links or events", () => {
+      const commands = new ArtifactsCommands();
+      const derived = createArtifact({
+        kind: "markdown",
+        title: "derived from someone else's",
+        sessionKey: SESSION,
+        lineage: { derivedFrom: foreign.id, note: `built on ${foreign.id} and ${own.id}` },
+      } as never);
+      commands.attach(derived.id, "artifact", foreign.id);
+      const shown = JSON.stringify(asHeld(() => commands.show(derived.id, true)));
+      expect(shown).not.toContain(foreign.id);
+      expect(shown).toContain("art_[hidden]");
+      expect(shown).toContain(own.id);
+      // the operator sees the real ids
+      expect(JSON.stringify(runWithContext(operator(), () => commands.show(derived.id, true)))).toContain(foreign.id);
+    });
+
     it("a held turn's create stamps its own session key even when --session is given (it must see what it creates)", () => {
       const commands = new ArtifactsCommands();
       const args: unknown[] = new Array(28).fill(undefined);

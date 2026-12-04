@@ -535,6 +535,36 @@ function failIfHiddenFromHeldTurn(op: string, id: string, asJson?: boolean): voi
   if (artifact && isArtifactHiddenFromHeldTurn(artifact, getContext()?.context)) failArtifactNotFound(op, id, asJson);
 }
 
+const ARTIFACT_ID_IN_TEXT = /art_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*/g;
+
+/** For a held turn: replace every artifact id of ANOTHER session found inside a value (strings, arrays, objects). */
+function redactForeignArtifactIds<T>(value: T, ownId: string): T {
+  const context = getContext()?.context;
+  if (!heldTurnArtifactScope(context)) return value;
+  const verdict = new Map<string, boolean>();
+  const hidden = (artifactId: string): boolean => {
+    if (artifactId === ownId) return false;
+    let known = verdict.get(artifactId);
+    if (known === undefined) {
+      const record = getArtifact(artifactId);
+      known = Boolean(record && isArtifactHiddenFromHeldTurn(record, context));
+      verdict.set(artifactId, known);
+    }
+    return known;
+  };
+  const walk = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      return node.replace(ARTIFACT_ID_IN_TEXT, (match) => (hidden(match) ? "art_[hidden]" : match));
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (node && typeof node === "object") {
+      return Object.fromEntries(Object.entries(node).map(([key, entry]) => [key, walk(entry)]));
+    }
+    return node;
+  };
+  return walk(value) as T;
+}
+
 function failArtifactNotFound(op: string, artifactRef: string, asJson?: boolean, readOnlyCandidates?: string[]): never {
   // Artifact ids from the cheap local SQLite ledger feed suggestions without
   // exposing artifact titles or content. A held turn gets none: the ids of other sessions' artifacts are not its.
@@ -855,7 +885,9 @@ export class ArtifactsCommands {
     if (!details || isArtifactHiddenFromHeldTurn(details.artifact, getContext()?.context)) {
       failArtifactNotFound("artifacts show", id, asJson);
     }
-    const payload = { ...details };
+    // A held turn sees its own artifact, but links, events and lineage can name artifacts of other sessions (a derived
+    // image, a package source): those ids are replaced, so the id of someone else's artifact is not learned here either.
+    const payload = redactForeignArtifactIds({ ...details }, id);
     if (asJson) {
       printJson(payload);
     } else {

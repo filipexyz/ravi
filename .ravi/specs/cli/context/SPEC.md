@@ -214,8 +214,11 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   version or release message), so the turn learns neither the data, nor that the id exists, nor
   can it change the artifact. `artifacts create` always stamps the turn's own session key (a
   `--session` stays a label), so a held turn sees what it creates. The operator and a turn with
-  break-glass are not narrowed. Not covered yet: the links, events and lineage that `show` of the
-  turn's OWN artifact returns can still name ids of other sessions' artifacts (ids, not content).
+  break-glass are not narrowed. `artifacts show` of the turn's OWN artifact replaces, in the links, events,
+  lineage and metadata it returns, every id of ANOTHER session's artifact with `art_[hidden]`. Not covered yet:
+  a test through the gateway dispatcher with the real capabilities of a contact grant (the tests call the
+  commands directly; backlog `artefatos-show-links-alheios-e-teste-gateway`), and `list` items that carry a
+  lineage naming another session's artifact.
 - When the session workspace of a held turn is unknown (no session in the
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The
