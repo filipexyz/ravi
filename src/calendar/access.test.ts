@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ScopeContext } from "../permissions/scope.js";
-import type { ContextCapability, ContextRecord } from "../router/router-db.js";
+import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
+import { dbDeleteSetting, dbSetSetting, type ContextCapability, type ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   calendarAccessLevel,
@@ -167,5 +168,61 @@ describe("calendar access gate", () => {
 
     expect(canUseCalendarProvider(DEV, "sync", "google")).toBe(false);
     expect(canUseCalendarProvider(ctxWith([cap("sync", "calendar-provider", "google")]), "sync", "google")).toBe(true);
+  });
+
+  it("answers the same with permissions.source.gateway off and on, for the operator, an agent and an issued context", () => {
+    const owned = calendar({ id: "cal-owned", name: "Mine", ownerType: "agent", ownerId: "dev" });
+    const shared = calendar({ id: "cal-shared", name: "Shared", visibility: "public" });
+    const calendars = [calendar(), owned, shared];
+    const snapshots: ContextCapability[][] = [
+      [],
+      [cap("read", "calendar", "cal-1")],
+      [cap("write", "calendar", "Work")],
+      [cap("respond", "calendar", "prov-1")],
+      [cap("free-busy", "calendar", "*")],
+      [cap("read", "calendar", "*")],
+      [cap("sync", "calendar-provider", "google")],
+      [cap("manage", "calendar-provider", "*")],
+      [cap("admin", "system", "*")],
+      [cap("admin", "system", "*"), cap("deny_read", "calendar", "*")],
+    ];
+    const scopes: ScopeContext[] = [{}, DEV, ...snapshots.map((capabilities) => ctxWith(capabilities))];
+    const answers = () => {
+      const out: unknown[] = [];
+      for (const scope of scopes) {
+        for (const cal of calendars) {
+          for (const permission of ["read", "search", "free-busy", "write", "respond", "manage"] as const) {
+            out.push(canUseCalendar(scope, permission, cal));
+          }
+          out.push(calendarAccessLevel(scope, cal));
+        }
+        out.push(canUseAnyCalendar(scope, "read"), canUseAnyCalendar(scope, "manage"));
+        out.push(canUseCalendarProvider(scope, "sync", "google"), canUseCalendarProvider(scope, "manage", "google"));
+      }
+      return out;
+    };
+
+    resetLocalPermissionSourceForTests();
+    dbDeleteSetting("permissions.source.gateway");
+    const legacy = answers();
+    expect(legacy).toContain(true);
+    expect(legacy).toContain(false);
+    // Off: the source is never asked.
+    expect(getLocalPermissionSource().status().reads).toBe(0);
+
+    dbSetSetting("permissions.source.gateway", "source");
+    expect(answers()).toEqual(legacy);
+    // On: the answers really came through the source.
+    expect(getLocalPermissionSource().status().reads).toBeGreaterThan(50);
+    // The operator's own checks (no agent) go through the source too, not just an agent's.
+    const beforeOperator = getLocalPermissionSource().status().reads;
+    expect(canUseAnyCalendar({}, "read")).toBe(true);
+    expect(getLocalPermissionSource().status().reads).toBe(beforeOperator + 1);
+
+    dbSetSetting("permissions.source.gateway", "legacy");
+    const before = getLocalPermissionSource().status().reads;
+    expect(answers()).toEqual(legacy);
+    expect(getLocalPermissionSource().status().reads).toBe(before);
+    resetLocalPermissionSourceForTests();
   });
 });
