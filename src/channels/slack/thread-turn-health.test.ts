@@ -26,6 +26,7 @@ import { listSlackThreadsForSession, reconcileSlackThreadLifecycle } from "./thr
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
 import {
+  listOpenToolStarts,
   THREAD_NO_SIGNAL_MS,
   THREAD_NOTICE_CAUSE_DEDUPE_MS,
   THREAD_UNRECOVERED_ABORT_GRACE_MS,
@@ -1053,5 +1054,52 @@ describe("thread turn health of an automation run's thread", () => {
     expect(notices.filter((notice) => notice.includes(runTurnId))).toEqual([]);
     // The ordinary thread beside it still gets its notice.
     expect(notices.some((notice) => notice.includes(turnId))).toBe(true);
+  });
+});
+
+/**
+ * The open-tool scan used to pair every start with every end through
+ * `json_extract` in a `NOT EXISTS` (quadratic: 0.67 s for a 296-tool turn,
+ * for each open thread on every health pass, on the daemon event loop; 04/12).
+ * It now pairs the turn's rows in memory; these pin the same answer.
+ */
+describe("open tool starts of a turn (paired in memory)", () => {
+  it("keeps a start without an end and drops one a later end of the same toolId closes", () => {
+    event("tool.start", startedAt, { toolId: "a", toolName: "Bash", input: "{}" });
+    event("tool.start", startedAt + 1, { toolId: "b", toolName: "Read", input: "{}" });
+    event("tool.end", startedAt + 2, { toolId: "a" });
+    expect(listOpenToolStarts(turnId).map((tool) => tool.name)).toEqual(["Read"]);
+  });
+
+  it("an end recorded before a reused toolId's newer start does not close it", () => {
+    event("tool.start", startedAt, { toolId: "same", toolName: "first" });
+    event("tool.end", startedAt + 1, { toolId: "same" });
+    event("tool.start", startedAt + 2, { toolId: "same", toolName: "second" });
+    expect(listOpenToolStarts(turnId).map((tool) => tool.name)).toEqual(["second"]);
+  });
+
+  it("a start without a toolId stays open (as SQL = never matched NULL)", () => {
+    event("tool.start", startedAt, { toolName: "anonymous" });
+    event("tool.end", startedAt + 1, {});
+    expect(listOpenToolStarts(turnId).map((tool) => tool.name)).toEqual(["anonymous"]);
+  });
+
+  it("ignores other turns and returns the newest 64 open starts first", () => {
+    for (let i = 0; i < 70; i++) event("tool.start", startedAt + i, { toolId: `t${i}`, toolName: `tool-${i}` });
+    const otherTurn = turnId;
+    turnId = "health-turn-other";
+    event("tool.start", startedAt + 100, { toolId: "x", toolName: "other-turn" });
+    turnId = otherTurn;
+
+    const open = listOpenToolStarts(turnId).map((tool) => tool.name);
+    expect(open).toHaveLength(64);
+    expect(open[0]).toBe("tool-69");
+    expect(open.at(-1)).toBe("tool-6");
+    expect(open).not.toContain("other-turn");
+  });
+
+  it("carries the input so a long declared timeout still widens the quiet budget", () => {
+    event("tool.start", startedAt, { toolId: "slow", toolName: "Bash", input: { timeout: 1800 } });
+    expect(listOpenToolStarts(turnId)).toEqual([{ name: "Bash", input: JSON.stringify({ timeout: 1800 }) }]);
   });
 });

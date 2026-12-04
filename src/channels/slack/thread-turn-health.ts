@@ -162,17 +162,7 @@ export function observeThreadTurn(
   }
 
   // Host lease heartbeats prove ownership, never provider progress. Long declared tools retain their budget.
-  const openTools = getDb()
-    .prepare(`
-    SELECT json_extract(s.payload_json, '$.toolName') AS name,
-      json_extract(s.payload_json, '$.input') AS input
-    FROM session_events s WHERE s.turn_id = ? AND s.event_type = 'tool.start'
-      AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.turn_id = s.turn_id
-        AND e.event_type = 'tool.end' AND e.id > s.id
-        AND json_extract(e.payload_json, '$.toolId') = json_extract(s.payload_json, '$.toolId'))
-    ORDER BY s.id DESC LIMIT 64
-  `)
-    .all(turn.turnId) as Array<{ name: string | null; input: string | null }>;
+  const openTools = listOpenToolStarts(turn.turnId);
   let quietAfterMs = THREAD_NO_SIGNAL_MS;
   for (const tool of openTools) {
     let input: unknown;
@@ -201,4 +191,50 @@ function isRecoveryHandled(
   if (attempt.recoveryStatus === "action_failed") return false;
   if (attempt.recoveryStatus === "claimed") return now - attempt.updatedAt < THREAD_OWNER_LOST_GRACE_MS;
   return attempt.recoveredAt !== null;
+}
+
+/** How many of the latest open tool starts can stretch a turn's quiet budget. */
+const OPEN_TOOL_SCAN_LIMIT = 64;
+
+/**
+ * Tool starts of one turn without a later `tool.end` of the same `toolId`,
+ * newest first, at most {@link OPEN_TOOL_SCAN_LIMIT}.
+ *
+ * Paired in memory from two reads of the turn's own rows. The former single
+ * query matched every start against every end through `json_extract` in a
+ * `NOT EXISTS` (quadratic: 0.67 s for a 296-tool turn on 04/12), and it runs for
+ * every open thread on each health pass, on the daemon event loop.
+ */
+export function listOpenToolStarts(turnId: string): Array<{ name: string | null; input: string | null }> {
+  const db = getDb();
+  const starts = db
+    .prepare(
+      `SELECT id, json_extract(payload_json, '$.toolName') AS name, json_extract(payload_json, '$.input') AS input,
+        json_extract(payload_json, '$.toolId') AS toolId
+      FROM session_events WHERE turn_id = ? AND event_type = 'tool.start' ORDER BY id DESC`,
+    )
+    .all(turnId) as Array<{ id: number; name: string | null; input: string | null; toolId: unknown }>;
+  if (starts.length === 0) return [];
+  const ends = db
+    .prepare(
+      `SELECT id, json_extract(payload_json, '$.toolId') AS toolId
+      FROM session_events WHERE turn_id = ? AND event_type = 'tool.end'`,
+    )
+    .all(turnId) as Array<{ id: number; toolId: unknown }>;
+  // Latest end id per toolId: a start is closed by any end of its toolId with a larger id.
+  const lastEndByToolId = new Map<unknown, number>();
+  for (const end of ends) {
+    if (end.toolId === null || end.toolId === undefined) continue;
+    const previous = lastEndByToolId.get(end.toolId);
+    if (previous === undefined || end.id > previous) lastEndByToolId.set(end.toolId, end.id);
+  }
+  const open: Array<{ name: string | null; input: string | null }> = [];
+  for (const start of starts) {
+    // Same semantics as SQL `=`: a NULL toolId never matches an end.
+    const lastEnd = start.toolId === null || start.toolId === undefined ? undefined : lastEndByToolId.get(start.toolId);
+    if (lastEnd !== undefined && lastEnd > start.id) continue;
+    open.push({ name: start.name, input: start.input });
+    if (open.length >= OPEN_TOOL_SCAN_LIMIT) break;
+  }
+  return open;
 }
