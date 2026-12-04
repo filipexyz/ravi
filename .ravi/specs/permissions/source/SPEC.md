@@ -381,6 +381,23 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   carries capabilities does not read its agent's ceiling. The merge is kept because the source applies it for a context that
   carries none.
 
+## Scope gate follow-ups (area 1e, second step)
+
+- The scope gate raises the source's own error when the source cannot answer (`AUTHORITY_UNAVAILABLE`, "nothing was decided"), instead
+  of "Permission denied: requires ...": the command says why it stopped, and the gate stays shut either way. This holds for the
+  command checks and for the listings that use the same functions (`canAccessSession`, `canViewAgent`, ...); the allowlist of the
+  cron-shell keeps no command and a child context is not issued (`scope-source-unavailable.test.ts`).
+- A question about an EMPTY target (a session, an agent or a contact with an empty name) asked of a context is a NO before the
+  source is asked: nobody holds a capability with no object, and a malformed question of the caller is not counted as a failure of
+  the source. The old matcher told a holder of a wildcard yes (16 rows of `scope-decisions.golden.json`, all yes to no, declared in the
+  test); a scope with no context (the operator, an agent by its own grants) is unchanged.
+- The agent of the scope is the one the source uses for a context that carries none, and the context's own agent wins. The golden
+  `scope-decisions.golden.json` (taken from the code before the move, with a really signed external assertion that grants only
+  the agent `ops`) tells the two apart in 12 rows, and the mutant "the agent of the scope is not merged" dies in it.
+- There are two local sources with their own counters (`reads`, `failures`): the default source (person-turn, owner presence) and the
+  resource source (`local-resource.ts`, no runtime import). The resource checks (scope, mailbox, calendar, automation) count on the second;
+  nothing in production reads `status()` of either today, only tests. Whoever shows the counters one day must read both.
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving the remaining callers. Each is a later PR of the same design: the caller moves and its old code is deleted in that PR.

@@ -9,7 +9,8 @@ import { consoleSessionTarget, currentConsoleInvocation } from "../sdk/gateway/c
 
 import { getContext } from "../cli/context.js";
 import { agentCan, localOperatorCan } from "./provider-runtime.js";
-import { askResourceSourceOrRefuse } from "./source/resource-ask.js";
+import { isCompleteCandidate } from "./source/candidate.js";
+import { askResourceSource } from "./source/resource-ask.js";
 import { emitPermissionDeniedAudit, flushPermissionAuditEvents, recordPermissionDenial } from "./denials.js";
 import { buildAuditContextProvenance } from "./audit-provenance.js";
 import {
@@ -352,8 +353,14 @@ export function isScopeEnforced(ctx: ScopeContext): boolean {
 
 function scopeCan(ctx: ScopeContext, permission: string, objectType: string, objectId: string): boolean {
   if (ctx.context) {
-    // The source answers with the context's own agent first, then the scope's: the very merge made here before.
-    return askResourceSourceOrRefuse(
+    // Nobody holds a capability with no object: a question about an empty name is a NO, before the source is asked, so a
+    // malformed question of the caller is not counted as a failure of the source. (The old matcher told a holder of a wildcard
+    // yes; declared in the golden `scope-decisions.golden.json`.)
+    if (!isCompleteCandidate({ permission, objectType, objectId })) return false;
+    // The source answers with the context's own agent first, then the scope's: the very merge made here before. A source that
+    // cannot answer RAISES its own error (authority unavailable, nothing decided), it is not turned into "permission denied":
+    // the command says why it stopped, and the gate stays shut either way.
+    return askResourceSource(
       { kind: "context", context: ctx.context, ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
       permission,
       objectType,
