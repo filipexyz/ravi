@@ -1222,6 +1222,7 @@ describe("runtime session trace instrumentation", () => {
     mkdirSync(join(reviewerCwd, ".ravi", "rules"), { recursive: true });
     writeFileSync(join(reviewerCwd, ".ravi", "rules", "lenses.md"), "Reviewer lens rule.\n");
     dbCreateAgent({ id: "reviewer", cwd: reviewerCwd });
+    configStore.refresh();
     try {
       const threadKey = `${SESSION_KEY}:thread:1796297000.000300`;
       const childName = `${SESSION_NAME}-review`;

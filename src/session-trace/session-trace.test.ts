@@ -474,6 +474,21 @@ describe("session trace query", () => {
     expect(getSessionTraceBlob(normal!.requestBlobSha256)?.contentJson).toMatchObject({
       workspace_instructions: "load",
     });
+    // A thread opened as another agent (`create-thread --agent`) loads its own workspace: the trace no longer
+    // carries a separate workspace agent, only load/skip and why instructions were skipped.
+    const unreadable = recordAdapterRequestTrace({
+      ...base,
+      turnId: "turn-unreadable",
+      workspaceInstructions: "skip",
+      workspaceInstructionsReason: "thread request unreadable",
+    });
+    const unreadableJson = getSessionTraceBlob(unreadable!.requestBlobSha256)?.contentJson as Record<string, unknown>;
+    expect(unreadableJson).toMatchObject({
+      workspace_instructions: "skip",
+      workspace_instructions_reason: "thread request unreadable",
+    });
+    expect(unreadableJson).not.toHaveProperty("workspace_agent_id");
+    expect(getSessionTraceBlob(normal!.requestBlobSha256)?.contentJson).not.toHaveProperty("workspace_agent_id");
   });
 
   it("records the MCP servers declared to the runtime in the adapter request payload", () => {
