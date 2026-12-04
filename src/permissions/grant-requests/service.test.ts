@@ -14,6 +14,7 @@ import {
   registerGrantorIdentityResolver,
   unregisterGrantorIdentityResolver,
 } from "../../approval/grantor.js";
+import { addContactTag, removeContactTag } from "../../contacts.js";
 import { dbCreateAgent, dbUpdateAgent, dbUpsertChat } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { setPermissionAuditPublisherForTest } from "../denials.js";
@@ -82,6 +83,8 @@ describe("grant requests (core, no channel)", () => {
     setPermissionAuditPublisherForTest(async () => {});
     nowMs = 1_000_000;
     admin = seedApprovalContact({ phone: APPROVAL_TEST_SLACK_OWNER_PHONE, name: "Admin", tags: ["permission.admin"] });
+    // The installation owner. Every request is offered to the owner only; another admin is never asked.
+    addContactTag(admin.id, "permission-owner");
     secondAdmin = seedApprovalContact({
       phone: APPROVAL_TEST_SUPERADMIN_PHONE,
       name: "Second admin",
@@ -127,7 +130,9 @@ describe("grant requests (core, no channel)", () => {
   const sender = (phone: string, channel = "whatsapp") => ({ channel, senderId: phone });
 
   describe("asking", () => {
-    it("offers the request to every admin on every channel that reaches them, and to nobody else", async () => {
+    // 04/12/2026, the owner: no authorization reaches another person. On 24/11 a request for the owner's own access
+    // went to another admin (a global admin, by Slack and WhatsApp DM); now only the owner is ever asked.
+    it("offers a contact-access request only to the owner, never to another admin, on every channel that reaches the owner", async () => {
       const chatA = fakeAdapter("chan-a", [
         { contactId: admin.id, address: {} },
         { contactId: bystander.id, address: {} },
@@ -139,10 +144,10 @@ describe("grant requests (core, no channel)", () => {
 
       expect(result.reused).toBe(false);
       expect(chatA.delivered.map((entry) => entry.contactId)).toEqual([admin.id]);
-      expect(chatB.delivered.map((entry) => entry.contactId)).toEqual([secondAdmin.id]);
-      expect(result.request.grantorContactIds).toEqual([admin.id, secondAdmin.id]);
+      expect(chatB.delivered).toEqual([]);
+      expect(result.request.grantorContactIds).toEqual([admin.id]);
       expect(result.request.expiresAt - result.request.createdAt).toBe(GRANT_REQUEST_TTL_MS);
-      expect(listGrantRequestDeliveries(result.request.id).map((entry) => entry.channel)).toEqual(["chan-a", "chan-b"]);
+      expect(listGrantRequestDeliveries(result.request.id).map((entry) => entry.channel)).toEqual(["chan-a"]);
     });
 
     it("does not care which channel the turn came from", async () => {
@@ -249,13 +254,13 @@ describe("grant requests (core, no channel)", () => {
       // An open identical request is closed, not reused, once the contact holds it: its prompts can
       // no longer write a grant (Devin on #972).
       const open = await requestGrant({ plan, requester }, deps([adapter]));
-      expect(adapter.delivered).toHaveLength(2);
+      expect(adapter.delivered).toHaveLength(1);
       seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["permission.admin"] });
       const closing = await requestGrant({ plan, requester }, deps([adapter])).catch((e: unknown) => e);
       expect(closing).toMatchObject({ code: "already_held" });
       // Only here was an open request closed, and only here does the message say so.
       expect((closing as Error).message).toContain("An open identical request was closed.");
-      expect(adapter.delivered).toHaveLength(2);
+      expect(adapter.delivered).toHaveLength(1);
       expect(getGrantRequest(open.request.id)?.status).toBe("failed");
       expect(findOpenGrantRequest(plan, nowMs)).toBeNull();
       const late = decide(
@@ -267,7 +272,10 @@ describe("grant requests (core, no channel)", () => {
     });
 
     it("reads the contact's overlay in a chat governed by contact grants", async () => {
-      const adapter = fakeAdapter("chan-a", [{ contactId: secondAdmin.id, address: {} }]);
+      const adapter = fakeAdapter("chan-a", [
+        { contactId: admin.id, address: {} },
+        { contactId: secondAdmin.id, address: {} },
+      ]);
       dbEnsureContactChatGrant({
         contactId: bystander.id,
         profileSlug: "permission-image",
@@ -280,7 +288,32 @@ describe("grant requests (core, no channel)", () => {
       ).rejects.toMatchObject({ code: "already_held" });
       // A contact whose overlay does not cover full access is still asked for.
       const asked = await requestGrant({ plan, requester }, deps([adapter]));
-      expect(asked.deliveries.map((delivery) => delivery.contactId)).toEqual([secondAdmin.id]);
+      expect(asked.deliveries.map((delivery) => delivery.contactId)).toEqual([admin.id]);
+    });
+
+    it("fails closed and asks nobody when only another admin can be reached, saying why and what to do", async () => {
+      const onlyOther = fakeAdapter("chan-a", [{ contactId: secondAdmin.id, address: {} }]);
+      const error = await requestGrant({ plan, requester }, deps([onlyOther])).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(GrantRequestError);
+      expect(error).toMatchObject({ code: "no_eligible_grantor" });
+      expect((error as Error).message).toContain("No other admin is asked");
+      expect((error as Error).message).toContain("ravi contacts check <owner>");
+      expect(onlyOther.delivered).toEqual([]);
+      expect(findOpenGrantRequest(plan, nowMs)).toBeNull();
+      expect(() => previewGrantRequest(plan, deps([onlyOther]))).toThrow(GrantRequestError);
+    });
+
+    it("never offers the owner's own access to another admin: with the owner as the grantee, nobody is asked", async () => {
+      const ownAccess = { ...plan, contactId: admin.id, contactLabel: "Admin" };
+      addContactTag(admin.id, "permission-owner");
+      const both = fakeAdapter("chan-a", [
+        { contactId: admin.id, address: {} },
+        { contactId: secondAdmin.id, address: {} },
+      ]);
+      const error = await requestGrant({ plan: ownAccess, requester }, deps([both])).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(GrantRequestError);
+      expect(["no_eligible_grantor", "already_held"]).toContain((error as { code: string }).code);
+      expect(both.delivered).toEqual([]);
     });
 
     it("previews the approvers without asking anyone", () => {
@@ -330,16 +363,34 @@ describe("grant requests (core, no channel)", () => {
 
     it("decides the same way from any channel: asked on one, answered on another", async () => {
       const slackLike = fakeAdapter("chan-a", [{ contactId: admin.id, address: {} }]);
-      const whatsappLike = fakeAdapter("chan-b", [{ contactId: secondAdmin.id, address: {} }]);
+      const whatsappLike = fakeAdapter("chan-b", [
+        { contactId: admin.id, address: {} },
+        { contactId: secondAdmin.id, address: {} },
+      ]);
       const request = await openRequest([slackLike, whatsappLike]);
+      expect(whatsappLike.delivered.map((entry) => entry.contactId)).toEqual([admin.id]);
 
       const result = decide(
-        { requestId: request.id, decision: "approve", actor: sender(APPROVAL_TEST_SUPERADMIN_PHONE, "chan-b") },
+        { requestId: request.id, decision: "approve", actor: sender(APPROVAL_TEST_SLACK_OWNER_PHONE, "chan-b") },
         deps([]),
       );
 
       expect(result.kind).toBe("decided");
-      expect(getGrantRequest(request.id)).toMatchObject({ decidedByContactId: secondAdmin.id, decidedVia: "chan-b" });
+      expect(getGrantRequest(request.id)).toMatchObject({ decidedByContactId: admin.id, decidedVia: "chan-b" });
+    });
+
+    it("refuses an answer from the owner it was offered to once they are no longer the owner", async () => {
+      const request = await openRequest();
+      removeContactTag(admin.id, "permission-owner");
+
+      const result = decide(
+        { requestId: request.id, decision: "approve", actor: sender(APPROVAL_TEST_SLACK_OWNER_PHONE) },
+        deps([]),
+      );
+
+      expect(result).toMatchObject({ kind: "refused", reason: "not_grantor" });
+      expect(getGrantRequest(request.id)?.status).toBe("pending");
+      expect(dbListContactChatGrants({ contactId: grantee.id })).toEqual([]);
     });
 
     it("rejects without granting anything", async () => {
@@ -433,15 +484,16 @@ describe("grant requests (core, no channel)", () => {
       }
     });
 
-    it("only accepts an answer through the prompt that was delivered to that same person", async () => {
+    it("only accepts an answer through the prompt that was delivered to that same person, and never from another admin", async () => {
       const request = await openRequest([
         fakeAdapter("chan-a", [
           { contactId: admin.id, address: {} },
           { contactId: secondAdmin.id, address: {} },
         ]),
       ]);
+      expect(request.grantorContactIds).toEqual([admin.id]);
 
-      // Second admin answers through the prompt that was sent to the first one.
+      // Another admin answers through the prompt that was sent to the owner.
       const crossed = decide(
         {
           requestId: request.id,
@@ -454,12 +506,24 @@ describe("grant requests (core, no channel)", () => {
       expect(crossed).toMatchObject({ kind: "refused", reason: "not_grantor" });
       expect(getGrantRequest(request.id)?.status).toBe("pending");
 
-      const own = decide(
+      // Another admin was never offered the request, so no prompt of theirs can decide it.
+      const notOffered = decide(
         {
           requestId: request.id,
           decision: "approve",
           deliveredTo: secondAdmin.id,
           actor: sender(APPROVAL_TEST_SUPERADMIN_PHONE, "chan-a"),
+        },
+        deps([]),
+      );
+      expect(notOffered).toMatchObject({ kind: "refused", reason: "not_grantor" });
+
+      const own = decide(
+        {
+          requestId: request.id,
+          decision: "approve",
+          deliveredTo: admin.id,
+          actor: sender(APPROVAL_TEST_SLACK_OWNER_PHONE, "chan-a"),
         },
         deps([]),
       );

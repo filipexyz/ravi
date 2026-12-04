@@ -22,8 +22,10 @@ capability: profiles
   contact grant or agent-ceiling write while verified approval consumption is
   unavailable. The dry-run MUST NOT suggest that blocked apply command.
 - `bun test src/permissions/grant-requests/` covers the core with fake adapters
-  on two channels: a request is offered to every admin on every reachable channel
-  and to nobody else (not the grantee, not an ordinary contact); it works from any
+  on two channels: a request is offered to the installation owner on every
+  reachable channel and to nobody else (not another admin, not the grantee, not
+  an ordinary contact); with only another admin reachable, or the owner as the
+  grantee, it fails closed and asks nobody; it works from any
   turn channel and reuses an identical open request; no adapter, no eligible
   grantor or a failed delivery fails closed with nothing pending; an admin's
   answer applies the grant for the target chat only and writes no agent

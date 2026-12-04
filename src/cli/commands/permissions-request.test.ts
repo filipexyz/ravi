@@ -64,6 +64,8 @@ describe("permissions request / request-status", () => {
     resetGrantApprovalAdaptersForTest();
     delivered = [];
     admin = seedApprovalContact({ phone: APPROVAL_TEST_SLACK_OWNER_PHONE, name: "Admin", tags: ["permission.admin"] });
+    // Every grant request is offered to the installation owner only (04/12/2026).
+    addContactTag(admin.id, "permission-owner");
     grantee = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["lead"] });
     chatId = dbUpsertChat({
       channel: "whatsapp",
@@ -189,12 +191,13 @@ describe("permissions request / request-status", () => {
     expect(await request({ agentId: "no-such-agent" })).toMatchObject({ code: "USAGE_ERROR" });
     // A chat-only executor drops every capability: raising its ceiling would do nothing.
     expect(await request({ agentId: "chatonly" })).toMatchObject({ code: "FULL_ACCESS_EXECUTOR_CEILING", exitCode: 3 });
-    // An executor without admin is raised in the same request, which only the owner may approve:
-    // an admin who is not the owner is never asked.
+    // Only the owner may approve: with the only admin no longer the owner, nobody is asked.
+    removeContactTag(admin.id, "permission-owner");
     expect(await request({ agentId: "plain" })).toMatchObject({
       code: "FULL_ACCESS_APPROVER_UNAVAILABLE",
       exitCode: 3,
     });
+    addContactTag(admin.id, "permission-owner");
     expect(delivered).toEqual([]);
   });
 

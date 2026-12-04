@@ -312,13 +312,19 @@ Semantics:
   and reports `applied` only when the grant is found in place. An identical open
   request is reused, not asked again. It supports one contact and one chat, never
   global or chat-tag.
-- Grantors are contacts that hold `admin:system:*`. Each channel contributes only
-  an adapter (`GrantApprovalChannelAdapter`): which of those contacts it can reach
-  and how to ask one of them. The request goes to every eligible grantor on every
-  channel that reaches them. With no adapter, no eligible grantor or no delivery
+- The only grantor is the installation owner: a contact tagged
+  `permission-owner`, `allowed`, that holds `admin:system:*`, whatever the plan.
+  Another admin is never offered a request (owner decision, 04/12/2026: no
+  authorization reaches another person; on 24/11 a request for the owner's own
+  access went to a global admin by Slack and WhatsApp DM). Each channel
+  contributes only an adapter (`GrantApprovalChannelAdapter`): which owners it
+  can reach and how to ask them, in private. The request goes to the owner on
+  every channel that reaches them. With no adapter, no eligible grantor or no delivery
   it MUST fail closed (`FULL_ACCESS_APPROVAL_UNAVAILABLE`,
   `FULL_ACCESS_APPROVER_UNAVAILABLE`, `FULL_ACCESS_APPROVER_UNREACHABLE`, exit 3)
-  and leave nothing pending. The grantee is never a candidate.
+  and leave nothing pending. The grantee is never a candidate, so a request for
+  the owner's own access asks nobody. With no owner reachable, the refusal says
+  that no other admin is asked and how to link the owner's channel.
 - A request for a contact whose own turns in that chat already hold full access
   MUST be refused before anyone is asked (`FULL_ACCESS_ALREADY_HELD`, exit 3),
   even with an identical request open, which is closed (`failed`) so its prompts
@@ -338,8 +344,8 @@ Semantics:
 - The decision has one path in the core, whatever the channel: an adapter hands
   over a *verified actor* (the platform's own sender id, never message text) and
   the core runs the same `actorCanGrantRequestedPermission` gate. The answer is
-  accepted only from a contact the request was offered to, who still holds admin,
-  and who is not the grantee. A request that is applied, rejected, failed or
+  accepted only from a contact the request was offered to, who is still the
+  installation owner (another admin is `not_grantor`), and who is not the grantee. A request that is applied, rejected, failed or
   expired MUST NOT be decided again, and the claim is a single atomic write.
   Agents are never grantors, so an agent cannot approve its own request; the human
   whose message drove the turn may approve as an admin, as in a one-admin install.
