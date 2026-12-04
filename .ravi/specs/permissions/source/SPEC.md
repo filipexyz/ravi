@@ -342,8 +342,10 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   (`approval-source-unavailable.test.ts`). `authorizeRuntimeContext` refuses with the cause (`runtime_authority_unavailable`) and
   asks NOBODY: during an outage a prompt for every tool would be a storm of cards, and a person could grant what the source could
   not decide (`approval-runtime-decisions-golden.test.ts`).
-- Since 04/12/2026 no row of the runtime golden posts a prompt: a turn that does not hold the capability is refused, whatever
-  the surface (`surface=dm-agent-actor` included), and the golden pins `promptPosted: false` with the refusal reason. The
+- Since 04/12/2026 no run of the runtime golden posts a prompt: a turn that does not hold the capability is refused, whatever
+  the surface (`surface=dm-agent-actor` included). The 72 complete rows of the fixture pin `promptPosted: false` with the refusal
+  reason; the 84 half-asked rows keep what the old code answered (40 of them `promptPosted: true`) and the test replaces them by
+  the live refusal in the comparison. The
   regenerated golden changes 51 of 156 rows (33 from a posted prompt to none, 18 only in the reason text) and none toward allowed;
   the direct-chat guard is gone with the prompt it guarded.
 - Remaining in this area by design: the lines of the marks a turn was issued with that only copy them as data (audit record,

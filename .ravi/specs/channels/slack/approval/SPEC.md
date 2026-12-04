@@ -45,7 +45,8 @@ permission card. The approvals that still exist (plan, spec, and a credential br
 that needs approval, see `credentials/broker`) MUST resolve
 through authorized Block Kit Approve/Reject buttons, sent privately to the people
 who can grant the request and to nobody else. WhatsApp/Omni keep
-reaction/reply UX. Every channel MUST enforce the same server-side grantor
+reaction/reply UX: the request text is posted in the turn's own chat, so in a
+group every participant can read it; only a grantor's reaction or reply counts. Every channel MUST enforce the same server-side grantor
 rule: only an actor who already has authority to grant the requested
 permission may approve. An approval MUST work end to end: an approved
 request is honored, every click gets an answer, and a request nobody can
