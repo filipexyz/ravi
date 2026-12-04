@@ -15,6 +15,7 @@ import {
   codexStderrTail,
   createCodexRuntimeProvider,
   isCodexRestrictedRuntimeProfile,
+  quotedNames,
   resolveCodexHeldBelowAgent,
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
@@ -397,7 +398,11 @@ rl.on("line", (line) => {
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
     expect(failed[0]?.error).toContain('"mcp-search"');
+    expect(failed[0]?.error).toContain("parada por segurança");
+    // The chat sentence carries no local path; the path stays in the log.
+    expect(failed[0]?.error).not.toContain(cwd);
     expect(failed[0]?.suggestedAction).toContain("ravi mcp import");
+    expect(failed[0]?.suggestedAction).not.toContain(cwd);
     expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
     // No turn ran on a session with a server Ravi did not turn off.
     expect(existsSync(turnStartsPath)).toBe(false);
@@ -405,6 +410,88 @@ rl.on("line", (line) => {
     const argv = JSON.parse(readFileSync(argvPath, "utf8")) as string[];
     expect(argv).toContain("plugins.claude-mem@thedotmack.enabled=false");
   }, 20_000);
+
+  it("refuses an unreadable Codex plugin directory with a final failure whose chat sentence names no path", async () => {
+    if (process.getuid?.() === 0) return; // root reads a 000 directory
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-plugin-unreadable-"));
+    const codexHome = join(cwd, "codex-home");
+    const marketplace = join(codexHome, "plugins", "cache", "secret-market");
+    mkdirSync(join(marketplace, "p", "1.0.0"), { recursive: true });
+    chmodSync(marketplace, 0o000);
+    try {
+      const provider = createCodexRuntimeProvider({ command: "/bin/false", defaultModel: "gpt-5" });
+      const session = provider.startSession(
+        makeStartRequest(["hello"], {
+          cwd,
+          env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+        }),
+      );
+      const events = await collectEvents(session.events);
+      const failed = findEventsByType(events, "turn.failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+      expect(failed[0]?.error).toContain("não conseguiu ler");
+      expect(failed[0]?.error).not.toContain(cwd);
+      expect(failed[0]?.error).not.toContain("secret-market");
+      expect(failed[0]?.suggestedAction).not.toContain(cwd);
+    } finally {
+      chmodSync(marketplace, 0o755);
+    }
+  }, 20_000);
+
+  it("ends a status check that timed out as a final failure that asks the person to send the message again", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-status-dropped-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome, { recursive: true });
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  // The app-server stays alive and never answers the status check: the
+  // bounded wait times out with no answer, which may pass on a retry.
+  if (message.id && message.method === "mcpServerStatus/list") return;
+  if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_new" }, model: "gpt-5.4", modelProvider: "openai" } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["hello"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+      }),
+    );
+    const events = await collectEvents(session.events);
+    const failed = findEventsByType(events, "turn.failed");
+    expect(failed).toHaveLength(1);
+    // Final: the host restarts only a transport failure, so the sentence must
+    // not promise a retry; it asks the person to send the message again.
+    expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+    expect(failed[0]?.error).toContain("não respondeu a tempo");
+    expect(failed[0]?.error).toContain("envie a mensagem de novo");
+    expect(failed[0]?.error).not.toContain("será tentada");
+  }, 40_000);
+
+  it("names at most three servers in the chat sentence, stripped of mention and control characters", () => {
+    expect(quotedNames(["a", "b"])).toBe('"a", "b"');
+    expect(quotedNames(["a", "b", "c", "d", "e"])).toBe('"a", "b", "c" e outros 2');
+    const hostile = quotedNames(["<!channel>", 'x"y\nz', "@here", "n".repeat(200)]);
+    expect(hostile).not.toContain("<");
+    expect(hostile).not.toContain("@");
+    expect(hostile).not.toContain("\n");
+    expect(hostile).toContain('"x\\"yz"');
+    expect(hostile).toContain("e outros 1");
+  });
 
   it("does not pass dynamic tools when bootstrapping a resumed app-server thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-tools-"));
@@ -4780,10 +4867,13 @@ rl.on("line", (line) => {
     const result = await settle(session.events);
 
     expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
-    expect(failureText(result)).toContain("mcpServerStatus/list failed");
-    // What the operator can do: the version it was verified on, never a guess at the installed one.
-    expect(failureText(result)).toContain("verified on Codex 0.172.0");
-    expect(failureText(result)).toContain("Update Codex");
+    // The chat sentence: the cause in Portuguese and the code. A JSON-RPC refusal
+    // (an older Codex) is final; the English detail with the verified version is logged.
+    expect(failureText(result)).toContain("não informou quais servidores MCP carregou");
+    expect(failureText(result)).toContain("RUNTIME_CODEX_MCP_ISOLATION");
+    expect(failureText(result)).toContain('"recoverable":false');
+    // What the operator can do, never a guess at the installed version.
+    expect(failureText(result)).toContain("codex --version");
     expect(fake.requests().map((request) => request.method)).not.toContain("turn/start");
   }, 20_000);
 
@@ -4799,7 +4889,9 @@ rl.on("line", (line) => {
     const result = await settle(session.events);
 
     expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
-    expect(failureText(result)).toContain("Ravi could not read Codex configuration");
+    expect(failureText(result)).toContain("não conseguiu ler um arquivo de configuração");
+    // The file's path stays in the daemon log, never in the chat sentence.
+    expect(failureText(result)).not.toContain(codexHome);
     expect(fake.argv()).toHaveLength(0);
   }, 20_000);
 
@@ -4854,7 +4946,7 @@ rl.on("line", (line) => {
     const result = await settle(session.events);
 
     expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
-    expect(failureText(result)).toContain("MCP server");
+    expect(failureText(result)).toContain("chamou uma ferramenta do servidor MCP");
   }, 20_000);
 
   it("respawns the app-server when the configured servers change between turns", async () => {

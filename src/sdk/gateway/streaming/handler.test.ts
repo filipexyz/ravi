@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { buildRegistry } from "../../../cli/registry-snapshot.js";
-import * as localDefault from "../../../permissions/source/local-default.js";
+import * as localResource from "../../../permissions/source/local-resource.js";
 import { PermissionSourceError, type PermissionSource } from "../../../permissions/source/types.js";
 import type { ContextRecord } from "../../../router/router-db.js";
 import { createRuntimeContext, revokeRuntimeContext } from "../../../runtime/context-registry.js";
@@ -217,7 +217,7 @@ describe("stream audit events do not carry secret query values", () => {
   });
 
   it("does the same on the refusal of a source that cannot answer", async () => {
-    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+    const spy = spyOn(localResource, "getResourcePermissionSource").mockReturnValue({
       kind: "local",
       decide() {
         throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "the read failed");
@@ -255,7 +255,7 @@ describe("a permission source that cannot answer", () => {
   }
 
   it("does not open the stream and says so (503), not 'permission denied'", async () => {
-    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue(unavailableSource());
+    const spy = spyOn(localResource, "getResourcePermissionSource").mockReturnValue(unavailableSource());
     try {
       const feed = pushChannel();
       const audits: StreamAuditEvent[] = [];
@@ -283,7 +283,7 @@ describe("a permission source that cannot answer", () => {
   });
 
   it("a malformed question is not transient: 500, do not retry, and its own audit reason", async () => {
-    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+    const spy = spyOn(localResource, "getResourcePermissionSource").mockReturnValue({
       kind: "local",
       decide() {
         throw new PermissionSourceError("ACCESS_QUERY_INVALID", "objectId is empty");
@@ -318,7 +318,7 @@ describe("a permission source that cannot answer", () => {
   it("an open stream whose question turns out malformed closes with its own reason too", async () => {
     const record = { current: liveContext() as ContextRecord | null };
     const { reader, audits } = await openStream(record, 10);
-    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+    const spy = spyOn(localResource, "getResourcePermissionSource").mockReturnValue({
       kind: "local",
       decide() {
         throw new PermissionSourceError("ACCESS_QUERY_INVALID", "objectId is empty");
@@ -335,7 +335,7 @@ describe("a permission source that cannot answer", () => {
   it("ends an open stream with its own reason, not as a revocation", async () => {
     const record = { current: liveContext() as ContextRecord | null };
     const { reader, audits } = await openStream(record, 10);
-    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue(unavailableSource());
+    const spy = spyOn(localResource, "getResourcePermissionSource").mockReturnValue(unavailableSource());
     try {
       await readAll(reader);
     } finally {

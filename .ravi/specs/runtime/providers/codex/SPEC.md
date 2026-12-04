@@ -162,25 +162,42 @@ Stored goal control initializes an experimental app-server connection without `t
   therefore read every installed plugin under
   `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/` and append
   `-c plugins.<plugin>@<marketplace>.enabled=false` for each one that ships MCP
-  servers: a `.mcp.json` with a non-empty `mcpServers` table (or without one),
-  or an `mcpServers` entry in `.codex-plugin/plugin.json` (a path or a
-  non-empty table). A manifest Ravi cannot read counts as shipping servers
-  (turning a plugin off is harmless; missing one is not). A plugin without MCP
-  servers stays on, so its skills still load. Only ids matching
-  `^[A-Za-z0-9_-]+@[A-Za-z0-9_-]+$` can be turned off (`@` is an ordinary
-  character for `-c`, verified on Codex 0.167.1); any other id MUST fail the
-  start closed (`key_not_overridable`), naming the plugin. A plugin directory
-  that exists but cannot be listed MUST fail the start closed. Origin of the
-  rule: on 04/12 the `claude-mem` plugin's `mcp-search` server made every Codex
-  session on the operator's Mac fail (60 refusals in the daemon log).
+  servers in any form Codex loads. Verified against Codex 0.167.1 with a probe
+  `$CODEX_HOME` (`codex mcp list`), Codex loads a plugin's servers from: a
+  `.mcp.json` at the plugin root, with an `mcpServers` table or with the
+  servers as its top-level keys; and an `mcpServers` entry (a table, a path,
+  or a list of paths) in `.codex-plugin/plugin.json` or in
+  `.claude-plugin/plugin.json`. A root `plugin.json` is not read. A
+  `.mcp.json` without the wrapper counts every top-level key as a server, so
+  a stray key (`$schema`, `name`) turns the whole plugin off, skills and hooks
+  included: fail closed, by design. A manifest
+  Ravi cannot read counts as shipping servers (turning a plugin off is
+  harmless; missing one is not). A plugin without MCP servers stays on, so its
+  skills still load. Only ids matching `^[A-Za-z0-9_-]+@[A-Za-z0-9_-]+$` can be
+  turned off (`@` is an ordinary character for `-c`); any other id MUST fail
+  the start closed (`key_not_overridable`), naming the plugin. A plugin
+  directory that exists but cannot be listed MUST fail the start closed
+  (`config_unreadable`), never read as "no plugin". Origin: on 04/12 the
+  `claude-mem` plugin's `mcp-search` server made every Codex session on the
+  operator's Mac fail (60 refusals in the daemon log); the first fix (#1351)
+  missed the `.claude-plugin` manifest form, which a probe proved Codex loads.
 - Every isolation refusal (`config_unreadable`, `key_not_overridable`,
   `server_active`, `status_failed`, `mcp_tool_call`) MUST end the turn as ONE
-  `turn.failed` with `recoverable: false`, code `RUNTIME_CODEX_MCP_ISOLATION`,
-  the refusal message (which names the server, plugin or file, never a value)
-  and a `suggestedAction`; it MUST NOT surface as a thrown error that closes
-  the runtime event loop, because the host reads a closed loop as
-  `runtime_event_loop_closed` and restarts the session, which fails the same
-  way.
+  `turn.failed` with code `RUNTIME_CODEX_MCP_ISOLATION`; it MUST NOT surface
+  as a thrown error that closes the runtime event loop. The `error` and the
+  `suggestedAction` reach the session and the chat: they are a Portuguese
+  sentence with the cause and the code, naming a server or plugin when known,
+  and they MUST NOT carry a local path or a value; the English message with
+  the file or directory goes to the daemon log only. At most three server
+  names are shown ("e outros N" for the rest), each stripped of control,
+  mention (`<`, `>`, `@`, `!`) and backtick characters, cut to 60 characters
+  and quoted with `JSON.stringify`. The failure is `recoverable: false` in
+  every case: the host restarts a turn only for a transport failure
+  (`failureKind: "transport"`), so the sentence MUST NOT promise a retry. A
+  `status_failed` whose status call timed out (`CodexAppServerRequestTimeoutError`,
+  the only `transient` case) says so and asks the person to send the message
+  again; a JSON-RPC refusal (an older Codex without the method), a dropped
+  connection or any other error says Codex did not report its servers.
 - A leading UTF-8 byte order mark is dropped before a file is parsed (Bun's
   TOML parser reads such a file as an empty table). Bun's parser also rejects
   valid TOML that Codex accepts (offset and local date-times, local dates,
