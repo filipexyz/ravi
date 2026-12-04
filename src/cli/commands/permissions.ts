@@ -3423,7 +3423,9 @@ export function printPermissionDiff(report: ReplayReport): void {
     );
   }
   if (report.recordingStartedAt === null) {
-    console.log("  nothing is recorded in this window yet: no turn left a decision, so there is nothing to compare.");
+    console.log(
+      "  nothing is recorded in this window yet: no turn left a decision, so there is nothing to compare. The criterion to move an area is NOT met.",
+    );
   } else if (!report.windowCovered) {
     console.log(
       `  the recording covers ${report.coveredDays} of ${report.days} day(s): too short to move an area; run it again when it covers the window.`,

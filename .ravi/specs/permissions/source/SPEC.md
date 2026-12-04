@@ -118,8 +118,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
   source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
 - The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
-  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered`, `readyToMove` and `truncated`. Zero `different`, zero
-  `unavailable` and zero `missingDecision`, with `windowCovered` true and `truncated` false, is the criterion to move a person-turn area behind the source (PRs 1b to 1g). It does not measure the `gateway` area, whose questions are `snapshot-any` (see "Gateway checks").
+  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered`, `readyToMove` and `truncated`. `readyToMove` is the criterion to move a person-turn area behind the source (PRs 1b to 1g), defined once, below. It does not measure the `gateway` area, whose questions are `snapshot-any` (see "Gateway checks").
 - The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
   parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
   that started at or after the first recorded decision of the window and have no decision of their own. Turns before
