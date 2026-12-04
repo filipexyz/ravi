@@ -16,7 +16,11 @@ import type { AgentConfig } from "../router/index.js";
 import { dbCreateTagDefinition } from "../tags/index.js";
 import { dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import {
+  cleanupIsolatedRaviState,
+  clearInheritedRuntimeContextEnv,
+  createIsolatedRaviState,
+} from "../test/ravi-state.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
@@ -33,6 +37,7 @@ const runtimeResolution: TaskRuntimeResolution = {
 };
 
 let stateDir: string | null = null;
+let restoreEnv: (() => void) | null = null;
 
 function groupChat(platformChatId: string, title: string): ChatRecord {
   return dbUpsertChat({
@@ -122,6 +127,7 @@ function normalize(value: unknown, names: Record<string, string>): unknown {
 
 describe("the authority a direct human turn is issued (golden)", () => {
   beforeEach(async () => {
+    restoreEnv = clearInheritedRuntimeContextEnv();
     stateDir = await createIsolatedRaviState("ravi-turn-authority-golden-");
     dbCreateAgent({ id: agent.id, cwd: agent.cwd });
     dbUpdateAgent(agent.id, {
@@ -139,6 +145,8 @@ describe("the authority a direct human turn is issued (golden)", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+    restoreEnv?.();
+    restoreEnv = null;
   });
 
   it("matches the golden for every fixture", () => {
@@ -331,6 +339,31 @@ describe("the authority a direct human turn is issued (golden)", () => {
       getLocalPermissionSource().decide({ kind: "person-turn", agentId: agent.id, contactId, chatId, turn });
     // The turn is Ana's in this chat: asked about her, it answers.
     expect(ask(ana.id, chat.id).issuance?.metadata).toMatchObject({ actorPrincipal: `contact:${ana.id}` });
+    // A turn whose actor is an agent or an automation, with an id equal to the contact asked about, is not that person's.
+    for (const actor of [
+      { actorType: "agent" as const, actorAgentId: ana.id, contactId: undefined },
+      { actorType: "automation" as const, automationId: ana.id, contactId: undefined },
+    ]) {
+      const base = promptInChat(ana.id, chat);
+      const forged = {
+        agentId: agent.id,
+        capabilities: [],
+        prompt: {
+          ...base,
+          source: { ...base.source!, ...actor },
+          context: { ...base.context!, ...actor },
+        },
+      };
+      expect(() =>
+        getLocalPermissionSource().decide({
+          kind: "person-turn",
+          agentId: agent.id,
+          contactId: ana.id,
+          chatId: chat.id,
+          turn: forged,
+        }),
+      ).toThrow(/not the turn of the person and chat that were asked/);
+    }
     // Asked about another person or another chat with that turn, it refuses instead of answering for who was not asked.
     for (const [contactId, chatId] of [
       [bia.id, chat.id],
@@ -338,5 +371,24 @@ describe("the authority a direct human turn is issued (golden)", () => {
     ] as const) {
       expect(() => ask(contactId, chatId)).toThrow(/not the turn of the person and chat that were asked/);
     }
+  });
+
+  it("the trace marks the real context of a task turn, so the replay can leave it out", () => {
+    const chat = groupChat("120363400000009401@g.us", "Task marked");
+    const ana = createContact({ phone: "5511900009401", name: "Ana", status: "allowed" });
+    const sessionName = "golden-marked-task";
+    getOrCreateSession(`agent:${agent.id}:golden:marked-task`, agent.id, agent.cwd, { name: sessionName });
+    const task = dbCreateTask({
+      title: "Marked task",
+      instructions: "Fixture",
+      createdBy: "test",
+      createdByAgentId: agent.id,
+      createdBySessionName: "launcher",
+    }).task;
+    dbDispatchTask(task.id, { agentId: agent.id, sessionName, assignedBy: "test" });
+    const withTask = buildTurn("marked-task", promptInChat(ana.id, chat, { taskBarrierTaskId: task.id }));
+    expect(summarizeTurnPermissionDecision(withTask, { origin: "human" }).taskSelf).toBe(true);
+    const plain = buildTurn("unmarked", promptInChat(ana.id, chat));
+    expect(summarizeTurnPermissionDecision(plain, { origin: "human" }).taskSelf).toBe(false);
   });
 });

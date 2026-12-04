@@ -395,6 +395,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-context.test.ts",
     // Golden of the authority a direct human turn is issued, byte for byte.
     "src/runtime/turn-authority-golden.test.ts",
+    // Golden of the authority a relayed turn is issued, byte for byte.
+    "src/runtime/turn-authority-relay-golden.test.ts",
+    "src/runtime/turn-metadata-golden.test.ts",
     // Active-turn lease: renewal, revocation on reduced authority, limited (deny_*) turns.
     "src/runtime/runtime-request-context-lifetime.test.ts",
     // Slack thread and task turns keep the verified requester for Bases.

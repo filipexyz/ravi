@@ -118,8 +118,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   window, the most recent `permissions.decision` of a direct person turn (`turnOrigin: human`), asks the permission
   source what it decides NOW for the same person, agent and chat, and compares the hash with the recorded one.
 - The report has `compared`, `same`, `different` (ids and the two hashes, never a capability list), `unavailable`,
-  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered` and `truncated`. Zero `different`, zero
-  `unavailable` and zero `missingDecision`, with `windowCovered` true and `truncated` false, is the criterion to move a person-turn area behind the source (PRs 1b to 1g). It does not measure the `gateway` area, whose questions are `snapshot-any` (see "Gateway checks").
+  `missingDecision`, `recordingStartedAt`, `coveredDays`, `windowCovered`, `readyToMove` and `truncated`. `readyToMove` is the criterion to move a person-turn area behind the source (PRs 1b to 1g), defined once, below. It does not measure the `gateway` area, whose questions are `snapshot-any` (see "Gateway checks").
 - The decision event is "at most one per turn": a turn whose summary or write failed has none, and that is unknown, not
   parity. `missingDecision` lists the direct person turns (`adapter.request`, origin `human`, with a person and a chat)
   that started at or after the first recorded decision of the window and have no decision of their own. Turns before
@@ -136,7 +135,8 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
   `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when
   the turn started: a grant changed during the turn shows up in the next one.
-- Direct person turns that carried the capabilities of a task (a task barrier on the session: `taskSelf` on the decision event) are left out of the comparison and counted in `excludedTaskSelf`: that part of their authority is built from the session, which the replay cannot rebuild from ids, so a difference there is by design and not a defect. The command says how many it left out. A decision written before the field existed has none and is compared.
+- Direct person turns that carried the capabilities of a task (a task barrier on the session: `taskSelf` on the decision event) are left out of the comparison, the whole turn, and counted in `excludedTaskSelf`: part of their authority is built from the session, which the replay cannot rebuild from ids, so a difference there is by design and not a defect (the person-and-chat part of that turn goes unmeasured too). The decision compared for a person in a chat is therefore the latest one that was NOT left out, which can be older than their latest turn: a grant that changed since then shows as a difference. The command says how many it left out. A decision written before the field existed has none and is compared.
+- `readyToMove` is the criterion to move an area, in one place: at least one turn compared, zero `different`, zero `unavailable`, zero `missingDecision`, the recording covering the window and the scan not cut. A report that compared nothing is never ready: it says "nothing compared" and is not "zero difference" (a window whose person turns were all left out proves nothing).
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
   the scan reads (20 000) says `truncated`, for the compared turns and for the missing ones alike: the origin filter runs
   in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read
@@ -159,6 +159,18 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   (`turn-actor.ts`: the actor principal, the chat principal and the actor resolution) is read in the source from the
   message metadata; the runtime hands in the two facts about the surface only it can compute (whether the prompt and the
   actor carry an external surface, which knows the local sentinel that is not one). Pure, no store, no runtime import.
+- The source answers only for the person and the chat it was asked about: a turn handed to it whose actor is not a
+  contact with that id, or whose chat is not that chat (an agent or an automation with the same id included), is refused
+  instead of answered. 1b-0b: what a relayed turn borrows from the turn that produced it (`relay-caller.ts`: the caller's
+  capabilities as a ceiling, the break-glass it withheld, the contact it acted for, the owner authority it still holds)
+  is derived in the source; the runtime resolves the turn origin, the person credential and the human request and hands
+  them in, the credential and the request read lazily and only once the caller is known, as before.
+  1b-0c: what a turn is issued beside its caller (`turn-power.ts`: the agent identity in its compartment, the sender's
+  chat grants or the lifted overlay, the owner authority, the relay narrowing, the observation grants, the break-glass
+  the person does not hold, and the metadata recorded with them) is derived in the source. The runtime hands in what
+  only it can read (the prompt's actor and surface, the stored overlay, the parsed observation grants, the compartment)
+  and the relay caller as a thunk, read at the same point as before. It serves every kind of turn, so the source
+  already derives the power of a relay, a job and an observation turn even where the runtime still gathers their facts.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

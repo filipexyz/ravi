@@ -212,6 +212,42 @@ describe("the parity replay", () => {
     expect(report.missingDecision).toEqual([]);
   });
 
+  it("a window with nothing compared is never ready to move an area, even when nothing differs", () => {
+    const source = sourceWithHash();
+    record({
+      agentId: "a",
+      contactId: "c1",
+      chatId: "chat_1",
+      hash: "7".repeat(64),
+      at: NOW - 3 * DAY,
+      turnId: "t1",
+      taskSelf: true,
+    });
+    record({
+      agentId: "a",
+      contactId: "c2",
+      chatId: "chat_1",
+      hash: "8".repeat(64),
+      at: NOW - 1000,
+      turnId: "t2",
+      taskSelf: true,
+    });
+    const empty = replayPermissionDecisions({ source, days: 3, now: NOW });
+    expect(empty).toMatchObject({
+      compared: 0,
+      excludedTaskSelf: 2,
+      different: [],
+      windowCovered: true,
+      readyToMove: false,
+    });
+
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    record({ agentId: "a", contactId: "c3", chatId: "chat_1", hash, at: NOW - 2000, turnId: "t3" });
+    expect(replayPermissionDecisions({ source, days: 3, now: NOW })).toMatchObject({ compared: 1, readyToMove: true });
+    record({ agentId: "a", contactId: "c4", chatId: "chat_1", hash: "9".repeat(64), at: NOW - 1500, turnId: "t4" });
+    expect(replayPermissionDecisions({ source, days: 3, now: NOW }).readyToMove).toBe(false);
+  });
+
   it("a payload it cannot read does not stop the replay: the turn is reported with its reason", () => {
     const source = sourceWithHash();
     const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
@@ -281,6 +317,91 @@ describe("the parity replay", () => {
       createdAt: input.at,
     });
   }
+
+  describe("readyToMove needs every one of its conditions", () => {
+    // A window that is ready on every condition. Each case below breaks exactly one and reads the others back as still true.
+    function readyWindow(): { source: PermissionSource; hash: string } {
+      const source = sourceWithHash();
+      const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+      record({ agentId: "a", contactId: "c0", chatId: "chat_1", hash, at: NOW - 2.95 * DAY, turnId: "first" });
+      record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash, at: NOW - 1000, turnId: "recent" });
+      return { source, hash };
+    }
+
+    it("is ready when something was compared, nothing differs or failed or is missing, the window is covered and the scan was whole", () => {
+      const { source } = readyWindow();
+      expect(replayPermissionDecisions({ source, days: 3, now: NOW })).toMatchObject({
+        compared: 2,
+        different: [],
+        unavailable: [],
+        missingDecision: [],
+        windowCovered: true,
+        truncated: false,
+        readyToMove: true,
+      });
+    });
+
+    it("is not ready when a read failed, even if everything else holds", () => {
+      const { source, hash } = readyWindow();
+      record({ agentId: "a", contactId: "c2", chatId: "chat_1", hash, at: NOW - 900, turnId: "unreadable" });
+      const failingForC2: PermissionSource = {
+        ...source,
+        decide: ((query: { contactId?: string }) => {
+          if (query.contactId === "c2") throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "database is locked");
+          return (source.decide as (q: unknown) => unknown)(query);
+        }) as PermissionSource["decide"],
+      };
+      expect(replayPermissionDecisions({ source: failingForC2, days: 3, now: NOW })).toMatchObject({
+        different: [],
+        missingDecision: [],
+        windowCovered: true,
+        truncated: false,
+        unavailable: [{ contactId: "c2" }],
+        readyToMove: false,
+      });
+    });
+
+    it("is not ready when a direct person turn has no decision of its own, even if everything else holds", () => {
+      const { source } = readyWindow();
+      adapterRequest({ turnId: "lost", contactId: "c3", at: NOW - 500 });
+      expect(replayPermissionDecisions({ source, days: 3, now: NOW })).toMatchObject({
+        different: [],
+        unavailable: [],
+        windowCovered: true,
+        truncated: false,
+        missingDecision: [{ turnId: "lost" }],
+        readyToMove: false,
+      });
+    });
+
+    it("is not ready when the recording began inside the window, even if everything else holds", () => {
+      const source = sourceWithHash();
+      const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+      record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash, at: NOW - 1000, turnId: "only" });
+      expect(replayPermissionDecisions({ source, days: 3, now: NOW })).toMatchObject({
+        compared: 1,
+        different: [],
+        unavailable: [],
+        missingDecision: [],
+        truncated: false,
+        windowCovered: false,
+        readyToMove: false,
+      });
+    });
+
+    it("is not ready when the scan was cut, even if everything else holds", () => {
+      const { source } = readyWindow();
+      expect(replayPermissionDecisions({ source, days: 3, now: NOW, maxEvents: 1 })).toMatchObject({
+        compared: 1,
+        different: [],
+        unavailable: [],
+        missingDecision: [],
+        windowCovered: true,
+        truncated: true,
+        readyToMove: false,
+      });
+    });
+  });
 
   it("lists a direct person turn that has no decision event apart, and never counts it as parity", () => {
     const source = sourceWithHash();
