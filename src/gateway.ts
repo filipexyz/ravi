@@ -892,6 +892,20 @@ export class Gateway {
   }
 
   /**
+   * True when a terminal event names a message other than the running one. `prompt.received` is
+   * emitted when the runtime takes a message, including when it is pushed into a live session behind
+   * a turn still running; that earlier turn's own end then names its own message. A terminal event
+   * with no message keeps the old rule (it stops), so a turn whose end carries no source cannot leave
+   * the indicator on.
+   */
+  private terminalNamesEarlierTurn(sessionName: string, source: PresenceTarget | undefined): boolean {
+    const endedId = source?.sourceMessageId;
+    if (!endedId || !this.runningPromptTurns.has(sessionName)) return false;
+    const runningId = this.runningPromptTurns.get(sessionName);
+    return typeof runningId === "string" && runningId !== endedId;
+  }
+
+  /**
    * A terminal event that names a queued prompt (it failed before the runtime picked it up) removes
    * only that prompt. Returns true when it did.
    */
@@ -2310,6 +2324,12 @@ export class Gateway {
         return;
       }
       this.endRunningPromptTurn(sessionName, data._source);
+      if (this.terminalNamesEarlierTurn(sessionName, data._source)) {
+        // The runtime already took a newer message (pushed into the live session while this turn ran):
+        // this terminal event is the earlier turn's, so the newer turn keeps its indicator.
+        log.debug("Keeping presence for the running turn after an earlier turn ended", { sessionName });
+        return;
+      }
       if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
         // A message published while this turn ran is queued behind it: keep its indicator on.
         log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });
