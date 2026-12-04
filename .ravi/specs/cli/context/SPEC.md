@@ -205,15 +205,20 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   `slack canvas-artifact-publish <artifact id>` of a held turn publishes only artifacts made
   by its own session (`assertHeldTurnMayPublishArtifact`): the ledger entry points at a file or
   blob the daemon reads, so another session's artifact is another person's file.
-- The artifact ledger is per session for a held turn, on every command that reads it:
+- The artifact ledger is per session for a held turn, on every command that takes an artifact id:
   `artifacts list` (also `--rich`) lists only the artifacts whose `session_key` is the turn's own
   (the `--session` flag cannot widen it; a held turn with no session lists none), and `show`,
-  `versions`, `version`, `events` and `blob` answer another session's artifact exactly as an
-  unknown id (`ARTIFACT_NOT_FOUND` / `404 not_found`, no suggestions), so the turn learns neither
-  the data nor that the id exists. `artifacts publish art_<id>` and `artifacts release activate`
-  refuse it (`PERMISSION_DENIED`), because they make it live on the hosted site. The operator and a
-  turn with break-glass are not narrowed. The commands that CHANGE an artifact (`update`, `restore`,
-  `snapshot`, `attach`, `archive`, `event`) are not narrowed yet: a gap, in the backlog.
+  `versions`, `version`, `events`, `blob`, `publish art_<id>`, `release activate`, `update`,
+  `restore`, `snapshot`, `attach`, `archive` and `event` answer another session's artifact exactly
+  as an unknown id (`ARTIFACT_NOT_FOUND` / `404 not_found`, no suggestions, checked BEFORE any
+  version or release message), so the turn learns neither the data, nor that the id exists, nor
+  can it change the artifact. `artifacts create` always stamps the turn's own session key (a
+  `--session` stays a label), so a held turn sees what it creates. The operator and a turn with
+  break-glass are not narrowed. `artifacts show` of the turn's OWN artifact replaces, in the links, events,
+  lineage and metadata it returns, every id of ANOTHER session's artifact with `art_[hidden]`. Not covered yet:
+  a test through the gateway dispatcher with the real capabilities of a contact grant (the tests call the
+  commands directly; backlog `artefatos-show-links-alheios-e-teste-gateway`), and `list` items that carry a
+  lineage naming another session's artifact.
 - When the session workspace of a held turn is unknown (no session in the
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The

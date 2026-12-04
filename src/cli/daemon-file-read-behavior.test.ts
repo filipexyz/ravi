@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createArtifact } from "../artifacts/store.js";
+import { createArtifact, getArtifact } from "../artifacts/store.js";
 import { getOrCreateSession } from "../router/index.js";
 import { dbCreateAgent } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -233,10 +233,11 @@ describe("commands that read a caller-named file refuse before they read it (tur
           execute,
         ),
       );
+    // another session's artifact answers exactly as an unknown id: the turn does not learn that it exists
     const dry = await failure(() => publish(false));
-    expect(`${dry.code ?? ""} ${dry.message}`).toMatch(/not made by this session/);
+    expect(`${dry.code ?? ""} ${dry.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
     const executed = await failure(() => publish(true));
-    expect(`${executed.code ?? ""} ${executed.message}`).toMatch(/not made by this session/);
+    expect(`${executed.code ?? ""} ${executed.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
   });
 
   it("artifacts publish art_<id> of the turn's OWN artifact refuses a file link swapped to an operator file", async () => {
@@ -308,6 +309,7 @@ describe("commands that read a caller-named file refuse before they read it (tur
       return {
         ...base,
         transport: "gateway",
+        sessionKey: SESSION,
         context: {
           ...(base.context as NonNullable<ToolContext["context"]>),
           capabilities: [
@@ -319,8 +321,8 @@ describe("commands that read a caller-named file refuse before they read it (tur
       };
     };
     const asHeld = <T>(run: () => T): T => runWithContext(reader(), run);
-    const notFound = (error: { code?: string; message: string }) =>
-      expect(`${error.code ?? ""} ${error.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
+    const notFound = (error: { code?: string; message: string }, label = "") =>
+      expect(`${label} ${error.code ?? ""} ${error.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
 
     it("show, versions, version and events answer another session's artifact as not found, never with its data", async () => {
       const commands = new ArtifactsCommands();
@@ -366,13 +368,106 @@ describe("commands that read a caller-named file refuse before they read it (tur
       expect(await codeOf(foreignBlob)).toBe(await codeOf(unknownBlob));
     });
 
-    it("release activate refuses another session's artifact for a held turn (it would go live on the hosted site)", async () => {
+    it("release activate answers another session's artifact as not found for a held turn, even before it asks for a version", async () => {
       const error = await failure(() =>
         asHeld(() =>
           new ArtifactReleaseCommands().activate(foreign.id, undefined, "rel_1", "demo", undefined, true, false),
         ),
       );
-      expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*not made by this session/);
+      expect(`${error.code ?? ""} ${error.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
+      // a version that does not exist on a foreign artifact does not reveal the artifact either
+      const withVersion = await failure(() =>
+        asHeld(() =>
+          new ArtifactReleaseCommands().activate(foreign.id, "99", undefined, undefined, undefined, true, false),
+        ),
+      );
+      expect(`${withVersion.code ?? ""} ${withVersion.message}`).toMatch(/ARTIFACT_NOT_FOUND|not found/i);
+      expect(`${withVersion.code ?? ""} ${withVersion.message}`).not.toMatch(/version/i);
+    });
+
+    it("update, snapshot, restore, attach, archive and event on another session's artifact answer not found and change nothing", async () => {
+      const commands = new ArtifactsCommands();
+      const call = (name: string, ...args: unknown[]) =>
+        asHeld(() => (commands as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!(...args));
+      const before = getArtifact(foreign.id);
+      // every command is tried; the ones that did NOT answer not found are listed, so removing one guard names it
+      const unguarded: string[] = [];
+      for (const [name, args] of [
+        ["update", [foreign.id, "hacked title"]],
+        ["snapshot", [foreign.id]],
+        ["restore", [foreign.id, "1"]],
+        ["attach", [foreign.id, "task", "t-1"]],
+        ["archive", [foreign.id]],
+        ["event", [foreign.id, "started", "running"]],
+      ] as const) {
+        const outcome = await failure(() => call(name, ...args)).catch(() => null);
+        if (!outcome || outcome.code !== "ARTIFACT_NOT_FOUND") {
+          unguarded.push(name);
+        }
+      }
+      expect(unguarded).toEqual([]);
+      const after = getArtifact(foreign.id);
+      expect(after?.title).toBe(before?.title);
+      expect(after?.status).toBe(before?.status);
+      expect(after?.deletedAt).toBeUndefined();
+    });
+
+    it("the same commands still work on the turn's own artifact, and for the operator on any artifact", () => {
+      const commands = new ArtifactsCommands();
+      asHeld(() => commands.update(own.id, "renamed by its own session", undefined, undefined, undefined));
+      expect(getArtifact(own.id)?.title).toBe("renamed by its own session");
+      runWithContext(operator(), () => commands.update(foreign.id, "renamed by the operator"));
+      expect(getArtifact(foreign.id)?.title).toBe("renamed by the operator");
+    });
+
+    it("show of the turn's own artifact does not name another session's artifact in its lineage, links or events", () => {
+      const commands = new ArtifactsCommands();
+      const derived = createArtifact({
+        kind: "markdown",
+        title: "derived from someone else's",
+        sessionKey: SESSION,
+        lineage: { derivedFrom: foreign.id, note: `built on ${foreign.id} and ${own.id}` },
+      } as never);
+      commands.attach(derived.id, "artifact", foreign.id);
+      const shown = JSON.stringify(asHeld(() => commands.show(derived.id, true)));
+      expect(shown).not.toContain(foreign.id);
+      expect(shown).toContain("art_[hidden]");
+      expect(shown).toContain(own.id);
+      // the operator sees the real ids
+      expect(JSON.stringify(runWithContext(operator(), () => commands.show(derived.id, true)))).toContain(foreign.id);
+    });
+
+    it("a held turn's create stamps its own session key even when --session is given (it must see what it creates)", () => {
+      const commands = new ArtifactsCommands();
+      const args: unknown[] = new Array(28).fill(undefined);
+      args[0] = "markdown";
+      args[1] = "made with a label";
+      args[24] = "a-label-not-a-key";
+      args[27] = true;
+      const created = asHeld(() => (commands.create as (...a: unknown[]) => { artifact: { id: string } })(...args));
+      expect(getArtifact(created.artifact.id)?.sessionKey).toBe(SESSION);
+      expect(asHeld(() => commands.show(created.artifact.id, true)).artifact.id).toBe(created.artifact.id);
+    });
+
+    it("list --rich also shows a held turn only its own session's artifacts", () => {
+      const commands = new ArtifactsCommands();
+      const rich = asHeld(() =>
+        (commands.list as (...a: unknown[]) => { items: Array<{ id: string }> })(
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "500",
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+        ),
+      );
+      const ids = rich.items.map((entry) => entry.id);
+      expect(ids).toContain(own.id);
+      expect(ids).not.toContain(foreign.id);
     });
   });
 });
