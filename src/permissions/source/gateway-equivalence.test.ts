@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { capabilitiesAllowMediaSend } from "../../cli/media-send-access.js";
 import { canRunKnowledgeSearch } from "../../knowledge/prompt-section.js";
-import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
-import { getSnapshotPermissionSource, resetSnapshotPermissionSourceForTests } from "./local-snapshot.js";
+import { canWithCapabilities } from "../capability-snapshot.js";
+import { getSnapshotPermissionSource } from "./local-snapshot.js";
 
 let stateDir: string | null = null;
 
@@ -31,59 +31,50 @@ const SNAPSHOTS = [
   [cap("mutate", "media", "sen*")],
 ];
 
-describe("the gateway checks answer the same with the flag off and on", () => {
+const MEDIA = [
+  { permission: "mutate", objectType: "media", objectId: "send" },
+  { permission: "mutate", objectType: "media", objectId: "*" },
+  { permission: "mutate", objectType: "media.send", objectId: "*" },
+  { permission: "execute", objectType: "group", objectId: "media_send" },
+  { permission: "execute", objectType: "group", objectId: "media" },
+];
+const KNOWLEDGE = [
+  { permission: "execute", objectType: "group", objectId: "knowledge" },
+  { permission: "execute", objectType: "group", objectId: "knowledge_search" },
+  { permission: "read", objectType: "knowledge", objectId: "search" },
+  { permission: "read", objectType: "knowledge.search", objectId: "*" },
+];
+
+describe("the gateway checks answer what the capability matcher answers", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-gateway-equivalence-test-");
-    resetSnapshotPermissionSourceForTests();
   });
   afterEach(async () => {
-    resetSnapshotPermissionSourceForTests();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
 
-  function answers(): { media: boolean[]; knowledge: boolean[] } {
-    return {
-      media: SNAPSHOTS.map((snapshot) => capabilitiesAllowMediaSend(snapshot)),
-      knowledge: SNAPSHOTS.map((snapshot) => canRunKnowledgeSearch(snapshot)),
-    };
-  }
-
-  it("with the flag off (the default) the old path answers and the source is never asked", () => {
-    const off = answers();
-    expect(getSnapshotPermissionSource().status().reads).toBe(0);
+  it("media send and the Knowledge section equal the matcher over the same candidates, for every snapshot, through the source", () => {
+    const oracle = (snapshot: (typeof SNAPSHOTS)[number], candidates: typeof MEDIA) =>
+      candidates.some((c) => canWithCapabilities([...snapshot], c.permission, c.objectType, c.objectId));
+    const media = SNAPSHOTS.map((snapshot) => capabilitiesAllowMediaSend(snapshot));
+    const knowledge = SNAPSHOTS.map((snapshot) => canRunKnowledgeSearch(snapshot));
+    expect(media).toEqual(SNAPSHOTS.map((snapshot) => snapshot.length > 0 && oracle(snapshot, MEDIA)));
+    expect(knowledge).toEqual(SNAPSHOTS.map((snapshot) => oracle(snapshot, KNOWLEDGE)));
     // Sanity on the fixtures: the matrix has both yes and no for each check.
-    expect(off.media).toContain(true);
-    expect(off.media).toContain(false);
-    expect(off.knowledge).toContain(true);
-    expect(off.knowledge).toContain(false);
+    for (const answers of [media, knowledge]) {
+      expect(answers).toContain(true);
+      expect(answers).toContain(false);
+    }
   });
 
-  it("with the flag on the source answers, asked once per check and snapshot, and every answer is the same", () => {
-    const off = answers();
-    dbSetSetting("permissions.source.gateway", "source");
-    const on = answers();
-    expect(on).toEqual(off);
-    // Only the non-empty snapshots reach the source in the media check (an empty one is refused before it).
-    expect(getSnapshotPermissionSource().status().reads).toBeGreaterThan(SNAPSHOTS.length);
-  });
-
-  it("switching the flag back is immediate, and a typo keeps the old path", () => {
-    dbSetSetting("permissions.source.gateway", "source");
-    answers();
-    const readsOn = getSnapshotPermissionSource().status().reads;
-    expect(readsOn).toBeGreaterThan(0);
-
-    dbSetSetting("permissions.source.gateway", "Source");
-    answers();
-    dbDeleteSetting("permissions.source.gateway");
-    answers();
-    expect(getSnapshotPermissionSource().status().reads).toBe(readsOn);
-  });
-
-  it("a flag on a different area does not move the gateway checks", () => {
-    dbSetSetting("permissions.source.turn", "source");
-    answers();
-    expect(getSnapshotPermissionSource().status().reads).toBe(0);
+  it("every check is a read of the source: no check decides on its own", () => {
+    const before = getSnapshotPermissionSource().status().reads;
+    capabilitiesAllowMediaSend([cap("mutate", "media", "send")]);
+    canRunKnowledgeSearch([cap("read", "knowledge", "search")]);
+    expect(getSnapshotPermissionSource().status().reads).toBe(before + 2);
+    // An empty snapshot is refused before the question is asked (a present context with no grants).
+    capabilitiesAllowMediaSend([]);
+    expect(getSnapshotPermissionSource().status().reads).toBe(before + 2);
   });
 });
