@@ -2350,6 +2350,7 @@ export class SlackSocketModeService {
           userId: message.userId,
           sessionKey: landingSessionKey,
           reason: ownerGuard.reason,
+          ...("code" in ownerGuard ? { code: ownerGuard.code } : {}),
         });
       }
     }

@@ -113,4 +113,65 @@ describe("owner DM guard", () => {
       ),
     ).toEqual({ blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: 0 });
   });
+
+  describe("one definition of owner (the permission source's, read once)", () => {
+    const shared = { peerKind: "dm", sessionKey: "agent:main:main" } as const;
+
+    it("holds the DM when every owner contact is blocked, with the close switch off: a blocked owner is a decision", () => {
+      const presence = { kind: "no_owner", blockedOwnerCount: 1 } as const;
+      expect(
+        evaluateOwnerDmGuard(
+          { ...shared, senderContactId: PEER },
+          { ownerPresence: () => presence, noOwnerClosed: () => false },
+        ),
+      ).toEqual({ blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: 0 });
+      // The blocked owner's own DM is held too: it is not an owner here (it was the tag's holder before).
+      expect(
+        evaluateOwnerDmGuard(
+          { ...shared, senderContactId: OWNER },
+          { ownerPresence: () => presence, noOwnerClosed: () => false },
+        ),
+      ).toEqual({ blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: 0 });
+    });
+
+    it("counts a pending owner as an owner and lets the other owners in", () => {
+      const presence = { kind: "owner", ownerContactIds: [OWNER], blockedOwnerCount: 1 } as const;
+      expect(evaluateOwnerDmGuard({ ...shared, senderContactId: OWNER }, { ownerPresence: () => presence })).toEqual({
+        blocked: false,
+        reason: "owner",
+      });
+      expect(
+        evaluateOwnerDmGuard({ ...shared, senderContactId: PEER }, { ownerPresence: () => presence }).blocked,
+      ).toBe(true);
+    });
+
+    it("fails closed on an unreadable presence", () => {
+      expect(
+        evaluateOwnerDmGuard(
+          { ...shared, senderContactId: PEER },
+          { ownerPresence: () => ({ kind: "unreadable", cause: "db locked" }) },
+        ),
+      ).toEqual({ blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: 0 });
+    });
+
+    it("hands the reading it made to the close decision: the owner question is asked once per message", () => {
+      let reads = 0;
+      let seen: unknown = null;
+      evaluateOwnerDmGuard(
+        { ...shared, senderContactId: PEER },
+        {
+          ownerPresence: () => {
+            reads += 1;
+            return { kind: "no_owner", blockedOwnerCount: 0 };
+          },
+          noOwnerClosed: (presence) => {
+            seen = presence;
+            return false;
+          },
+        },
+      );
+      expect(reads).toBe(1);
+      expect(seen).toEqual({ kind: "no_owner", blockedOwnerCount: 0 });
+    });
+  });
 });
