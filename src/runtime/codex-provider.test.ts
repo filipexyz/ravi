@@ -4851,10 +4851,13 @@ rl.on("line", (line) => {
     const result = await settle(session.events);
 
     expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
-    expect(failureText(result)).toContain("mcpServerStatus/list failed");
-    // What the operator can do: the version it was verified on, never a guess at the installed one.
-    expect(failureText(result)).toContain("verified on Codex 0.172.0");
-    expect(failureText(result)).toContain("Update Codex");
+    // The chat sentence: the cause in Portuguese and the code. A JSON-RPC refusal
+    // (an older Codex) is final; the English detail with the verified version is logged.
+    expect(failureText(result)).toContain("não informou quais servidores MCP carregou");
+    expect(failureText(result)).toContain("RUNTIME_CODEX_MCP_ISOLATION");
+    expect(failureText(result)).toContain('"recoverable":false');
+    // What the operator can do, never a guess at the installed version.
+    expect(failureText(result)).toContain("codex --version");
     expect(fake.requests().map((request) => request.method)).not.toContain("turn/start");
   }, 20_000);
 
@@ -4870,7 +4873,9 @@ rl.on("line", (line) => {
     const result = await settle(session.events);
 
     expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
-    expect(failureText(result)).toContain("Ravi could not read Codex configuration");
+    expect(failureText(result)).toContain("não conseguiu ler um arquivo de configuração");
+    // The file's path stays in the daemon log, never in the chat sentence.
+    expect(failureText(result)).not.toContain(codexHome);
     expect(fake.argv()).toHaveLength(0);
   }, 20_000);
 
@@ -4925,7 +4930,7 @@ rl.on("line", (line) => {
     const result = await settle(session.events);
 
     expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
-    expect(failureText(result)).toContain("MCP server");
+    expect(failureText(result)).toContain("chamou uma ferramenta do servidor MCP");
   }, 20_000);
 
   it("respawns the app-server when the configured servers change between turns", async () => {
