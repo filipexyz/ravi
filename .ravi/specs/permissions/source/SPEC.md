@@ -136,6 +136,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - The turn's channel and account are handed to the source (a chat that resolves only with them is not a false
   `different`). Only the latest decision per (agent, person, chat) is compared, and its hash is the one computed when
   the turn started: a grant changed during the turn shows up in the next one.
+- Direct person turns that carried the capabilities of a task (a task barrier on the session: `taskSelf` on the decision event) are left out of the comparison and counted in `excludedTaskSelf`: that part of their authority is built from the session, which the replay cannot rebuild from ids, so a difference there is by design and not a defect. The command says how many it left out. A decision written before the field existed has none and is compared.
 - A read that fails is `unavailable` with its code, never `same` and never `different`. A window with more events than
   the scan reads (20 000) says `truncated`, for the compared turns and for the missing ones alike: the origin filter runs
   in the query before the limit, so turns of other origins never push a person turn out of the scan; the window is read
@@ -154,6 +155,10 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   observation, bridge or human-request caller). Every other kind of turn (job, relay, cron, trigger, observation, task,
   bridge, app hook) is still derived in the runtime and moves behind the source one kind at a time, each deleting its
   old path; so is a human turn with no chat, which the source cannot be asked about with ids.
+- The derivation moves behind the source in steps, each deleting what it moves. 1b-0a: who acted and where
+  (`turn-actor.ts`: the actor principal, the chat principal and the actor resolution) is read in the source from the
+  message metadata; the runtime hands in the two facts about the surface only it can compute (whether the prompt and the
+  actor carry an external surface, which knows the local sentinel that is not one). Pure, no store, no runtime import.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

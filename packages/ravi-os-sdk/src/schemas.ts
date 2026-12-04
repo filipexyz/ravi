@@ -103292,6 +103292,9 @@ export const PermissionsDiffReturnSchema = {
       },
       "type": "array"
     },
+    "excludedTaskSelf": {
+      "type": "number"
+    },
     "missingDecision": {
       "items": {
         "additionalProperties": false,
@@ -103437,6 +103440,7 @@ export const PermissionsDiffReturnSchema = {
     "unavailable",
     "missingDecision",
     "recordingStartedAt",
+    "excludedTaskSelf",
     "coveredDays",
     "windowCovered",
     "truncated"

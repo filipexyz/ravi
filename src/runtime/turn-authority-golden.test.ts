@@ -300,4 +300,43 @@ describe("the authority a direct human turn is issued (golden)", () => {
     expect(reads()).toBe(before);
     resetLocalPermissionSourceForTests();
   });
+
+  it("names the actor and the chat of a direct turn from the message metadata, as the source reads them", () => {
+    const chat = groupChat("120363400000009201@g.us", "Actor and chat");
+    const ana = createContact({ phone: "5511900009201", name: "Ana", status: "allowed" });
+    const context = buildTurn("actor-chat", promptInChat(ana.id, chat));
+    expect(context.metadata).toMatchObject({
+      actorPrincipal: `contact:${ana.id}`,
+      surfacePrincipal: `chat:${chat.id}`,
+      actorResolution: "resolved",
+      directHumanTurn: true,
+    });
+    // No actor named on an external surface fails closed: the turn is not a person's.
+    const noActor = buildTurn("no-actor", {
+      ...promptInChat(ana.id, chat),
+      source: { ...promptInChat(ana.id, chat).source!, actorType: undefined, contactId: undefined },
+      context: { ...promptInChat(ana.id, chat).context!, actorType: undefined, contactId: undefined },
+    });
+    expect(noActor.metadata).toMatchObject({ actorResolution: "missing_contact" });
+    expect(noActor.metadata?.directHumanTurn).not.toBe(true);
+  });
+
+  it("answers only for the person and the chat of the turn it is handed", () => {
+    const chat = groupChat("120363400000009301@g.us", "Asked about");
+    const ana = createContact({ phone: "5511900009301", name: "Ana", status: "allowed" });
+    const bia = createContact({ phone: "5511900009302", name: "Bia", status: "allowed" });
+    const other = groupChat("120363400000009303@g.us", "Another chat");
+    const turn = { agentId: agent.id, prompt: promptInChat(ana.id, chat), capabilities: [] };
+    const ask = (contactId: string, chatId: string) =>
+      getLocalPermissionSource().decide({ kind: "person-turn", agentId: agent.id, contactId, chatId, turn });
+    // The turn is Ana's in this chat: asked about her, it answers.
+    expect(ask(ana.id, chat.id).issuance?.metadata).toMatchObject({ actorPrincipal: `contact:${ana.id}` });
+    // Asked about another person or another chat with that turn, it refuses instead of answering for who was not asked.
+    for (const [contactId, chatId] of [
+      [bia.id, chat.id],
+      [ana.id, other.id],
+    ] as const) {
+      expect(() => ask(contactId, chatId)).toThrow(/not the turn of the person and chat that were asked/);
+    }
+  });
 });

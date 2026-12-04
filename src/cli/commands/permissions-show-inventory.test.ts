@@ -191,6 +191,7 @@ describe("ravi permissions show and inventory", () => {
       unavailable: [],
       missingDecision: [],
       recordingStartedAt: 1,
+      excludedTaskSelf: 0,
       coveredDays: 30,
       windowCovered: true,
       truncated: false,
@@ -226,6 +227,10 @@ describe("ravi permissions show and inventory", () => {
     } as never);
     expect(unreadable).toContain("origin is unknown");
     expect(unreadable).not.toContain("zero difference");
+    // Task turns left out are said, with how many, and do not stop a clean report.
+    const left = printed({ ...base, excludedTaskSelf: 3 });
+    expect(left).toContain("3 turn(s) with a task barrier left out");
+    expect(left).toContain("zero difference");
     const cut = printed({ ...base, truncated: true });
     expect(cut).toContain("truncated");
     expect(cut).not.toContain("zero difference");

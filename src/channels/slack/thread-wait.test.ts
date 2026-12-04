@@ -17,11 +17,14 @@ import {
   decideThreadWait,
   getThreadWaitWatch,
   THREAD_WAIT_DEFAULT_DEADLINE_MINUTES,
+  THREAD_WAIT_PERSON_QUIET_MS,
+  THREAD_WAIT_PR_REPROBE_MS,
   threadWaitDeadlineMs,
   threadWaitMaxRechecks,
   type ThreadWaitInput,
   type ThreadWaitWatch,
-} from "./thread-wait.js";
+} from "../../threads/wait.js";
+import { reconcileThreadWaitRule, type ThreadWaitPorts } from "../../threads/wait-reconcile.js";
 
 const NOW = 1_800_000_000_000;
 const CI_MS = 15 * 60_000;
@@ -120,6 +123,50 @@ describe("decideThreadWait", () => {
       kind: "recheck",
       attempt: 2,
     });
+  });
+});
+
+describe("decideThreadWait: never silent forever", () => {
+  it("a turn with no recorded origin holds the rule for a day, then the wait is counted without waking the thread", () => {
+    const turn = { turnId: "t1", startedAt: NOW - CI_MS - 10, completedAt: NOW - CI_MS - 1 };
+    expect(decideThreadWait(input({ turn, turnOrigin: "unknown" }))).toEqual({ kind: "none" });
+    const old = {
+      turnId: "t1",
+      startedAt: NOW - THREAD_WAIT_PERSON_QUIET_MS - 10,
+      completedAt: NOW - THREAD_WAIT_PERSON_QUIET_MS,
+    };
+    expect(decideThreadWait(input({ turn: old, turnOrigin: "unknown" }))).toMatchObject({
+      kind: "recheck",
+      wakeThread: false,
+    });
+    // A person's turn, too: shown and counted, never a wake of the model in their conversation.
+    expect(decideThreadWait(input({ turn: old, turnOrigin: "human" }))).toMatchObject({
+      kind: "recheck",
+      wakeThread: false,
+    });
+    // The runtime's own background wake is not a person.
+    expect(decideThreadWait(input({ turn, turnOrigin: "background" }))).toMatchObject({
+      kind: "recheck",
+      wakeThread: true,
+    });
+  });
+
+  it("a wait already told is read again on its PR, at most once an hour, and only when it names a PR", () => {
+    const told = watch({ rechecks: 0, informedAt: NOW - THREAD_WAIT_PR_REPROBE_MS, lastRecheckAt: null });
+    expect(decideThreadWait(input({ watch: told, namesPr: true }))).toEqual({
+      kind: "reprobe",
+      waitKey: "ci:filipexyz/ravi#1",
+      rechecks: 0,
+    });
+    expect(decideThreadWait(input({ watch: told, namesPr: false }))).toEqual({ kind: "none" });
+    const recent = watch({ rechecks: 0, informedAt: NOW - 10 * 60_000, lastRecheckAt: null });
+    expect(decideThreadWait(input({ watch: recent, namesPr: true }))).toEqual({ kind: "none" });
+    const checked = watch({
+      rechecks: 0,
+      informedAt: NOW - 5 * THREAD_WAIT_PR_REPROBE_MS,
+      stateCheckedAt: NOW - 60_000,
+    });
+    expect(decideThreadWait(input({ watch: checked, namesPr: true }))).toEqual({ kind: "none" });
   });
 });
 
@@ -447,6 +494,203 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
     await tick(at + 170_000 + CI_MS + 1_000);
     expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(2);
     expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 2 });
+  });
+
+  function armFollowFor(pr: number) {
+    dbCreateTrigger({
+      name: `gh-follow:filipexyz/ravi#${pr}`,
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: childName,
+    });
+  }
+
+  it("#1089: a thread whose last turn was the runtime's own wake, on a PR that went into conflict, is told and woken", async () => {
+    // 28/11: the thread published, armed the CI follow, then the runtime's lost-task wake was its last turn.
+    seedTurn("c1", now - 3 * 60_000, now - 2 * 60_000, "background");
+    armFollowFor(1089);
+    const conflicted: PrCiState = { pr: "open", headSha: "92eb93f5acad833d", checks: "failure", conflict: true };
+    const probe = await tickWithProbe(now + CI_MS + 1_000, conflicted);
+    expect(probe).toHaveBeenCalledWith("filipexyz/ravi#1089");
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_conflict"]);
+    const [toParent, notice] = publishPrompt.mock.calls[0]!;
+    expect(toParent).toBe(parentKey);
+    expect((notice as { prompt: string }).prompt).toContain("em conflito com a base (head 92eb93f5)");
+    expect((notice as { prompt: string }).prompt).toContain("integrar a base por merge");
+    const [toThread, wake] = publishPrompt.mock.calls[1]!;
+    expect(toThread).toBe(childName);
+    expect((wake as { prompt: string }).prompt).toContain("integrate the base by merge (never rebase)");
+  });
+
+  it("a thread whose last turn had no recorded origin a day ago is not woken, but its parent is told the cause", async () => {
+    seedTurn("u1", now - 3 * 60_000, now - 2 * 60_000, "unknown");
+    armFollowFor(1089);
+    const conflicted: PrCiState = { pr: "open", headSha: "92eb93f5acad833d", checks: "success", conflict: true };
+    // Within the day: a person may be talking, nothing is sent.
+    await tickWithProbe(now + 2 * CI_MS, conflicted);
+    expect(events()).toEqual([]);
+    await tickWithProbe(now + THREAD_WAIT_PERSON_QUIET_MS + CI_MS, conflicted);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(publishPrompt.mock.calls[0]![0]).toBe(parentKey);
+  });
+
+  it("a wait told green is read again: told when the PR goes into conflict, quiet while unchanged, re-told after 12 h", async () => {
+    seedTurn("g2", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "aaaaaaaa11", checks: "success", conflict: false };
+    const toldAt = now + CI_MS + 1_000;
+    await tickWithProbe(toldAt, green);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ informedState: "open|aaaaaaaa11|success|merges" });
+
+    // An hour later, unchanged: read, nothing sent.
+    const unchanged = await tickWithProbe(toldAt + THREAD_WAIT_PR_REPROBE_MS, green);
+    expect(unchanged).toHaveBeenCalledTimes(1);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    // Within the next hour the PR is not read again.
+    const early = await tickWithProbe(toldAt + THREAD_WAIT_PR_REPROBE_MS + 10 * 60_000, green);
+    expect(early).not.toHaveBeenCalled();
+
+    // `dev` moved and the PR now conflicts: the parent and the thread are told, once.
+    const conflicted: PrCiState = { ...green, conflict: true };
+    await tickWithProbe(toldAt + 2 * THREAD_WAIT_PR_REPROBE_MS + 1, conflicted);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed", "thread.wait_conflict"]);
+    expect((publishPrompt.mock.calls[1]![1] as { prompt: string }).prompt).toContain("a PR mudou");
+    expect((publishPrompt.mock.calls[1]![1] as { prompt: string }).prompt).toContain("em conflito com a base");
+  });
+
+  it("a wait on a PR still open and unchanged is re-told after the long interval, never in a loop", async () => {
+    seedTurn("g3", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "bbbbbbbb22", checks: "success", conflict: false };
+    const toldAt = now + CI_MS + 1_000;
+    await tickWithProbe(toldAt, green);
+    for (let hour = 1; hour < 12; hour++) await tickWithProbe(toldAt + hour * THREAD_WAIT_PR_REPROBE_MS + hour, green);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    await tickWithProbe(toldAt + 12 * THREAD_WAIT_PR_REPROBE_MS + 12, green);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+    expect((publishPrompt.mock.calls[1]![1] as { prompt: string }).prompt).toContain(
+      "segue parada 12 h depois do último aviso",
+    );
+    // The re-told notice restarts the interval.
+    await tickWithProbe(toldAt + 13 * THREAD_WAIT_PR_REPROBE_MS + 13, green);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+  });
+
+  it("re-told unchanged at most 3 times, the interval doubling (12, 24, 48 h); then only a change is told", async () => {
+    seedTurn("cap1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "cccccccc33", checks: "success", conflict: false };
+    const hour = THREAD_WAIT_PR_REPROBE_MS;
+    let at = now + CI_MS + 1_000;
+    await tickWithProbe(at, green);
+    const told = () => events().filter((event) => event === "thread.wait_changed").length;
+    // Walk hour by hour for 10 days: re-told at +12 h, then +24 h after that, then +48 h after that, then never.
+    const toldAt: number[] = [];
+    for (let h = 1; h <= 240; h++) {
+      const before = told();
+      await tickWithProbe(at + h * hour + h, green);
+      if (told() > before) toldAt.push(h);
+    }
+    expect(toldAt).toEqual([12, 36, 84]);
+    expect((publishPrompt.mock.calls.at(-1)![1] as { prompt: string }).prompt).toContain("Último aviso sem mudança");
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ reinforms: 3 });
+    // A change is still told, and it resets the count.
+    at = at + 242 * hour;
+    await tickWithProbe(at, { ...green, conflict: true });
+    expect(told()).toBe(4);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ reinforms: 0 });
+  });
+
+  it("a PR closed after the notice is told once and then stays quiet", async () => {
+    seedTurn("cl1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "dddddddd44", checks: "success", conflict: false };
+    const at = now + CI_MS + 1_000;
+    await tickWithProbe(at, green);
+    const closed: PrCiState = { pr: "closed", headSha: "dddddddd44", checks: "none" };
+    await tickWithProbe(at + THREAD_WAIT_PR_REPROBE_MS + 1, closed);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+    for (const h of [13, 40, 100, 300]) await tickWithProbe(at + h * THREAD_WAIT_PR_REPROBE_MS + h, closed);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+  });
+
+  it("a wait told before fingerprints existed is seeded silently on its first read; a conflict is still told", async () => {
+    seedTurn("leg1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "eeeeeeee55", checks: "success", conflict: false };
+    const at = now + CI_MS + 1_000;
+    await tickWithProbe(at, green);
+    // The row as an older release left it: told, but with no fingerprint.
+    getDb().prepare("UPDATE slack_thread_wait_watch SET informed_state = NULL, state_checked_at = NULL").run();
+    await tickWithProbe(at + THREAD_WAIT_PR_REPROBE_MS + 1, { ...green, headSha: "ffffffff66" });
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ informedState: "open|ffffffff66|success|merges" });
+
+    getDb().prepare("UPDATE slack_thread_wait_watch SET informed_state = NULL, state_checked_at = NULL").run();
+    await tickWithProbe(at + 3 * THREAD_WAIT_PR_REPROBE_MS, { ...green, conflict: true });
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed", "thread.wait_conflict"]);
+  });
+
+  it("the conflict wake shares the per-tick budget: with none left only the parent is told", async () => {
+    seedTurn("b1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const conflicted: PrCiState = { pr: "open", headSha: "abababab77", checks: "success", conflict: true };
+    const calls: string[] = [];
+    const ports = (at: number): ThreadWaitPorts => ({
+      now: at,
+      probePr: async () => conflicted,
+      showWait: async () => true,
+      canWakeThread: true,
+      wakeThread: async ({ kind }) => {
+        calls.push(`wake:${kind}`);
+      },
+      informParent: async ({ kind }) => {
+        calls.push(`parent:${kind}`);
+      },
+    });
+    const subject = {
+      requestId,
+      open: true,
+      childSessionKey: childKey,
+      childSessionName: childName,
+      turn: { turnId: "b1", startedAt: now - 3 * 60_000, completedAt: now - 2 * 60_000 },
+      turnOrigin: "agent" as const,
+      queuedPrompt: false,
+      returnFollowup: null,
+      parentSessionName: () => parentKey,
+    };
+    const empty = { nudges: 0 };
+    await reconcileThreadWaitRule(subject, ports(now + CI_MS + 1_000), empty);
+    expect(calls).toEqual(["parent:resolved"]);
+    expect(empty.nudges).toBe(0);
+
+    // A new head in conflict, with budget: the thread is woken and the budget spent.
+    const budget = { nudges: 1 };
+    const later: ThreadWaitPorts = {
+      ...ports(now + CI_MS + THREAD_WAIT_PR_REPROBE_MS + 2_000),
+      probePr: async () => ({ ...conflicted, headSha: "cdcdcdcd88" }),
+    };
+    await reconcileThreadWaitRule(subject, later, budget);
+    expect(calls).toEqual(["parent:resolved", "parent:changed", "wake:conflict"]);
+    expect(budget.nudges).toBe(0);
+  });
+
+  it("a merge wait on a PR in conflict is told to the parent at its first deadline, with the cause", async () => {
+    seedTurn("h1", now - 3 * 60_000, now - 2 * 60_000);
+    openHandoff({
+      childSessionKey: childKey,
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: "filipexyz/ravi#1089@92eb93f5acad833dfd6921be4d9f17eec0595fff",
+      now,
+    });
+    const conflicted: PrCiState = { pr: "open", headSha: "92eb93f5acad833d", checks: "success", conflict: true };
+    const probe = await tickWithProbe(now + 30 * 60_000 + 1_000, conflicted);
+    expect(probe).toHaveBeenCalledWith("filipexyz/ravi#1089@92eb93f5acad833dfd6921be4d9f17eec0595fff");
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(publishPrompt.mock.calls[0]![0]).toBe(parentKey);
+    expect((publishPrompt.mock.calls[0]![1] as { prompt: string }).prompt).toContain("está aguardando merge");
   });
 
   it("a thread conversing with a person shows its wait but is not woken", async () => {

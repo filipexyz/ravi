@@ -116182,6 +116182,9 @@
                       },
                       "type": "array"
                     },
+                    "excludedTaskSelf": {
+                      "type": "number"
+                    },
                     "missingDecision": {
                       "items": {
                         "additionalProperties": false,
@@ -116327,6 +116330,7 @@
                     "unavailable",
                     "missingDecision",
                     "recordingStartedAt",
+                    "excludedTaskSelf",
                     "coveredDays",
                     "windowCovered",
                     "truncated"

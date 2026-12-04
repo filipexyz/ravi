@@ -1,14 +1,14 @@
-import { executeWrite } from "../../db/write-retry.js";
-import type { PrCiState } from "../../hooks/gh-pr-ci-state.js";
-import { listDecisions } from "../../decisions/store.js";
-import { HANDOFF_KINDS, type HandoffKind, listHandoffs } from "../../handoffs/store.js";
-import { DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS } from "../../runtime/background-work.js";
-import { BACKGROUND_TASK_LOST_EVENT } from "../../runtime/restart-background-tasks.js";
-import type { TurnOrigin } from "../../runtime/turn-provenance.js";
-import { dbGetSetting, getDb } from "../../router/router-db.js";
-import type { SessionTurnRecord } from "../../session-trace/types.js";
-import { GH_FOLLOW_TRIGGER_PREFIX, isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
-import { dbListTriggers } from "../../triggers/triggers-db.js";
+import { executeWrite } from "../db/write-retry.js";
+import { parsePrRef, prCiStateSignature, type PrCiState } from "../hooks/gh-pr-ci-state.js";
+import { listDecisions } from "../decisions/store.js";
+import { HANDOFF_KINDS, type HandoffKind, listHandoffs } from "../handoffs/store.js";
+import { DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS } from "../runtime/background-work.js";
+import { BACKGROUND_TASK_LOST_EVENT } from "../runtime/restart-background-tasks.js";
+import type { TurnOrigin } from "../runtime/turn-provenance.js";
+import { dbGetSetting, getDb } from "../router/router-db.js";
+import type { SessionTurnRecord } from "../session-trace/types.js";
+import { GH_FOLLOW_TRIGGER_PREFIX, isGhFollowTriggerName } from "../triggers/follow-trigger-names.js";
+import { dbListTriggers } from "../triggers/triggers-db.js";
 
 /**
  * Waiting thread rule.
@@ -58,12 +58,31 @@ export const THREAD_WAIT_DEFAULT_DEADLINE_MINUTES: Record<ThreadWaitKind, number
   decision: 120,
 };
 export const THREAD_WAIT_DEFAULT_MAX_RECHECKS = 3;
+/**
+ * A person writing in the thread keeps the rule away (the thread is talking to them), but not forever: a
+ * latest turn with no recorded origin (`unknown`) is also read as a person, and the runtime's own wakes used
+ * to land there. After this long with no other turn the wait is counted again, without waking the thread.
+ */
+export const THREAD_WAIT_PERSON_QUIET_MS = 24 * 60 * 60_000;
+/** How often a wait already told to the parent, on a PR still open, reads the PR again (state change only). */
+export const THREAD_WAIT_PR_REPROBE_MS = 60 * 60_000;
+/** A wait on a PR still open and still not moving is told to the parent again after this long. */
+export const THREAD_WAIT_DEFAULT_REINFORM_MINUTES = 12 * 60;
+export const THREAD_WAIT_REINFORM_SETTING = "threads.wait.reinformMinutes";
+/**
+ * A wait whose PR stays open and unchanged is told again at most this many times (after the re-inform
+ * interval, doubling each time: 12 h, 24 h, 48 h by default). After that only a change of the PR is told:
+ * the attention of the parent is the cost, and a decision already told is not repeated.
+ */
+export const THREAD_WAIT_MAX_UNCHANGED_REINFORMS = 3;
 export const THREAD_WAIT_MAX_RECHECKS_SETTING = "threads.wait.maxRechecks";
 export function threadWaitDeadlineSetting(kind: ThreadWaitKind): string {
   return `threads.wait.${kind}.deadlineMinutes`;
 }
 /** Event id prefix of the recheck turn. */
 export const THREAD_WAIT_RECHECK_EVENT_PREFIX = "slack-thread-wait-recheck:";
+/** Event id prefix of the turn that tells a thread its PR went into conflict. */
+export const THREAD_WAIT_CONFLICT_EVENT_PREFIX = "slack-thread-wait-conflict:";
 
 export const THREAD_WAIT_LABELS: Record<ThreadWaitKind, string> = {
   ci: "CI",
@@ -90,6 +109,12 @@ export interface ThreadWaitWatch {
   informedAt: number | null;
   cardWaitKey: string | null;
   updatedAt: number;
+  /** Fingerprint of the PR (see `prCiStateSignature`) when the parent was last told; null when unread. */
+  informedState?: string | null;
+  /** When the PR of a wait already told to the parent was last read. */
+  stateCheckedAt?: number | null;
+  /** Notices since the last change of the PR that told it unchanged (see THREAD_WAIT_MAX_UNCHANGED_REINFORMS). */
+  reinforms?: number;
 }
 
 export type ThreadWaitTurn = Pick<SessionTurnRecord, "turnId" | "startedAt" | "completedAt">;
@@ -112,13 +137,23 @@ export interface ThreadWaitInput {
   progressSince: (since: number) => boolean;
   /** Any turn of the thread since the parent was told (no recheck echo to skip). Defaults to `progressSince`. */
   progressSinceInform?: (since: number) => boolean;
+  /** The wait names a PR (`owner/repo#n` or `owner/repo#n@<sha>`): its state can be read again. */
+  namesPr?: boolean;
+  /** Minimum time between two reads of the PR of a wait the parent was already told about. */
+  reprobeMs?: number;
 }
 
 export type ThreadWaitAction =
   | { kind: "none" }
   /** `wakeThread: false`: the core counts the deadline without a turn (see `threadWaitWakesThread`). */
   | { kind: "recheck"; waitKey: string; attempt: number; deadlineAt: number; wakeThread: boolean }
-  | { kind: "inform"; waitKey: string; rechecks: number };
+  | { kind: "inform"; waitKey: string; rechecks: number }
+  /**
+   * The parent was told about this wait and nothing moved since, but the wait names a PR still worth
+   * reading: read it again and tell the parent only when it changed (conflict, new head, CI result) or
+   * after the long re-inform interval.
+   */
+  | { kind: "reprobe"; waitKey: string; rechecks: number };
 
 const NONE: ThreadWaitAction = { kind: "none" };
 
@@ -150,20 +185,27 @@ export function decideThreadWait(input: ThreadWaitInput): ThreadWaitAction {
   if (!input.threadOpen || !wait) return NONE;
   if (turn && turn.completedAt === null) return NONE;
   if (input.queuedPrompt) return NONE;
-  // A person in the thread is there to read it; the thread is talking to them.
-  if (turn && (input.turnOrigin === "human" || input.turnOrigin === "unknown")) return NONE;
+  // A person in the thread is there to read it; the thread is talking to them. A turn with no recorded
+  // origin counts as a person, but only for a while: past THREAD_WAIT_PERSON_QUIET_MS with no other turn
+  // nobody is talking, and the wait is counted again without waking the thread's model.
+  const personTurn = turn !== null && (input.turnOrigin === "human" || input.turnOrigin === "unknown");
+  if (personTurn && now - (turn.completedAt ?? turn.startedAt) < THREAD_WAIT_PERSON_QUIET_MS) return NONE;
   const waitKey = threadWaitKey(wait);
   const deadlineAt = threadWaitDeadlineAt(wait, turn, watch, input.deadlineMs);
   if (now < deadlineAt) return NONE;
   // The parent was already told about this wait (settled CI, or the recheck limit): asking again waits
-  // for progress or a new wait.
+  // for progress or a new wait. A wait on a PR is read again now and then: a PR that went into conflict
+  // or got a new head after the notice must not sit unseen (#1089, 28/11 → 04/12).
   if (
     watch?.waitKey === waitKey &&
     watch.informedAt !== null &&
     watch.informedAt !== undefined &&
     !(input.progressSinceInform ?? input.progressSince)(watch.informedAt)
   ) {
-    return NONE;
+    if (!input.namesPr) return NONE;
+    const lastRead = Math.max(watch.informedAt, watch.stateCheckedAt ?? 0);
+    if (now - lastRead < (input.reprobeMs ?? THREAD_WAIT_PR_REPROBE_MS)) return NONE;
+    return { kind: "reprobe", waitKey, rechecks: watch.rechecks };
   }
   const rechecks = rechecksWithoutProgress(input, waitKey);
   if (rechecks >= input.maxRechecks) {
@@ -171,8 +213,26 @@ export function decideThreadWait(input: ThreadWaitInput): ThreadWaitAction {
     if (watch?.informedAt !== null && watch?.informedAt !== undefined && watch.waitKey === waitKey) return NONE;
     return { kind: "inform", waitKey, rechecks };
   }
-  return { kind: "recheck", waitKey, attempt: rechecks + 1, deadlineAt, wakeThread: threadWaitWakesThread(wait.kind) };
+  return {
+    kind: "recheck",
+    waitKey,
+    attempt: rechecks + 1,
+    deadlineAt,
+    // Never wake a thread whose latest turn was a person's: only the core counts its deadline.
+    wakeThread: threadWaitWakesThread(wait.kind) && !personTurn,
+  };
 }
+
+/** The PR a wait names, when it names one: a CI follow (`owner/repo#n`) or a handoff ref (`owner/repo#n@<sha>`). */
+export function threadWaitPrRef(wait: ThreadWait): string | null {
+  return wait.ref && parsePrRef(wait.ref) ? wait.ref : null;
+}
+
+export function threadWaitReinformMs(): number {
+  return positiveSetting(THREAD_WAIT_REINFORM_SETTING, THREAD_WAIT_DEFAULT_REINFORM_MINUTES) * 60_000;
+}
+
+export { prCiStateSignature };
 
 function positiveSetting(key: string, fallback: number): number {
   const raw = dbGetSetting(key);
@@ -293,6 +353,9 @@ interface WatchRow {
   informed_at: number | null;
   card_wait_key: string | null;
   updated_at: number;
+  informed_state: string | null;
+  state_checked_at: number | null;
+  reinforms: number | null;
 }
 
 export function getThreadWaitWatch(requestId: string): ThreadWaitWatch | null {
@@ -308,6 +371,9 @@ export function getThreadWaitWatch(requestId: string): ThreadWaitWatch | null {
         informedAt: row.informed_at,
         cardWaitKey: row.card_wait_key,
         updatedAt: row.updated_at,
+        informedState: row.informed_state ?? null,
+        stateCheckedAt: row.state_checked_at ?? null,
+        reinforms: row.reinforms ?? 0,
       }
     : null;
 }
@@ -330,8 +396,9 @@ function writeThreadWaitWatch(
           db
             .prepare(`
         INSERT INTO slack_thread_wait_watch
-          (request_id, wait_key, rechecks, last_recheck_at, informed_at, card_wait_key, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
+          (request_id, wait_key, rechecks, last_recheck_at, informed_at, card_wait_key, updated_at,
+           informed_state, state_checked_at, reinforms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
       `)
             .run(
               requestId,
@@ -341,6 +408,9 @@ function writeThreadWaitWatch(
               next.informedAt,
               next.cardWaitKey,
               next.updatedAt,
+              next.informedState ?? null,
+              next.stateCheckedAt ?? null,
+              next.reinforms ?? 0,
             ).changes > 0
         );
       }
@@ -348,7 +418,8 @@ function writeThreadWaitWatch(
         db
           .prepare(`
         UPDATE slack_thread_wait_watch
-        SET wait_key = ?, rechecks = ?, last_recheck_at = ?, informed_at = ?, card_wait_key = ?, updated_at = ?
+        SET wait_key = ?, rechecks = ?, last_recheck_at = ?, informed_at = ?, card_wait_key = ?, updated_at = ?,
+            informed_state = ?, state_checked_at = ?, reinforms = ?
         WHERE request_id = ? AND updated_at = ? AND wait_key IS ? AND rechecks = ?
       `)
           .run(
@@ -358,6 +429,9 @@ function writeThreadWaitWatch(
             next.informedAt,
             next.cardWaitKey,
             next.updatedAt,
+            next.informedState ?? null,
+            next.stateCheckedAt ?? null,
+            next.reinforms ?? 0,
             requestId,
             expected.updatedAt,
             expected.waitKey,
@@ -376,6 +450,9 @@ function baseWatch(watch: ThreadWaitWatch | null): Omit<ThreadWaitWatch, "reques
     lastRecheckAt: watch?.lastRecheckAt ?? null,
     informedAt: watch?.informedAt ?? null,
     cardWaitKey: watch?.cardWaitKey ?? null,
+    informedState: watch?.informedState ?? null,
+    stateCheckedAt: watch?.stateCheckedAt ?? null,
+    reinforms: watch?.reinforms ?? 0,
   };
 }
 
@@ -395,18 +472,23 @@ export function claimThreadWaitRecheck(
       rechecks: action.attempt,
       lastRecheckAt: now,
       informedAt: null,
+      informedState: null,
+      stateCheckedAt: null,
+      reinforms: 0,
       updatedAt: Math.max(now, (watch?.updatedAt ?? 0) + 1),
     },
     "thread-wait-recheck-claim",
   );
 }
 
-/** Claim the single parent notice for this wait. */
+/** Claim the parent notice for this wait, with the PR fingerprint it tells (null when no PR was read). */
 export function claimThreadWaitInform(
   requestId: string,
   watch: ThreadWaitWatch | null,
-  action: Extract<ThreadWaitAction, { kind: "inform" }>,
+  action: { waitKey: string; rechecks: number },
   now: number,
+  informedState: string | null = null,
+  reinforms = 0,
 ): boolean {
   return writeThreadWaitWatch(
     requestId,
@@ -416,9 +498,35 @@ export function claimThreadWaitInform(
       waitKey: action.waitKey,
       rechecks: action.rechecks,
       informedAt: now,
+      informedState,
+      stateCheckedAt: now,
+      reinforms,
       updatedAt: Math.max(now, (watch?.updatedAt ?? 0) + 1),
     },
     "thread-wait-inform-claim",
+  );
+}
+
+/**
+ * Record that the PR of an already-told wait was read now and nothing is told: the next read waits again.
+ * `seed` records the fingerprint of a wait told before fingerprints existed, without a notice.
+ */
+export function claimThreadWaitStateCheck(
+  requestId: string,
+  watch: ThreadWaitWatch,
+  now: number,
+  seed?: string,
+): boolean {
+  return writeThreadWaitWatch(
+    requestId,
+    watch,
+    {
+      ...baseWatch(watch),
+      stateCheckedAt: now,
+      ...(seed !== undefined ? { informedState: seed } : {}),
+      updatedAt: Math.max(now, watch.updatedAt + 1),
+    },
+    "thread-wait-state-check",
   );
 }
 
@@ -433,7 +541,8 @@ export function restoreThreadWaitWatch(requestId: string, previous: ThreadWaitWa
       }
       db.prepare(`
         UPDATE slack_thread_wait_watch
-        SET wait_key = ?, rechecks = ?, last_recheck_at = ?, informed_at = ?, card_wait_key = ?, updated_at = ?
+        SET wait_key = ?, rechecks = ?, last_recheck_at = ?, informed_at = ?, card_wait_key = ?, updated_at = ?,
+            informed_state = ?, state_checked_at = ?, reinforms = ?
         WHERE request_id = ?
       `).run(
         previous.waitKey,
@@ -442,6 +551,9 @@ export function restoreThreadWaitWatch(requestId: string, previous: ThreadWaitWa
         previous.informedAt,
         previous.cardWaitKey,
         previous.updatedAt,
+        previous.informedState ?? null,
+        previous.stateCheckedAt ?? null,
+        previous.reinforms ?? 0,
         requestId,
       );
     },
@@ -541,6 +653,21 @@ export function buildThreadWaitRecheckPrompt(input: {
   ].join("\n");
 }
 
+/** The turn that tells a waiting thread its PR went into conflict with the base: cause, next step, way out. */
+export function buildThreadWaitConflictPrompt(input: {
+  parentSessionName: string;
+  wait: ThreadWait;
+  state: PrCiState;
+}): string {
+  const head = input.state.headSha ? ` (head ${input.state.headSha.slice(0, 8)})` : "";
+  return [
+    `[System] Execute: [from: ravi runtime] This thread waits on ${input.wait.kind}${input.wait.ref ? ` (${input.wait.ref})` : ""}, but the PR no longer merges into its base${head}: GitHub runs no CI on a conflicted head, so this wait never ends by itself.`,
+    "Next step: integrate the base by merge (never rebase), resolve the conflict, publish again, and report with `--awaiting review` once the quality gate of the new head is green.",
+    `If the PR is no longer this thread's work, or it was abandoned, close the thread with \`ravi sessions close-thread --return "<why>"\`. ${input.parentSessionName} was told the same cause.`,
+    "End with @@SILENT@@ so nothing new is posted in the thread.",
+  ].join("\n");
+}
+
 /**
  * A CI wait whose PR or check-runs already ended. The deadline passing on such a wait is not "CI is slow":
  * the thread missed (or never got) the event that ends it. The core reads the state itself and tells the
@@ -551,6 +678,13 @@ export function ciWaitSettlement(state: PrCiState | null): { settled: true; head
   const head = state.headSha ? ` (head ${state.headSha.slice(0, 8)})` : "";
   if (state.pr === "merged") return { settled: true, headline: "esperava CI, mas a PR já foi mergeada." };
   if (state.pr === "closed") return { settled: true, headline: "esperava CI, mas a PR foi fechada sem merge." };
+  if (state.conflict === true)
+    return {
+      settled: true,
+      headline:
+        `esperava CI, mas a PR está em conflito com a base${head}: nenhum CI roda num head em conflito, então ` +
+        "essa espera não termina sozinha. Próximo passo: integrar a base por merge (nunca rebase) e publicar de novo.",
+    };
   if (state.checks === "success") return { settled: true, headline: `esperava CI, que já terminou verde${head}.` };
   if (state.checks === "failure") return { settled: true, headline: `esperava CI, que já terminou vermelho${head}.` };
   if (state.checks === "none")
@@ -561,6 +695,30 @@ export function ciWaitSettlement(state: PrCiState | null): { settled: true; head
       headline: `esperava CI, mas nenhum check-run do SHA terminou com sucesso, só cancelados ou pulados${head}.`,
     };
   return { settled: false };
+}
+
+/**
+ * What the PR of a wait looks like now, in one line for the parent, with the next step when there is one.
+ * Used by every wait that names a PR (CI, review, merge): the parent reads the real cause, not "still waiting".
+ */
+export function describePrWaitState(state: PrCiState): string {
+  const head = state.headSha ? ` (head ${state.headSha.slice(0, 8)})` : "";
+  if (state.pr === "merged") return `a PR já foi mergeada${head}.`;
+  if (state.pr === "closed") return `a PR foi fechada sem merge${head}.`;
+  if (state.conflict === true)
+    return `a PR está em conflito com a base${head}: o CI não roda até integrar a base por merge e publicar de novo.`;
+  switch (state.checks) {
+    case "failure":
+      return `a PR está aberta e o CI do head terminou vermelho${head}.`;
+    case "pending":
+      return `a PR está aberta e o CI do head ainda roda${head}.`;
+    case "none":
+      return `a PR está aberta e o head não tem nenhum check-run${head}: o CI não começou.`;
+    case "inconclusive":
+      return `a PR está aberta e nenhum check-run do head terminou com sucesso, só cancelados ou pulados${head}: rodar o CI de novo.`;
+    default:
+      return `a PR está aberta com o CI do head verde${head}, sem merge.`;
+  }
 }
 
 /** One line for the recheck-limit notice of a CI wait still running. */
