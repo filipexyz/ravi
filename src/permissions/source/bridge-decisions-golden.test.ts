@@ -59,6 +59,13 @@ const TRIPLES: ReadonlyArray<{ name: string; cap: Cap }> = [
   { name: "other-session", cap: cap("access", "session", "someone-elses-session") },
 ];
 
+/** Half-asked capabilities: an empty permission, object type or object id. */
+const EDGE_ASKS: ReadonlyArray<readonly [string, string, string, string]> = [
+  ["empty-object", "execute", "executable", ""],
+  ["empty-type", "execute", "", "sleep"],
+  ["empty-permission", "", "executable", "sleep"],
+];
+
 /** The provider chain is configurable; a check over an explicit set must not depend on it. */
 const CHAINS: ReadonlyArray<{ name: string; value: string | null }> = [
   { name: "default", value: null },
@@ -265,6 +272,14 @@ describe("Console bridge capability checks (golden)", () => {
             triple.cap.permission,
             triple.cap.objectType,
             withSessionName(triple.cap, sessionName).objectId,
+          );
+        // A tool call can arrive with an empty name or object: what the check answers for a half-asked capability.
+        for (const [name, permission, objectType, objectId] of EDGE_ASKS)
+          rows[`${prefix}allowed|${set.name}|edge:${name}`] = bridgeCapabilityAllowed(
+            { bridgeTurnId: probe.turnId },
+            permission,
+            objectType,
+            objectId,
           );
         endTurn(probe.turnId);
       }
