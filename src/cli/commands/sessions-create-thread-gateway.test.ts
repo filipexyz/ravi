@@ -21,6 +21,7 @@ const { dbCreateAgent, dbUpdateAgent, dbUpsertChannel, dbUpsertChat, getDb } = a
 );
 const { attachChatToSession, getOrCreateSession, getSession, renameSessionName, updateSessionRuntimeProviderOverride } =
   await import("../../router/sessions.js");
+const { runWithContext } = await import("../context.js");
 const { buildRegistry } = await import("../registry-snapshot.js");
 const { dispatch } = await import("../../sdk/gateway/dispatcher.js");
 const { returnContractViolationCount } = await import("../../sdk/gateway/return-contract.js");
@@ -382,8 +383,9 @@ describe("create-thread --agent", () => {
       },
     );
     expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_FOUND" } });
-    expect(hidden.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
-    expect(hidden.body.error.message).toContain("cannot see agent hidden");
+    // An agent the caller cannot see answers like an absent one: the refusal does not tell it exists.
+    expect(hidden.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_FOUND" } });
+    expect(hidden.body.error.message).toBe(missing.body.error.message.replace("ghost", "hidden"));
     expect(stronger.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
     expect(stronger.body.error.message).toContain("never runs with more power than the one that opens it");
     expect(limited.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
@@ -412,6 +414,76 @@ describe("create-thread --agent", () => {
     const allowed = await createThread({ message: "Review the PR", agent: "reviewer" });
     expect(allowed.status).toBe(200);
     expect(allowed.body.child).toMatchObject({ agentId: "reviewer" });
+  });
+
+  it("refuses to materialize a child whose agent gained a grant after the request was checked", async () => {
+    createReviewerAgents();
+    const created = await createThread({ message: "Review the PR", agent: "reviewer" });
+    expect(created.status).toBe(200);
+    const requestId = created.body.requestId as string;
+    // The owner grants the reviewer more while the creation is still pending (a restart, a slow Slack root).
+    dbUpdateAgent("reviewer", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          capabilities: [
+            { permission: "execute", objectType: "group", objectId: "sessions" },
+            { permission: "execute", objectType: "group", objectId: "agents" },
+          ],
+        },
+      },
+    });
+    markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000300" });
+    const finalized = finalizeSlackThreadCreation(requestId, {
+      publishPrompt: async () => {},
+      publishEvent: async () => {},
+      publishOutbound: async () => {},
+    });
+    await expect(finalized).rejects.toThrow("gained grants after the request was checked (execute group:agents)");
+    expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000300")).toBeNull();
+  });
+
+  it("reopens a review fallback as the agent the replaced review ran as, never one chosen again", async () => {
+    createReviewerAgents();
+    const commands = new SessionCommands();
+    // The daemon reopens it with its own (operator) scope, not the author's: the agent must come from the record.
+    const daemon = {
+      contextId: "ctx_daemon_fallback",
+      agentId: "ravi",
+      context: {
+        ...context,
+        contextId: "ctx_daemon_fallback",
+        capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      },
+    } as unknown as Parameters<typeof runWithContext>[0];
+    const base = {
+      authorSessionKey: "agent:ravi:slack:ravi-slack:D1",
+      provider: "claude",
+      model: "opus",
+      effort: "medium",
+    };
+    const asReviewer = await runWithContext(daemon, () =>
+      commands.openReviewFallbackThread({
+        ...base,
+        message: "Review again",
+        idempotencyKey: "fallback-reviewer",
+        childAgent: "reviewer",
+      }),
+    );
+    // The replaced review had no agent (the author could not use the reviewer): the fallback stays clean.
+    const clean = await runWithContext(daemon, () =>
+      commands.openReviewFallbackThread({
+        ...base,
+        message: "Review again, clean",
+        idempotencyKey: "fallback-clean",
+      }),
+    );
+    const row = (requestId: string) =>
+      getDb()
+        .prepare("SELECT child_agent_id, workspace_instructions FROM slack_thread_lifecycle WHERE request_id = ?")
+        .get(requestId) as { child_agent_id: string | null; workspace_instructions: string | null };
+    expect(row(asReviewer!.requestId)).toEqual({ child_agent_id: "reviewer", workspace_instructions: null });
+    expect(row(clean!.requestId)).toEqual({ child_agent_id: null, workspace_instructions: "skip" });
   });
 
   it("refuses --clean-context together with --agent; each alone still works", async () => {

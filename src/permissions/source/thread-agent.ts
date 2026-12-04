@@ -1,5 +1,5 @@
 import type { ContextCapability } from "../../router/router-db.js";
-import { capabilitySetCovers } from "../delegation.js";
+import { capabilityDeniedInPart, capabilitySetCovers } from "../delegation.js";
 import { materializeSubjectCapabilities } from "../provider-runtime.js";
 
 /**
@@ -17,8 +17,60 @@ export function threadAgentWithinCaller(
   agentCapabilities: readonly ContextCapability[] = materializeSubjectCapabilities("agent", agentId),
 ): { within: boolean; missing: ContextCapability[] } {
   const caller = [...callerCapabilities];
+  const agentDenies = agentCapabilities.filter((capability) => capability.permission.startsWith("deny_"));
   const missing = agentCapabilities
     .filter((capability) => !capability.permission.startsWith("deny_"))
-    .filter((capability) => !capabilitySetCovers(caller, [capability]));
+    .filter(
+      (capability) =>
+        !capabilitySetCovers(caller, [capability]) ||
+        // A caller deny that reaches part of the agent's grant (a deny of `git` under the agent's `executable:*`)
+        // is a power the child would have and the caller does not, unless the agent carries that same deny.
+        callerDenyReaches(caller, agentDenies, capability),
+    );
   return { within: missing.length === 0, missing };
+}
+
+function callerDenyReaches(
+  caller: ContextCapability[],
+  agentDenies: ContextCapability[],
+  capability: ContextCapability,
+): boolean {
+  return caller
+    .filter((deny) => deny.permission.startsWith("deny_"))
+    .some(
+      (deny) =>
+        capabilityDeniedInPart([deny], capability) &&
+        !agentDenies.some(
+          (own) =>
+            own.permission === deny.permission &&
+            own.objectType === deny.objectType &&
+            (own.objectId === "*" || own.objectId === deny.objectId),
+        ),
+    );
+}
+
+/** The agent's grants approved at request time: what a delayed child may hold, at most. */
+export function threadAgentCeilingSnapshot(
+  agentId: string,
+  agentCapabilities: readonly ContextCapability[] = materializeSubjectCapabilities("agent", agentId),
+): ContextCapability[] {
+  return agentCapabilities
+    .filter((capability) => !capability.permission.startsWith("deny_"))
+    .map(({ permission, objectType, objectId }) => ({
+      permission,
+      objectType,
+      objectId,
+      source: "thread-agent-ceiling",
+    }));
+}
+
+/** The agent's grants that the snapshot approved at request time does not cover (granted to it since). */
+export function threadAgentBeyondSnapshot(
+  snapshot: readonly ContextCapability[],
+  agentId: string,
+  agentCapabilities: readonly ContextCapability[] = materializeSubjectCapabilities("agent", agentId),
+): ContextCapability[] {
+  return threadAgentCeilingSnapshot(agentId, agentCapabilities).filter(
+    (capability) => !capabilitySetCovers([...snapshot], [capability]),
+  );
 }

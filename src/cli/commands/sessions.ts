@@ -626,7 +626,8 @@ function resolveThreadChildAgent(childAgent: string | undefined, scopeCtx: Scope
   const agentId = childAgent?.trim();
   if (!agentId) return undefined;
   const agent = getAgent(agentId) ?? loadRouterConfig().agents[agentId] ?? null;
-  if (!agent?.cwd) {
+  // An agent this session cannot see answers exactly like an absent one: the refusal must not tell it exists.
+  if (!agent?.cwd || (isScopeEnforced(scopeCtx) && !canViewAgent(scopeCtx, agentId))) {
     throw slackThreadError(
       "THREAD_AGENT_NOT_FOUND",
       `--agent: agent not found: ${agentId}`,
@@ -9532,6 +9533,11 @@ export class SessionCommands {
     /** The original review's own origin: the reopened review never has more authority than the one it replaces. */
     initiatorContextId?: string;
     requestedBy?: string;
+    /**
+     * The agent the replaced review ran as. The daemon reopens it without the author's scope, so the choice is not
+     * made again: the same agent, or a clean context when the replaced one had none.
+     */
+    childAgent?: string;
   }): Promise<{ requestId: string } | null> {
     const queued = await this.queueThread({
       initiatorContextId: input.initiatorContextId,
@@ -9542,7 +9548,7 @@ export class SessionCommands {
       effort: input.effort,
       sessionOverride: input.authorSessionKey,
       idempotencyKey: input.idempotencyKey,
-      ...reviewerThreadOptions(),
+      ...(input.childAgent?.trim() ? { childAgent: input.childAgent.trim() } : { cleanContext: true }),
     });
     return queued ? { requestId: queued.payload.requestId } : null;
   }

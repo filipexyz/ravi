@@ -1,3 +1,4 @@
+import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
 import { reviewGithubRead } from "../../handoffs/review-dispatch.js";
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
@@ -460,6 +461,7 @@ function buildReviewLivenessPorts(
         model: runtime.model,
         effort: runtime.effort,
         idempotencyKey,
+        ...(record.childAgentId ? { childAgent: record.childAgentId } : {}),
       });
     },
     stop: async (record) => {
@@ -2220,6 +2222,27 @@ export function resolveSlackThreadChildAgent(
   return { agentId: agent.id ?? record.childAgentId, agentCwd: expandHome(agent.cwd) };
 }
 
+/**
+ * A child materialized after its request (a pending creation reconciled later, after a restart) runs as the agent
+ * as it is now. It may never hold a grant the agent did not have when the caller was checked: refuse before any
+ * session, chat or attachment is written.
+ */
+function assertChildAgentWithinRequestCeiling(
+  record: Pick<SlackThreadLifecycleRecord, "requestId" | "childAgentId" | "childAgentCeiling">,
+  agentId: string,
+): void {
+  if (!record.childAgentId) return;
+  const beyond = threadAgentBeyondSnapshot(record.childAgentCeiling ?? [], agentId);
+  if (beyond.length === 0) return;
+  const shown = beyond
+    .slice(0, 5)
+    .map((capability) => `${capability.permission} ${capability.objectType}:${capability.objectId}`)
+    .join(", ");
+  throw new Error(
+    `The agent this thread runs as gained grants after the request was checked (${shown}): ${record.childAgentId} (request ${record.requestId}). Open the thread again.`,
+  );
+}
+
 function materializeSlackThreadChild(record: SlackThreadLifecycleRecord): {
   childSessionKey: string;
   childSessionName: string;
@@ -2241,6 +2264,7 @@ function materializeSlackThreadChild(record: SlackThreadLifecycleRecord): {
   // runtime defaults and permissions are the agent's. The request was checked when it was made (the caller sees the
   // agent and holds every capability it has); a removed agent fails here instead of falling back to the parent's.
   const childAgent = resolveSlackThreadChildAgent(record, parent);
+  assertChildAgentWithinRequestCeiling(record, childAgent.agentId);
   const child = getOrCreateSession(childSessionKey, childAgent.agentId, childAgent.agentCwd, {
     name: childSessionName,
     chatType: parent.chatType,

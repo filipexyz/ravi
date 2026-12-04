@@ -7,7 +7,8 @@ import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
 import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { randomUUID } from "node:crypto";
 import { executeWrite } from "../../db/write-retry.js";
-import { getDb } from "../../router/router-db.js";
+import { type ContextCapability, getDb } from "../../router/router-db.js";
+import { threadAgentCeilingSnapshot } from "../../permissions/source/thread-agent.js";
 import type { SlackThreadRequestIdentity } from "./thread-request-identity.js";
 
 export type SlackThreadLifecycleSource = "action" | "inbound";
@@ -52,6 +53,11 @@ export interface SlackThreadLifecycleRecord {
    * runtime defaults, identity and permissions, instead of the parent's. Absent: the parent's agent.
    */
   childAgentId?: string;
+  /**
+   * The chosen agent's grants when the request was checked against the caller: a child materialized later never
+   * holds more (a grant added to the agent since refuses the creation).
+   */
+  childAgentCeiling?: ContextCapability[];
   creationClaimId?: string;
   creationClaimExpiresAt?: number;
   promptPublishedAt?: number;
@@ -96,6 +102,7 @@ interface SlackThreadLifecycleRow {
   thinking_level: string | null;
   workspace_instructions?: string | null;
   child_agent_id?: string | null;
+  child_agent_ceiling?: string | null;
   creation_claim_id: string | null;
   creation_claim_expires_at: number | null;
   prompt_published_at: number | null;
@@ -187,9 +194,9 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
             initiator_session_key, initiator_session_name, account_id, instance_id,
             platform_chat_id, root_canonical_chat_id, initial_prompt, requested_by, model_override,
             provider_override, effort_override, thinking_level, initiator_context_id, origin_json,
-            workspace_instructions, child_agent_id, created_at, updated_at
+            workspace_instructions, child_agent_id, child_agent_ceiling, created_at, updated_at
           )
-          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, 'action', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(request_id) DO NOTHING
         `,
         requestId,
@@ -211,6 +218,10 @@ export function createSlackThreadLifecycle(input: CreateSlackThreadLifecycleInpu
         serializeSlackThreadOrigin(input.origin),
         input.workspaceInstructions === "skip" ? "skip" : null,
         cleanOptional(input.childAgentId),
+        // Taken with the request, right after the caller was checked against the same grants.
+        cleanOptional(input.childAgentId)
+          ? JSON.stringify(threadAgentCeilingSnapshot(cleanOptional(input.childAgentId)!))
+          : null,
         now,
         now,
       );
@@ -1046,6 +1057,7 @@ function rowToSlackThreadLifecycle(row: SlackThreadLifecycleRow): SlackThreadLif
     ...(row.thinking_level ? { thinkingLevel: row.thinking_level } : {}),
     ...(row.workspace_instructions === "skip" ? { workspaceInstructions: "skip" as const } : {}),
     ...(row.child_agent_id ? { childAgentId: row.child_agent_id } : {}),
+    ...(row.child_agent_ceiling ? { childAgentCeiling: parseChildAgentCeiling(row.child_agent_ceiling) } : {}),
     ...(row.creation_claim_id ? { creationClaimId: row.creation_claim_id } : {}),
     ...(row.creation_claim_expires_at !== null ? { creationClaimExpiresAt: row.creation_claim_expires_at } : {}),
     ...(row.prompt_published_at !== null ? { promptPublishedAt: row.prompt_published_at } : {}),
@@ -1115,5 +1127,24 @@ export function parseSlackThreadOrigin(raw: string | null | undefined): SlackThr
   } catch {
     // no-cause: A malformed origin only loses the WhatsApp return; the completion then stays in Slack, as before origins existed.
     return undefined;
+  }
+}
+
+/** A stored ceiling that does not parse is an empty ceiling: every grant of the agent is then beyond it. */
+function parseChildAgentCeiling(value: string): ContextCapability[] {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (entry): entry is ContextCapability =>
+            !!entry &&
+            typeof entry.permission === "string" &&
+            typeof entry.objectType === "string" &&
+            typeof entry.objectId === "string",
+        )
+      : [];
+  } catch {
+    // no-cause: an unreadable ceiling fails closed (empty), it is not an error to report.
+    return [];
   }
 }

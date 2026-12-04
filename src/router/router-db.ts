@@ -3832,6 +3832,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "workspace_agent_id", "TEXT");
   // Additive and nullable: the agent a `create-thread --agent` child runs as (its workspace, skills and permissions).
   ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
+  // Additive and nullable: the chosen agent's grants approved with the request (JSON), the most a delayed child holds.
+  ensureColumn(db, "slack_thread_lifecycle", "child_agent_ceiling", "TEXT");
   ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
   migrateTriggerDebounce(db);
   ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");

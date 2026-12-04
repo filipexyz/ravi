@@ -86,4 +86,21 @@ describe("commitMatchedRoute for a thread opened with --agent", () => {
     );
     expect(getSession(childKey)?.agentId).toBe("reviewer");
   });
+
+  it("refuses a removed chosen agent even when the route's snapshot still names it", () => {
+    const childKey = `${parentKey}:thread:1713000000.000600`;
+    getOrCreateSession(childKey, "reviewer", "/tmp/reviewer", { name: "main-t-same" });
+    recordThreadRequest(childKey, "reviewer");
+    getDb().prepare("DELETE FROM agents WHERE id = ?").run("reviewer");
+    // The route still matches with its cached `reviewer` config: the commit must not accept the thread as it.
+    const routeAsReviewer: MatchedRoute = {
+      agentId: "reviewer",
+      agent: { id: "reviewer", cwd: "/tmp/reviewer", dmScope: "main" },
+      dmScope: "main",
+      sessionKey: childKey,
+    };
+    expect(() => commitMatchedRoute(routeAsReviewer, { phone: "U1", threadId: "1713000000.000600" })).toThrow(
+      "The agent this thread runs as no longer exists: reviewer",
+    );
+  });
 });

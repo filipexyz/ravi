@@ -194,6 +194,14 @@ function capabilitySetAllows(capabilities: ContextCapability[], candidate: Conte
   return false;
 }
 
+/**
+ * Whether a deny in `capabilities` (raw, `deny_*` permissions) reaches any part of `candidate`: a deny of one object
+ * reaches a wildcard grant that includes it, as the effective set drops that wildcard.
+ */
+export function capabilityDeniedInPart(capabilities: ContextCapability[], candidate: ContextCapability): boolean {
+  return capabilitySetDenies(denyCapabilities(capabilities), candidate);
+}
+
 function capabilitySetDenies(capabilities: ContextCapability[], candidate: ContextCapability): boolean {
   return capabilities.some((capability) => capabilityOverlaps(capability, candidate));
 }

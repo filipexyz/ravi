@@ -66,6 +66,14 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   refused whatever its grants. Each later turn in the thread is still limited by the verified person who sent it.
   Codes: `THREAD_AGENT_NOT_FOUND`, `THREAD_AGENT_NOT_ALLOWED` (not visible, not changeable, or a held turn),
   `THREAD_AGENT_EXCEEDS_CALLER` (lists up to five missing capabilities); nothing is created on a refusal.
+- A caller deny that reaches part of an agent grant (a deny of `git` under the agent's `executable:*`) counts as
+  missing, unless the agent carries that same deny. An agent the caller cannot see answers `THREAD_AGENT_NOT_FOUND`
+  with the same message as an absent one.
+- The request stores the agent's grants it was checked against (`slack_thread_lifecycle.child_agent_ceiling`,
+  JSON, additive and nullable). A child materialized later (a pending creation reconciled after a restart) is
+  refused, before any session, chat or attachment is written, when the agent holds a grant beyond it.
+- A review fallback the daemon reopens runs as the agent the replaced review ran as, or in a clean context when it
+  had none: the choice is not made again without the author's scope.
 - The request stores it (`slack_thread_lifecycle.child_agent_id`, additive and nullable). The old
   `workspace_agent_id` column is inert: nothing reads or writes it; it stays only so a rollback to a release that
   still writes it does not fail its INSERT.

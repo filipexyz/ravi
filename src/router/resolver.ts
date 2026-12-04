@@ -308,16 +308,19 @@ export function commitMatchedRoute(
   // to the route's, or committing the route would hand the child back to the parent's agent and drop its session.
   const chosenChildAgentId = threadId ? chosenThreadChildAgentId(effectiveSessionKey) : null;
   let sessionAgentCwd = agentCwd;
-  if (chosenChildAgentId && chosenChildAgentId !== agentId) {
+  if (chosenChildAgentId) {
+    // Checked even when the route names the same agent: a removed agent fails here, not on the next start.
     const chosen = dbGetAgent(chosenChildAgentId);
     if (!chosen?.cwd) {
       throw new Error(
         `The agent this thread runs as no longer exists: ${chosenChildAgentId} (session ${effectiveSessionKey})`,
       );
     }
-    agentId = chosen.id;
-    agent = chosen;
-    sessionAgentCwd = expandHome(chosen.cwd);
+    if (chosenChildAgentId !== agentId) {
+      agentId = chosen.id;
+      agent = chosen;
+      sessionAgentCwd = expandHome(chosen.cwd);
+    }
   }
   const createdSession = !getSession(effectiveSessionKey);
   const existing = getOrCreateSession(effectiveSessionKey, agentId, sessionAgentCwd, {
