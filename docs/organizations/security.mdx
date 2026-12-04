@@ -134,6 +134,7 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. Ravi never posts a permission request in the chat, so nobody in a group, a Slack channel or a thread sees a prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
 
 - **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
+- **Credential writes:** a write through the credential broker that needs approval (today, YouTube writes) is refused from an agent turn with `approval_required`, and nobody is asked; it runs from the operator's terminal.
 - **What still asks:** on Claude Code, plans and leaving spec mode. Only a person whose chat identity links to a contact or agent with `admin:system:*` can approve them (Slack buttons; on WhatsApp, 👍 or ❤️ approves and any other reaction or a reply rejects). After 5 minutes without a decision, they are denied.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
@@ -319,7 +320,7 @@ These limits exist today. Plan around them.
 | A tool's description is text the MCP server wrote, and it reaches the model as it is. | Register only servers you trust. |
 | On an agent with spec mode on, Ravi's own spec-mode tools (`mcp__spec__*`) are not checked against the ceiling. | Turn spec mode on only for agents whose turns you trust. |
 | On Codex, Ravi checks shell commands per turn. Codex's other built-in tools, such as file edits, follow the agent's profile instead. | Use `chat-only`, or `explicit-only` without tool or exec capabilities. Those run Codex in a read-only sandbox with web search and image viewing off. |
-| Chat approvals for capabilities exist only on Pi and Grok. On Claude Code and Codex, a missing capability is refused. | Raise the ceiling, or grant per chat, ahead of time. |
+| A missing capability is refused on every provider; nobody is asked in the chat. | Raise the ceiling, or grant per chat, ahead of time. |
 | Outside governed chats, any sender who resolves to a contact gets the full ceiling, whatever the contact's status. | Use `pairing` and `allowlist`, and govern group chats that include other people. |
 | Policies default to `open`, and `ravi instances connect` resets them to `open`. | Set them again after every connect. |
 | The credential broker declares its policy but does not enforce it on a secret read. | Rely on the command capabilities and the CLI-only rule. Use `chat-only` or `explicit-only` for agents that untrusted people reach. |

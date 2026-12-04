@@ -15,7 +15,7 @@ This page describes `ravi.bot@next`. In `@latest` (3.260927.5) there is no `expl
 - Every permission is a **capability** string.
 - Each agent has a **ceiling**: a runtime profile plus an optional list of explicit capabilities.
 - Each turn gets its own authority, computed from the ceiling, who sent the message and which chat it came from.
-- When a turn lacks a capability, Ravi can ask a trusted person in the chat to **approve** it for that turn (on the Pi and Grok providers; see [Approvals](#approvals)).
+- When a turn lacks a capability, it is **refused** at once, on every provider; nobody is asked in the chat (see [Approvals](#approvals)).
 - Named-executable access uses a restricted shell syntax; arbitrary shell forms require effective `execute:executable:*` authority.
 - Every denial is published on `ravi.audit.denied`.
 
