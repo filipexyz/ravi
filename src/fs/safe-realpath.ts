@@ -140,6 +140,16 @@ export async function safeRealpath(path: string): Promise<string> {
   return special ? specialTargetAsync(path) : realpathAsync(path);
 }
 
+/**
+ * Refuse a FIFO, socket or device (`NOT_A_REGULAR_FILE`) BEFORE the caller opens the path, with a `stat` that follows links
+ * and never opens. For a reader that must keep its own open/read calls (a descriptor it hands around, or a test double for
+ * them): the type is checked here, the caller reads as before. A file swapped for a pipe after this check is the declared limit.
+ */
+export function assertNotSpecialFile(path: string): void {
+  const kind = followedSpecialFileKind(path);
+  if (kind) throw new NotARegularFileError(path, kind);
+}
+
 /** Refuse anything that is not a regular file (directories included); follows symlinks. */
 export function assertRegularFile(path: string): void {
   const resolved = safeRealpathSync(path);
