@@ -18,7 +18,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
 import { scopeCronShellCapabilities } from "../../cron/shell-context.js";
-import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
+import { dbDeleteSetting, dbSetSetting, dbUpdateAgent } from "../../router/router-db.js";
 import type { ContextCapability } from "../../router/router-db.js";
 import { type ContextRecord, issueRuntimeContext } from "../../runtime/context-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -127,6 +127,22 @@ function sorted(rows: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(rows).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
+/**
+ * The ONLY answers that change when `issueRuntimeContext` asks the source (PR 1e-1), declared one by one. A child
+ * context asked for a half-formed capability (an empty permission or object id) that the parent's wildcard would cover
+ * used to pass the grant check and then fail in the context's own schema (an internal validation error with no
+ * code); it is now refused as `PERMISSION_DENIED` ("Capability not granted by parent context") before anything is
+ * asked. Both refuse; the change is the error. The fixture keeps what the old code answered: this list says which rows
+ * may differ and how, and any other difference fails the test.
+ */
+const DECLARED_CHANGES: ReadonlyArray<string> = [
+  "issue|chain=default|parent=admin-but-denied|asks=incomplete-object",
+  "issue|chain=default|parent=admin-but-denied|asks=incomplete-permission",
+  "issue|chain=default|parent=admin-system|asks=incomplete-object",
+  "issue|chain=default|parent=admin-system|asks=incomplete-permission",
+  "issue|chain=default|parent=execute-any|asks=incomplete-object",
+];
+
 function check(rows: Record<string, unknown>) {
   const next = sorted(rows);
   if (process.env.UPDATE_GOLDEN === "1") {
@@ -134,7 +150,17 @@ function check(rows: Record<string, unknown>) {
     return;
   }
   expect(existsSync(GOLDEN_PATH)).toBe(true);
-  expect(next).toEqual(JSON.parse(readFileSync(GOLDEN_PATH, "utf8")));
+  const golden = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>;
+  // A declared row: the old code failed in the schema of the context, the new code refuses as PERMISSION_DENIED.
+  for (const key of DECLARED_CHANGES) {
+    expect(String(golden[key]).startsWith("throws:?:")).toBe(true);
+    expect(String(next[key]).startsWith("throws:PERMISSION_DENIED:Capability not granted by parent context:")).toBe(
+      true,
+    );
+    delete golden[key];
+    delete next[key];
+  }
+  expect(next).toEqual(golden);
 }
 
 describe("automation and delegation decisions: the golden of the code before they move behind the source", () => {
@@ -215,6 +241,29 @@ describe("automation and delegation decisions: the golden of the code before the
         rows[`scope|chain=${chain.name}|set=${set.name}|context-without-agent-and-scope-agent`] = outcome(() =>
           isScopeEnforced({ context: record(undefined, set.capabilities), agentId: "ops" }),
         );
+      }
+    }
+
+    // The scope of a command can carry an agent the issued context does not: the check merges the context's own agent
+    // first and the scope's after. The agent "main" holds the chat-only profile here (a ceiling), so the merge could change the
+    // answer for a context that holds more than that ceiling.
+    dbUpdateAgent("main", { defaults: { runtimePermissions: { profile: "chat-only" } } });
+    for (const chain of CHAINS) {
+      setChain(chain.value);
+      for (const set of [SETS[0]!, SETS[2]!, SETS[3]!]) {
+        for (const [label, contextAgent, scopeAgent] of [
+          ["context-agent", "main", undefined],
+          ["scope-agent", undefined, "main"],
+          ["both-agents", "main", "ops"],
+          ["context-agent-over-scope-agent", "ops", "main"],
+        ] as const) {
+          rows[`scope-agent|chain=${chain.name}|set=${set.name}|${label}`] = outcome(() =>
+            isScopeEnforced({
+              context: record(contextAgent, set.capabilities),
+              ...(scopeAgent ? { agentId: scopeAgent } : {}),
+            }),
+          );
+        }
       }
     }
 
