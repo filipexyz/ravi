@@ -339,4 +339,23 @@ describe("the authority a direct human turn is issued (golden)", () => {
       expect(() => ask(contactId, chatId)).toThrow(/not the turn of the person and chat that were asked/);
     }
   });
+
+  it("the trace marks the real context of a task turn, so the replay can leave it out", () => {
+    const chat = groupChat("120363400000009401@g.us", "Task marked");
+    const ana = createContact({ phone: "5511900009401", name: "Ana", status: "allowed" });
+    const sessionName = "golden-marked-task";
+    getOrCreateSession(`agent:${agent.id}:golden:marked-task`, agent.id, agent.cwd, { name: sessionName });
+    const task = dbCreateTask({
+      title: "Marked task",
+      instructions: "Fixture",
+      createdBy: "test",
+      createdByAgentId: agent.id,
+      createdBySessionName: "launcher",
+    }).task;
+    dbDispatchTask(task.id, { agentId: agent.id, sessionName, assignedBy: "test" });
+    const withTask = buildTurn("marked-task", promptInChat(ana.id, chat, { taskBarrierTaskId: task.id }));
+    expect(summarizeTurnPermissionDecision(withTask, { origin: "human" }).taskSelf).toBe(true);
+    const plain = buildTurn("unmarked", promptInChat(ana.id, chat));
+    expect(summarizeTurnPermissionDecision(plain, { origin: "human" }).taskSelf).toBe(false);
+  });
 });

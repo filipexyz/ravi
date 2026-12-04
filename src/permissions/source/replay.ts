@@ -77,6 +77,12 @@ export interface ReplayReport {
    * design, not a defect: it is reported, never counted as the same or as different.
    */
   readonly excludedTaskSelf: number;
+  /**
+   * The criterion to move an area behind the source, in one place: something was compared, nothing differed, nothing was
+   * unavailable or missing, the recording covers the window and the scan was not cut. A report that compared nothing is
+   * never ready: "no difference" over zero turns says nothing.
+   */
+  readonly readyToMove: boolean;
   /** True when either list was cut by the scan limit: say so, never pretend it was all. */
   readonly truncated: boolean;
 }
@@ -311,6 +317,10 @@ export function replayPermissionDecisions(input: {
     }
   }
   const coveredMs = absent.recordingStartedAt === null ? 0 : Math.max(0, now - absent.recordingStartedAt);
+  const missingDecision = mergeMissing(absent.missing, decisions.unusable);
+  const windowCovered =
+    absent.recordingStartedAt !== null && absent.recordingStartedAt <= sinceMs + coverageTolerance(input.days);
+  const truncated = decisions.truncated || absent.truncated;
   return {
     sinceMs,
     days: input.days,
@@ -319,11 +329,17 @@ export function replayPermissionDecisions(input: {
     different,
     unavailable,
     excludedTaskSelf: decisions.excludedTaskSelf,
-    missingDecision: mergeMissing(absent.missing, decisions.unusable),
+    missingDecision,
     recordingStartedAt: absent.recordingStartedAt,
     coveredDays: Math.round(Math.min(coveredMs, input.days * DAY_MS) / (DAY_MS / 10)) / 10,
-    windowCovered:
-      absent.recordingStartedAt !== null && absent.recordingStartedAt <= sinceMs + coverageTolerance(input.days),
-    truncated: decisions.truncated || absent.truncated,
+    windowCovered,
+    readyToMove:
+      decisions.rows.length > 0 &&
+      different.length === 0 &&
+      unavailable.length === 0 &&
+      missingDecision.length === 0 &&
+      windowCovered &&
+      !truncated,
+    truncated,
   };
 }

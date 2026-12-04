@@ -116226,6 +116226,9 @@
                       },
                       "type": "array"
                     },
+                    "readyToMove": {
+                      "type": "boolean"
+                    },
                     "recordingStartedAt": {
                       "anyOf": [
                         {
@@ -116331,6 +116334,7 @@
                     "missingDecision",
                     "recordingStartedAt",
                     "excludedTaskSelf",
+                    "readyToMove",
                     "coveredDays",
                     "windowCovered",
                     "truncated"
