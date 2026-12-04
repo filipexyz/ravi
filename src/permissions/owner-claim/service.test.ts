@@ -6,10 +6,13 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { addContactTag, getContactById, setContactStatus } from "../../contacts.js";
-import { getDb } from "../../router/router-db.js";
+import { dbGetSetting, dbSetSetting, getDb } from "../../router/router-db.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { interceptOwnerClaimPrompt } from "../../runtime/owner-claim-intake.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+// Registers who counts as the owner for a contact status write: the blocked-contact test blocks as the local operator.
+import "../source/owner-check.js";
+import { NO_OWNER_SINCE_SETTING } from "../source/no-owner.js";
 import { extractOwnerClaimCode, normalizeOwnerClaimCode } from "./code.js";
 import {
   OWNER_CLAIM_MAX_FAILED_ATTEMPTS,
@@ -274,6 +277,29 @@ describe("owner claim (core, no channel)", () => {
     });
     expect(currentOwnerContactIds()).toEqual([]);
     expect(getOwnerClaimCode(issued.id)?.status).toBe("active");
+  });
+
+  it("refuses a blocked contact with its own reason, tags nobody and leaves the code live", () => {
+    setContactStatus(pending.id, "blocked");
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, deps)).toEqual({
+      kind: "refused",
+      reason: "blocked",
+      codeId: issued.id,
+    });
+    expect(currentOwnerContactIds()).toEqual([]);
+    expect(getContactById(pending.id)?.status).toBe("blocked");
+    // Nothing was spent or reopened: the code is still live for the person it was meant for.
+    expect(getOwnerClaimCode(issued.id)?.status).toBe("active");
+  });
+
+  it("clears the grace-period clock when an owner is claimed", () => {
+    dbSetSetting(NO_OWNER_SINCE_SETTING, String(nowMs - 30 * 24 * 60 * 60 * 1000));
+    const issued = issueOwnerClaimCode({ kind: "operator-terminal" }, deps);
+    expect(redeemOwnerClaimCode({ code: issued.code, sender: whatsapp(APPROVAL_TEST_STRANGER_PHONE) }, deps).kind).toBe(
+      "claimed",
+    );
+    expect(dbGetSetting(NO_OWNER_SINCE_SETTING)).toBe("");
   });
 
   it("consumes a code once: the second claim of the same code loses", () => {

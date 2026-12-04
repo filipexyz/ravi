@@ -11,6 +11,7 @@
 // src/router/commit-matched-route.test.ts).
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { OwnerReading } from "../permissions/source/no-owner.js";
 import { evaluateOwnerDmGuard } from "./owner-dm-guard.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -29,7 +30,9 @@ const OWNER_USER = "U0OWNER";
 const PEER_USER = "U0COLLEAGUE";
 const OWNER_SESSION = "agent:main:main";
 const THREAD = "1763555555.000100";
-const owners = { ownerContactIds: () => [OWNER_CONTACT] };
+const owners = {
+  ownerPresence: (): OwnerReading => ({ kind: "owner", ownerContactIds: [OWNER_CONTACT], blockedOwnerCount: 0 }),
+};
 
 function configWith(dmScope: AgentConfig["dmScope"], route: RouteConfig): RouterConfig {
   return {

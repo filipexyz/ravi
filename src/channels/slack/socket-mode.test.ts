@@ -51,7 +51,7 @@ import {
   dbUpsertInstance,
   getDb,
 } from "../../router/router-db.js";
-import { NO_OWNER_CLOSE_DM_SETTING, NO_OWNER_SINCE_SETTING } from "../../permissions/source/no-owner.js";
+import { NO_OWNER_SINCE_SETTING } from "../../permissions/source/no-owner.js";
 import { dbSetSetting } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import { issueOwnerClaimCode } from "../../permissions/owner-claim/service.js";
@@ -6797,9 +6797,9 @@ describe("Slack owner DM guard", () => {
     expect(published).toHaveLength(0);
   });
 
-  it("an installation with no owner whose close switch is off still delivers a colleague's DM, even past the grace period", async () => {
+  it("an installation with no owner still delivers a colleague's DM inside the grace period", async () => {
     seedContacts({ tagOwner: false });
-    dbSetSetting(NO_OWNER_SINCE_SETTING, String(Date.now() - 30 * 24 * 60 * 60 * 1000));
+    dbSetSetting(NO_OWNER_SINCE_SETTING, String(Date.now() - 60 * 60 * 1000));
     const published: Array<{ sessionName: string }> = [];
     const slack = service(routerConfig(), published, {
       postMessage: mock(async () => ({ ok: true, ts: "1713000000.000998" })),
@@ -6811,9 +6811,8 @@ describe("Slack owner DM guard", () => {
     expect(listAccountPendingContacts(accountId)).toEqual([]);
   });
 
-  it("an installation with no owner whose grace period is over and whose DM is closed holds a colleague, and a live code still makes the sender the owner", async () => {
+  it("an installation with no owner whose grace period is over holds a colleague, and a live code still makes the sender the owner", async () => {
     const { peerId } = seedContacts({ tagOwner: false });
-    dbSetSetting(NO_OWNER_CLOSE_DM_SETTING, "on");
     dbSetSetting(NO_OWNER_SINCE_SETTING, String(Date.now() - 30 * 24 * 60 * 60 * 1000));
     const published: Array<{ sessionName: string }> = [];
     const postMessage = mock(async (_input: Record<string, unknown>) => ({ ok: true, ts: "1713000000.000997" }));
