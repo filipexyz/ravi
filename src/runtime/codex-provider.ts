@@ -19,6 +19,7 @@ import {
   ensureCodexHookGuard,
 } from "./codex-hook-guard.js";
 import {
+  CodexMcpIsolationError,
   type CodexMcpIsolationPlan,
   codexMcpToolCallError,
   isCodexMcpToolCallMessage,
@@ -1278,6 +1279,26 @@ async function* normalizeCodexEvents(
             { threadId: turnSessionId, turnId: activeTurnId },
           );
           const terminal = terminalTracker.fail(buildCodexGateRefusalFailure(error, metadata));
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
+        }
+
+        if (error instanceof CodexMcpIsolationError && !state.interrupted) {
+          // Codex loaded (or would load) an MCP server of its own. Starting the
+          // same configuration again fails the same way: one typed, final turn
+          // failure with the cause and the fix, never a closed loop that the
+          // host restarts.
+          log.warn("Codex MCP isolation refused the session", {
+            code: error.code,
+            servers: error.servers,
+          });
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail(buildCodexMcpIsolationFailure(error, metadata));
           if (terminal) {
             yield terminal;
           }
@@ -3001,6 +3022,28 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
 }
 
 /** The turn failure for a session refused because its Bash gate is unverified: not retried. */
+/** Typed code of a Codex session refused because Codex loaded an MCP server of its own. */
+export const CODEX_MCP_ISOLATION_REFUSED = "RUNTIME_CODEX_MCP_ISOLATION";
+
+function buildCodexMcpIsolationFailure(
+  error: CodexMcpIsolationError,
+  metadata: ReturnType<typeof buildCodexEventMetadata>,
+) {
+  return {
+    error: error.message,
+    recoverable: false,
+    code: CODEX_MCP_ISOLATION_REFUSED,
+    suggestedAction:
+      error.code === "status_failed"
+        ? "Update Codex (codex --version) and start the session again."
+        : error.code === "config_unreadable"
+          ? "Fix or remove the Codex configuration file the message names, then start the session again."
+          : "Turn the named server or plugin off in the Codex configuration (or uninstall the plugin), register the server with `ravi mcp import` if the agent needs it, then start the session again.",
+    rawEvent: { type: "codex.mcp_isolation", reason: error.code, servers: error.servers },
+    metadata,
+  };
+}
+
 function buildCodexGateRefusalFailure(
   error: CodexBashGateUnverifiedError,
   metadata: ReturnType<typeof buildCodexEventMetadata>,
