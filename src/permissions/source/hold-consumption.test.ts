@@ -1,14 +1,16 @@
-// Why the ratchet may leave `isTurnHeldBelowAgent` and `isActorBreakGlassLimited*` out of the "turn marks" pattern (1b-3a):
-// outside the permission source those names appear only as CONSUMPTION of the source's answer, an import from
-// `source/hold.js` and a call, never as a field read, a local definition or a re-export. If this test fails, a file started
-// to answer "is this turn held?" by itself under one of those names, and the ratchet would no longer see it: count it again
-// or move it behind the source, never relax this test.
+// Why the ratchet may leave the source's "is this turn held?" answers out of the "turn marks" pattern (1b-3a): outside the
+// permission source those names appear only as CONSUMPTION of the answer, an import from `source/hold.js` and a call, never
+// as a field read, a local definition, a re-export or a value passed around. If the real-tree test fails, a file started to
+// answer "is this turn held?" by itself under one of those names, and the ratchet would no longer see it: count it again or
+// move it behind the source, never relax this test. Each way of escaping the scan has a probe below that must be refused.
 import { describe, expect, it } from "bun:test";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
-const NAMES = /\b(isTurnHeldBelowAgent|isActorBreakGlassLimited\w*)\b/g;
+// The suffix is allowed on every name, so `isTurnHeldBelowAgentFromMetadata` is the same thing as `isTurnHeldBelowAgent`.
+const NAME_SOURCE = "\\b(isTurnHeldBelowAgent\\w*|isActorBreakGlassLimited\\w*|isRelayHeldBelowAgent\\w*)\\b";
+const HAS_NAME = new RegExp(NAME_SOURCE);
 
 function productionFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -28,7 +30,7 @@ function productionFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-/** The names a file imports from `source/hold.js`, whatever the relative path. */
+/** The names a file imports from `source/hold.js`, whatever the relative path and however many lines the import takes. */
 function importedFromHold(text: string): Set<string> {
   const names = new Set<string>();
   for (const match of text.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+["'][^"']*source\/hold\.js["']/g)) {
@@ -44,45 +46,135 @@ function importedFromHold(text: string): Set<string> {
   return names;
 }
 
+/** Every use of the names in the given files that is not an import from the source followed by a call. */
+export function findOffenders(files: Readonly<Record<string, string>>): string[] {
+  const offenders: string[] = [];
+  for (const [file, text] of Object.entries(files)) {
+    const imported = importedFromHold(text);
+    let block: "import" | "export" | null = null;
+    text.split("\n").forEach((line, index) => {
+      const where = `${file}:${index + 1} ${line.trim()}`;
+      // Which statement this line belongs to: an `import {` or an `export {` list that closes on a later line.
+      const opensImport = /^\s*import\b/.test(line);
+      const opensExport = /^\s*export\s+(type\s+)?\{/.test(line);
+      const inImport = block === "import" || opensImport;
+      const inExport = block === "export" || opensExport;
+      const closes = /\}\s*(from\b|;|$)/.test(line) || /\bfrom\s+["']/.test(line);
+      if (opensImport && !/\bfrom\s+["']/.test(line)) block = "import";
+      else if (opensExport && !/\}/.test(line)) block = "export";
+      else if (block && closes) block = null;
+      for (const match of line.matchAll(new RegExp(NAME_SOURCE, "g"))) {
+        const name = match[1]!;
+        const before = line.slice(0, match.index!);
+        const after = line.slice(match.index! + name.length);
+        if (inExport) {
+          offenders.push(`re-exported here: ${where}`);
+        } else if (inImport) {
+          if (!imported.has(name)) offenders.push(`imported from somewhere else: ${where}`);
+        } else if (/\b(function|const|let|var|class)\s+$/.test(before)) {
+          offenders.push(`defined here: ${where}`);
+        } else if (/^\s*:/.test(after) && !/\?\s*[^:]*$/.test(before)) {
+          offenders.push(`defined here (a property): ${where}`);
+        } else if (/\bexport\s+default\s+$/.test(before)) {
+          offenders.push(`re-exported here: ${where}`);
+        } else if (before.endsWith(".")) {
+          offenders.push(`read as a field: ${where}`);
+        } else if (!imported.has(name)) {
+          offenders.push(`not imported from the source: ${where}`);
+        } else if (!/^\s*\(/.test(after)) {
+          offenders.push(`not a call: ${where}`);
+        }
+      }
+    });
+  }
+  return offenders;
+}
+
+const HOLD_IMPORT = 'import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";\n';
+
 describe("asking the source whether a turn is held is the only way those names appear outside it", () => {
   const files = productionFiles(join(ROOT, "src"));
 
   it("scans the production tree, and finds the consumers", () => {
     expect(files.length).toBeGreaterThan(500);
-    const consumers = files.filter((file) => NAMES.test(readFileSync(join(ROOT, file), "utf8")));
-    NAMES.lastIndex = 0;
+    const consumers = files.filter((file) => HAS_NAME.test(readFileSync(join(ROOT, file), "utf8")));
     expect(consumers.length).toBeGreaterThan(5);
   });
 
-  it("every use is a call of a name imported from source/hold.js; none defines, re-exports or reads it as a field", () => {
-    const offenders: string[] = [];
-    for (const file of files) {
-      const text = readFileSync(join(ROOT, file), "utf8");
-      const lines = text.split("\n");
-      const imported = importedFromHold(text);
-      lines.forEach((line, index) => {
-        for (const match of line.matchAll(NAMES)) {
-          const name = match[1]!;
-          const where = `${file}:${index + 1} ${line.trim()}`;
-          const importLine = /^\s*(import\b|[A-Za-z_$][\w$]*,?\s*$|type\s+[A-Za-z_$][\w$]*,?\s*$|\}\s+from\b)/.test(
-            line,
-          );
-          if (importLine) {
-            if (!imported.has(name)) offenders.push(`imported from somewhere else: ${where}`);
-            continue;
-          }
-          if (/\b(function|const|let|var)\s+/.test(line.slice(0, match.index! + name.length)) && !line.includes("(")) {
-            offenders.push(`defined here: ${where}`);
-            continue;
-          }
-          if (/\bfunction\s+/.test(line.slice(0, match.index!))) offenders.push(`defined here: ${where}`);
-          else if (/\bexport\b/.test(line)) offenders.push(`re-exported here: ${where}`);
-          else if (line[match.index! - 1] === ".") offenders.push(`read as a field: ${where}`);
-          else if (!imported.has(name)) offenders.push(`not imported from the source: ${where}`);
-          else if (!/^\s*\(/.test(line.slice(match.index! + name.length))) offenders.push(`not a call: ${where}`);
-        }
-      });
-    }
-    expect(offenders).toEqual([]);
+  it("every use is a call of a name imported from source/hold.js; none defines, re-exports, passes or reads it as a field", () => {
+    const tree = Object.fromEntries(files.map((file) => [file, readFileSync(join(ROOT, file), "utf8")]));
+    expect(findOffenders(tree)).toEqual([]);
+  });
+});
+
+describe("the scan refuses every way a file could answer under those names itself (one probe each)", () => {
+  const refused = (body: string, expected: RegExp) => {
+    const offenders = findOffenders({ "src/probe.ts": body });
+    expect(offenders.length, body).toBeGreaterThan(0);
+    expect(offenders.join("\n")).toMatch(expected);
+  };
+
+  it("accepts what the rule asks: an import from the source, then a call", () => {
+    expect(
+      findOffenders({ "src/ok.ts": `${HOLD_IMPORT}export const f = (c: unknown) => isTurnHeldBelowAgent(c);\n` }),
+    ).toEqual([]);
+    expect(
+      findOffenders({
+        "src/ok-multiline.ts":
+          'import {\n  isActorBreakGlassLimitedContext,\n  isRelayHeldBelowAgent,\n} from "../permissions/source/hold.js";\nconst x = isRelayHeldBelowAgent(m) || isActorBreakGlassLimitedContext(c);\n',
+      }),
+    ).toEqual([]);
+    expect(
+      findOffenders({
+        "src/ok-alias.ts":
+          'import { isTurnHeldBelowAgent as held } from "../permissions/source/hold.js";\nconst x = held(ctx);\n',
+      }),
+    ).toEqual([]);
+  });
+
+  it("refuses a local definition, whatever suffix the name carries (the suffix is allowed on every name)", () => {
+    refused(
+      "export function isTurnHeldBelowAgent(c: any) { return c.metadata.relayNarrowing === true; }\n",
+      /defined here/,
+    );
+    refused(
+      "function isTurnHeldBelowAgentFromMetadata(c: any) { return c.metadata.relayNarrowing; }\n",
+      /defined here/,
+    );
+    refused("const isActorBreakGlassLimitedByTag = (c: any) => c.metadata.actorBreakGlassWithheld;\n", /defined here/);
+    refused("const isRelayHeldBelowAgentLocally = (m: any) => m.relayNarrowing;\n", /defined here/);
+  });
+
+  it("refuses a re-export, on one line or across several", () => {
+    refused(`${HOLD_IMPORT}export { isTurnHeldBelowAgent };\n`, /re-exported/);
+    refused(`${HOLD_IMPORT}export {\n  isTurnHeldBelowAgent,\n};\n`, /re-exported/);
+    refused(`${HOLD_IMPORT}export {\n  other,\n  isTurnHeldBelowAgent as held,\n} from "x";\n`, /re-exported/);
+    refused(`${HOLD_IMPORT}export const held = isTurnHeldBelowAgent;\n`, /not a call/);
+    refused(`${HOLD_IMPORT}export default isTurnHeldBelowAgent;\n`, /re-exported/);
+  });
+
+  it("refuses the answer used as a value instead of called, alone on a line or passed along", () => {
+    refused(`${HOLD_IMPORT}const checks = [\n  isTurnHeldBelowAgent,\n];\n`, /not a call/);
+    refused(`${HOLD_IMPORT}const held = contexts.filter(isTurnHeldBelowAgent);\n`, /not a call/);
+    refused(`${HOLD_IMPORT}const f = isTurnHeldBelowAgent;\n`, /not a call/);
+  });
+
+  it("refuses a field read, a property definition and a name that does not come from the source", () => {
+    refused("const held = options.isTurnHeldBelowAgent(c);\n", /read as a field/);
+    refused(`${HOLD_IMPORT}const o = { isTurnHeldBelowAgent: (c: any) => c.metadata.relayNarrowing };\n`, /property/);
+    refused('import { isTurnHeldBelowAgent } from "./my-own.js";\nisTurnHeldBelowAgent(c);\n', /somewhere else/);
+    refused("isTurnHeldBelowAgent(c);\n", /not imported from the source/);
+  });
+
+  it("gives the same answer every time: the scan keeps no state between files or runs", () => {
+    // A global regex used with `.test` remembers where it stopped: the second file would be read from the middle.
+    const probe = {
+      "src/a.ts": "function isTurnHeldBelowAgentX() {}\n",
+      "src/b.ts": "function isTurnHeldBelowAgentY() {}\n",
+    };
+    expect(findOffenders(probe)).toHaveLength(2);
+    expect(findOffenders(probe)).toHaveLength(2);
+    expect(HAS_NAME.test("isTurnHeldBelowAgent")).toBe(true);
+    expect(HAS_NAME.test("isTurnHeldBelowAgent")).toBe(true);
   });
 });
