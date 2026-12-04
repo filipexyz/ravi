@@ -37,6 +37,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { TOML } from "bun";
+import { CodexAppServerRequestError } from "./codex-provider-error.js";
 
 /** Codex's own feature switch for apps (connectors); verified with `codex features list`. */
 export const CODEX_APPS_FEATURE_OVERRIDE = "features.apps=false";
@@ -116,12 +117,24 @@ const IMPORT_HINT =
 export class CodexMcpIsolationError extends Error {
   readonly code: CodexMcpIsolationErrorCode;
   readonly servers: string[];
+  /**
+   * The status check did not get an answer (a timeout or a dropped
+   * connection), as opposed to an answer that refused: the same start may pass
+   * on a retry. Every other refusal fails the same way again.
+   */
+  readonly transient: boolean;
 
-  constructor(code: CodexMcpIsolationErrorCode, message: string, servers: string[] = [], options?: ErrorOptions) {
+  constructor(
+    code: CodexMcpIsolationErrorCode,
+    message: string,
+    servers: string[] = [],
+    options?: ErrorOptions & { transient?: boolean },
+  ) {
     super(message, options);
     this.name = "CodexMcpIsolationError";
     this.code = code;
     this.servers = servers;
+    this.transient = options?.transient === true;
   }
 }
 
@@ -267,25 +280,44 @@ function listCodexPluginDirs(dir: string): string[] {
     .sort();
 }
 
+/**
+ * The manifests Codex reads a plugin's MCP servers from (verified on Codex
+ * 0.167.1 against a probe `$CODEX_HOME`): an `mcpServers` entry, inline or as
+ * a path, in either manifest format. A root `plugin.json` is not read.
+ */
+const CODEX_PLUGIN_MANIFESTS = [join(".codex-plugin", "plugin.json"), join(".claude-plugin", "plugin.json")] as const;
+
+/**
+ * Whether Codex would load MCP servers from this installed plugin directory.
+ * Codex 0.167.1 loads them from `.mcp.json` at the plugin root (with or
+ * without an `mcpServers` wrapper) and from `mcpServers` in either manifest.
+ */
 function codexPluginDirShipsMcpServers(dir: string): boolean {
   const mcpJson = join(dir, ".mcp.json");
   if (existsSync(mcpJson)) {
     const servers = readJsonRecord(mcpJson);
     if (servers === null) return true;
-    const table = asRecord(servers.mcpServers);
+    const wrapped = servers.mcpServers;
+    // Without a wrapper, the top-level keys are the servers.
+    const table = wrapped === undefined ? servers : asRecord(wrapped);
     if (!table || Object.keys(table).length > 0) return true;
   }
-  const manifestPath = join(dir, ".codex-plugin", "plugin.json");
-  if (existsSync(manifestPath)) {
+  for (const relative of CODEX_PLUGIN_MANIFESTS) {
+    const manifestPath = join(dir, relative);
+    if (!existsSync(manifestPath)) continue;
     const manifest = readJsonRecord(manifestPath);
-    if (manifest === null) return true;
-    const declared = manifest.mcpServers;
-    if (declared === undefined || declared === null) return false;
-    if (typeof declared === "string") return declared.trim().length > 0;
-    const table = asRecord(declared);
-    return !table || Object.keys(table).length > 0;
+    if (manifest === null || manifestDeclaresMcpServers(manifest.mcpServers)) return true;
   }
   return false;
+}
+
+/** Any non-empty `mcpServers` value counts: a path, a list of paths, or a table. */
+function manifestDeclaresMcpServers(declared: unknown): boolean {
+  if (declared === undefined || declared === null) return false;
+  if (typeof declared === "string") return declared.trim().length > 0;
+  if (Array.isArray(declared)) return declared.length > 0;
+  const table = asRecord(declared);
+  return !table || Object.keys(table).length > 0;
 }
 
 /** A JSON object from a file, or null when the file cannot be read or is not an object. */
@@ -732,11 +764,14 @@ export async function verifyCodexMcpServersDisabled(
         { timeoutMs: options.timeoutMs ?? CODEX_MCP_STATUS_TIMEOUT_MS },
       );
     } catch (error) {
+      // An app-server that answered with a JSON-RPC error (an older Codex
+      // without this method, for example) refuses again on every start; a
+      // timeout or a dropped connection got no answer and may pass on a retry.
       throw new CodexMcpIsolationError(
         "status_failed",
         `Codex did not report its MCP servers (mcpServerStatus/list failed), so the session was stopped: Ravi cannot confirm that Codex loaded no MCP server of its own. ${CODEX_STATUS_VERSION_HINT}`,
         [],
-        { cause: error },
+        { cause: error, transient: !(error instanceof CodexAppServerRequestError) },
       );
     }
     if (!Array.isArray(response.data)) {

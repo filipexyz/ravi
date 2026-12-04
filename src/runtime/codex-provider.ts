@@ -1293,6 +1293,9 @@ async function* normalizeCodexEvents(
           log.warn("Codex MCP isolation refused the session", {
             code: error.code,
             servers: error.servers,
+            transient: error.transient,
+            // The full message names the file or plugin directory; it stays in the log.
+            message: error.message,
           });
           const metadata = buildCodexEventMetadata(
             { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
@@ -3030,18 +3033,53 @@ function buildCodexMcpIsolationFailure(
   metadata: ReturnType<typeof buildCodexEventMetadata>,
 ) {
   return {
-    error: error.message,
-    recoverable: false,
+    // Reaches the session and the chat: the cause in Portuguese and the code,
+    // never a local path (the full English message with paths is logged).
+    error: codexMcpIsolationChatMessage(error),
+    // A status check that got no answer may pass on a retry; every other
+    // refusal fails the same way again, so the host must not restart it.
+    recoverable: error.transient,
     code: CODEX_MCP_ISOLATION_REFUSED,
-    suggestedAction:
-      error.code === "status_failed"
-        ? "Update Codex (codex --version) and start the session again."
-        : error.code === "config_unreadable"
-          ? "Fix or remove the Codex configuration file the message names, then start the session again."
-          : "Turn the named server or plugin off in the Codex configuration (or uninstall the plugin), register the server with `ravi mcp import` if the agent needs it, then start the session again.",
-    rawEvent: { type: "codex.mcp_isolation", reason: error.code, servers: error.servers },
+    suggestedAction: codexMcpIsolationSuggestedAction(error),
+    rawEvent: { type: "codex.mcp_isolation", reason: error.code, servers: error.servers, transient: error.transient },
     metadata,
   };
+}
+
+function quotedNames(names: readonly string[]): string {
+  return names.map((name) => `"${name}"`).join(", ");
+}
+
+/** The sentence for the session and the chat: no path, no value. */
+export function codexMcpIsolationChatMessage(error: CodexMcpIsolationError): string {
+  const names = error.servers.length > 0 ? ` ${quotedNames(error.servers)}` : "";
+  switch (error.code) {
+    case "server_active":
+      return `A sessão do Codex foi parada por segurança: o Codex carregou por conta própria o servidor MCP${names}, que não passa pelo Ravi (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "mcp_tool_call":
+      return `A sessão do Codex foi parada por segurança: o Codex chamou uma ferramenta do servidor MCP${names}, que não passa pelo Ravi (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "key_not_overridable":
+      return `A sessão do Codex não foi iniciada: a configuração do Codex tem o servidor MCP ou plugin${names}, que o Ravi não consegue desligar na partida (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "config_unreadable":
+      return `A sessão do Codex não foi iniciada: o Ravi não conseguiu ler um arquivo de configuração ou de plugin do Codex para desligar os servidores MCP dele (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "status_failed":
+      return error.transient
+        ? `O Codex não respondeu a tempo quais servidores MCP carregou, então a sessão foi parada por segurança e será tentada de novo (${CODEX_MCP_ISOLATION_REFUSED}).`
+        : `A sessão do Codex foi parada por segurança: o Codex não informou quais servidores MCP carregou (${CODEX_MCP_ISOLATION_REFUSED}).`;
+  }
+}
+
+function codexMcpIsolationSuggestedAction(error: CodexMcpIsolationError): string {
+  switch (error.code) {
+    case "status_failed":
+      return error.transient
+        ? "Se continuar, o operador confere se o Codex está respondendo (ravi daemon logs) e atualiza o Codex (codex --version)."
+        : "O operador atualiza o Codex (codex --version) e inicia a sessão de novo.";
+    case "config_unreadable":
+      return "O operador corrige ou remove o arquivo do Codex citado no log do daemon (ravi daemon logs) e inicia a sessão de novo.";
+    default:
+      return "O operador desliga esse servidor ou plugin na configuração do Codex (ou desinstala o plugin) e, se o agente precisar dele, registra o servidor com `ravi mcp import`; depois inicia a sessão de novo.";
+  }
 }
 
 function buildCodexGateRefusalFailure(

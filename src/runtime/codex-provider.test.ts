@@ -397,13 +397,82 @@ rl.on("line", (line) => {
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
     expect(failed[0]?.error).toContain('"mcp-search"');
+    expect(failed[0]?.error).toContain("parada por segurança");
+    // The chat sentence carries no local path; the path stays in the log.
+    expect(failed[0]?.error).not.toContain(cwd);
     expect(failed[0]?.suggestedAction).toContain("ravi mcp import");
+    expect(failed[0]?.suggestedAction).not.toContain(cwd);
     expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
     // No turn ran on a session with a server Ravi did not turn off.
     expect(existsSync(turnStartsPath)).toBe(false);
     // The launch turned the plugin off.
     const argv = JSON.parse(readFileSync(argvPath, "utf8")) as string[];
     expect(argv).toContain("plugins.claude-mem@thedotmack.enabled=false");
+  }, 20_000);
+
+  it("refuses an unreadable Codex plugin directory with a final failure whose chat sentence names no path", async () => {
+    if (process.getuid?.() === 0) return; // root reads a 000 directory
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-plugin-unreadable-"));
+    const codexHome = join(cwd, "codex-home");
+    const marketplace = join(codexHome, "plugins", "cache", "secret-market");
+    mkdirSync(join(marketplace, "p", "1.0.0"), { recursive: true });
+    chmodSync(marketplace, 0o000);
+    try {
+      const provider = createCodexRuntimeProvider({ command: "/bin/false", defaultModel: "gpt-5" });
+      const session = provider.startSession(
+        makeStartRequest(["hello"], {
+          cwd,
+          env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+        }),
+      );
+      const events = await collectEvents(session.events);
+      const failed = findEventsByType(events, "turn.failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+      expect(failed[0]?.error).toContain("não conseguiu ler");
+      expect(failed[0]?.error).not.toContain(cwd);
+      expect(failed[0]?.error).not.toContain("secret-market");
+      expect(failed[0]?.suggestedAction).not.toContain(cwd);
+    } finally {
+      chmodSync(marketplace, 0o755);
+    }
+  }, 20_000);
+
+  it("ends a status check that got no answer as a recoverable failure, so the host may retry it", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-status-dropped-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome, { recursive: true });
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  // The app-server dies instead of answering the status check.
+  if (message.id && message.method === "mcpServerStatus/list") process.exit(1);
+  if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_new" }, model: "gpt-5.4", modelProvider: "openai" } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["hello"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+      }),
+    );
+    const events = await collectEvents(session.events);
+    const failed = findEventsByType(events, "turn.failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.recoverable).toBe(true);
   }, 20_000);
 
   it("does not pass dynamic tools when bootstrapping a resumed app-server thread", async () => {
