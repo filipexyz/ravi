@@ -165,7 +165,7 @@ ravi credentials broker exec --provider slack --connection main --action auth.ch
 `policies explain` prints the policy the broker declares for an action. Using a connection needs `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`. Every action except a short list of reads, such as `auth.check` and `users.list`, is marked as needing approval.
 
 <Warning>
-Today the broker declares this policy but does not enforce it when it resolves a secret. The audit row records the approval as `not_requested`. Treat the command capabilities and the CLI-only rule as the real boundary. They do not stop an agent that can run any code, such as a `bootstrap` agent through `bun <file>` on a file its file tools wrote.
+The broker applies this policy when it resolves a secret. The caller must hold both capabilities. From an agent turn, an action that needs approval waits on an approval card in the turn's chat, private to the grantors on Slack and posted in the chat on WhatsApp, and the secret is read only after a grantor approves; from the operator's terminal it runs as operator-control. The audit row records the decision and the approval status. These checks do not stop an agent that can run any code, such as a `bootstrap` agent through `bun <file>` on a file its file tools wrote.
 </Warning>
 
 ## Keys for apps
@@ -322,7 +322,7 @@ These limits exist today. Plan around them.
 | A missing capability is refused on every provider; nobody is asked in the chat. | Raise the ceiling, or grant per chat, ahead of time. |
 | Outside governed chats, any sender who resolves to a contact gets the full ceiling, whatever the contact's status. | Use `pairing` and `allowlist`, and govern group chats that include other people. |
 | Policies default to `open`, and `ravi instances connect` resets them to `open`. | Set them again after every connect. |
-| The credential broker declares its policy but does not enforce it on a secret read. | Rely on the command capabilities and the CLI-only rule. Use `chat-only` or `explicit-only` for agents that untrusted people reach. |
+| From an agent turn, a credential broker write that needs approval posts an approval card in the turn's chat, which everyone in a WhatsApp group can read. | Use `chat-only` or `explicit-only` for agents that untrusted people reach, and run such writes from your terminal. |
 | The external authority reads one assertion, and an assertion names one subject. While it is in the chain, the checks it covers deny every other agent with `external_assertion_subject_mismatch`. Apps whose keys come from `ravi daemon init-admin-key` act as `agent:bootstrap`, so they are denied too. | Enable it on a machine that runs the one agent you want to cap. |
 | The external authority does not cover the tool and shell checks of Claude Code and Codex outside governed chats. | Cap those agents with their ceiling as well. |
 | A machine is linked by whichever Console user runs `ravi login` on it. `ravi logout` asks the Console to revoke that login, but a new `ravi login` links the machine again. | Control who can log in to your organization. See [Machines](/organizations/machines#remove-a-machine). |
@@ -333,7 +333,6 @@ These limits exist today. Plan around them.
 |---|---|
 | Machine identity owned by the organization: an install code, admin approval, removal that survives a new login | Not yet |
 | A Console view of every machine's health, denials or audit | Not yet. Each machine keeps its own. |
-| Enforcement of the credential broker's declared policy | Not yet |
 
 ## Report a vulnerability
 
