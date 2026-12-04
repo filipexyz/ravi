@@ -419,11 +419,11 @@
       }
     ]
   },
-  "routing|none": null,
+  "routing|none": "mutate:apps:run",
   "routing|run-form": "mutate:apps:run",
   "routing|run-wildcard": "mutate:apps.run:*",
   "routing|run-group": "execute:group:apps_run",
-  "routing|apps-group-only": null,
+  "routing|apps-group-only": "mutate:apps:run",
   "routing|mutate-any-apps": "mutate:apps:run",
   "routing|admin-system": "mutate:apps:run"
 }
