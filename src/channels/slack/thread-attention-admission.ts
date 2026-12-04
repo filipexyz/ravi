@@ -43,6 +43,19 @@ function frozenNotice(row: NoticeRow): RuntimeLaunchPrompt {
   return frozen;
 }
 
+/**
+ * The caller authority already frozen for this turn's notice, if one was prepared and not yet admitted. A retry
+ * republishes that frozen envelope, so it must not need to resolve the turn's authority again.
+ */
+export function frozenThreadAttentionCallerContextId(requestId: string, turnId: string): string | null {
+  const row = getDb()
+    .query(
+      "SELECT * FROM slack_thread_attention_notices WHERE event_id=? AND admission_status IN ('pending','refused')",
+    )
+    .get(`slack-thread-attention:${requestId}:${turnId}`) as NoticeRow | null;
+  return row ? (frozenNotice(row)._turnOrigin?.callerContextId ?? null) : null;
+}
+
 /** Freeze producer-owned content and authority before publication. Reason changes do not create new work. */
 export function prepareThreadAttentionNotice(
   requestId: string,
