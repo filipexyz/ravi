@@ -310,6 +310,33 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   before the move.
 - The broker's agent id is never missing at the capability check: a caller without one is `caller_invalid` before it.
 
+## Who may approve (area 1e, second step)
+
+- The checks that decide who may approve, or who holds what, ask the source instead of calling the capability matcher or
+  the owner tag: the grantor gate (`actorCanGrantRequestedPermission`: the verified sender's snapshot holds what is asked, or
+  `admin:system:*` when the ask is half-formed), the direct-chat guard and the inherited-capability check of the approval
+  service, `contactHoldsAdmin` and `contactHoldsFullAccessInChat` of a grant request, and the delegation algebra
+  (`capabilitySetCovers`). The approval core knows no channel: the verified sender comes from the channel's adapter and
+  nothing in these checks reads which channel it was.
+- The owner of the installation has ONE definition, `installationOwnerContactIds` in `source/owner-contacts.ts`: a contact tagged
+  `permission-owner` and `allowed`, read at the time of the check. The owner set of a plan that widens an agent (who is offered the
+  prompt, who may decide it) and the owner of an org decision both read it, as the turn of the owner already did. A blocked or
+  pending contact with the tag is no owner: it holds no capability.
+- Every answer equals the golden `approval-decisions.golden.json`, taken before the move, under three provider chains: ten kinds
+  of person (admin, owner, blocked and pending owner, blocked and pending admin, a contact that holds one specific capability and not
+  admin, lead, unknown, empty sender), seven shapes of ask, who is offered each plan, and the decision of a request one approver
+  at a time (blocked, pending, the card of another person, a card delivered to nobody, expired, the plans only the owner may
+  approve). The only rows that differ are 17, declared in the test (`DECLARED_CHANGES`), all toward NO: a half-asked requirement
+  that a wildcard used to cover is covered by nobody (15 rows), and a blocked or pending contact with the owner tag is no
+  owner of an org decision (2 rows).
+- A source that cannot answer is never a yes. Every one of these checks only OPENS something (a grantor, an inherited capability,
+  a held admin): on a failed read the same admin is no grantor, holds no admin and a set covers nothing
+  (`approval-source-unavailable.test.ts`).
+- Remaining in this area by design: the lines of the marks a turn was issued with that only copy them as data (audit record,
+  trace description, delegation inputs) stay allowlisted with their reason; three lines of user-facing text name the owner tag so a
+  person knows whom to ask. The mutant "a half-asked requirement is covered" survives by design: the caller's guard and the source's
+  own refusal give the same answer (the guard only keeps a half-asked question out of the source's log).
+
 ## Not in this version
 
 The write side (`request`, `narrow`, `submitApproval`), `ravi permissions show --turn`, and moving the remaining callers. Each is a later PR of the same design: the caller moves and its old code is deleted in that PR.

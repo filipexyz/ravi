@@ -1249,6 +1249,41 @@
     "reason": "authorized_grantor",
     "subject": "superadmin"
   },
+  "grantor|chain=default|sender=tool-user|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=default|sender=tool-user|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=default|sender=tool-user|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=default|sender=tool-user|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=default|sender=tool-user|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=default|sender=tool-user|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=default|sender=tool-user|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "tool-user"
+  },
   "grantor|chain=default|sender=unknown|asks=blank-spaces": {
     "allowed": false,
     "reason": "unresolved_identity",
@@ -1633,6 +1668,41 @@
     "allowed": true,
     "reason": "authorized_grantor",
     "subject": "superadmin"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=external-authority-only|sender=tool-user|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "tool-user"
   },
   "grantor|chain=external-authority-only|sender=unknown|asks=blank-spaces": {
     "allowed": false,
@@ -2019,6 +2089,41 @@
     "reason": "authorized_grantor",
     "subject": "superadmin"
   },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=blank-spaces": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=execute-any": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=full-access": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=half-no-object": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=half-no-permission": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=nothing": {
+    "allowed": false,
+    "reason": "unauthorized_grantor",
+    "subject": "tool-user"
+  },
+  "grantor|chain=unknown-provider|sender=tool-user|asks=tool-bash": {
+    "allowed": true,
+    "reason": "authorized_grantor",
+    "subject": "tool-user"
+  },
   "grantor|chain=unknown-provider|sender=unknown|asks=blank-spaces": {
     "allowed": false,
     "reason": "unresolved_identity",
@@ -2063,6 +2168,7 @@
   "holds-admin|chain=default|contact=pending-owner": "false",
   "holds-admin|chain=default|contact=second-admin": "true",
   "holds-admin|chain=default|contact=superadmin": "true",
+  "holds-admin|chain=default|contact=tool-user": "false",
   "holds-admin|chain=external-authority-only|contact=admin": "true",
   "holds-admin|chain=external-authority-only|contact=blocked-admin": "false",
   "holds-admin|chain=external-authority-only|contact=blocked-owner": "false",
@@ -2072,6 +2178,7 @@
   "holds-admin|chain=external-authority-only|contact=pending-owner": "false",
   "holds-admin|chain=external-authority-only|contact=second-admin": "true",
   "holds-admin|chain=external-authority-only|contact=superadmin": "true",
+  "holds-admin|chain=external-authority-only|contact=tool-user": "false",
   "holds-admin|chain=unknown-provider|contact=admin": "true",
   "holds-admin|chain=unknown-provider|contact=blocked-admin": "false",
   "holds-admin|chain=unknown-provider|contact=blocked-owner": "false",
@@ -2081,6 +2188,7 @@
   "holds-admin|chain=unknown-provider|contact=pending-owner": "false",
   "holds-admin|chain=unknown-provider|contact=second-admin": "true",
   "holds-admin|chain=unknown-provider|contact=superadmin": "true",
+  "holds-admin|chain=unknown-provider|contact=tool-user": "false",
   "holds-full-access-in-chat|chain=default|contact=admin": "true",
   "holds-full-access-in-chat|chain=default|contact=blocked-admin": "false",
   "holds-full-access-in-chat|chain=default|contact=blocked-owner": "false",
@@ -2090,6 +2198,7 @@
   "holds-full-access-in-chat|chain=default|contact=pending-owner": "false",
   "holds-full-access-in-chat|chain=default|contact=second-admin": "true",
   "holds-full-access-in-chat|chain=default|contact=superadmin": "true",
+  "holds-full-access-in-chat|chain=default|contact=tool-user": "false",
   "holds-full-access-in-chat|chain=external-authority-only|contact=admin": "true",
   "holds-full-access-in-chat|chain=external-authority-only|contact=blocked-admin": "false",
   "holds-full-access-in-chat|chain=external-authority-only|contact=blocked-owner": "false",
@@ -2099,6 +2208,7 @@
   "holds-full-access-in-chat|chain=external-authority-only|contact=pending-owner": "false",
   "holds-full-access-in-chat|chain=external-authority-only|contact=second-admin": "true",
   "holds-full-access-in-chat|chain=external-authority-only|contact=superadmin": "true",
+  "holds-full-access-in-chat|chain=external-authority-only|contact=tool-user": "false",
   "holds-full-access-in-chat|chain=unknown-provider|contact=admin": "true",
   "holds-full-access-in-chat|chain=unknown-provider|contact=blocked-admin": "false",
   "holds-full-access-in-chat|chain=unknown-provider|contact=blocked-owner": "false",
@@ -2108,6 +2218,7 @@
   "holds-full-access-in-chat|chain=unknown-provider|contact=pending-owner": "false",
   "holds-full-access-in-chat|chain=unknown-provider|contact=second-admin": "true",
   "holds-full-access-in-chat|chain=unknown-provider|contact=superadmin": "true",
+  "holds-full-access-in-chat|chain=unknown-provider|contact=tool-user": "false",
   "is-installation-owner|contact=admin": "false",
   "is-installation-owner|contact=blocked-admin": "false",
   "is-installation-owner|contact=blocked-owner": "true",
@@ -2118,6 +2229,7 @@
   "is-installation-owner|contact=pending-owner": "true",
   "is-installation-owner|contact=second-admin": "false",
   "is-installation-owner|contact=superadmin": "false",
+  "is-installation-owner|contact=tool-user": "false",
   "is-installation-owner|contact=unknown-id": "false",
   "offered|chain=default|plan=contact-chat": "ok:[\"admin\",\"second-admin\",\"owner\",\"superadmin\"]",
   "offered|chain=default|plan=contact-chat-raises-executor": "ok:[\"owner\"]",

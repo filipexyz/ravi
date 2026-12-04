@@ -21,6 +21,7 @@ import { createContact } from "../../contacts.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import { dbCreateAgent, dbDeleteSetting, dbSetSetting, dbUpdateAgent, dbUpsertChat } from "../../router/router-db.js";
 import type { ContextCapability } from "../../router/router-db.js";
+import { dbCreateTagDefinition } from "../../tags/index.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { setPermissionAuditPublisherForTest } from "../denials.js";
 import { capabilitySetCovers } from "../delegation.js";
@@ -189,10 +190,19 @@ const PEOPLE = [
   { name: "blocked-owner", phone: "5511987009617", tags: ["permission-owner"], status: "blocked" },
   { name: "pending-owner", phone: "5511987009618", tags: ["permission-owner"], status: "pending" },
   { name: "pending-admin", phone: "5511987009619", tags: ["permission.admin"], status: "pending" },
+  // Holds one specific capability and not admin: the only person for whom "what is asked" and "full access" differ.
+  { name: "tool-user", phone: "5511987009620", tags: ["permission-bashonly"], status: "allowed" },
 ] as const;
 
 function seedPeople(): Map<string, string> {
   const idByName = new Map<string, string>();
+  dbCreateTagDefinition({
+    slug: "permission-bashonly",
+    label: "Bash only",
+    kind: "system",
+    source: "permissions",
+    metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+  });
   for (const person of PEOPLE) {
     // A contact born blocked or pending: moving a contact to blocked is the owner's act and is refused here.
     const contact =
