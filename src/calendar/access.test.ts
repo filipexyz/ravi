@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ScopeContext } from "../permissions/scope.js";
-import { getLocalPermissionSource, resetLocalPermissionSourceForTests } from "../permissions/source/local-default.js";
+import { getResourcePermissionSource } from "../permissions/source/local-resource.js";
 import { agentCan, canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import { PermissionSourceError } from "../permissions/source/types.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
@@ -185,8 +185,8 @@ describe("calendar access gate", () => {
       [cap("admin", "system", "*")],
       [cap("admin", "system", "*"), cap("deny_read", "calendar", "*")],
     ];
-    resetLocalPermissionSourceForTests();
-    const reads = () => getLocalPermissionSource().status().reads;
+    // The mailbox and calendar checks ask the resource source: counted by what it reads, from here.
+    const reads = () => getResourcePermissionSource().status().reads;
     const expectRead = (fn: () => boolean, expected: boolean) => {
       const before = reads();
       expect(fn()).toBe(expected);
@@ -234,7 +234,6 @@ describe("calendar access gate", () => {
     expect(canUseCalendar(DEV, "write", owned)).toBe(true);
     expect(canUseCalendar(DEV, "read", calendar({ visibility: "public" }))).toBe(true);
     expect(reads()).toBe(before);
-    resetLocalPermissionSourceForTests();
   });
 
   it("a context issued without an agent is not the operator: it gets what it was issued", () => {

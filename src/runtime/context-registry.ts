@@ -14,7 +14,9 @@ import {
   type ContextSource,
   type RevokeContextResult,
 } from "../router/router-db.js";
-import { canWithCapabilityContext, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
+import { askResourceSource } from "../permissions/source/resource-ask.js";
 import {
   contextRestsOnContactGrant,
   contextRestsOnProfile,
@@ -366,7 +368,14 @@ export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRec
   ]);
 
   for (const capability of requestedCapabilities) {
-    if (!canWithCapabilityContext(input.parent, capability.permission, capability.objectType, capability.objectId)) {
+    // A half-asked capability (an empty permission, object type or object id) is never granted: refused here with the
+    // same error as before, without asking the source (which would answer "invalid query", a different failure).
+    if (
+      !isCompleteCandidate(capability) ||
+      !askResourceSource({ kind: "context", context: input.parent }, capability.permission, capability.objectType, [
+        capability.objectId,
+      ])
+    ) {
       throw capabilityNotGrantedByParentError(capability);
     }
   }
@@ -711,7 +720,7 @@ function resolveDelegatedIdentity(
     projectSessionActor?: boolean;
   },
 ): { agentId: string; sessionKey?: string; sessionName?: string } {
-  if (!canWithCapabilityContext(parent, "admin", "system", "*")) {
+  if (!askResourceSource({ kind: "context", context: parent }, "admin", "system", ["*"])) {
     throw identityDelegationRequiresAdminError();
   }
 

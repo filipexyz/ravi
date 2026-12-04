@@ -8,7 +8,8 @@ import { consoleSessionTarget, currentConsoleInvocation } from "../sdk/gateway/c
  */
 
 import { getContext } from "../cli/context.js";
-import { agentCan, canWithCapabilityContext, localOperatorCan } from "./provider-runtime.js";
+import { agentCan, localOperatorCan } from "./provider-runtime.js";
+import { askResourceSourceOrRefuse } from "./source/resource-ask.js";
 import { emitPermissionDeniedAudit, flushPermissionAuditEvents, recordPermissionDenial } from "./denials.js";
 import { buildAuditContextProvenance } from "./audit-provenance.js";
 import {
@@ -351,11 +352,12 @@ export function isScopeEnforced(ctx: ScopeContext): boolean {
 
 function scopeCan(ctx: ScopeContext, permission: string, objectType: string, objectId: string): boolean {
   if (ctx.context) {
-    return canWithCapabilityContext(
-      { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
+    // The source answers with the context's own agent first, then the scope's: the very merge made here before.
+    return askResourceSourceOrRefuse(
+      { kind: "context", context: ctx.context, ...(ctx.agentId ? { agentId: ctx.agentId } : {}) },
       permission,
       objectType,
-      objectId,
+      [objectId],
     );
   }
   if (!ctx.agentId) return localOperatorCan(permission, objectType, objectId);

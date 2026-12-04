@@ -912,6 +912,72 @@ describe("a child context carries the marks that hold its parent below the agent
   });
 });
 
+describe("a child context is granted only what its parent holds, asked of the permission source (1e-1)", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-runtime-context-child-grant-");
+    cleanup();
+    dbCreateAgent({ id: TEST_AGENT_ID, cwd: "/tmp/test-context-agent" });
+  });
+
+  afterEach(async () => {
+    cleanup();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const parentWith = (capabilities: Array<{ permission: string; objectType: string; objectId: string }>) => {
+    createTestSession("agent:test-context-agent:child-grant");
+    return createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: TEST_AGENT_ID,
+      sessionKey: "agent:test-context-agent:child-grant",
+      sessionName: "test-child-grant",
+      capabilities,
+    });
+  };
+
+  it("grants a capability the parent holds and refuses one it does not", () => {
+    const parent = parentWith([{ permission: "execute", objectType: "executable", objectId: "sleep" }]);
+    const child = issueRuntimeContext({
+      parent,
+      cliName: "child-cli",
+      capabilities: [{ permission: "execute", objectType: "executable", objectId: "sleep" }],
+    });
+    expect(child.capabilities.map((c) => `${c.permission}:${c.objectType}:${c.objectId}`)).toContain(
+      "execute:executable:sleep",
+    );
+    expect(() =>
+      issueRuntimeContext({
+        parent,
+        cliName: "child-cli",
+        capabilities: [{ permission: "execute", objectType: "executable", objectId: "rm" }],
+      }),
+    ).toThrow(/Capability not granted by parent context: execute:executable:rm/);
+  });
+
+  it("refuses a half-formed capability even when a wildcard of the parent would cover it", () => {
+    const parent = parentWith([{ permission: "admin", objectType: "system", objectId: "*" }]);
+    for (const half of [
+      { permission: "", objectType: "executable", objectId: "sleep" },
+      { permission: "execute", objectType: "executable", objectId: "" },
+    ]) {
+      expect(() => issueRuntimeContext({ parent, cliName: "child-cli", capabilities: [half] })).toThrow(
+        /Capability not granted by parent context/,
+      );
+    }
+  });
+
+  it("delegates an identity only for a parent that holds admin:system:*", () => {
+    const admin = parentWith([{ permission: "admin", objectType: "system", objectId: "*" }]);
+    dbCreateAgent({ id: "other", cwd: "/tmp/test-context-agent-other" });
+    expect(issueRuntimeContext({ parent: admin, cliName: "svc", identity: { agentId: "other" } }).agentId).toBe(
+      "other",
+    );
+    const plain = parentWith([{ permission: "execute", objectType: "executable", objectId: "sleep" }]);
+    expect(() => issueRuntimeContext({ parent: plain, cliName: "svc", identity: { agentId: "other" } })).toThrow();
+  });
+});
+
 describe("job continuation allowlist (held turn context of a detached job)", () => {
   const continuation = { jobIds: ["job_mine"], heldAt: 1, turnEndedReason: "turn_context_completed" };
   const allows = (group: string, command: string) => jobContinuationAllowsCommand({ group, command, continuation });
