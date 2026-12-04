@@ -4,6 +4,7 @@ import { cronOwnerActsAsOperator } from "../link/connector-turn.js";
 import { dbGetAgent, getDefaultAgentId } from "../router/router-db.js";
 import { createRuntimeContext, revokeRuntimeContext, snapshotAgentCapabilities } from "../runtime/context-registry.js";
 import { dbListContexts, type ContextRecord } from "../router/router-db.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
 import { askResourceSourceOrRefuse } from "../permissions/source/resource-ask.js";
 import { listCliCommandAccessCandidates } from "../cli/command-access.js";
 import type { ContextCapability } from "../router/router-db.js";
@@ -63,13 +64,15 @@ export function scopeCronShellCapabilities(agentCapabilities: ContextCapability[
       command: entry.command,
       source: "gateway",
       access: { kind: entry.kind, resource: entry.resource, action: entry.action, risk: "low" },
-    }).some((candidate) =>
-      askResourceSourceOrRefuse(
-        { kind: "capabilities", capabilities: agentCapabilities },
-        candidate.permission,
-        candidate.objectType,
-        [candidate.objectId],
-      ),
+    }).some(
+      (candidate) =>
+        isCompleteCandidate(candidate) &&
+        askResourceSourceOrRefuse(
+          { kind: "capabilities", capabilities: agentCapabilities },
+          candidate.permission,
+          candidate.objectType,
+          [candidate.objectId],
+        ),
     ),
   ).map((entry) => ({
     permission: entry.kind,

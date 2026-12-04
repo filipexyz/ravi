@@ -1,6 +1,6 @@
 import { getContact, getContactDetails, resolvePlatformIdentity, type PlatformIdentity } from "../contacts.js";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 
 /**
  * How one channel turns a verified platform sender into a contact. A channel
@@ -95,10 +95,14 @@ export function actorCanGrantRequestedPermission(input: ApprovalGrantorInput): A
   const permission = input.permission?.trim();
   const objectType = input.objectType?.trim();
   const objectId = input.objectId?.trim();
-  const allowed =
+  // Asked of the permission source, which holds the snapshot rule: a source that cannot answer is a NO here (a gate that
+  // can only open something never opens on a failed read). No ask is incomplete: a half-asked capability is the full-access
+  // question, as before.
+  const asked =
     permission && objectType && objectId
-      ? canWithCapabilities(capabilities, permission, objectType, objectId)
-      : canWithCapabilities(capabilities, "admin", "system", "*");
+      ? { permission, objectType, objectId }
+      : { permission: "admin", objectType: "system", objectId: "*" };
+  const allowed = askSnapshotSource(capabilities, [asked]);
 
   return {
     allowed,

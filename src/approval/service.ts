@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
 import { isChatOnlyAgent, isToolOrExecCapability } from "../permissions/agent-default-capabilities-provider.js";
-import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
+import { askResourceSource } from "../permissions/source/resource-ask.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
+import { PermissionSourceError } from "../permissions/source/types.js";
 import {
   recordAndEmitPermissionDenial,
   resolvePermissionDenials,
@@ -984,7 +986,26 @@ export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions)
     return denyRuntimeContext(opts, reason, "runtime_chat_only_ceiling");
   }
 
-  if (canWithCapabilityContext(context, permission, objectType, objectId)) {
+  // A half-asked capability (an empty permission, object type or object id) is refused here, before anyone is asked: a card for
+  // "use tool ''" would be a prompt about nothing, and approving it would store a capability with no object. The old matcher
+  // let a holder of a wildcard inherit it; nobody does now.
+  if (!isCompleteCandidate({ permission, objectType, objectId })) {
+    const reason = `Permission denied: the capability asked is incomplete (${permission || "?"} ${objectType || "?"}:${objectId || "?"}); an empty permission, object type or object id is never granted and nobody was asked.`;
+    return denyRuntimeContext(opts, reason, "runtime_capability_incomplete");
+  }
+
+  // Whether the turn already holds what it asks is asked of the permission source. A source that cannot answer is neither
+  // "holds" nor "does not hold": the turn is refused with the cause and NOBODY is asked (a prompt for every tool during an
+  // outage would be a storm of cards, and a person could grant what the source could not decide).
+  let held: boolean;
+  try {
+    held = askResourceSource({ kind: "context", context }, permission, objectType, [objectId]);
+  } catch (error) {
+    if (!(error instanceof PermissionSourceError)) throw error;
+    const reason = `Permission denied: the permission source could not answer (${error.code}: ${error.message}), so nothing was decided and nobody was asked. Retry; if it keeps failing, run \`ravi doctor\`.`;
+    return denyRuntimeContext(opts, reason, "runtime_authority_unavailable");
+  }
+  if (held) {
     return { allowed: true, approved: false, inherited: true, context };
   }
 

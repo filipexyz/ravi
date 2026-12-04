@@ -1180,6 +1180,20 @@ export interface ListContextsOptions {
   includeInactive?: boolean;
 }
 
+/**
+ * Indexed lineage keys of a context. The `json_valid` guard keeps one malformed
+ * metadata row from failing the index build (and the daemon boot) or a lookup;
+ * queries must use these exact expressions so SQLite picks the index.
+ */
+export const CONTEXT_PARENT_ID_EXPR =
+  "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.parentContextId')";
+export const CONTEXT_PROJECTION_SOURCE_EXPR =
+  "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.actorProjection.sourceContextId')";
+
+/** SQL filter for a context that still authorizes: not revoked, not expired. */
+const ACTIVE_CONTEXT_SQL =
+  "(revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?) AND (expires_at IS NULL OR expires_at = 0 OR expires_at > ?)";
+
 // ============================================================================
 // Slow Query Instrumentation
 // ============================================================================
@@ -4049,6 +4063,15 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_expires ON contexts(expires_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_expires_created ON contexts(expires_at, created_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_revoked_created ON contexts(revoked_at, created_at)");
+  // Revoking a context walks its lineage and its actor projections. Without these
+  // indexes each revocation loaded the whole table into the event loop (04/12:
+  // 48k rows, 2-6 s per turn end, every session stalled). See CONTEXT_PARENT_ID_EXPR.
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_contexts_parent ON contexts(${CONTEXT_PARENT_ID_EXPR}) WHERE ${CONTEXT_PARENT_ID_EXPR} IS NOT NULL`,
+  );
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_contexts_projection_source ON contexts(${CONTEXT_PROJECTION_SOURCE_EXPR}) WHERE ${CONTEXT_PROJECTION_SOURCE_EXPR} IS NOT NULL`,
+  );
   db.exec(`
     CREATE TABLE IF NOT EXISTS audit_log (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -6978,7 +7001,7 @@ interface PreparedStatements {
   insertContext: Statement;
   getContextById: Statement;
   getContextByKey: Statement;
-  listContexts: Statement;
+  listChildContexts: Statement;
   touchContext: Statement;
   revokeContext: Statement;
   updateContextRuntimeState: Statement;
@@ -7269,7 +7292,9 @@ function getStatements(): PreparedStatements {
     `),
     getContextById: database.prepare("SELECT * FROM contexts WHERE context_id = ?"),
     getContextByKey: database.prepare("SELECT * FROM contexts WHERE context_key = ?"),
-    listContexts: database.prepare("SELECT * FROM contexts ORDER BY created_at DESC"),
+    listChildContexts: database.prepare(
+      `SELECT * FROM contexts WHERE ${CONTEXT_PARENT_ID_EXPR} = ? ORDER BY created_at DESC`,
+    ),
     touchContext: database.prepare("UPDATE contexts SET last_used_at = ? WHERE context_id = ?"),
     revokeContext: database.prepare("UPDATE contexts SET revoked_at = ? WHERE context_id = ?"),
     updateContextRuntimeState: database.prepare(`
@@ -11735,6 +11760,44 @@ export function dbListContexts(options: ListContextsOptions = {}): ContextRecord
   return rows.map((row) => rowToContext(row));
 }
 
+/** Direct children of a context (`metadata.parentContextId`), through idx_contexts_parent. */
+export function dbListChildContexts(
+  parentContextId: string,
+  options: { includeInactive?: boolean } = {},
+): ContextRecord[] {
+  const now = Date.now();
+  const sql = `SELECT * FROM contexts WHERE ${CONTEXT_PARENT_ID_EXPR} = ?${
+    options.includeInactive ? "" : ` AND ${ACTIVE_CONTEXT_SQL}`
+  } ORDER BY created_at DESC`;
+  const params: Array<string | number> = options.includeInactive ? [parentContextId] : [parentContextId, now, now];
+  const rows = getDb()
+    .prepare(sql)
+    .all(...params) as ContextRow[];
+  return rows.map((row) => rowToContext(row));
+}
+
+/**
+ * Live contexts that project the actor of one of `sourceContextIds`
+ * (`metadata.actorProjection.sourceContextId`), through idx_contexts_projection_source.
+ */
+export function dbListActiveActorProjections(sourceContextIds: readonly string[]): ContextRecord[] {
+  if (sourceContextIds.length === 0) return [];
+  const now = Date.now();
+  const out: ContextRecord[] = [];
+  // Chunked to stay under SQLite's bound-parameter limit on a large cascade.
+  for (let i = 0; i < sourceContextIds.length; i += 500) {
+    const chunk = sourceContextIds.slice(i, i + 500);
+    const sql = `SELECT * FROM contexts WHERE ${CONTEXT_PROJECTION_SOURCE_EXPR} IN (${chunk
+      .map(() => "?")
+      .join(", ")}) AND ${ACTIVE_CONTEXT_SQL} ORDER BY created_at DESC`;
+    const rows = getDb()
+      .prepare(sql)
+      .all(...chunk, now, now) as ContextRow[];
+    out.push(...rows.map((row) => rowToContext(row)));
+  }
+  return out;
+}
+
 export function dbTouchContext(contextId: string, lastUsedAt = Date.now()): void {
   const s = getStatements();
   s.touchContext.run(lastUsedAt, contextId);
@@ -11827,22 +11890,13 @@ export function dbRevokeContextCascade(contextId: string, options: RevokeContext
 
   const targets: ContextRecord[] = [root];
   if (cascade) {
-    const allRows = s.listContexts.all() as ContextRow[];
-    const all = allRows.map((row) => rowToContext(row));
-    const childrenByParent = new Map<string, ContextRecord[]>();
-    for (const ctx of all) {
-      const parentId = typeof ctx.metadata?.parentContextId === "string" ? ctx.metadata.parentContextId : null;
-      if (!parentId) continue;
-      const list = childrenByParent.get(parentId) ?? [];
-      list.push(ctx);
-      childrenByParent.set(parentId, list);
-    }
-
+    // Walk the lineage one level at a time through idx_contexts_parent: loading
+    // the whole table here stalled the event loop on every turn end (04/12).
     const visited = new Set<string>([root.contextId]);
     const queue: string[] = [root.contextId];
     while (queue.length > 0) {
       const current = queue.shift()!;
-      const children = childrenByParent.get(current) ?? [];
+      const children = (s.listChildContexts.all(current) as ContextRow[]).map((row) => rowToContext(row));
       for (const child of children) {
         if (visited.has(child.contextId)) continue;
         visited.add(child.contextId);
