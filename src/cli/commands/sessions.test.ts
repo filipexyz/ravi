@@ -776,22 +776,36 @@ mock.module("../../tags/helpers.js", () => ({
   filterItemsByCanonicalTag: <T>(items: T[]) => items,
 }));
 
-// Who wrote the turn (create-thread from a chat outside Slack): the operator in their own DM, or not.
-let operatorDirectTurn = false;
+// Who wrote the turn (create-thread from a chat outside Slack), as the connector turn classifier reports it.
+let turnKind: "operator-dm" | "operator-group" | "contact" | "throws" = "contact";
 const actualConnectorTurnModule = await import("../../link/connector-turn.js");
 mock.module("../../link/connector-turn.js", () => ({
   ...actualConnectorTurnModule,
-  resolveConnectorTurn: () =>
-    operatorDirectTurn
-      ? { ok: true, turn: { actorPrincipal: "contact:luis", speaker: { kind: "owner" }, conversation: "dm" } }
-      : {
-          ok: true,
-          turn: {
-            actorPrincipal: "contact:other",
-            speaker: { kind: "contact", contactId: "other" },
-            conversation: "dm",
-          },
-        },
+  resolveConnectorTurn: () => {
+    if (turnKind === "throws") throw new Error("turn classifier unavailable");
+    if (turnKind === "contact") {
+      return {
+        ok: true,
+        turn: { actorPrincipal: "contact:other", speaker: { kind: "contact", contactId: "other" }, conversation: "dm" },
+      };
+    }
+    return {
+      ok: true,
+      turn: {
+        actorPrincipal: "contact:luis",
+        speaker: { kind: "owner" },
+        conversation: turnKind === "operator-dm" ? "dm" : "group",
+      },
+    };
+  },
+}));
+
+// The installation owner reading: only with an owner is the main session's Slack DM the operator's.
+let ownerReading: Record<string, unknown> = { kind: "owner", ownerContactIds: ["luis"], blockedOwnerCount: 0 };
+const actualNoOwnerModule = await import("../../permissions/source/no-owner.js");
+mock.module("../../permissions/source/no-owner.js", () => ({
+  ...actualNoOwnerModule,
+  readOwnerPresence: () => ownerReading,
 }));
 
 mock.module("../../tags/service.js", () => ({
@@ -804,6 +818,7 @@ import { getOptionsMetadata } from "../decorators.js";
 
 const {
   SessionCommands,
+  resolveSlackThreadCreationTarget,
   sessionCloseThreadReturnSchema,
   sessionCreateThreadReturnSchema,
   sessionHandoffAckReturnSchema,
@@ -900,7 +915,8 @@ beforeEach(() => {
   publishedOutboundJobs.length = 0;
   savedOutboundJobs.clear();
   createdSlackThreadLifecycles.length = 0;
-  operatorDirectTurn = false;
+  turnKind = "contact";
+  ownerReading = { kind: "owner", ownerContactIds: ["luis"], blockedOwnerCount: 0 };
   storedSlackThreadRequests.clear();
   blindLifecycleLookups = 0;
   recentSlackThreadRequestQueries.length = 0;
@@ -2877,7 +2893,14 @@ describe("SessionCommands attach hints", () => {
   });
 
   /** A WhatsApp DM session of agent `dev` with no Slack chat, and the agent's main session answering in a Slack DM. */
-  function seedWhatsAppOnlySessionWithSlackHome(waChatType: "dm" | "group" = "dm", withHome = true) {
+  /**
+   * A WhatsApp DM session of agent `dev` with no Slack chat. `home` picks what the agent's main session answers in:
+   * the operator's Slack DM, a Slack channel, or nothing. `contactRoot` adds a contact's own Slack DM session.
+   */
+  function seedWhatsAppOnlySession(
+    options: { waChatType?: "dm" | "group"; home?: "dm" | "channel" | "none"; contactRoot?: boolean } = {},
+  ) {
+    const { waChatType = "dm", home = "dm", contactRoot = false } = options;
     const sessionKey = "agent:dev:whatsapp:dm:luis";
     resolvedSession = {
       sessionKey,
@@ -2899,20 +2922,35 @@ describe("SessionCommands attach hints", () => {
         sourceMessageId: "wa-msg-1",
       },
     };
-    const home = { sessionKey: "agent:dev:main", name: "dev-main", agentId: "dev", agentCwd: "/tmp/dev" };
-    listedSessions = withHome
-      ? [resolvedSession as Record<string, unknown>, home]
-      : [resolvedSession as Record<string, unknown>];
+    const main = { sessionKey: "agent:dev:main", name: "dev-main", agentId: "dev", agentCwd: "/tmp/dev" };
+    const contact = {
+      sessionKey: "agent:dev:slack:dm:U_CONTACT",
+      name: "dev-contact",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    listedSessions = [resolvedSession as Record<string, unknown>, main, ...(contactRoot ? [contact] : [])];
     sessionSubscriptions = [
       { id: "sub_wa", sessionKey, chatId: "chat_wa", role: "primary" },
-      ...(withHome
-        ? [
+      ...(home === "none"
+        ? []
+        : [
             {
-              id: "sub_home_slack",
+              id: "sub_main_slack",
               sessionKey: "agent:dev:main",
-              chatId: "chat_slack_dm",
+              chatId: home === "dm" ? "chat_slack_dm" : "chat_slack_channel",
               role: "primary",
               outputAttachedAt: 1,
+            },
+          ]),
+      ...(contactRoot
+        ? [
+            {
+              id: "sub_contact_slack",
+              sessionKey: contact.sessionKey,
+              chatId: "chat_slack_contact",
+              role: "primary",
+              outputAttachedAt: 2,
             },
           ]
         : []),
@@ -2931,6 +2969,22 @@ describe("SessionCommands attach hints", () => {
       channel: "slack",
       instanceId: "ravi-slack",
       platformChatId: "D0C8BEV8QUR",
+      chatType: "dm",
+    });
+    chatRecords.set("chat_slack_channel", {
+      id: "chat_slack_channel",
+      title: "general",
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C0GENERAL1",
+      chatType: "channel",
+    });
+    chatRecords.set("chat_slack_contact", {
+      id: "chat_slack_contact",
+      title: "contact",
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "D0CONTACT00",
       chatType: "dm",
     });
     routerConfig = {
@@ -2959,9 +3013,14 @@ describe("SessionCommands attach hints", () => {
       true,
     ) as Promise<Record<string, any>>;
 
-  it("opens a thread the operator asks for in a WhatsApp DM session with no Slack chat in the agent's Slack home, with the completion going back to the DM", async () => {
-    seedWhatsAppOnlySessionWithSlackHome("dm");
-    operatorDirectTurn = true;
+  const expectNothingCreated = () => {
+    expect(createdSlackThreadLifecycles).toHaveLength(0);
+    expect(publishedOutboundJobs).toHaveLength(0);
+  };
+
+  it("opens a thread the operator asks for in a WhatsApp DM session with no Slack chat in the operator's Slack DM, with the completion going back to the WhatsApp DM", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
 
     const result = await createFromWhatsApp();
 
@@ -2986,32 +3045,128 @@ describe("SessionCommands attach hints", () => {
     expect((publishedOutboundJobs[0] as any).request.target).toMatchObject({ channel: "slack", chatId: "D0C8BEV8QUR" });
   });
 
-  it("refuses a contact's turn in a WhatsApp session with no Slack chat, naming the cause, and opens nothing", async () => {
-    seedWhatsAppOnlySessionWithSlackHome("dm");
-    operatorDirectTurn = false;
-
-    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
-    expect(createdSlackThreadLifecycles).toHaveLength(0);
-    expect(publishedOutboundJobs).toHaveLength(0);
-  });
-
-  it("refuses the operator's turn from a WhatsApp group (no direct chat to answer) and opens nothing", async () => {
-    seedWhatsAppOnlySessionWithSlackHome("group");
-    operatorDirectTurn = true;
-
-    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
-    expect(createdSlackThreadLifecycles).toHaveLength(0);
-  });
-
-  it("answers an agent with no Slack chat at all with the cause and the next step, not an unhandled error", async () => {
-    seedWhatsAppOnlySessionWithSlackHome("dm", false);
-    operatorDirectTurn = true;
+  it("never opens the operator's thread in a contact's Slack DM, even when the main session has no Slack chat and the contact's is the only one", async () => {
+    seedWhatsAppOnlySession({ home: "none", contactRoot: true });
+    turnKind = "operator-dm";
 
     await expect(createFromWhatsApp()).rejects.toMatchObject({
       code: "THREAD_NO_SLACK_SURFACE",
       message: expect.stringContaining("has no Slack chat"),
     });
-    expect(createdSlackThreadLifecycles).toHaveLength(0);
+    expectNothingCreated();
+  });
+
+  it("never opens the operator's thread in a Slack channel the main session answers in", async () => {
+    seedWhatsAppOnlySession({ home: "channel", contactRoot: true });
+    turnKind = "operator-dm";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      code: "THREAD_NO_SLACK_SURFACE",
+      message: expect.stringContaining("Slack channel"),
+    });
+    expectNothingCreated();
+  });
+
+  it("refuses when the installation has no owner (the main session's Slack DM is not proven to be the operator's)", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    ownerReading = { kind: "no_owner", blockedOwnerCount: 0 };
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      code: "THREAD_NO_SLACK_SURFACE",
+      message: expect.stringContaining("has no owner"),
+    });
+    expectNothingCreated();
+  });
+
+  it("refuses a contact's turn in a WhatsApp session with no Slack chat, naming the cause, and opens nothing", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "contact";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
+    expectNothingCreated();
+  });
+
+  it("refuses the operator's turn the classifier reads as a group, even from a chat recorded as a DM", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-group";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
+    expectNothingCreated();
+  });
+
+  it("refuses the operator's turn from a WhatsApp group chat (no direct chat to answer)", async () => {
+    seedWhatsAppOnlySession({ waChatType: "group" });
+    turnKind = "operator-dm";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
+    expectNothingCreated();
+  });
+
+  it("refuses (fail closed) when the turn classifier itself fails", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "throws";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
+    expectNothingCreated();
+  });
+
+  it("refuses a session with no Slack chat when the turn did not come from another channel (no home fallback)", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    toolContext = { sessionKey: "agent:dev:whatsapp:dm:luis", sessionName: "luis-dm" };
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      code: "THREAD_NO_SLACK_SURFACE",
+      message: expect.stringContaining("This session has no Slack chat"),
+    });
+    expectNothingCreated();
+  });
+
+  it("never moves a thread session to the home: a thread with no Slack chat is refused, even for the operator", () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    const threadSession = {
+      sessionKey: "agent:dev:whatsapp:dm:luis:thread:1796000000.000100",
+      name: "luis-dm-t",
+      agentId: "dev",
+    } as any;
+    toolContext = { ...(toolContext as Record<string, unknown>), sessionKey: threadSession.sessionKey };
+
+    expect(() =>
+      resolveSlackThreadCreationTarget(threadSession, {
+        getSessionByKey: () => resolvedSession as any,
+      }),
+    ).toThrow(expect.objectContaining({ code: "THREAD_NO_SLACK_SURFACE" }));
+  });
+
+  it("keeps a Slack turn on its own surface when its chat has no canonical record (no fallback, no regression)", () => {
+    resolvedSession = { sessionKey: "agent:dev:main", name: "dev-main", agentId: "dev", agentCwd: "/tmp/dev" } as any;
+    toolContext = {
+      sessionKey: "agent:dev:main",
+      sessionName: "dev-main",
+      source: { channel: "slack", accountId: "ravi-slack", instanceId: "ravi-slack", chatId: "D0C8BEV8QUR" },
+    };
+    sessionSubscriptions = [];
+    turnKind = "contact";
+    routerConfig = {
+      agents: {},
+      channels: {
+        "ravi-slack": {
+          name: "ravi-slack",
+          provider: "slack",
+          enabled: true,
+          credentialConnection: "ravi-slack-secret",
+        },
+      },
+      instances: {},
+      instanceToAccount: {},
+    };
+
+    const target = resolveSlackThreadCreationTarget(resolvedSession as any);
+
+    expect(target).toMatchObject({ platformChatId: "D0C8BEV8QUR", instanceId: "ravi-slack" });
+    expect(target.parentSession.sessionKey).toBe("agent:dev:main");
   });
 
   describe("a repeated create-thread request", () => {

@@ -1,5 +1,6 @@
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
 import { resolveConnectorTurn } from "../../link/connector-turn.js";
+import { readOwnerPresence, type OwnerReading } from "../../permissions/source/no-owner.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { isSlackMessageTs } from "../../channels/slack/chat-action-target.js";
 import { findChannelOutboundPlatformMessageIdByCanonicalMessageId } from "../../channels/outbound-receipts.js";
@@ -1547,6 +1548,10 @@ export interface SlackThreadCreationTargetDeps {
   /** True only for a turn the operator wrote in their own direct chat (verified sender, never the text). */
   isOperatorDirectTurn?: () => boolean;
   sessionsOfAgent?: (agentId: string) => SessionEntry[];
+  /** The installation owner reading (default: the local permission source). */
+  ownerPresence?: () => OwnerReading;
+  /** Reads a session by key (default: the CLI's visible sessions). */
+  getSessionByKey?: (sessionKey: string) => SessionEntry | null;
 }
 
 function defaultIsOperatorDirectTurn(): boolean {
@@ -1576,22 +1581,43 @@ function slackChatOfSession(session: SessionEntry): ReturnType<typeof dbGetChat>
 }
 
 /**
- * Where a thread asked for outside Slack opens: the same agent's own Slack channel-root session, its main session
- * first. Null when the agent has no Slack chat at all.
+ * Where a thread asked for outside Slack opens: the operator's own Slack DM, and nothing else. It is the agent's
+ * shared DM session (`agent:<agent>:main`, `dmScope: "main"`) answering in a Slack DIRECT chat while the installation
+ * has an owner: the owner DM guard (`channels/owner-dm-guard`) admits only the owner's DMs to that session, so its
+ * Slack DM is the operator's. Another root session (a contact's DM, a channel) is never a home: the thread would post
+ * the operator's request where someone else reads it.
  */
-function agentSlackHome(
+type SlackHomeLookup =
+  | { ok: true; session: SessionEntry; chat: NonNullable<ReturnType<typeof dbGetChat>> }
+  | { ok: false; cause: string };
+
+function operatorSlackHome(
   agentId: string,
   sessionsOfAgent: (agentId: string) => SessionEntry[],
-): { session: SessionEntry; chat: NonNullable<ReturnType<typeof dbGetChat>> } | null {
+  ownerPresence: () => OwnerReading,
+): SlackHomeLookup {
   const mainKey = `agent:${agentId}:main`;
-  const roots = sessionsOfAgent(agentId)
-    .filter((candidate) => slackThreadParentSessionKey(candidate.sessionKey) === candidate.sessionKey)
-    .sort((a, b) => Number(b.sessionKey === mainKey) - Number(a.sessionKey === mainKey));
-  for (const root of roots) {
-    const chat = slackChatOfSession(root);
-    if (chat) return { session: root, chat };
+  const main = sessionsOfAgent(agentId).find((candidate) => candidate.sessionKey === mainKey);
+  if (!main) return { ok: false, cause: `agent ${agentId} has no main session (${mainKey})` };
+  const chat = slackChatOfSession(main);
+  if (!chat) return { ok: false, cause: `the main session of agent ${agentId} has no Slack chat` };
+  if (chat.chatType !== "dm") {
+    return {
+      ok: false,
+      cause: `the main session of agent ${agentId} answers in a Slack channel, not the operator's DM`,
+    };
   }
-  return null;
+  const presence = ownerPresence();
+  if (presence.kind !== "owner") {
+    return {
+      ok: false,
+      cause:
+        presence.kind === "no_owner"
+          ? "this installation has no owner, so the main session's Slack DM is not proven to be the operator's"
+          : "the installation owner could not be read, so the main session's Slack DM is not proven to be the operator's",
+    };
+  }
+  return { ok: true, session: main, chat };
 }
 
 export function resolveSlackThreadCreationTarget(
@@ -1606,7 +1632,8 @@ export function resolveSlackThreadCreationTarget(
   origin?: SlackThreadOrigin;
 } {
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
-  let parentSession = parentSessionKey === session.sessionKey ? session : getSession(parentSessionKey);
+  let parentSession =
+    parentSessionKey === session.sessionKey ? session : (deps.getSessionByKey ?? getSession)(parentSessionKey);
   if (!parentSession) {
     throw new Error(`Slack channel parent session not found: ${parentSessionKey}`);
   }
@@ -1639,11 +1666,12 @@ export function resolveSlackThreadCreationTarget(
   }
 
   // Asked for outside Slack (a WhatsApp DM, for example) by a session with no Slack chat of its own: the thread opens
-  // in the same agent's Slack home and its completion goes back to the chat that asked (the origin below). Only the
-  // operator's own direct chat may do this: the thread works in the operator's Slack, so a contact's turn, a group or
-  // a chat Ravi cannot classify is refused with the cause instead.
-  if (!selectedChat || selectedChat.channel.toLowerCase() !== "slack") {
-    const askedOutsideSlack = contextBelongsToSession && !contextSource && Boolean(context?.source?.channel);
+  // in the operator's own Slack DM and its completion goes back to the chat that asked (the origin below). Only the
+  // operator's own direct chat may do this, and only into the operator's own Slack DM: a contact's turn, a group or a
+  // chat Ravi cannot classify is refused, and so is any home that is not proven to be the operator's DM. A Slack turn
+  // keeps its own surface (`contextSource`), even when its chat has no canonical record.
+  if (!contextSource && (!selectedChat || selectedChat.channel.toLowerCase() !== "slack")) {
+    const askedOutsideSlack = contextBelongsToSession && Boolean(context?.source?.channel);
     if (!askedOutsideSlack || parentSessionKey !== session.sessionKey) {
       throw slackThreadError(
         "THREAD_NO_SLACK_SURFACE",
@@ -1660,12 +1688,16 @@ export function resolveSlackThreadCreationTarget(
         "Ask the operator to request it from their own direct chat, or from Slack.",
       );
     }
-    const home = agentSlackHome(session.agentId, deps.sessionsOfAgent ?? getSessionsByAgent);
-    if (!home) {
+    const home = operatorSlackHome(
+      session.agentId,
+      deps.sessionsOfAgent ?? getSessionsByAgent,
+      deps.ownerPresence ?? readOwnerPresence,
+    );
+    if (!home.ok) {
       throw slackThreadError(
         "THREAD_NO_SLACK_SURFACE",
-        `Agent ${session.agentId} has no Slack chat to open the thread in.`,
-        "Route a Slack chat to this agent (a DM or a channel) and talk to it there once, then ask again.",
+        `No Slack DM of the operator to open the thread in: ${home.cause}.`,
+        `Talk to agent ${session.agentId} once in your own Slack DM (it becomes the main session's Slack chat), then ask again.`,
       );
     }
     parentSession = home.session;
