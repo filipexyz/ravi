@@ -18,7 +18,8 @@ export {
 
 /** Every comment is its own event: a cooldown would drop the second comment of a burst. */
 export const PAGE_COMMENT_FOLLOW_COOLDOWN_MS = 0;
-export const PAGE_COMMENT_CREATED_TEMPLATE_ID = "page-comment-created-default";
+export { PAGE_COMMENT_CREATED_TEMPLATE_ID } from "../watch/page-comment.js";
+import { PAGE_COMMENT_CREATED_TEMPLATE_ID } from "../watch/page-comment.js";
 
 /** One shipped route: the site id Console returned plus the route path. */
 export interface PageCommentBinding {
