@@ -1521,6 +1521,242 @@
   "decide|opened=sleep|decided=printf bridge-test|canApprove=true|approval": "none-opened",
   "decide|opened=sleep|decided=sleep|canApprove=false|approval": "none-opened",
   "decide|opened=sleep|decided=sleep|canApprove=true|approval": "none-opened",
+  "issuer|admin-system": {
+    "capabilities": [
+      {
+        "objectId": "*",
+        "objectType": "system",
+        "permission": "admin"
+      }
+    ],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 1,
+      "executorAgentId": "main",
+      "turnCapabilities": [
+        {
+          "objectId": "*",
+          "objectType": "system",
+          "permission": "admin"
+        }
+      ]
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
+  "issuer|any-executable": {
+    "capabilities": [
+      {
+        "objectId": "*",
+        "objectType": "executable",
+        "permission": "execute"
+      }
+    ],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 1,
+      "executorAgentId": "main",
+      "turnCapabilities": [
+        {
+          "objectId": "*",
+          "objectType": "executable",
+          "permission": "execute"
+        }
+      ]
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
+  "issuer|conditional": {
+    "capabilities": [
+      {
+        "objectId": "printf bridge-test",
+        "objectType": "command",
+        "permission": "execute"
+      }
+    ],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 1,
+      "executorAgentId": "main",
+      "turnCapabilities": [
+        {
+          "objectId": "printf bridge-test",
+          "objectType": "command",
+          "permission": "execute"
+        }
+      ]
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
+  "issuer|none": {
+    "capabilities": [],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 0,
+      "executorAgentId": "main",
+      "turnCapabilities": []
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
+  "issuer|own-session": {
+    "capabilities": [
+      {
+        "objectId": "console-<uuid>",
+        "objectType": "session",
+        "permission": "access"
+      }
+    ],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 1,
+      "executorAgentId": "main",
+      "turnCapabilities": [
+        {
+          "objectId": "console-<uuid>",
+          "objectType": "session",
+          "permission": "access"
+        }
+      ]
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
+  "issuer|sleep": {
+    "capabilities": [
+      {
+        "objectId": "sleep",
+        "objectType": "executable",
+        "permission": "execute"
+      }
+    ],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 1,
+      "executorAgentId": "main",
+      "turnCapabilities": [
+        {
+          "objectId": "sleep",
+          "objectType": "executable",
+          "permission": "execute"
+        }
+      ]
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
+  "issuer|sleep-but-denied": {
+    "capabilities": [
+      {
+        "objectId": "sleep",
+        "objectType": "executable",
+        "permission": "execute"
+      },
+      {
+        "objectId": "sleep",
+        "objectType": "executable",
+        "permission": "deny_execute"
+      }
+    ],
+    "metadata": {
+      "actorAuthorizationMode": "console-bridge",
+      "actorPrincipal": "console:https://fleet.test:<uuid>",
+      "actorResolution": "resolved",
+      "authorityMode": "delegated",
+      "authorityResolver": "console-bridge-v2",
+      "bridgeConversationId": "<uuid>",
+      "bridgeTurnId": "<uuid>",
+      "consoleOrgId": "<uuid>",
+      "consoleUserId": "<uuid>",
+      "effectiveCapabilityCount": 2,
+      "executorAgentId": "main",
+      "turnCapabilities": [
+        {
+          "objectId": "sleep",
+          "objectType": "executable",
+          "permission": "execute"
+        },
+        {
+          "objectId": "sleep",
+          "objectType": "executable",
+          "permission": "deny_execute"
+        }
+      ]
+    },
+    "source": {
+      "accountId": "<uuid>",
+      "channel": "console",
+      "chatId": "<uuid>"
+    }
+  },
   "metadata|absent": true,
   "metadata|no-bridge-turn": true,
   "metadata|non-string-turn": false,

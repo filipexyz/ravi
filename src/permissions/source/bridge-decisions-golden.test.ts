@@ -19,7 +19,7 @@ import { getBridgeStore, type BridgeStore, type Enrollment } from "../../bridge/
 import { BridgeService } from "../../bridge/service.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
 import { type BridgeRequest, type BridgeResult } from "../../bridge/protocol.js";
-import { bridgeCapabilityAllowed } from "../../bridge/authority.js";
+import { bridgeCapabilityAllowed, resolveBridgeInvocation } from "../../bridge/authority.js";
 import { authorizeBridgeAction } from "../../bridge/native.js";
 import { CONSOLE_PROTOCOL } from "../../sdk/gateway/console-contract.js";
 import { consoleRequestDigest } from "../../sdk/gateway/console-auth.js";
@@ -470,8 +470,48 @@ describe("Console bridge: an approval decided, then revoked before the waiting t
   }, 120_000);
 });
 
+describe("Console bridge: what a turn is issued (golden)", () => {
+  it("matches the golden for the context a bridge turn is issued: its capabilities and the marks next to them", async () => {
+    const rows: Record<string, unknown> = {};
+    for (const set of SETS) {
+      const turn = await runningTurn({ capabilities: [], approvalCapabilities: [], canApprove: true });
+      const sessionName = turn.conversation.session_name;
+      data(
+        await call(req("renew", { conversationId: turn.conversationId }), {
+          capabilities: set.capabilities.map((value) => withSessionName(value, sessionName)),
+          approvalCapabilities: [],
+          canApprove: true,
+        }),
+      );
+      const issued = resolveBridgeInvocation(turn.turnId, turn.conversation.session_key, "main");
+      rows[`issuer|${set.name}`] = canonicalIssuance(issued);
+      endTurn(turn.turnId);
+    }
+    record("issuer", rows);
+  }, 60_000);
+});
+
+/** The issued context with the ids of this run named by what they are, and the keys in order: the shape is the answer. */
+function canonicalIssuance(value: unknown): unknown {
+  const text = JSON.stringify(value).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>");
+  const sort = (node: unknown): unknown =>
+    Array.isArray(node)
+      ? node.map(sort)
+      : node && typeof node === "object"
+        ? Object.fromEntries(
+            Object.entries(node as Record<string, unknown>)
+              .sort(([a], [b]) => (a < b ? -1 : 1))
+              .map(([key, inner]) => [key, sort(inner)]),
+          )
+        : node;
+  return sort(JSON.parse(text));
+}
+
 /** The three tests write one fixture between them: each owns the rows whose key starts with its own name. */
-function record(owned: "allowed" | "authorize" | "decide" | "decided-then-revoked", rows: Record<string, unknown>) {
+function record(
+  owned: "allowed" | "authorize" | "decide" | "decided-then-revoked" | "issuer",
+  rows: Record<string, unknown>,
+) {
   const existing = existsSync(GOLDEN_PATH)
     ? (JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>)
     : {};
