@@ -125,6 +125,14 @@ function dnsHostLabel(value: string | null | undefined): string | null {
 }
 
 /** `--uses` ids under this prefix call live Ravi Bases data through Pages connectors. */
+/**
+ * How long the CLI waits on the gateway for an upload (`ship`, `publish`). A ship makes several Console calls in a
+ * row, each allowed up to 30 s, so the gateway's 30 s default gave up while the upload was still going: the page went
+ * live and the caller got GATEWAY_TIMEOUT (04/12, blog post of #1357). The wait covers the calls, not a busy daemon.
+ */
+export const PAGES_UPLOAD_REMOTE_TIMEOUT_MS = 180_000;
+// Lives here, not in the command module: every export of src/cli/commands is registered as a command class.
+
 export const RAVI_BASES_USE_PREFIX = "ravi.bases.";
 
 export const SHIP_MEMBERS_BEST_EFFORT_FLAG = "--members-best-effort";

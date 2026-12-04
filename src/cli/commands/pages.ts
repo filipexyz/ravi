@@ -121,6 +121,7 @@ import {
   SHIP_LIVE_DATA_REFUSAL_LINES,
   SHIP_MEMBERS_BEST_EFFORT_FLAG,
   validateShipSourceInput,
+  PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
 } from "../../pages/ship.js";
 import { CONTRACT_EXIT_USAGE, ContractError, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
 import { getContext } from "../context.js";
@@ -149,13 +150,6 @@ export interface PagesCommandDeps extends PagesClientDeps, Pick<ArtifactPublishD
 export interface PagesPasswordCommandDeps extends PagesCommandDeps {
   readPassword?: (options: ConfirmedSecretInputOptions) => Promise<string>;
 }
-
-/**
- * How long the CLI waits on the gateway for an upload (`ship`, `publish`). A ship makes several Console calls in a
- * row, each allowed up to 30 s, so the gateway's 30 s default gave up while the upload was still going: the page went
- * live and the caller got GATEWAY_TIMEOUT (04/12, blog post of #1357). The wait covers the calls, not a busy daemon.
- */
-export const PAGES_UPLOAD_REMOTE_TIMEOUT_MS = 180_000;
 
 const PAGES_SHIP_HELP = `
 Examples:
