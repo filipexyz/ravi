@@ -1,6 +1,7 @@
 import type { ContextCapability } from "../../router/router-db.js";
 import { canWithCapabilities } from "../capability-snapshot.js";
 import { capabilitySetHash, capabilitySources } from "./canonical.js";
+import { isCompleteCandidate } from "./candidate.js";
 import {
   PermissionSourceError,
   type AccessDecision,
@@ -233,15 +234,7 @@ function invalidQueryReason(query: AccessQuery): string | null {
     if (!Array.isArray(query.capabilities)) return "capabilities is not a list";
     if (!Array.isArray(query.candidates) || query.candidates.length === 0) return "candidates is empty";
     for (const candidate of query.candidates) {
-      if (
-        !candidate ||
-        typeof candidate.permission !== "string" ||
-        typeof candidate.objectType !== "string" ||
-        typeof candidate.objectId !== "string" ||
-        !candidate.permission ||
-        !candidate.objectType ||
-        !candidate.objectId
-      ) {
+      if (!candidate || !isCompleteCandidate(candidate)) {
         return "a candidate is incomplete";
       }
     }

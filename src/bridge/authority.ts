@@ -1,4 +1,6 @@
 import type { ContextCapability } from "../router/router-db.js";
+import { consoleBridgeTurnMarks } from "../permissions/source/issued-marks.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
 import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import { buildEffectiveCapabilities } from "../permissions/delegation.js";
 import { BridgeError, type BridgeGrant } from "./protocol.js";
@@ -48,6 +50,8 @@ export function bridgeCapabilityAllowed(
   const c = getBridgeStore().conversation(authority.turn.conversation_id)!;
   if (permission === "access" && objectType === "session" && ![c.session_name, c.session_key].includes(objectId))
     return false;
+  // A half-asked capability is a malformed ask of the caller, not a failure of the source: refuse it here.
+  if (!isCompleteCandidate({ permission, objectType, objectId })) return false;
   return askSnapshotSource(authority.grant.agents.find((a) => a.id === c.agent_id)!.capabilities, [
     { permission, objectType, objectId },
   ]);
@@ -81,7 +85,7 @@ export function resolveBridgeInvocation(turnId: string, sessionKey: string, agen
     metadata: {
       authorityMode: "delegated",
       authorityResolver: "console-bridge-v2",
-      actorAuthorizationMode: "console-bridge",
+      ...consoleBridgeTurnMarks(capabilities),
       actorPrincipal: `console:${authority.grant.iss}:${authority.grant.sub}`,
       actorResolution: "resolved",
       consoleUserId: authority.grant.sub,
@@ -89,7 +93,6 @@ export function resolveBridgeInvocation(turnId: string, sessionKey: string, agen
       bridgeTurnId: turnId,
       bridgeConversationId: c.id,
       executorAgentId: agentId,
-      turnCapabilities: capabilities,
       effectiveCapabilityCount: capabilities.length,
     },
   };

@@ -19,7 +19,8 @@
       "!src/permissions/source/fixtures/apps-decisions.golden.json",
       "!src/permissions/source/fixtures/gateway-cli-decisions.golden.json",
       "!src/permissions/source/fixtures/agent-ceiling.golden.json",
-      "!src/permissions/source/fixtures/bridge-decisions.golden.json"
+      "!src/permissions/source/fixtures/bridge-decisions.golden.json",
+      "!src/permissions/source/fixtures/credential-authorization.golden.json"
     ]
   },
   "formatter": {

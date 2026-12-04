@@ -19,7 +19,7 @@ import { getBridgeStore, type BridgeStore, type Enrollment } from "../../bridge/
 import { BridgeService } from "../../bridge/service.js";
 import { runtimeIdentity } from "../../bridge/auth.js";
 import { type BridgeRequest, type BridgeResult } from "../../bridge/protocol.js";
-import { bridgeCapabilityAllowed } from "../../bridge/authority.js";
+import { bridgeCapabilityAllowed, resolveBridgeInvocation } from "../../bridge/authority.js";
 import { authorizeBridgeAction } from "../../bridge/native.js";
 import { CONSOLE_PROTOCOL } from "../../sdk/gateway/console-contract.js";
 import { consoleRequestDigest } from "../../sdk/gateway/console-auth.js";
@@ -28,6 +28,7 @@ import { createGatewayHandlerContext } from "../../sdk/gateway/server.js";
 import { buildRegistry } from "../../cli/registry-snapshot.js";
 import { SessionConversationCommands } from "../../cli/commands/session-conversations.js";
 import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
+import { getSnapshotPermissionSource } from "./local-snapshot.js";
 import { PERMISSION_PROVIDER_IDS_SETTING } from "../provider-registry.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 
@@ -470,8 +471,124 @@ describe("Console bridge: an approval decided, then revoked before the waiting t
   }, 120_000);
 });
 
+describe("Console bridge: what a turn is issued (golden)", () => {
+  it("matches the golden for the context a bridge turn is issued: its capabilities and the marks next to them", async () => {
+    const rows: Record<string, unknown> = {};
+    for (const set of SETS) {
+      const turn = await runningTurn({ capabilities: [], approvalCapabilities: [], canApprove: true });
+      const sessionName = turn.conversation.session_name;
+      data(
+        await call(req("renew", { conversationId: turn.conversationId }), {
+          capabilities: set.capabilities.map((value) => withSessionName(value, sessionName)),
+          approvalCapabilities: [],
+          canApprove: true,
+        }),
+      );
+      const issued = resolveBridgeInvocation(turn.turnId, turn.conversation.session_key, "main");
+      rows[`issuer|${set.name}`] = canonicalIssuance(issued);
+      endTurn(turn.turnId);
+    }
+    record("issuer", rows);
+  }, 60_000);
+});
+
+describe("Console bridge: a half-asked capability (empty permission, object type or object id)", () => {
+  const WILDCARD: Cap = cap("execute", "command", "*");
+
+  it("is refused by authorizeBridgeAction with its own reason and is not counted as a failure of the source", async () => {
+    const turn = await runningTurn({
+      capabilities: [cap("admin", "system", "*")],
+      approvalCapabilities: [WILDCARD],
+      canApprove: true,
+    });
+    const failuresBefore = getSnapshotPermissionSource().status().failures;
+    for (const asked of [
+      { permission: "execute", objectType: "command", objectId: "" },
+      { permission: "execute", objectType: "", objectId: "x" },
+      { permission: "", objectType: "command", objectId: "x" },
+    ]) {
+      const result = await authorizeBridgeAction(
+        { context: authorizeContext(turn), ...asked, timeoutMs: 20 } as any,
+        store,
+      );
+      expect(authorizeRow(result)).toEqual({
+        allowed: false,
+        approved: false,
+        inherited: false,
+        reason: "The capability asked is incomplete",
+      });
+      expect(
+        bridgeCapabilityAllowed({ bridgeTurnId: turn.turnId }, asked.permission, asked.objectType, asked.objectId),
+      ).toBe(false);
+    }
+    // The ask of the caller was malformed; the source was never asked, so it did not fail.
+    expect(getSnapshotPermissionSource().status().failures).toBe(failuresBefore);
+    endTurn(turn.turnId);
+  });
+
+  it("makes an approval already stored with a half-asked capability undecidable, not decided under the wildcard", async () => {
+    // Before this change a stored approval whose capability had an empty object id was covered by a wildcard grant.
+    // Now the decision is refused (NOT_FOUND_OR_DENIED) and the waiting call is revoked: it fails closed. A whole
+    // capability under the same grant is decided as always (the control).
+    for (const stored of [
+      { permission: "execute", objectType: "command", objectId: "" },
+      { permission: "execute", objectType: "command", objectId: "printf bridge-test" },
+    ]) {
+      const turn = await runningTurn({ capabilities: [], approvalCapabilities: [WILDCARD], canApprove: true });
+      const approvalId = randomUUID();
+      const actionDigest = "d".repeat(64);
+      store.db
+        .query(
+          "INSERT INTO approvals(id,conversation_id,turn_id,capability,description,action_digest,expires_at) VALUES (?,?,?,?,?,?,?)",
+        )
+        .run(
+          approvalId,
+          turn.conversationId,
+          turn.turnId,
+          JSON.stringify(stored),
+          "stored before",
+          actionDigest,
+          Date.now() + 60_000,
+        );
+      store.setTurn(turn.turnId, "awaiting_approval");
+      const decision = await call(
+        req("decide", {
+          conversationId: turn.conversationId,
+          approvalId,
+          decision: "approve",
+          expectedVersion: 1,
+          actionDigest,
+        }),
+        { capabilities: [], approvalCapabilities: [WILDCARD], canApprove: true },
+      );
+      if (stored.objectId === "") expect(decision).toMatchObject({ ok: false, error: "NOT_FOUND_OR_DENIED" });
+      else expect(decision.ok).toBe(true);
+      endTurn(turn.turnId);
+    }
+  });
+});
+
+/** The issued context with the ids of this run named by what they are, and the keys in order: the shape is the answer. */
+function canonicalIssuance(value: unknown): unknown {
+  const text = JSON.stringify(value).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>");
+  const sort = (node: unknown): unknown =>
+    Array.isArray(node)
+      ? node.map(sort)
+      : node && typeof node === "object"
+        ? Object.fromEntries(
+            Object.entries(node as Record<string, unknown>)
+              .sort(([a], [b]) => (a < b ? -1 : 1))
+              .map(([key, inner]) => [key, sort(inner)]),
+          )
+        : node;
+  return sort(JSON.parse(text));
+}
+
 /** The three tests write one fixture between them: each owns the rows whose key starts with its own name. */
-function record(owned: "allowed" | "authorize" | "decide" | "decided-then-revoked", rows: Record<string, unknown>) {
+function record(
+  owned: "allowed" | "authorize" | "decide" | "decided-then-revoked" | "issuer",
+  rows: Record<string, unknown>,
+) {
   const existing = existsSync(GOLDEN_PATH)
     ? (JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>)
     : {};
