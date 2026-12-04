@@ -13,7 +13,7 @@ import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { PublishSessionPromptOptions } from "../../omni/session-stream.js";
 import type { ChannelOutboundJob } from "../outbound-stream.js";
 import { deleteSession, getOrCreateSession, getSession, listSessionSubscriptions } from "../../router/index.js";
-import { dbCreateTrigger, dbGetTrigger, dbUpdateTrigger } from "../../triggers/triggers-db.js";
+import { dbCreateTrigger, dbGetTrigger, dbListTriggers, dbUpdateTrigger } from "../../triggers/triggers-db.js";
 import { dbDeleteTrigger } from "../../triggers/triggers-db.js";
 import {
   markTriggersRefreshPending,
@@ -60,11 +60,13 @@ import {
 import { decodeLiteralLineBreaks } from "./thread-text.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
+import { resetThreadCardStatesForTests } from "../../threads/card-state.js";
 
 let stateDir: string | null = null;
 
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-slack-thread-lifecycle-");
+  resetThreadCardStatesForTests();
 });
 
 afterEach(async () => {
@@ -488,6 +490,29 @@ describe("Slack thread lifecycle", () => {
     ).toBe(true);
     expect((await closeSlackThreadRecord(record, undefined, deps)).changed).toBe(false);
     expect(findSlackThreadLifecycleByChildRef("unknown")).toBeNull();
+  });
+
+  it("rewrites the card only when its visible state changes", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    jobs.length = 0;
+    await updateSlackThreadCard(record, { status: "open", note: "um" }, deps);
+    await updateSlackThreadCard(record, { status: "open", note: "dois" }, deps);
+    expect(jobs).toHaveLength(1);
+    await updateSlackThreadCard(record, { status: "waiting", waitingOn: "CI", note: "o/r#1" }, deps);
+    await updateSlackThreadCard(record, { status: "waiting", waitingOn: "CI", note: "o/r#1" }, deps);
+    expect(jobs).toHaveLength(2);
+    await updateSlackThreadCard(record, { status: "waiting", waitingOn: "CI", note: "o/r#2" }, deps);
+    expect(jobs).toHaveLength(3);
   });
 
   it("the card of a thread waiting on a decision shows only the question's first line", async () => {
@@ -1298,7 +1323,7 @@ describe("Slack thread orchestration", () => {
     expect(cards()[1]).not.toHaveProperty("waitingOn");
   });
 
-  it("edits the waiting card again on the next tick when the edit failed, and after a report rewrote it", async () => {
+  it("edits the waiting card again on the next tick when the edit failed; a report does not rewrite it", async () => {
     const fixture = seedPendingCreation();
     const { dependencies } = capture();
     let fail = false;
@@ -1329,12 +1354,22 @@ describe("Slack thread orchestration", () => {
     await reconcileSlackThreadLifecycle(withCards);
     expect(waitingCards()).toHaveLength(1);
 
-    // A progress report rewrites the card as in progress; the next tick shows the wait again.
+    // A progress report does not rewrite the card: it keeps showing the wait, with no extra edit.
+    const editsBefore = jobs.length;
     await reportSlackThreadProgress(child, "Rodando o CI", withCards);
+    await reportSlackThreadProgress(child, "Ainda rodando o CI", withCards);
+    await reportSlackThreadProgress(child, "Quase lá", withCards);
     await reconcileSlackThreadLifecycle(withCards);
-    expect(waitingCards()).toHaveLength(2);
     await reconcileSlackThreadLifecycle(withCards);
-    expect(waitingCards()).toHaveLength(2);
+    expect(jobs.length).toBe(editsBefore);
+    expect(waitingCards()).toHaveLength(1);
+
+    // A change of state is one edit: the wait ends, the card shows the thread open again.
+    dbDeleteTrigger(dbListTriggers().find((trigger) => trigger.name === "gh-follow:filipexyz/ravi#9101")!.id);
+    await reconcileSlackThreadLifecycle(withCards);
+    await reconcileSlackThreadLifecycle(withCards);
+    expect(jobs.length).toBe(editsBefore + 1);
+    expect((jobs.at(-1)!.request.content as { threadCard?: { status?: string } }).threadCard?.status).toBe("open");
   });
 
   describe("PR follows a closing thread hands to its parent", () => {
@@ -1795,7 +1830,7 @@ describe("Slack thread orchestration", () => {
     expect(jobs).toHaveLength(0);
   });
 
-  it("updates the thread's root card on report, close and reopen", async () => {
+  it("updates the thread's root card on close and reopen, not on a report", async () => {
     const fixture = seedPendingCreation({ requestedBy: "Ana Souza" });
     const { dependencies } = capture();
     const jobs: ChannelOutboundJob[] = [];
@@ -1819,17 +1854,9 @@ describe("Slack thread orchestration", () => {
     );
     await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Status?" }, withCards);
 
-    // A repeated close and a send to an open thread leave the card as it is. The card of a Ravi thread
-    // asks for its Fechar and Parar buttons on every render (the builder drops them once it is closed).
+    // A report, a repeated close and a send to an open thread leave the card as it is. The card of a Ravi
+    // thread asks for its Fechar and Parar buttons on every render (the builder drops them once it is closed).
     expect(jobs.map((job) => (job.request.content as { threadCard?: unknown }).threadCard)).toEqual([
-      {
-        status: "open",
-        controls: true,
-        note: "Found the failing commit",
-        updatedAt: expect.any(Number),
-        requestedBy: "Ana Souza",
-        runtime: "codex · gpt-5.6 · high · verbose",
-      },
       {
         status: "closed",
         controls: true,
@@ -1856,7 +1883,7 @@ describe("Slack thread orchestration", () => {
         text: "Investigate the branch",
       },
     });
-    expect(new Set(jobs.map((job) => job.request.idempotencyKey)).size).toBe(3);
+    expect(new Set(jobs.map((job) => job.request.idempotencyKey)).size).toBe(2);
   });
 
   it("leaves the root of a thread a person started alone", async () => {

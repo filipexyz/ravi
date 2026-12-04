@@ -263,7 +263,9 @@ Runtime working presence MUST be represented natively by publishing `ravi.channe
 
 The default working reaction is `hourglass_flowing_sand`.
 
-The adapter MUST remove the working reaction when the runtime turn reaches a terminal presence event.
+The adapter MUST remove the working indicator when the running turn reaches its own terminal presence event. A terminal event that names an earlier message while a newer one runs (a message pushed into the live session behind a turn still running) MUST NOT remove the newer turn's indicator; a terminal event with no message, or naming a message the runtime was never seen taking, ends the running turn. An indicator kept on this way MUST be stopped after `RUNNING_TURN_SILENCE_STOP_MS` (5 minutes) with no runtime activity if the running turn's own end never arrives.
+
+When the assistant thread status is available, the working indicator is `assistant.threads.setStatus` on the person's message; the platform clears it whenever the app posts in the conversation, and the gateway lights it again shortly after each post while the turn runs.
 
 Slack typing indicators are not available through Socket Mode or the Web API bot token path. Real Slack typing MAY be added later only as an explicit optional capability backed by an RTM-compatible token/session. If RTM returns `not_allowed_token_type`, the adapter MUST degrade to reaction-based working presence rather than pretending to type.
 

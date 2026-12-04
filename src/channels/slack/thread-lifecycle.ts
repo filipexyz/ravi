@@ -141,6 +141,7 @@ import {
   THREAD_WAIT_CONFLICT_EVENT_PREFIX,
 } from "../../threads/wait.js";
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
+import { claimThreadCardState, releaseThreadCardState, threadCardStateKey } from "../../threads/card-state.js";
 import {
   decideThreadAutoClose,
   THREAD_AUTOCLOSE_CARD_NOTE,
@@ -1930,7 +1931,7 @@ export async function reportSlackThreadProgress(
       supersedeKey: threadNoticeSupersedeKey(record.requestId),
     });
     markThreadParentReturn(record.requestId, dependencies.now?.() ?? Date.now());
-    await updateSlackThreadCard(record, { status: "open", note: text }, dependencies);
+    // A progress report does not rewrite the card: its text goes to the parent and stays in the thread.
     return { record, messageId };
   }
   await publishChannelSessionPrompt(
@@ -1959,7 +1960,7 @@ export async function reportSlackThreadProgress(
     dependencies.publishPrompt,
   );
   markThreadParentReturn(record.requestId, dependencies.now?.() ?? Date.now());
-  await updateSlackThreadCard(record, { status: "open", note: text }, dependencies);
+  // A progress report does not rewrite the card: its text goes to the parent and stays in the thread.
   return { record, messageId };
 }
 
@@ -2151,6 +2152,19 @@ export async function updateSlackThreadCard(
     : pendingAnswer
       ? "Resposta registrada; entrega pendente."
       : state.note;
+  const humanDecision = pending.some((decision) => decision.ownerType === "human");
+  const cardKey = threadCardStateKey({
+    status,
+    ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
+    ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
+    decisionIds: pending.map((decision) => decision.id),
+    humanDecision,
+    pendingAnswer: Boolean(pendingAnswer),
+    ...(status === "closed" && note?.trim() ? { closeResult: note.trim() } : {}),
+    ...(slackThreadRuntimeLabel(record) ? { runtime: slackThreadRuntimeLabel(record) } : {}),
+  });
+  // The card already shows this state: nothing to rewrite (a progress note alone never rewrites it).
+  if (!claimThreadCardState(record.requestId, cardKey)) return true;
   const job = buildChannelChatActionJob({
     sessionName: record.parentSessionName,
     requestId: `slack-thread-card:${record.requestId}:${randomUUID()}`,
@@ -2189,6 +2203,7 @@ export async function updateSlackThreadCard(
     if (!(status === "waiting" && state.waitingOn) && status !== "closed") forgetThreadWaitCard(record.requestId);
     return true;
   } catch (error) {
+    releaseThreadCardState(record.requestId, cardKey);
     log.warn("Failed to update Slack thread card", { requestId: record.requestId, error: errorMessage(error) });
     return false;
   }
