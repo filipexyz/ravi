@@ -1078,6 +1078,14 @@ describe("open tool starts of a turn (paired in memory)", () => {
     expect(listOpenToolStarts(turnId).map((tool) => tool.name)).toEqual(["second"]);
   });
 
+  it("a reused toolId closed twice is closed by its own latest end", () => {
+    event("tool.start", startedAt, { toolId: "again", toolName: "first" });
+    event("tool.end", startedAt + 1, { toolId: "again" });
+    event("tool.start", startedAt + 2, { toolId: "again", toolName: "second" });
+    event("tool.end", startedAt + 3, { toolId: "again" });
+    expect(listOpenToolStarts(turnId)).toEqual([]);
+  });
+
   it("a start without a toolId stays open (as SQL = never matched NULL)", () => {
     event("tool.start", startedAt, { toolName: "anonymous" });
     event("tool.end", startedAt + 1, {});
