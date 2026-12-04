@@ -158,6 +158,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Slack thread lifecycle: create/close, parent returns, report and thread-send orchestration.
     "src/channels/slack/thread-lifecycle.test.ts",
     "src/channels/slack/thread-turn-health.test.ts",
+    // A failed thread turn shows up in the thread itself (one message, delivered by the Slack adapter).
+    "src/channels/slack/thread-outcome-in-thread.test.ts",
     // Thread → parent return rule: one follow-up per turn without a return, then an Inform; any provider.
     "src/channels/slack/thread-parent-return.test.ts",
     // Stalled thread rule: an open thread with nothing running, queued or awaited is asked once, then the parent is told.
