@@ -116,9 +116,7 @@ export function isAutomationHoldCause(value: unknown): value is AutomationHoldCa
  * speaking in a governed chat is not narrowed either: a contact whose own
  * power holds full access gets a lifted overlay (`userOverlay: lifted`), not
  * an overlay turn (`permissions/user-overlay`, "Lifted Overlay").
- */
-
-/**
+ *
  * Why a turn may not write automation that runs later as the executor agent (causes above), or null when it may. A held
  * relay is named first, also when the relayed turn is narrowed to a contact's chat grants too (a thread opened from a
  * governed chat): no grant lifts it, and that is what the caller must read. The refusal names the cause because the

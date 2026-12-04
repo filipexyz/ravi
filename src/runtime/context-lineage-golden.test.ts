@@ -13,9 +13,9 @@ import {
   clearInheritedRuntimeContextEnv,
   createIsolatedRaviState,
 } from "../test/ravi-state.js";
+import { inheritedTurnLimits } from "../permissions/source/lineage.js";
 import {
   createRuntimeContext,
-  inheritedTurnLimits,
   revokeLiveRuntimeContextsForContactGrant,
   revokeLiveRuntimeContextsForPermissionProfile,
 } from "./context-registry.js";
