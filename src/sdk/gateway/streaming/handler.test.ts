@@ -193,6 +193,57 @@ describe("open SSE streams follow their context", () => {
   });
 });
 
+describe("stream audit events do not carry secret query values", () => {
+  it("keeps the key and redacts the value of a secret, on the opening and on the closing, and keeps a plain filter", async () => {
+    const audits: StreamAuditEvent[] = [];
+    const feed = pushChannel();
+    const url = "http://gateway.test/api/v1/_stream/events?token=abc123&api_key=k-9&instanceId=inst-1";
+    const response = await handleStreamingRequest(
+      new Request(url, { headers: { authorization: "Bearer rctx_stream_live" } }),
+      new URL(url),
+      {
+        auth: { resolveContext: () => liveContext() },
+        authFailureMessage: () => "unauthorized",
+        streaming: { channels: [feed.channel], authRecheckMs: 60_000, emitAudit: (event) => void audits.push(event) },
+      },
+    );
+    await response?.body?.cancel();
+    expect(audits.length).toBeGreaterThan(0);
+    for (const event of audits) {
+      expect(event.filters).toEqual({ token: "[redacted]", api_key: "[redacted]", instanceId: "inst-1" });
+      expect(JSON.stringify(event)).not.toContain("abc123");
+      expect(JSON.stringify(event)).not.toContain("k-9");
+    }
+  });
+
+  it("does the same on the refusal of a source that cannot answer", async () => {
+    const spy = spyOn(localDefault, "getLocalPermissionSource").mockReturnValue({
+      kind: "local",
+      decide() {
+        throw new PermissionSourceError("AUTHORITY_UNAVAILABLE", "the read failed");
+      },
+    } as unknown as PermissionSource);
+    try {
+      const audits: StreamAuditEvent[] = [];
+      const feed = pushChannel();
+      const url = "http://gateway.test/api/v1/_stream/events?token=abc123";
+      await handleStreamingRequest(
+        new Request(url, { headers: { authorization: "Bearer rctx_stream_live" } }),
+        new URL(url),
+        {
+          auth: { resolveContext: () => liveContext() },
+          authFailureMessage: () => "unauthorized",
+          streaming: { channels: [feed.channel], emitAudit: (event) => void audits.push(event) },
+        },
+      );
+      expect(audits).toHaveLength(1);
+      expect(audits[0]?.filters).toEqual({ token: "[redacted]" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("a permission source that cannot answer", () => {
   function unavailableSource(): PermissionSource {
     return {

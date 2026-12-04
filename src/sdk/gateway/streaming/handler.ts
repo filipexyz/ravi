@@ -217,6 +217,14 @@ function safeDecodePathSegment(segment: string): string | null {
   }
 }
 
+/**
+ * A stream accepts any query string on a matched path, and the audit copies it as `filters`. The values of keys that
+ * carry a secret (a token, a password, a key, a signature, a code, a cookie, an authorization) never reach the audit
+ * trail: the key stays, so the trail still says it was sent.
+ */
+const SENSITIVE_QUERY_KEY =
+  /token|secret|pass(word|wd)?|pwd|key|auth|bearer|signature|sig|code|cookie|credential|session/i;
+
 function buildAuditEvent(
   type: StreamAuditEvent["type"],
   channel: StreamChannel,
@@ -229,7 +237,8 @@ function buildAuditEvent(
   const parentContextId =
     typeof contextRecord.metadata?.parentContextId === "string" ? contextRecord.metadata.parentContextId : null;
   const filters: Record<string, string> = {};
-  for (const [key, value] of url.searchParams.entries()) filters[key] = value;
+  for (const [key, value] of url.searchParams.entries())
+    filters[key] = SENSITIVE_QUERY_KEY.test(key) ? "[redacted]" : value;
   return {
     type,
     channel: channel.name,
