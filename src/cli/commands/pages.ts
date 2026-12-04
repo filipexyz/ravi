@@ -121,6 +121,7 @@ import {
   SHIP_LIVE_DATA_REFUSAL_LINES,
   SHIP_MEMBERS_BEST_EFFORT_FLAG,
   validateShipSourceInput,
+  PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
 } from "../../pages/ship.js";
 import { CONTRACT_EXIT_USAGE, ContractError, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
 import { getContext } from "../context.js";
@@ -613,6 +614,7 @@ export class PagesCommands {
     name: "ship",
     description: "One-shot: publish a route on the project default Pages host",
     helpAfter: PAGES_SHIP_HELP,
+    remoteTimeoutMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
   })
   @CommandAccess({ kind: "mutate", resource: "pages", action: "ship", risk: "high" })
   async ship(
@@ -804,6 +806,7 @@ export class PagesCommands {
     description:
       "Advanced/compat: upload to an existing host or local art_*; prefer pages ship unless the HTML is already art_*",
     helpAfter: PAGES_PUBLISH_HELP,
+    remoteTimeoutMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
   })
   @CommandAccess({ kind: "mutate", resource: "pages", action: "publish", risk: "high", requiresConfirmation: true })
   async publish(
