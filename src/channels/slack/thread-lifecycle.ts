@@ -2,6 +2,9 @@ import { decisionHeadline } from "../../decisions/question.js";
 import { reviewGithubRead } from "../../handoffs/review-dispatch.js";
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
+import { resolveTriggerActivation } from "../../triggers/activation.js";
+import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
+import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { dbGetContext, getDb } from "../../router/router-db.js";
 import { createHash, randomUUID } from "node:crypto";
 import { CliExpectedError } from "../../cli/expected-error.js";
@@ -126,6 +129,7 @@ import {
 } from "./thread-stall.js";
 import {
   forgetThreadWaitCard,
+  readThreadWait,
   summarizeThreadWait,
   THREAD_WAIT_LABELS,
   THREAD_WAIT_RECHECK_EVENT_PREFIX,
@@ -134,6 +138,11 @@ import {
   THREAD_WAIT_CONFLICT_EVENT_PREFIX,
 } from "../../threads/wait.js";
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
+import {
+  decideThreadAutoClose,
+  THREAD_AUTOCLOSE_CARD_NOTE,
+  THREAD_AUTOCLOSE_PER_TICK,
+} from "../../threads/autoclose.js";
 import {
   claimThreadTurnNotice,
   hasRecentThreadNoticeForCause,
@@ -548,6 +557,7 @@ function observedTurnCallerContextId(childSessionKey: string, turnId: string): s
 async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDependencies): Promise<number> {
   let failures = 0;
   const returnBudget = { nudges: THREAD_RETURN_NUDGES_PER_TICK };
+  const closeBudget = { closes: THREAD_AUTOCLOSE_PER_TICK };
   for (const requestId of listThreadTurnHealthCandidates()) {
     let claimId: string | null = null;
     const now = dependencies.now?.() ?? Date.now();
@@ -555,6 +565,13 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       const record = getSlackThreadLifecycle(requestId);
       if (!record) continue;
       saveThreadTurnHealth(requestId, observeThreadTurn(record, now));
+      // A thread that delivered and waits on nothing closes before the rules that chase open threads look at it.
+      try {
+        if (await reconcileThreadAutoClose(record, now, dependencies, closeBudget)) continue;
+      } catch (error) {
+        failures++;
+        log.warn("Failed to reconcile Slack thread auto-close rule", { requestId, error: errorMessage(error) });
+      }
       try {
         await reconcileThreadParentReturn(record, now, dependencies, returnBudget);
       } catch (error) {
@@ -723,6 +740,88 @@ function turnStartedTools(turnId: string): boolean {
  * Stalled thread rule (thread-stall.ts): an open thread with no turn running or queued, no declared
  * wait and nothing alive to wake it. Shares the per-tick follow-up budget with the return rule.
  */
+/**
+ * Closes a thread that delivered its result and waits on nothing (src/threads/autoclose.ts). Returns true when it
+ * closed. The close itself re-checks decisions and every active trigger, PR follows included, in its write: a
+ * trigger armed or a decision opened after this read refuses the close, and the thread stays open.
+ */
+async function reconcileThreadAutoClose(
+  record: SlackThreadLifecycleRecord,
+  now: number,
+  dependencies: SlackThreadLifecycleDependencies,
+  budget: { closes: number },
+): Promise<boolean> {
+  if (record.status !== "open" || !record.childSessionKey || budget.closes <= 0) return false;
+  const childSessionKey = record.childSessionKey;
+  const turn = getLatestSessionTurn(childSessionKey);
+  const health = getThreadTurnHealth(record.requestId);
+  const action = decideThreadAutoClose({
+    now,
+    threadOpen: true,
+    automationRun: isChildRunSurfaceRef(record.requestId),
+    turn,
+    turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
+    lastReturnAt: getThreadReturnWatch(record.requestId)?.lastReturnAt ?? null,
+    decisionSince: (since) =>
+      listDecisions({ type: "thread", id: record.requestId }).some((decision) => decision.createdAt >= since),
+    wait: readThreadWait({
+      requestId: record.requestId,
+      childSessionKey,
+      childSessionName: record.childSessionName,
+      now,
+    }),
+    otherActiveTrigger: threadHasOtherActiveTrigger(childSessionKey, record.childSessionName),
+    queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
+    attention: health?.state === "attention" && health.turnId === turn?.turnId,
+  });
+  if (action.kind !== "close") return false;
+  budget.closes--;
+  try {
+    await closeSlackThreadRecord(record, undefined, dependencies, {
+      keepFollows: true,
+      cardNote: THREAD_AUTOCLOSE_CARD_NOTE,
+    });
+  } catch (error) {
+    // A trigger armed or a decision opened since the read: the thread is not done, and it stays open.
+    if (isThreadCloseRefusal(error)) {
+      log.info("Slack thread auto-close refused by the close guard; the thread stays open", {
+        requestId: record.requestId,
+        code: closeRefusalCode(error),
+      });
+      return false;
+    }
+    throw error;
+  }
+  log.info("Slack thread closed by itself after delivering its result", {
+    requestId: record.requestId,
+    turnId: action.turnId,
+  });
+  return true;
+}
+
+/** An active trigger that replies to the thread and is not a PR follow (a follow is a CI wait, read by `readThreadWait`). */
+function threadHasOtherActiveTrigger(childSessionKey: string, childSessionName: string | undefined): boolean {
+  return dbListTriggers().some(
+    (trigger) =>
+      !!trigger.replySession &&
+      (trigger.replySession === childSessionKey || (!!childSessionName && trigger.replySession === childSessionName)) &&
+      resolveTriggerActivation(trigger).state === "active" &&
+      !isGhFollowTriggerName(trigger.name),
+  );
+}
+
+const THREAD_CLOSE_REFUSAL_CODES = new Set(["THREAD_TRIGGERS_PENDING", "THREAD_DECISIONS_PENDING"]);
+
+function closeRefusalCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function isThreadCloseRefusal(error: unknown): boolean {
+  const code = closeRefusalCode(error);
+  return code !== undefined && THREAD_CLOSE_REFUSAL_CODES.has(code);
+}
+
 async function reconcileThreadStall(
   record: SlackThreadLifecycleRecord,
   now: number,
@@ -1283,6 +1382,15 @@ export async function closeSlackThreadRecord(
   existing: SlackThreadLifecycleRecord,
   returnResult?: string,
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
+  options: {
+    /**
+     * Leave the PR follows with the thread: an active follow refuses the close (`THREAD_TRIGGERS_PENDING`)
+     * instead of moving to the parent. The auto-close uses it, so a thread that still follows a PR stays open.
+     */
+    keepFollows?: boolean;
+    /** What the card shows; defaults to the close's return. */
+    cardNote?: string;
+  } = {},
 ): Promise<CloseSlackThreadResult> {
   if (!existing.childSessionKey) {
     throw slackThreadError("THREAD_NOT_STARTED", "The Slack thread has not started yet.");
@@ -1317,16 +1425,18 @@ export async function closeSlackThreadRecord(
     closeContextId: getContext({ localOnly: true })?.contextId,
     // The PR follows this thread armed address the thread while it is open. They move to the durable
     // parent inside the close itself, so a close that is refused leaves them where they were.
-    handOffFollows: (database) => {
-      const moved = handOffClosingThreadFollows(
-        { childSessionKey: existing.childSessionKey!, childSessionName: existing.childSessionName },
-        database,
-      );
-      // The runner keeps delivering to the recipient it loaded until it is told to reload. The intent
-      // is saved with the handoff, so a lost refresh event is published again (follow maintenance).
-      if (moved.length) refreshIntent = markTriggersRefreshPending();
-      return moved;
-    },
+    handOffFollows: options.keepFollows
+      ? undefined
+      : (database) => {
+          const moved = handOffClosingThreadFollows(
+            { childSessionKey: existing.childSessionKey!, childSessionName: existing.childSessionName },
+            database,
+          );
+          // The runner keeps delivering to the recipient it loaded until it is told to reload. The intent
+          // is saved with the handoff, so a lost refresh event is published again (follow maintenance).
+          if (moved.length) refreshIntent = markTriggersRefreshPending();
+          return moved;
+        },
   });
   if (closed.handedOffTriggerIds?.length) {
     try {
@@ -1360,7 +1470,11 @@ export async function closeSlackThreadRecord(
           error: errorMessage(error),
         });
       });
-    await updateSlackThreadCard(closed.record, { status: "closed", note: closed.record.closeResult }, dependencies);
+    await updateSlackThreadCard(
+      closed.record,
+      { status: "closed", note: options.cardNote ?? closed.record.closeResult },
+      dependencies,
+    );
   }
 
   let parentReturnDelivered = false;

@@ -7,7 +7,7 @@ import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { dbCreateTrigger } from "../../triggers/triggers-db.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
-import { registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
 import {
   decideThreadStall,
@@ -260,18 +260,40 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
     }));
   }
 
-  /** A turn that reported "sigo nisso" to the parent and stopped. */
-  function seedReportedTurn(turnId: string, completedAt: number) {
-    seedTurn({ turnId, startedAt: completedAt - 5 * 60_000, completedAt, origin: "agent", reply: "Sigo nisso." });
+  /**
+   * A turn that stopped the thread with nothing declared: it failed after telling the parent "sigo nisso". A
+   * turn that reported and ENDED WELL is a delivery and closes by itself (src/threads/autoclose.ts), so the
+   * stall rule's own case is the thread that stopped without delivering.
+   */
+  function seedStoppedTurn(turnId: string, completedAt: number) {
+    seedTurn({
+      turnId,
+      startedAt: completedAt - 5 * 60_000,
+      completedAt,
+      origin: "agent",
+      reply: "Sigo nisso.",
+      failed: true,
+    });
     markThreadParentReturn(requestId, completedAt - 60_000);
   }
 
-  it("asks the stalled thread to continue once, then tells the parent when it stalls again", async () => {
-    seedReportedTurn("s1", now - THREAD_STALL_IDLE_MS - 1_000);
+  /** The stall rule's own prompts; a failed turn also raises a turn-health notice, which is not this rule's. */
+  function stallCalls() {
+    return calls().filter((call) =>
+      ["thread.stall_nudge", "thread.stalled"].includes(call.payload._slackThreadLifecycle?.eventType),
+    );
+  }
+
+  function threadStatus(): string | undefined {
+    return getSlackThreadLifecycle(requestId)?.status;
+  }
+
+  it("asks a stopped thread to continue once; a follow-up that reports and ends well closes by itself", async () => {
+    seedStoppedTurn("s1", now - THREAD_STALL_IDLE_MS - 1_000);
 
     await tick();
-    expect(calls()).toHaveLength(1);
-    const nudge = calls()[0]!;
+    expect(stallCalls()).toHaveLength(1);
+    const nudge = stallCalls()[0]!;
     expect(nudge.session).toBe(childName);
     expect(nudge.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge", turnId: "s1" });
     expect(nudge.payload.prompt).toContain("--awaiting");
@@ -280,59 +302,53 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
 
     // Idempotent.
     await tick(now + 60_000);
-    expect(calls()).toHaveLength(1);
+    expect(stallCalls()).toHaveLength(1);
 
-    // The follow-up says it continues and stops again, without declaring a wait.
+    // The follow-up reports to the parent and ends well, declaring no wait: that is a delivery.
     seedTurn({
       turnId: "s1f",
       startedAt: now + 70_000,
       completedAt: now + 90_000,
       origin: "agent",
-      reply: "Continuo.",
+      reply: "Feito.",
     });
     markThreadParentReturn(requestId, now + 80_000);
     await tick(now + 120_000);
-    expect(calls()).toHaveLength(1);
+    expect(threadStatus()).toBe("open");
 
+    // Past the auto-close idle time: the thread closes by itself, and the parent gets no stall notice.
     await tick(now + 90_000 + THREAD_STALL_IDLE_MS);
-    expect(calls()).toHaveLength(2);
-    const inform = calls()[1]!;
-    expect(inform.session).toBe(parentKey);
-    expect(inform.payload._slackThreadLifecycle).toMatchObject({
-      eventType: "thread.stalled",
-      turnId: "s1",
-      followupTurnId: "s1f",
-      reason: "stalled_after_nudge",
-    });
-    expect(inform.payload.prompt).toContain("[System] Inform:");
-    expect(inform.payload.prompt).toContain("Continuo.");
-    expect(getThreadStallWatch(requestId)).toMatchObject({ stage: "informed", followupTurnId: "s1f" });
-
-    // No loop, and the return rule does not chase the stall follow-up either.
+    expect(threadStatus()).toBe("closed");
+    expect(stallCalls()).toHaveLength(1);
     await tick(now + 90_000 + 3 * THREAD_STALL_IDLE_MS);
-    expect(calls()).toHaveLength(2);
+    expect(stallCalls()).toHaveLength(1);
   });
 
   it("a follow-up that replies without reporting is judged by the stall rule only, never chased twice", async () => {
-    seedReportedTurn("s7", now - THREAD_STALL_IDLE_MS - 1_000);
+    seedStoppedTurn("s7", now - THREAD_STALL_IDLE_MS - 1_000);
     await tick();
-    expect(calls()).toHaveLength(1);
+    expect(stallCalls()).toHaveLength(1);
     seedTurn({ turnId: "s7f", startedAt: now + 70_000, completedAt: now + 90_000, origin: "agent", reply: "Ok." });
     // The return rule would ask this turn for a return right away; the continuation belongs to the stall rule.
     await tick(now + 120_000);
-    expect(calls()).toHaveLength(1);
+    expect(calls().filter((call) => call.payload._slackThreadLifecycle?.eventType === "thread.return_nudge")).toEqual(
+      [],
+    );
+    expect(stallCalls()).toHaveLength(1);
     await tick(now + 90_000 + THREAD_STALL_IDLE_MS);
-    expect(calls()).toHaveLength(2);
-    expect(calls()[1]!.payload._slackThreadLifecycle).toMatchObject({
+    expect(stallCalls()).toHaveLength(2);
+    expect(stallCalls()[1]!.payload._slackThreadLifecycle).toMatchObject({
       eventType: "thread.stalled",
       followupTurnId: "s7f",
     });
+    // It delivered nothing: it does not close by itself.
+    expect(threadStatus()).toBe("open");
     await tick(now + 90_000 + 2 * THREAD_STALL_IDLE_MS);
-    expect(calls()).toHaveLength(2);
+    expect(stallCalls()).toHaveLength(2);
   });
 
   it("does nothing while a gh-follow trigger replies to the thread (waiting on CI)", async () => {
-    seedReportedTurn("s2", now - THREAD_STALL_IDLE_MS - 1_000);
+    seedStoppedTurn("s2", now - THREAD_STALL_IDLE_MS - 1_000);
     dbCreateTrigger({
       name: "gh-follow:filipexyz/ravi#9999",
       topic: "ravi.watch.github.>",
@@ -340,11 +356,13 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
       replySession: childName,
     });
     await tick();
-    expect(calls()).toHaveLength(0);
+    expect(stallCalls()).toHaveLength(0);
+    // It waits on CI: it does not close by itself either.
+    expect(threadStatus()).toBe("open");
   });
 
   it("does nothing while a background task of the thread is still running", async () => {
-    seedReportedTurn("s3", now - THREAD_STALL_IDLE_MS - 1_000);
+    seedStoppedTurn("s3", now - THREAD_STALL_IDLE_MS - 1_000);
     recordSessionEvent({
       sessionKey: childKey,
       sessionName: childName,
@@ -355,7 +373,7 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
       payloadJson: { taskId: "bg-1", description: "pr publish" },
     });
     await tick();
-    expect(calls()).toHaveLength(0);
+    expect(stallCalls()).toHaveLength(0);
 
     // The task ends: the thread is now stalled.
     recordSessionEvent({
@@ -368,12 +386,12 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
       payloadJson: { taskId: "bg-1", status: "completed" },
     });
     await tick();
-    expect(calls()).toHaveLength(1);
-    expect(calls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge" });
+    expect(stallCalls()).toHaveLength(1);
+    expect(stallCalls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge" });
   });
 
   it("does nothing when the thread declared it waits on the parent with --awaiting", async () => {
-    seedReportedTurn("s4", now - THREAD_STALL_IDLE_MS - 1_000);
+    seedStoppedTurn("s4", now - THREAD_STALL_IDLE_MS - 1_000);
     openHandoff({
       childSessionKey: childKey,
       parentSessionKey: parentKey,
@@ -382,13 +400,13 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
       now: now - 4 * 60_000,
     });
     await tick();
-    expect(calls()).toHaveLength(0);
+    expect(stallCalls()).toHaveLength(0);
   });
 
   it("settles without telling the parent when the follow-up closes the thread or declares a wait", async () => {
-    seedReportedTurn("s5", now - THREAD_STALL_IDLE_MS - 1_000);
+    seedStoppedTurn("s5", now - THREAD_STALL_IDLE_MS - 1_000);
     await tick();
-    expect(calls()).toHaveLength(1);
+    expect(stallCalls()).toHaveLength(1);
     seedTurn({ turnId: "s5f", startedAt: now + 70_000, completedAt: now + 90_000, origin: "agent", reply: "Aguardo." });
     openHandoff({
       childSessionKey: childKey,
@@ -398,8 +416,10 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
       now: now + 85_000,
     });
     await tick(now + 90_000 + THREAD_STALL_IDLE_MS);
-    expect(calls()).toHaveLength(1);
+    expect(stallCalls()).toHaveLength(1);
     expect(getThreadStallWatch(requestId)).toMatchObject({ stage: "settled", followupTurnId: "s5f" });
+    // It waits on its parent's merge: it stays open.
+    expect(threadStatus()).toBe("open");
   });
 
   it("asks a thread whose latest turn failed and left it stopped", async () => {
@@ -412,7 +432,7 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
   });
 
   it("waits while a prompt is queued for the thread, and not past the queue window", async () => {
-    seedReportedTurn("s9", now - THREAD_STALL_IDLE_MS - 1_000);
+    seedStoppedTurn("s9", now - THREAD_STALL_IDLE_MS - 1_000);
     recordSessionEvent({
       sessionKey: childKey,
       sessionName: childName,
@@ -422,14 +442,17 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
       payloadJson: { promptChars: 10 },
     });
     await tick();
-    expect(calls()).toHaveLength(0);
+    expect(stallCalls()).toHaveLength(0);
     // The prompt never started a turn: past the window the thread is idle again.
     await tick(now - 2 * 60_000 + THREAD_STALL_NUDGE_TIMEOUT_MS + 1_000);
-    expect(calls()).toHaveLength(1);
-    expect(calls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge", turnId: "s9" });
+    expect(stallCalls()).toHaveLength(1);
+    expect(stallCalls()[0]!.payload._slackThreadLifecycle).toMatchObject({
+      eventType: "thread.stall_nudge",
+      turnId: "s9",
+    });
   });
 
-  it("lets the return rule ask first for a turn that told its parent nothing, then catches the stop after", async () => {
+  it("lets the return rule ask first for a turn that told its parent nothing; a reporting answer then closes", async () => {
     seedTurn({
       turnId: "s10",
       startedAt: now - 3 * 60_000,
@@ -441,27 +464,26 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
     expect(calls()).toHaveLength(1);
     expect(calls()[0]!.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.return_nudge" });
 
-    // Past the idle time while the return rule waits for its answer: the stall rule stays out.
+    // Past the idle time while the return rule waits for its answer: the stall rule stays out, and the
+    // thread, which delivered nothing yet, stays open.
     await tick(now + THREAD_STALL_IDLE_MS);
     expect(calls()).toHaveLength(1);
+    expect(threadStatus()).toBe("open");
 
-    // The answer reports progress and stops: now it is a stall.
+    // The answer reports to the parent and ends well: a delivery, the thread closes by itself.
     seedTurn({
       turnId: "s10f",
       startedAt: now + THREAD_STALL_IDLE_MS + 10_000,
       completedAt: now + THREAD_STALL_IDLE_MS + 30_000,
       origin: "agent",
-      reply: "Sigo.",
+      reply: "Passo 2 feito.",
     });
     markThreadParentReturn(requestId, now + THREAD_STALL_IDLE_MS + 20_000);
     await tick(now + THREAD_STALL_IDLE_MS + 40_000);
-    expect(calls()).toHaveLength(1);
+    expect(threadStatus()).toBe("open");
     await tick(now + 2 * THREAD_STALL_IDLE_MS + 40_000);
-    expect(calls()).toHaveLength(2);
-    expect(calls()[1]!.payload._slackThreadLifecycle).toMatchObject({
-      eventType: "thread.stall_nudge",
-      turnId: "s10f",
-    });
+    expect(threadStatus()).toBe("closed");
+    expect(stallCalls()).toHaveLength(0);
   });
 
   it("leaves a thread conversing with a person alone", async () => {
