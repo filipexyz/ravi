@@ -265,6 +265,7 @@ describe("page comment notice delivered by the trigger runner", () => {
     ["a quote", () => `https://${pagesHost("x")}/a'b`],
     ["a blank", () => `https://${pagesHost("x")}/a b`],
     ["a glob", () => `https://${pagesHost("x")}/*`],
+    ["a query string", () => `https://${pagesHost("demo")}/?view=all`],
     ["a host outside Ravi Pages", () => "https://evil.example/prisma"],
     ["a look-alike host", () => `https://${pagesHost("x")}.evil.example/prisma`],
     ["plain http", () => `http://${pagesHost("x")}/prisma`],
