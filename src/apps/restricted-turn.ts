@@ -14,6 +14,7 @@ import { discoverAppManifests, getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
 import { isAppTrusted } from "./trust.js";
 import type { RaviAppManifestRecord } from "./types.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 export interface RestrictedAppOptions {
   cwd?: string;
@@ -131,7 +132,7 @@ export function restrictedRaviCliArgv(command: string, options: RestrictedAppOpt
     // actually run it in (login profile included), not only in the turn's PATH.
     if (word === "ravi") {
       const viaShell = resolveShellRaviPath(options);
-      if (!viaShell || realpathSync(viaShell) !== canonical) return null;
+      if (!viaShell || safeRealpathSync(viaShell) !== canonical) return null;
     }
     return argv;
   } catch {

@@ -320,8 +320,9 @@ ravi sessions thread-configure <sessão-da-thread|request-id|thread-ts> --effort
 # No pai autorizado que possui a thread, para uma filha cujo provider efetivo já é codex
 ravi sessions thread-configure <sessão-da-thread> --model gpt-6-astra --effort ultra --json
 
-# Na thread: avisar a sessão do canal sem fechar, e fechar (com ou sem resultado)
-ravi sessions report "progresso, bloqueio ou decisão"
+# Na thread: avisar a sessão do canal, ou entregar o resultado (a thread fecha sozinha ~2 min depois do turno
+# quando não espera nada); close-thread só para fechar agora
+ravi sessions report "progresso, bloqueio, decisão ou resultado"
 ravi sessions close-thread [--return "resultado"]
 
 # Na thread: esperar uma decisão do dono. O relatório vai para o pai; o dono lê só a pergunta curta
@@ -337,6 +338,8 @@ ravi sessions close-thread --session <sessão-da-thread> --return "resultado"
 Esperar uma decisão: `--awaiting decision` grava uma decisão para o dono, e o dono lê só a pergunta, nunca o relatório. Passe `--ask` (uma linha, até 280 caracteres), `--options` (um valor, escolhas separadas por `;`, até 6) e `--recommend`. Sem `--ask`, o relatório só vira a pergunta quando já é uma linha curta; um relatório longo é recusado (`DECISION_QUESTION_INVALID`) antes de publicar qualquer coisa. A espera fecha quando a resposta é registrada com `ravi decisions answer`.
 
 Retorno ao pai: a thread que termina o trabalho fala com o pai por `report` ou `close-thread --return`. Responder só dentro da thread não chega ao pai. Quando um turno da filha, iniciado pelo pai, termina sem retorno, o runtime pede uma vez à própria thread um retorno curto. Se ela continuar calada, o pai recebe um `[System] Inform` com a última mensagem dela. Isso vale para qualquer provider. Para evitar o aviso, feche cada turno de trabalho com `report` ou com o `close-thread --return`.
+
+Fechamento automático: uma thread fecha sozinha cerca de 2 min depois de um turno que terminou bem e mandou `report` ao pai, se não espera nada (sem `--awaiting` aberto, decisão aberta, follow de CI armado, tarefa em background, outro trigger para ela nem prompt na fila). O fechamento não manda nada novo ao pai (ele já tem o report) e o card mostra "Concluída". Turno iniciado por uma pessoa na thread, turno que falhou ou que não entregou nada não fecha. Uma mensagem do pai para a thread fechada é recusada com `THREAD_CLOSED` (trabalho novo vai para thread nova); uma pessoa respondendo na thread a reabre.
 
 Thread pedida fora do Slack: um pedido feito num DM de WhatsApp para uma sessão com Slack abre a thread no chat do Slack escolhido. Atenção e progresso ficam no Slack; só o resultado final (`close-thread --return`) volta para o DM que pediu. Grupo nunca recebe esse retorno.
 

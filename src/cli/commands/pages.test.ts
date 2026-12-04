@@ -17,8 +17,17 @@ import { closeSlackThreadLifecycle, registerInboundSlackThread } from "../../cha
 import { getOrCreateSession } from "../../router/sessions.js";
 import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { pageCommentFilter } from "../../pages/comment-follow.js";
-import { SHIP_LIVE_DATA_OVERRIDE_WARNING, SHIP_LIVE_DATA_REFUSAL_LINES, wrapHtml5Document } from "../../pages/ship.js";
+import {
+  PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
+  SHIP_LIVE_DATA_OVERRIDE_WARNING,
+  SHIP_LIVE_DATA_REFUSAL_LINES,
+  wrapHtml5Document,
+} from "../../pages/ship.js";
 import { PagesAssertionAudienceCommands, PagesChatCommands, PagesCommands, PagesPasswordCommands } from "./pages.js";
+import { buildRegistry } from "../registry-snapshot.js";
+import { REMOTE_GATEWAY_DEFAULT_TIMEOUT_MS } from "../remote-gateway.js";
+import { buildRouteTable } from "../../sdk/gateway/route-table.js";
+import { gatewayRequestIdleTimeoutSeconds, idleSecondsForRemoteWait } from "../../sdk/gateway/http-serve.js";
 
 const tempDirs: string[] = [];
 let stateDir: string | null = null;
@@ -122,6 +131,33 @@ describe("pages CLI commands", () => {
       ),
     );
     expect(result).toMatchObject({ code: "PAYLOAD_INVALID" });
+  });
+
+  // 04/12: ship waited the gateway's 30 s default while its Console calls (each allowed 30 s) were still running; the
+  // page went live and the caller got GATEWAY_TIMEOUT. The upload commands declare their own wait, and the gateway
+  // honors it for the real route (not only the metadata).
+  it("ship and publish wait longer than the gateway default, on the real route", () => {
+    expect(PAGES_UPLOAD_REMOTE_TIMEOUT_MS).toBeGreaterThan(REMOTE_GATEWAY_DEFAULT_TIMEOUT_MS);
+    const byName = Object.fromEntries(getCommandsMetadata(PagesCommands).map((command) => [command.name, command]));
+    expect(byName.ship?.remoteTimeoutMs).toBe(PAGES_UPLOAD_REMOTE_TIMEOUT_MS);
+    expect(byName.publish?.remoteTimeoutMs).toBe(PAGES_UPLOAD_REMOTE_TIMEOUT_MS);
+    // Read-only commands keep the default.
+    expect(byName.read?.remoteTimeoutMs).toBeUndefined();
+
+    const table = buildRouteTable(buildRegistry([PagesCommands]));
+    const post = (path: string) =>
+      new Request(`http://127.0.0.1/api/v1/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+    expect(gatewayRequestIdleTimeoutSeconds(table, post("pages/ship"))).toBe(
+      idleSecondsForRemoteWait(PAGES_UPLOAD_REMOTE_TIMEOUT_MS),
+    );
+    expect(gatewayRequestIdleTimeoutSeconds(table, post("pages/publish"))).toBe(
+      idleSecondsForRemoteWait(PAGES_UPLOAD_REMOTE_TIMEOUT_MS),
+    );
+    expect(gatewayRequestIdleTimeoutSeconds(table, post("pages/read"))).toBeNull();
   });
 
   it("marks ship as the one-shot and create/publish as advanced/compat", () => {

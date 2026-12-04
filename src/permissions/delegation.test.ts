@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ContextCapability } from "../router/router-db.js";
 import { canWithCapabilities } from "./capability-context.js";
-import { buildEffectiveCapabilities, materializeDelegatedAuthority } from "./delegation.js";
+import { buildEffectiveCapabilities, capabilityDeniedInPart, materializeDelegatedAuthority } from "./delegation.js";
 
 const cap = (permission: string, objectType: string, objectId: string): ContextCapability => ({
   permission,
@@ -274,5 +274,48 @@ describe("the subagent tool in a governed chat", () => {
       actorCapabilities: [cap("use", "session", "Ag*"), deny("Task*")],
     });
     expect(allows(denyOnTool, "use", "session", "Agent-1")).toBe(true);
+  });
+});
+
+describe("capabilityDeniedInPart (the deny overlap the effective set and the --agent ceiling share)", () => {
+  const c = (permission: string, objectType: string, objectId: string): ContextCapability => ({
+    permission,
+    objectType,
+    objectId,
+    source: "test",
+  });
+  // [grant, deny, reaches]: exact, prefix, wildcard object, wildcard type, other object/type/permission.
+  const table: Array<[ContextCapability, ContextCapability, boolean]> = [
+    [c("execute", "executable", "git"), c("deny_execute", "executable", "git"), true],
+    [c("execute", "executable", "*"), c("deny_execute", "executable", "git"), true],
+    [c("execute", "executable", "git"), c("deny_execute", "executable", "*"), true],
+    [c("execute", "executable", "*"), c("deny_execute", "executable", "git*"), true],
+    [c("execute", "executable", "git-push"), c("deny_execute", "executable", "git*"), true],
+    [c("execute", "executable", "git*"), c("deny_execute", "executable", "git"), true],
+    [c("execute", "executable", "*"), c("deny_execute", "*", "git"), true],
+    [c("execute", "executable", "git"), c("deny_execute", "*", "git"), true],
+    [c("execute", "executable", "git"), c("deny_execute", "*", "*"), true],
+    [c("execute", "executable", "rg"), c("deny_execute", "executable", "git"), false],
+    [c("execute", "executable", "rg"), c("deny_execute", "*", "git"), false],
+    [c("execute", "executable", "*"), c("deny_execute", "group", "git"), false],
+    [c("execute", "executable", "*"), c("deny_use", "executable", "git"), false],
+  ];
+
+  it.each(table)("grant %o, deny %o → reaches %p", (grant, deny, reaches) => {
+    expect(capabilityDeniedInPart([deny], grant)).toBe(reaches);
+  });
+
+  // Property: whenever the core matcher denies a concrete object the grant would allow, the overlap says so.
+  const types = ["executable", "group", "tool"];
+  const objects = ["git", "git-push", "rg", "sessions"];
+  it.each(table)("never misses an object the matcher denies: grant %o, deny %o", (grant, deny) => {
+    const matcherDeniesSome = types.some((type) =>
+      objects.some(
+        (object) =>
+          canWithCapabilities([grant], grant.permission, type, object) &&
+          !canWithCapabilities([grant, deny], grant.permission, type, object),
+      ),
+    );
+    if (matcherDeniesSome) expect(capabilityDeniedInPart([deny], grant)).toBe(true);
   });
 });

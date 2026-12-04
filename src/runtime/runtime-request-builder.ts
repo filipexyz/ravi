@@ -1176,7 +1176,6 @@ async function buildRuntimeStartRequestInternal(
       taskBarrierTaskId: firstMessage?.taskBarrierTaskId ?? null,
       settingSources,
       workspaceInstructions: workspaceSource.mode,
-      ...(workspaceSource.mode === "agent" ? { workspaceAgentId: workspaceSource.agentId } : {}),
       ...(workspaceSource.mode === "skip" && workspaceSource.reason
         ? { workspaceInstructionsReason: workspaceSource.reason }
         : {}),

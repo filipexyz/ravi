@@ -25,8 +25,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /** Limiar padrão. 25s é folgado para comando rápido e curto para o turno parecer vivo. */
 export const DEFAULT_DETACH_AFTER_MS = 25_000;
@@ -187,8 +188,8 @@ export function isDetachRunLogPath(logPath: string, stateDir: string): boolean {
   let realLog: string;
   let realRuns: string;
   try {
-    realLog = realpathSync(logPath);
-    realRuns = realpathSync(join(stateDir, "jobs", "runs"));
+    realLog = safeRealpathSync(logPath);
+    realRuns = safeRealpathSync(join(stateDir, "jobs", "runs"));
   } catch {
     // no-cause: A path that does not resolve is not the wrapper's log; the caller refuses the registration and says why.
     return false;

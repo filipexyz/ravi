@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readlinkSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { normalizeRuntimeBuiltinToolName } from "../cli/tool-registry.js";
 import type { CapabilityContextLike } from "./capability-context.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { canWithCapabilityContext } from "./provider-runtime.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /**
  * Runtime providers load their own settings from these places (Claude Code's
@@ -267,7 +268,7 @@ export function canonicalCase(path: string): string {
   const suffix: string[] = [];
   while (prefix && prefix !== parse(prefix).root) {
     try {
-      const real = realpathSync.native(prefix);
+      const real = safeRealpathSync(prefix);
       return suffix.length > 0 ? join(real, ...suffix.reverse()) : real;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;

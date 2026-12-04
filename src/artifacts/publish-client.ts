@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { file as bunFile } from "bun";
@@ -22,6 +22,7 @@ import {
   type ArtifactVersion,
   type ArtifactVersionAsset,
 } from "./store.js";
+import { safeRealpath } from "../fs/safe-realpath.js";
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 type HeaderMap = Record<string, string>;
@@ -283,7 +284,7 @@ async function preparePublishTarget(target: string, options: ArtifactPublishOpti
   }
   if (originalStat.isSymbolicLink()) return target;
 
-  const rootRealPath = await realpath(rootPath);
+  const rootRealPath = await safeRealpath(rootPath);
   const rootStat = await lstat(rootRealPath);
   if (rootStat.isDirectory()) {
     const result = createArtifactPackage({
@@ -375,9 +376,13 @@ async function listPublishSourceEntries(target: string): Promise<PublishSourceEn
   if (originalStat.isSymbolicLink()) {
     throw new CloudAuthError("PAYLOAD_INVALID", "Refusing to publish a symlink target.");
   }
-  const rootRealPath = await realpath(rootPath);
+  const rootRealPath = await safeRealpath(rootPath);
   const rootStat = await lstat(rootRealPath);
   const isDirectory = rootStat.isDirectory();
+  if (!isDirectory && !rootStat.isFile()) {
+    // A pipe, socket or device would park the hash read that follows.
+    throw new CloudAuthError("PAYLOAD_INVALID", "Artifact package target must be a directory or a regular file.");
+  }
   const entries = isDirectory
     ? await collectDirectoryFiles(rootRealPath)
     : [{ absolutePath: rootRealPath, packagePath: basename(rootRealPath) }];
@@ -615,7 +620,7 @@ async function resolveLocalArtifactAssetPath(asset: ArtifactVersionAsset): Promi
         invalidReason = `Artifact version asset is not a file: ${asset.path}`;
         continue;
       }
-      return realpath(absolutePath);
+      return safeRealpath(absolutePath);
     } catch (error) {
       if (isNotFoundError(error)) {
         missing = true;
@@ -665,7 +670,7 @@ async function collectDirectoryFiles(
           `Refusing to publish symlink: ${relative(rootRealPath, absolutePath)}`,
         );
       }
-      const resolvedPath = await realpath(absolutePath);
+      const resolvedPath = await safeRealpath(absolutePath);
       assertInsideRoot(rootRealPath, resolvedPath);
       if (entry.isDirectory()) {
         await visit(resolvedPath);

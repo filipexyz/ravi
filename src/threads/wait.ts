@@ -648,7 +648,7 @@ export function buildThreadWaitRecheckPrompt(input: {
     "- It moved (finished, failed, answered, merged): act on it now and continue the work.",
     "- It is still pending and healthy: keep waiting; the next deadline starts when this turn ends. Do not report to the parent just to say it is still pending.",
     "- It is gone or stuck (no CI run, follow lost, task dead): fix it (re-run, re-arm the follow) or report the blocker with `ravi sessions report`.",
-    '- The work is done: run `ravi sessions close-thread --return "<result>"`.',
+    '- The work is done: hand the result with `ravi sessions report "<result>"`; once nothing is waited on, the thread closes by itself about 2 min after this turn ends.',
     `After ${input.maxRechecks} rechecks in a row with no progress, ${input.parentSessionName} is told. End with @@SILENT@@ so nothing new is posted in the thread.`,
   ].join("\n");
 }

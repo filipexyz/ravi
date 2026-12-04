@@ -95,23 +95,23 @@ export function reviewAutoDispatchEnabled(read: (key: string) => string | null =
   return !(value === "off" || value === "false" || value === "0");
 }
 
-export const REVIEW_WORKSPACE_AGENT_SETTING = "handoffs.review.workspaceAgent";
-/** The agent whose minimal workspace (AGENTS.md: "you are an independent reviewer") reviewers run in. */
-export const DEFAULT_REVIEW_WORKSPACE_AGENT = "reviewer";
+export const REVIEW_AGENT_SETTING = "handoffs.review.agent";
+/** The agent reviewers run as (its AGENTS.md: "you are an independent reviewer"; its skills and permissions). */
+export const DEFAULT_REVIEW_AGENT = "reviewer";
 
 /**
- * The workspace the reviewer's thread runs in. `workspaceAgentId` when the configured reviewer agent
- * exists and the caller can see it (`create-thread --workspace-from`); otherwise a clean context, so a
- * reviewer never starts with the parent's orchestration instructions. `off`/`none` forces the clean context.
+ * The agent the reviewer's thread runs as. `agentId` when the configured reviewer agent exists and the caller may
+ * open a thread as it (`create-thread --agent`); otherwise a clean context, so a reviewer never starts with the
+ * parent's orchestration instructions. `off`/`none` forces the clean context.
  */
-export function pickReviewerWorkspace(
+export function pickReviewerAgent(
   canUse: (agentId: string) => boolean,
   read: (key: string) => string | null = dbGetSetting,
-): { workspaceAgentId: string } | { cleanContext: true } {
-  const configured = read(REVIEW_WORKSPACE_AGENT_SETTING)?.trim();
+): { agentId: string } | { cleanContext: true } {
+  const configured = read(REVIEW_AGENT_SETTING)?.trim();
   if (configured && ["off", "none", "false", "0"].includes(configured.toLowerCase())) return { cleanContext: true };
-  const agentId = configured || DEFAULT_REVIEW_WORKSPACE_AGENT;
-  return canUse(agentId) ? { workspaceAgentId: agentId } : { cleanContext: true };
+  const agentId = configured || DEFAULT_REVIEW_AGENT;
+  return canUse(agentId) ? { agentId } : { cleanContext: true };
 }
 
 export function reviewGateCheckName(read: (key: string) => string | null = dbGetSetting): string {

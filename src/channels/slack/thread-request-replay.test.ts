@@ -97,15 +97,15 @@ describe("slackThreadRequestMatches", () => {
     expect(slackThreadRequestMatches(stored, { ...stored, ...change })).toBe(false);
   });
 
-  it("treats --clean-context and --workspace-from as part of the request", () => {
+  it("treats --clean-context and --agent as part of the request", () => {
     const clean = { ...stored, workspaceInstructions: "skip" as const };
-    const inReviewer = { ...stored, workspaceAgentId: "reviewer" };
+    const inReviewer = { ...stored, childAgentId: "reviewer" };
     expect(slackThreadRequestMatches(clean, { ...stored, workspaceInstructions: "skip" })).toBe(true);
     expect(slackThreadRequestMatches(clean, stored)).toBe(false);
     expect(slackThreadRequestMatches(stored, { ...stored, workspaceInstructions: "skip" })).toBe(false);
-    expect(slackThreadRequestMatches(inReviewer, { ...stored, workspaceAgentId: " reviewer " })).toBe(true);
+    expect(slackThreadRequestMatches(inReviewer, { ...stored, childAgentId: " reviewer " })).toBe(true);
     expect(slackThreadRequestMatches(inReviewer, stored)).toBe(false);
-    expect(slackThreadRequestMatches(inReviewer, { ...stored, workspaceAgentId: "other" })).toBe(false);
+    expect(slackThreadRequestMatches(inReviewer, { ...stored, childAgentId: "other" })).toBe(false);
   });
 
   it("does not match an option that is set against one that was never set", () => {

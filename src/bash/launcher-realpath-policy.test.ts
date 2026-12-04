@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { realpathSync as realpathOf } from "node:fs";
 import { evaluateBashPermission, type BashPermissionContext } from "./hook.js";
 import { checkDangerousPatterns, parseBashCommand } from "./parser.js";
@@ -1182,5 +1182,25 @@ describe("executable_refusal_never_offers_a_shell", () => {
     expect(decision.reason).toBe(
       "Permission denied: agent:bash-named cannot execute: rm. Allowed executables here: printf",
     );
+  });
+});
+
+describe.skipIf(!SHELL)("a different spelling of a shell name is still the shell (case-insensitive volumes)", () => {
+  // `/bin/sh` and `/bin/bash` resolve to the shell; on a case-insensitive volume `/bin/SH` and `/bin/BASH` open the
+  // same file, and the disguise guard compares the name of the RESOLVED path, so it has to see the on-disk spelling.
+  const spellings = ["/bin/SH", "/bin/BASH", "/usr/bin/PYTHON3"].filter((path) => existsSync(path));
+
+  it("checks an absolute miscased shell path as the shell it is", () => {
+    for (const path of spellings) {
+      const check = checkExecutablePath(path);
+      expect(check, path).toMatchObject({ ok: false, rule: "indirect_execution" });
+    }
+  });
+
+  it("checks a miscased bare name found through PATH as the shell it is", () => {
+    for (const path of spellings) {
+      const check = checkExecutablePath(basename(path), { pathEnv: dirname(path) });
+      expect(check, path).toMatchObject({ ok: false, rule: "indirect_execution" });
+    }
   });
 });

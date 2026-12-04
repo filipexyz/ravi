@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import {
   SensitiveUploadPathError,
   assertNotSensitiveUploadPath,
@@ -44,6 +54,52 @@ describe("files Ravi never uploads or sends as media", () => {
   it("refuses the state directory and ~/.ravi", () => {
     expect(sensitiveUploadReason(file(join(stateDir, "device.db")), options())).toBe("ravi_state");
     expect(sensitiveUploadReason(file(join(home, ".ravi", "credentials.json")), options())).toBe("ravi_state");
+  });
+
+  it("refuses a credential reached through a relative link inside a directory-symlink of another depth", () => {
+    // physical: work/a/b/c/f -> ../../../home/.aws/credentials (up from c: b, a, work... lands on home/.aws)
+    const credentials = file(join(home, ".aws", "credentials"), "AWS_SECRET");
+    const physicalDir = join(outside, "a", "b", "c");
+    mkdirSync(physicalDir, { recursive: true });
+    mkdirSync(join(outside, "q1", "q2", "q3", "q4"), { recursive: true });
+    symlinkSync(physicalDir, join(outside, "q1", "q2", "q3", "q4", "e"));
+    symlinkSync(join("..", "..", "..", "..", "home", ".aws", "credentials"), join(physicalDir, "f"));
+    const viaLinks = join(outside, "q1", "q2", "q3", "q4", "e", "f");
+    // the OS (and the old realpath) read the link from the REAL directory; so must the guard
+    expect(realpathSync(viaLinks)).toBe(realpathSync(credentials));
+    expect(sensitiveUploadReason(viaLinks, options())).toBe("credential_directory");
+  });
+
+  it("refuses a named pipe, and a link to one, without blocking (real mkfifo, child process with a hard timeout)", () => {
+    const pipe = join(outside, "pipe");
+    makeFifo(pipe);
+    const viaLink = join(outside, "link-to-pipe");
+    symlinkSync(pipe, viaLink);
+    for (const path of [pipe, viaLink]) {
+      const result = probeInChild(
+        `import { assertUploadablePath } from "./src/security/sensitive-upload-path.ts";
+try { assertUploadablePath(process.env.P!); console.log("UPLOADABLE"); }
+catch (e) { console.log((e as { reason?: string }).reason ?? "error"); }`,
+        { P: path },
+      );
+      expect(result.blocked).toBe(false);
+      expect(result.stdout).toBe("not_regular_file");
+    }
+  }, 20_000);
+
+  it("refuses a credential reached by a different spelling of its name on a case-insensitive volume", () => {
+    const credentials = file(join(home, ".aws", "credentials"), "AWS_SECRET");
+    const netrc = file(join(home, ".netrc"), "machine x");
+    const insensitive = existsSync(join(home, ".AWS", "CREDENTIALS"));
+    if (!insensitive) {
+      console.warn("case-sensitive volume: the miscased spelling does not exist, nothing to prove here");
+      return;
+    }
+    expect(sensitiveUploadReason(join(home, ".AWS", "Credentials"), options())).toBe("credential_directory");
+    expect(sensitiveUploadReason(join(home, ".Aws", "credentials"), options())).toBe("credential_directory");
+    expect(sensitiveUploadReason(join(home, ".NETRC"), options())).toBe("credential_file");
+    expect(credentials).toBeTruthy();
+    expect(netrc).toBeTruthy();
   });
 
   it("refuses every credentials directory under home", () => {

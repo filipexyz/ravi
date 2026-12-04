@@ -4,16 +4,17 @@
  * command names is opened for its content on behalf of the caller, so this module is outside the caller-file-read
  * ratchet's scope (`src/cli`, `src/sdk`, `src/apps`, `src/artifacts`). It lives under `src/permissions/source/` because it also reads the turn's held mark (I5).
  */
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { RaviAppManifestRecord } from "../../apps/types.js";
+import { safeRealpathSync } from "../../fs/safe-realpath.js";
 import { dbGetAgent, dbGetContext, type ContextRecord } from "../../router/router-db.js";
 import { isTurnHeldBelowAgent } from "./hold.js";
 
 function realDir(path: string): string | null {
   try {
-    return existsSync(path) ? realpathSync(path) : null;
+    return existsSync(path) ? safeRealpathSync(path) : null;
   } catch {
     // no-cause: an unreadable path is treated as unknown, never as a match.
     return null;

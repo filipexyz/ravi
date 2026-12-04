@@ -5,7 +5,7 @@ description: |
   - publicar um branch como PR (turno aberto, `--expect-sha`, erros de timeout ou incompleto)
   - saber se o CI está verde no SHA certo
   - pedir revisão, decisão ou merge ao pai com `sessions report --awaiting`
-  - abrir uma thread (`create-thread` com provider, modelo, effort, workspace) e fechá-la com `close-thread --return`
+  - abrir uma thread (`create-thread` com provider, modelo, effort, workspace) e entregar o resultado com `sessions report` (a thread fecha sozinha)
   - lidar com um comando que virou job destacado (`[detached]`, `ravi jobs`)
 ---
 
@@ -77,13 +77,15 @@ xargs -0 ravi sessions create-thread --model <modelo> --provider <provider> --ef
 ravi sessions thread-send <sessão-da-thread> "<instrução>" [--idempotency-key <k>]
 ravi sessions handoffs                                  # o que está esperando o pai
 ravi sessions handoff-ack <id> --reason "<por quê>"     # fecha uma espera
-ravi sessions close-thread --session <sessão> --return "<resultado curto>"
+ravi sessions close-thread --session <sessão> --return "<resultado curto>"   # só para fechar agora
 ```
+
+- A thread **fecha sozinha** cerca de 2 min depois de um turno que terminou bem com `ravi sessions report` ao pai, quando não espera nada: nenhum `--awaiting` aberto, decisão aberta, follow de CI armado, tarefa em background, outro trigger para ela nem prompt na fila. Ninguém precisa fechar à mão. Quem ainda espera o pai declara com `--awaiting <kind>`; quem segue trabalhando continua no mesmo turno. Uma mensagem do pai para a thread fechada é recusada com `THREAD_CLOSED`: trabalho novo vai para thread nova (`--continue` só para o mesmo objetivo); uma pessoa respondendo na thread a reabre.
 
 - Brief longo vai em arquivo e entra por `xargs -0`; crase e `$()` numa linha de comando **executam**.
 - Modelo de outro provider exige o `--provider` junto, e o modelo vai sem prefixo (`gpt-6-astra`, não `codex/gpt-6-astra`).
 - `--effort` é proporcional ao trabalho: `medium` para executar plano pronto; `high` para revisão e bug de causa desconhecida; `ultra` só para desenho do zero.
-- `--workspace-from <agente>` sobe a thread lendo as instruções (`AGENTS.md`) de outro agente, mantendo agente, permissões e pasta do pai; exige permissão de modificar esse agente e é recusado em turno de pessoa limitada. `--clean-context` sobe sem as instruções de workspace.
+- `--agent <agente>` sobe a thread COMO esse agente: pasta, `AGENTS.md`, `CLAUDE.md`, `.ravi/rules`, skills, modelo padrão e as permissões dele (`--model`/`--effort`/`--provider` ainda sobrescrevem). É recusado se quem pede não vê o agente, se o agente tem alguma capacidade que quem pede não tem (`THREAD_AGENT_EXCEEDS_CALLER`) ou em turno de pessoa limitada. `--clean-context` sobe o agente do pai sem as instruções de workspace; os dois juntos são recusados.
 - `thread-send` devolve `Receipt: queued|duplicate`; repetir o mesmo comando em 60 s é seguro com `--idempotency-key`. Saída vazia com exit 0 sob carga não é "entregue": confira em `sessions threads`.
 - `thread-send` entra como follow-up atrás do turno em andamento (padrão): é o que você quer quase sempre. `--steer` entrega ao turno ativo depois da próxima barreira segura de ferramenta e não descarta o turno, mas **pode interromper uma ferramenta longa** (a que já passou do limite de ferramenta longa, como um `pr publish` demorado). `--immediate` (barreira `immediate_interrupt`, prioridade p0) **INTERROMPE e aborta o turno em andamento**: o trabalho não concluído desse turno pode se perder, e o runtime não o refaz: ele só preserva as mensagens ainda enfileiradas e a instrução nova, que a thread lê no turno seguinte. Nunca use `--immediate` em thread que está trabalhando só para "dar uma instrução"; use só quando a instrução não pode esperar o fim do turno. Interromper não é parar: a thread volta e segue a próxima mensagem da fila. Instrução enviada não se recolhe: uma mensagem nova fica atrás das antigas, e uma autorização já enviada continua valendo mesmo que você mande retirá-la depois.
 - `close-thread` pede `--session`; o posicional dá `USAGE_ERROR` sem barulho.

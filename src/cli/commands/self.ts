@@ -2,6 +2,8 @@
  * Self Commands - read-only orientation for the current agent/session context.
  */
 
+import { resolveSessionWorkspaceInstructions } from "../../runtime/workspace-instructions-mode.js";
+import { resolveAgentSkills } from "../../runtime/allowed-skills.js";
 import "reflect-metadata";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
 import { fail, getContext } from "../context.js";
@@ -79,6 +81,18 @@ interface SelfSessionSummary {
   name: string | null;
   agentId: string;
   agentCwd: string;
+  /**
+   * Where this session's workspace instructions come from: `load` (the instruction files of `agentCwd`, the
+   * directory of the agent the session runs as; a `create-thread --agent` child runs as that agent) or `skip`
+   * (`--clean-context`), with the reason when nobody asked for it.
+   */
+  workspaceInstructions: {
+    mode: "load" | "skip";
+    cwd: string;
+    reason: string | null;
+  };
+  /** The skills visible to this session's agent: `all` when it has no allowlist, otherwise the allowlist. */
+  skills: { mode: "all" | "allowlist"; names: string[] };
   runtimeProvider: string | null;
   runtimeSessionDisplayId: string | null;
   modelOverride: string | null;
@@ -378,7 +392,7 @@ export class SelfCommands {
     const knowledge = this.buildKnowledgeSection(context.agentId ?? null);
     const sessionSection: SelfSection<SelfSessionSummary> =
       session.status === "ok" && session.data
-        ? { status: "ok", data: serializeSession(session.data) }
+        ? { status: "ok", data: serializeSession(session.data, context.capabilities) }
         : { status: session.status, reason: session.reason };
 
     const packet: SelfContextPacket = {
@@ -705,12 +719,35 @@ function serializeContext(context: ContextRecord): SelfContextSummary {
   };
 }
 
-function serializeSession(session: SessionEntry): SelfSessionSummary {
+function serializeWorkspaceInstructions(session: SessionEntry): SelfSessionSummary["workspaceInstructions"] {
+  const source = resolveSessionWorkspaceInstructions(session.sessionKey);
+  return {
+    mode: source.mode,
+    cwd: session.agentCwd,
+    reason: source.mode === "skip" ? (source.reason ?? null) : null,
+  };
+}
+
+function serializeSkills(
+  session: SessionEntry,
+  capabilities: readonly ContextCapability[] | undefined,
+): SelfSessionSummary["skills"] {
+  const resolved = resolveAgentSkills(session.agentId, {
+    capabilitiesOverride: capabilities && capabilities.length > 0 ? capabilities : undefined,
+  });
+  return resolved.hasConfiguration && resolved.allowlist.length > 0
+    ? { mode: "allowlist", names: [...resolved.allowlist].sort() }
+    : { mode: "all", names: [] };
+}
+
+function serializeSession(session: SessionEntry, capabilities?: readonly ContextCapability[]): SelfSessionSummary {
   return {
     sessionKey: session.sessionKey,
     name: session.name ?? null,
     agentId: session.agentId,
     agentCwd: session.agentCwd,
+    workspaceInstructions: serializeWorkspaceInstructions(session),
+    skills: serializeSkills(session, capabilities),
     runtimeProvider: session.runtimeProvider ?? null,
     runtimeSessionDisplayId: session.runtimeSessionDisplayId ?? null,
     modelOverride: session.modelOverride ?? null,

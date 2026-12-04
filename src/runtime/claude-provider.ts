@@ -468,7 +468,7 @@ export function mergeClaudeMcpServers(
  */
 /**
  * Instruction files Claude Code must not load for a session whose workspace instructions Ravi chose
- * (`--clean-context`, `--workspace-from`): the workspace's and the user's (`~/.claude/CLAUDE.md`,
+ * (`--clean-context`): the workspace's and the user's (`~/.claude/CLAUDE.md`,
  * `~/.claude/rules`). The setting sources stay as they are, so project settings (permission denies, hooks)
  * still apply; only the memory files are excluded, and the project's auto-memory is turned off.
  */
