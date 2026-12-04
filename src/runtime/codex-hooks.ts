@@ -1,3 +1,4 @@
+import { guardedRuntimeArgv } from "./bun-cwd-guard.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -230,9 +231,7 @@ export function isRaviCodexHookGroup(value: unknown): boolean {
  * (`preload`) or .env from there (security review of #1089, B1b). Node reads neither.
  */
 function hookRuntimeArgv(): string[] {
-  return basename(process.execPath).startsWith("bun")
-    ? [process.execPath, "--no-env-file", "--config=/dev/null"]
-    : [process.execPath];
+  return guardedRuntimeArgv();
 }
 
 /** A hook command that starts Bun directly without the guard that ignores the cwd's bunfig.toml and .env. */
