@@ -16,15 +16,36 @@ export const EVENT_LOOP_LAG_MESSAGE =
 /** Statements named in each lag line. */
 export const LAG_TOP_STATEMENTS = 3;
 
-/** `1.8 s x2 max 900 ms SELECT ... from src/a.ts:7 1.2 s, src/b.ts:9 600 ms | ...`, most expensive first. */
-export function formatTopSql(report: QueryTimeReport): string {
-  if (!report.recording) return "not measured (database timing is off: RAVI_DB_SLOW_QUERY_DISABLE=1)";
+/**
+ * The longest value a single log field may carry: the diagnostic redactor replaces any line over 2,048 characters with
+ * `[redacted:oversize]`, which would erase the whole attribution. A field over this is cut, and says so.
+ */
+export const TOP_SQL_FIELD_LIMIT = 1_800;
+
+function capField(value: string): string {
+  if (value.length <= TOP_SQL_FIELD_LIMIT) return value;
+  const marker = ` …(cut at ${TOP_SQL_FIELD_LIMIT} chars)`;
+  return `${value.slice(0, TOP_SQL_FIELD_LIMIT - marker.length)}${marker}`;
+}
+
+/**
+ * The attribution as log fields: `topSql` is the window's total, `topSql1`..`topSql3` one statement each (time, calls,
+ * worst time, normalized SQL and up to five call sites). One field per statement keeps each under the redactor's
+ * limit, so a long report is cut where it is long instead of dropped whole.
+ */
+export function topSqlFields(report: QueryTimeReport): Record<string, string> {
+  if (!report.recording) return { topSql: "not measured (database timing is off: RAVI_DB_SLOW_QUERY_DISABLE=1)" };
   const ms = (value: number) => (value >= 1000 ? `${Math.round(value / 100) / 10} s` : `${value} ms`);
-  const statements = report.top.map((entry) => {
+  const fields: Record<string, string> = {
+    topSql: `${ms(report.totalMs)} in ${Math.round(report.windowMs / 1000)} s`,
+  };
+  report.top.forEach((entry, index) => {
     const callers = entry.callers.map((caller) => `${caller.at} ${ms(caller.ms)}`).join(", ");
-    return `${ms(entry.totalMs)} x${entry.calls} max ${ms(entry.maxMs)} ${entry.sql}${callers ? ` from ${callers}` : ""}`;
+    fields[`topSql${index + 1}`] = capField(
+      `${ms(entry.totalMs)} x${entry.calls} max ${ms(entry.maxMs)} ${entry.sql}${callers ? ` from ${callers}` : ""}`,
+    );
   });
-  return `${ms(report.totalMs)} in ${Math.round(report.windowMs / 1000)} s${statements.length > 0 ? `: ${statements.join(" | ")}` : ""}`;
+  return fields;
 }
 
 /** The lag report as log fields: the attribution's keys at the top level, never as one nested object. */
@@ -44,6 +65,6 @@ export function daemonEventLoopLagOptions(
 ): Pick<EventLoopLagMonitorOptions, "report" | "attribution"> {
   return {
     report: (report) => log.warn(EVENT_LOOP_LAG_MESSAGE, eventLoopLagLogFields(report)),
-    attribution: () => ({ topSql: formatTopSql(queryTime.report(LAG_TOP_STATEMENTS)) }),
+    attribution: () => topSqlFields(queryTime.report(LAG_TOP_STATEMENTS)),
   };
 }

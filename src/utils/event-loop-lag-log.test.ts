@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
-import { QUERY_PACKAGE_ROOT, createQueryTimeWindow } from "../db/query-time-window.js";
+import { QUERY_PACKAGE_ROOT, createQueryTimeWindow, normalizeSql } from "../db/query-time-window.js";
 import { startEventLoopLagMonitor, type EventLoopLagReport } from "./event-loop-lag.js";
-import { daemonEventLoopLagOptions, eventLoopLagLogFields, formatTopSql } from "./event-loop-lag-log.js";
+import {
+  TOP_SQL_FIELD_LIMIT,
+  daemonEventLoopLagOptions,
+  eventLoopLagLogFields,
+  topSqlFields,
+} from "./event-loop-lag-log.js";
 import { logger } from "./logger.js";
 
 describe("the daemon's lag line, through the real logger", () => {
@@ -41,7 +46,7 @@ describe("the daemon's lag line, through the real logger", () => {
         return {};
       },
       report: (report) => reports.push(report),
-      attribution: () => ({ topSql: formatTopSql(window.report(3)) }),
+      attribution: () => topSqlFields(window.report(3)),
     });
     now = 5_000;
     (armed as unknown as () => void)();
@@ -49,17 +54,20 @@ describe("the daemon's lag line, through the real logger", () => {
 
     const line = String(stderrSpy.mock.calls.at(-1)?.[0] ?? "");
     expect(line).toContain("maxLagMs=4000");
-    expect(line).toContain("topSql=2.1 s in 5 s: 1.8 s x2 max 900 ms SELECT json_extract(payload_json, ?) AS origin");
+    expect(line).toContain("topSql=2.1 s in 5 s");
+    expect(line).toContain("topSql1=1.8 s x2 max 900 ms SELECT json_extract(payload_json, ?) AS origin");
     expect(line).toContain("from src/channels/slack/thread-parent-return.ts:7 1.8 s");
     expect(line).toContain(
-      "| 300 ms x1 max 300 ms SELECT * FROM sessions ORDER BY updated_at DESC from src/router/sessions.ts:7 300 ms",
+      "topSql2=300 ms x1 max 300 ms SELECT * FROM sessions ORDER BY updated_at DESC from src/router/sessions.ts:7 300 ms",
     );
     expect(line).not.toContain("attribution=");
   });
 
   it("says when the window had no database time", () => {
-    expect(formatTopSql({ recording: true, windowMs: 10_000, totalMs: 0, top: [] })).toBe("0 ms in 10 s");
-    expect(formatTopSql({ recording: false, windowMs: 10_000, totalMs: 0, top: [] })).toContain("not measured");
+    expect(topSqlFields({ recording: true, windowMs: 10_000, totalMs: 0, top: [] })).toEqual({
+      topSql: "0 ms in 10 s",
+    });
+    expect(topSqlFields({ recording: false, windowMs: 10_000, totalMs: 0, top: [] }).topSql).toContain("not measured");
   });
 });
 
@@ -145,5 +153,78 @@ describe("the assembly the daemon runs", () => {
     const source = readFileSync(new URL("../daemon.ts", import.meta.url), "utf8");
     expect(source).toContain("startEventLoopLagMonitor(daemonEventLoopLagOptions(log))");
     expect(source.split("startEventLoopLagMonitor(").length - 1).toBe(1);
+  });
+});
+
+describe("long reports and literal values, through the real logger", () => {
+  let stderrSpy: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    stderrSpy = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+  });
+  afterEach(() => {
+    stderrSpy.mockRestore();
+  });
+
+  const lastLine = () => String(stderrSpy.mock.calls.at(-1)?.[0] ?? "");
+
+  it("keeps three statements with five long call sites each, never dropping the report as oversize", () => {
+    const window = createQueryTimeWindow(() => 0);
+    window.setRecording(true);
+    const deep = "channels/slack/real-sqlite-call-sites/a-rather-long-directory-name/another-level";
+    for (const table of ["alpha", "beta", "gamma"]) {
+      for (let i = 0; i < 5; i += 1) {
+        const file = `src/${deep}/lookup-${table}-${i}.ts`;
+        window.record(
+          `SELECT * FROM ${table} WHERE id = ${i}`,
+          60,
+          () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`,
+        );
+      }
+    }
+    logger.child("daemon").warn("lag", topSqlFields(window.report(3)));
+    const line = lastLine();
+    expect(line).not.toContain("[redacted:oversize]");
+    for (const [index, table] of ["alpha", "beta", "gamma"].entries()) {
+      expect(line).toContain(`topSql${index + 1}=300 ms x5 max 60 ms SELECT * FROM ${table} WHERE id = ?`);
+      expect(line).toContain(`lookup-${table}-4.ts:3 60 ms`);
+    }
+  });
+
+  it("cuts a field over the limit at a declared, fixed point instead of losing it", () => {
+    const sql = `SELECT ${"column_name, ".repeat(200)}x FROM t`;
+    const fields = topSqlFields({
+      recording: true,
+      windowMs: 60_000,
+      totalMs: 1,
+      top: [{ sql, calls: 1, totalMs: 1, maxMs: 1, callers: [] }],
+    });
+    expect(fields.topSql1!.length).toBe(TOP_SQL_FIELD_LIMIT);
+    expect(fields.topSql1!.endsWith(`…(cut at ${TOP_SQL_FIELD_LIMIT} chars)`)).toBe(true);
+    logger.warn("lag", fields);
+    expect(lastLine()).toContain(`…(cut at ${TOP_SQL_FIELD_LIMIT} chars)`);
+  });
+
+  it("never prints a literal value, at info, warn and error and in the lag line", () => {
+    const statements = [
+      "SELECT * FROM t WHERE a = 'SECRET_SINGLE' AND b = \"SECRET_DOUBLE\"",
+      "SELECT 'SECRET_UNCLOSED FROM t",
+      "SELECT 1 -- SECRET_LINE_COMMENT 'q'\nFROM t /* SECRET_BLOCK */ WHERE c = x'5345435245' AND d = 1_024",
+      "SELECT * FROM t /* SECRET_UNCLOSED_COMMENT",
+    ];
+    const window = createQueryTimeWindow(() => 0);
+    window.setRecording(true);
+    for (const sql of statements) {
+      window.record(sql, 70, () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/src/threads/wait.ts:3:1)`);
+      for (const level of ["info", "warn", "error"] as const) {
+        logger[level]("slow db query", { ms: 70, method: "get", sql: normalizeSql(sql), at: "src/threads/wait.ts:3" });
+        expect(lastLine()).not.toContain("SECRET");
+        expect(lastLine()).not.toContain("5345435245");
+      }
+    }
+    logger.warn("lag", topSqlFields(window.report(3)));
+    expect(lastLine()).not.toContain("SECRET");
+    expect(lastLine()).toContain("topSql1=");
   });
 });

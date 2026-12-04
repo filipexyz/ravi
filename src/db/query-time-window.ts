@@ -53,14 +53,29 @@ export interface QueryTimeReport {
   top: StatementTimeReport[];
 }
 
-/** Collapses whitespace and replaces literals, so the same statement with other values is one entry. */
+/** What a statement prints as when its text cannot be shown without risking a literal value. */
+export const UNSHOWN_SQL = "(statement not shown)";
+
+/**
+ * Collapses whitespace and replaces every literal and comment, so the same statement with other values is one entry
+ * and no value reaches a log line. It fails closed: comments are dropped, single- and double-quoted text (SQLite takes
+ * an unknown double-quoted name as a string) becomes `?` even when it never closes, and if a quote still remains the
+ * whole text is withheld.
+ */
 export function normalizeSql(sql: string): string {
   const normalized = sql
-    .replace(/'(?:[^']|'')*'/g, "?")
-    // Every numeric literal form of SQLite (hex, decimal, leading dot, exponent), but not digits inside an identifier.
-    .replace(/(?<![\w.])(?:0x[0-9a-f]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?![\w.])/gi, "?")
+    // Comments first: they may hold anything, including quotes.
+    .replace(/--[^\n]*/g, " ")
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ")
+    // Quoted text, closed or not (a literal that never closes runs to the end of the statement).
+    .replace(/'(?:[^']|'')*(?:'|$)/g, "?")
+    .replace(/"(?:[^"]|"")*(?:"|$)/g, "?")
+    // Every numeric literal form of SQLite (hex, decimal, leading dot, exponent, digit separators), but not digits
+    // inside an identifier.
+    .replace(/(?<![\w.])(?:0x[0-9a-f_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:e[+-]?\d[\d_]*)?)(?![\w.])/gi, "?")
     .replace(/\s+/g, " ")
     .trim();
+  if (/['"]/.test(normalized)) return UNSHOWN_SQL;
   return normalized.length > SQL_LENGTH ? `${normalized.slice(0, SQL_LENGTH)}…` : normalized;
 }
 

@@ -179,7 +179,8 @@ class Logger {
           k === "line" ||
           k === "chunk" ||
           k === "sql" ||
-          k === "topSql"
+          k === "at" ||
+          /^topSql\d*$/.test(k)
             ? TERMINAL_LONG_VALUE_LIMIT
             : TERMINAL_DEFAULT_VALUE_LIMIT;
         const truncated = val.length > maxLength ? val.slice(0, maxLength - 3) + "..." : val;

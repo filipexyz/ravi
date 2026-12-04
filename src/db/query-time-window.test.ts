@@ -5,6 +5,7 @@ import {
   callSiteFromStack,
   createQueryTimeWindow,
   normalizeSql,
+  UNSHOWN_SQL,
 } from "./query-time-window.js";
 
 describe("normalizeSql", () => {
@@ -202,5 +203,30 @@ describe("call sites are this package's own files, wherever it is installed", ()
     expect(window.report(3).recording).toBe(false);
     window.setRecording(true);
     expect(window.report(3).recording).toBe(true);
+  });
+});
+
+describe("query time window, review of 859379e8", () => {
+  const at = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`;
+
+  it("admits at most five call sites into a window, even an expensive sixth", () => {
+    const window = createQueryTimeWindow(() => 0);
+    for (let i = 0; i < 5; i += 1) window.record("SELECT * FROM t", 51, at(`src/first${i}.ts`));
+    window.record("SELECT * FROM t", 500, at("src/sixth.ts"));
+    const callers = window.report(1).top[0]!.callers.map((caller) => caller.at);
+    expect(callers).toHaveLength(5);
+    expect(callers).not.toContain("src/sixth.ts:3");
+  });
+
+  it("normalizes digit separators and fails closed on any quote it cannot place", () => {
+    expect(normalizeSql("SELECT 1_024, 0x2_a")).toBe("SELECT ?, ?");
+    expect(normalizeSql("SELECT * FROM t WHERE a = 'x' AND b = \"y\"")).toBe("SELECT * FROM t WHERE a = ? AND b = ?");
+    expect(normalizeSql("SELECT 'never closes")).toBe("SELECT ?");
+    expect(normalizeSql("SELECT 1 -- it's here\nFROM t")).toBe("SELECT ? FROM t");
+    expect(normalizeSql("SELECT 1 /* it's here */ FROM t /* and 'here")).toBe("SELECT ? FROM t");
+    // A quote inside a backtick name is taken as a literal that runs to the end: nothing after it is printed.
+    expect(normalizeSql("SELECT `a'b` FROM secret_table")).toBe("SELECT `a?");
+    expect(normalizeSql("SELECT \"a\" || 'b'")).not.toMatch(/['"]/);
+    expect(UNSHOWN_SQL).toBe("(statement not shown)");
   });
 });
