@@ -1,0 +1,1447 @@
+{
+  "allowed|admin-system|conditional": false,
+  "allowed|admin-system|other": false,
+  "allowed|admin-system|other-session": false,
+  "allowed|admin-system|own-session": false,
+  "allowed|admin-system|sleep": false,
+  "allowed|any-executable|conditional": false,
+  "allowed|any-executable|other": false,
+  "allowed|any-executable|other-session": false,
+  "allowed|any-executable|own-session": false,
+  "allowed|any-executable|sleep": false,
+  "allowed|conditional|conditional": false,
+  "allowed|conditional|other": false,
+  "allowed|conditional|other-session": false,
+  "allowed|conditional|own-session": false,
+  "allowed|conditional|sleep": false,
+  "allowed|none|conditional": false,
+  "allowed|none|other": false,
+  "allowed|none|other-session": false,
+  "allowed|none|own-session": false,
+  "allowed|none|sleep": false,
+  "allowed|own-session|conditional": false,
+  "allowed|own-session|other": false,
+  "allowed|own-session|other-session": false,
+  "allowed|own-session|own-session": false,
+  "allowed|own-session|sleep": false,
+  "allowed|sleep-but-denied|conditional": false,
+  "allowed|sleep-but-denied|other": false,
+  "allowed|sleep-but-denied|other-session": false,
+  "allowed|sleep-but-denied|own-session": false,
+  "allowed|sleep-but-denied|sleep": false,
+  "allowed|sleep|conditional": false,
+  "allowed|sleep|other": false,
+  "allowed|sleep|other-session": false,
+  "allowed|sleep|own-session": false,
+  "allowed|sleep|sleep": false,
+  "authorize|admin-system|approval=conditional|canApprove=false|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=false|other": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|admin-system|approval=conditional|canApprove=false|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=true|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=true|other": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|admin-system|approval=conditional|canApprove=true|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=conditional|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=false|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=false|other": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|admin-system|approval=none|canApprove=false|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=true|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=true|other": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|admin-system|approval=none|canApprove=true|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=none|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=false|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=false|other": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|admin-system|approval=sleep|canApprove=false|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=true|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=true|other": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|admin-system|approval=sleep|canApprove=true|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|admin-system|approval=sleep|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|any-executable|approval=conditional|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|any-executable|approval=conditional|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=conditional|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|any-executable|approval=none|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=none|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|any-executable|approval=none|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=none|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|any-executable|approval=none|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=none|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|any-executable|approval=none|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=none|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|any-executable|approval=sleep|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|any-executable|approval=sleep|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|any-executable|approval=sleep|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=conditional|canApprove=false|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=conditional|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|conditional|approval=conditional|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=conditional|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=conditional|canApprove=true|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=conditional|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|conditional|approval=conditional|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=conditional|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=none|canApprove=false|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=none|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|conditional|approval=none|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=none|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=none|canApprove=true|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=none|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|conditional|approval=none|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=none|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=sleep|canApprove=false|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=sleep|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|conditional|approval=sleep|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=sleep|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=sleep|canApprove=true|conditional": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|conditional|approval=sleep|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|conditional|approval=sleep|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|conditional|approval=sleep|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|no-bridge-turn": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Bridge actor unresolved"
+  },
+  "authorize|none|approval=conditional|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=conditional|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|none|approval=conditional|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=conditional|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=conditional|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|none|approval=conditional|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|none|approval=conditional|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=conditional|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|none|approval=none|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|none|approval=none|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=none|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|none|approval=sleep|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|none|approval=sleep|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|none|approval=sleep|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|own-session|approval=conditional|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=conditional|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|own-session|approval=conditional|canApprove=false|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|own-session|approval=conditional|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=conditional|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|own-session|approval=conditional|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|own-session|approval=conditional|canApprove=true|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|own-session|approval=conditional|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=none|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=none|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|own-session|approval=none|canApprove=false|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|own-session|approval=none|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=none|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=none|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|own-session|approval=none|canApprove=true|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|own-session|approval=none|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=sleep|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=sleep|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|own-session|approval=sleep|canApprove=false|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|own-session|approval=sleep|canApprove=false|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=sleep|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=sleep|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|own-session|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|own-session|approval=sleep|canApprove=true|own-session": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|own-session|approval=sleep|canApprove=true|sleep": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=conditional|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=none|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep-but-denied|approval=sleep|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep|approval=conditional|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=conditional|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=conditional|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep|approval=conditional|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=conditional|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep|approval=conditional|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Approval expired"
+  },
+  "authorize|sleep|approval=conditional|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=conditional|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep|approval=conditional|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=conditional|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep|approval=none|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=none|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=none|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep|approval=none|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=none|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep|approval=none|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=none|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=none|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep|approval=none|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=none|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep|approval=sleep|canApprove=false|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=sleep|canApprove=false|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=sleep|canApprove=false|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep|approval=sleep|canApprove=false|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=sleep|canApprove=false|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|sleep|approval=sleep|canApprove=true|conditional": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=sleep|canApprove=true|other": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=sleep|canApprove=true|other-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Other conversations are outside this turn"
+  },
+  "authorize|sleep|approval=sleep|canApprove=true|own-session": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console delegation does not authorize approval for this action"
+  },
+  "authorize|sleep|approval=sleep|canApprove=true|sleep": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": null
+  },
+  "authorize|wrong-agent": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Bridge context identity mismatch"
+  },
+  "chain=external-authority-only|allowed|admin-system|conditional": false,
+  "chain=external-authority-only|allowed|admin-system|other": false,
+  "chain=external-authority-only|allowed|admin-system|other-session": false,
+  "chain=external-authority-only|allowed|admin-system|own-session": false,
+  "chain=external-authority-only|allowed|admin-system|sleep": false,
+  "chain=external-authority-only|allowed|any-executable|conditional": false,
+  "chain=external-authority-only|allowed|any-executable|other": false,
+  "chain=external-authority-only|allowed|any-executable|other-session": false,
+  "chain=external-authority-only|allowed|any-executable|own-session": false,
+  "chain=external-authority-only|allowed|any-executable|sleep": false,
+  "chain=external-authority-only|allowed|conditional|conditional": false,
+  "chain=external-authority-only|allowed|conditional|other": false,
+  "chain=external-authority-only|allowed|conditional|other-session": false,
+  "chain=external-authority-only|allowed|conditional|own-session": false,
+  "chain=external-authority-only|allowed|conditional|sleep": false,
+  "chain=external-authority-only|allowed|none|conditional": false,
+  "chain=external-authority-only|allowed|none|other": false,
+  "chain=external-authority-only|allowed|none|other-session": false,
+  "chain=external-authority-only|allowed|none|own-session": false,
+  "chain=external-authority-only|allowed|none|sleep": false,
+  "chain=external-authority-only|allowed|own-session|conditional": false,
+  "chain=external-authority-only|allowed|own-session|other": false,
+  "chain=external-authority-only|allowed|own-session|other-session": false,
+  "chain=external-authority-only|allowed|own-session|own-session": false,
+  "chain=external-authority-only|allowed|own-session|sleep": false,
+  "chain=external-authority-only|allowed|sleep-but-denied|conditional": false,
+  "chain=external-authority-only|allowed|sleep-but-denied|other": false,
+  "chain=external-authority-only|allowed|sleep-but-denied|other-session": false,
+  "chain=external-authority-only|allowed|sleep-but-denied|own-session": false,
+  "chain=external-authority-only|allowed|sleep-but-denied|sleep": false,
+  "chain=external-authority-only|allowed|sleep|conditional": false,
+  "chain=external-authority-only|allowed|sleep|other": false,
+  "chain=external-authority-only|allowed|sleep|other-session": false,
+  "chain=external-authority-only|allowed|sleep|own-session": false,
+  "chain=external-authority-only|allowed|sleep|sleep": false,
+  "chain=unknown-provider|allowed|admin-system|conditional": false,
+  "chain=unknown-provider|allowed|admin-system|other": false,
+  "chain=unknown-provider|allowed|admin-system|other-session": false,
+  "chain=unknown-provider|allowed|admin-system|own-session": false,
+  "chain=unknown-provider|allowed|admin-system|sleep": false,
+  "chain=unknown-provider|allowed|any-executable|conditional": false,
+  "chain=unknown-provider|allowed|any-executable|other": false,
+  "chain=unknown-provider|allowed|any-executable|other-session": false,
+  "chain=unknown-provider|allowed|any-executable|own-session": false,
+  "chain=unknown-provider|allowed|any-executable|sleep": false,
+  "chain=unknown-provider|allowed|conditional|conditional": false,
+  "chain=unknown-provider|allowed|conditional|other": false,
+  "chain=unknown-provider|allowed|conditional|other-session": false,
+  "chain=unknown-provider|allowed|conditional|own-session": false,
+  "chain=unknown-provider|allowed|conditional|sleep": false,
+  "chain=unknown-provider|allowed|none|conditional": false,
+  "chain=unknown-provider|allowed|none|other": false,
+  "chain=unknown-provider|allowed|none|other-session": false,
+  "chain=unknown-provider|allowed|none|own-session": false,
+  "chain=unknown-provider|allowed|none|sleep": false,
+  "chain=unknown-provider|allowed|own-session|conditional": false,
+  "chain=unknown-provider|allowed|own-session|other": false,
+  "chain=unknown-provider|allowed|own-session|other-session": false,
+  "chain=unknown-provider|allowed|own-session|own-session": false,
+  "chain=unknown-provider|allowed|own-session|sleep": false,
+  "chain=unknown-provider|allowed|sleep-but-denied|conditional": false,
+  "chain=unknown-provider|allowed|sleep-but-denied|other": false,
+  "chain=unknown-provider|allowed|sleep-but-denied|other-session": false,
+  "chain=unknown-provider|allowed|sleep-but-denied|own-session": false,
+  "chain=unknown-provider|allowed|sleep-but-denied|sleep": false,
+  "chain=unknown-provider|allowed|sleep|conditional": false,
+  "chain=unknown-provider|allowed|sleep|other": false,
+  "chain=unknown-provider|allowed|sleep|other-session": false,
+  "chain=unknown-provider|allowed|sleep|own-session": false,
+  "chain=unknown-provider|allowed|sleep|sleep": false,
+  "decide|opened=printf bridge-test|decided=none|canApprove=false|decision": "NOT_FOUND_OR_DENIED",
+  "decide|opened=printf bridge-test|decided=none|canApprove=false|waiting": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console revoked approval eligibility"
+  },
+  "decide|opened=printf bridge-test|decided=none|canApprove=true|decision": "NOT_FOUND_OR_DENIED",
+  "decide|opened=printf bridge-test|decided=none|canApprove=true|waiting": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console revoked approval eligibility"
+  },
+  "decide|opened=printf bridge-test|decided=printf bridge-test+sleep|canApprove=false|decision": "NOT_FOUND_OR_DENIED",
+  "decide|opened=printf bridge-test|decided=printf bridge-test+sleep|canApprove=false|waiting": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console revoked approval eligibility"
+  },
+  "decide|opened=printf bridge-test|decided=printf bridge-test+sleep|canApprove=true|decision": "ok",
+  "decide|opened=printf bridge-test|decided=printf bridge-test+sleep|canApprove=true|waiting": {
+    "allowed": true,
+    "approved": true,
+    "inherited": false,
+    "reason": null
+  },
+  "decide|opened=printf bridge-test|decided=printf bridge-test|canApprove=false|decision": "NOT_FOUND_OR_DENIED",
+  "decide|opened=printf bridge-test|decided=printf bridge-test|canApprove=false|waiting": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console revoked approval eligibility"
+  },
+  "decide|opened=printf bridge-test|decided=printf bridge-test|canApprove=true|decision": "ok",
+  "decide|opened=printf bridge-test|decided=printf bridge-test|canApprove=true|waiting": {
+    "allowed": true,
+    "approved": true,
+    "inherited": false,
+    "reason": null
+  },
+  "decide|opened=printf bridge-test|decided=sleep|canApprove=false|decision": "NOT_FOUND_OR_DENIED",
+  "decide|opened=printf bridge-test|decided=sleep|canApprove=false|waiting": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console revoked approval eligibility"
+  },
+  "decide|opened=printf bridge-test|decided=sleep|canApprove=true|decision": "NOT_FOUND_OR_DENIED",
+  "decide|opened=printf bridge-test|decided=sleep|canApprove=true|waiting": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Console revoked approval eligibility"
+  },
+  "decide|opened=sleep|decided=none|canApprove=false|approval": "none-opened",
+  "decide|opened=sleep|decided=none|canApprove=true|approval": "none-opened",
+  "decide|opened=sleep|decided=printf bridge-test+sleep|canApprove=false|approval": "none-opened",
+  "decide|opened=sleep|decided=printf bridge-test+sleep|canApprove=true|approval": "none-opened",
+  "decide|opened=sleep|decided=printf bridge-test|canApprove=false|approval": "none-opened",
+  "decide|opened=sleep|decided=printf bridge-test|canApprove=true|approval": "none-opened",
+  "decide|opened=sleep|decided=sleep|canApprove=false|approval": "none-opened",
+  "decide|opened=sleep|decided=sleep|canApprove=true|approval": "none-opened",
+  "metadata|absent": true,
+  "metadata|no-bridge-turn": true,
+  "metadata|non-string-turn": false,
+  "metadata|unknown-turn": false
+}
