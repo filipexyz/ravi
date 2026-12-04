@@ -3815,6 +3815,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
   ensureColumn(db, "slack_thread_wait_watch", "informed_state", "TEXT");
   ensureColumn(db, "slack_thread_wait_watch", "state_checked_at", "INTEGER");
+  // Unchanged re-informs since the PR last changed; capped so a stuck wait is not told forever.
+  ensureColumn(db, "slack_thread_wait_watch", "reinforms", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "slack_thread_lifecycle", "requested_by", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "provider_override", "TEXT");
   ensureColumn(db, "slack_thread_lifecycle", "effort_override", "TEXT");

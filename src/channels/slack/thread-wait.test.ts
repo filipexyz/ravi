@@ -23,7 +23,8 @@ import {
   threadWaitMaxRechecks,
   type ThreadWaitInput,
   type ThreadWaitWatch,
-} from "./thread-wait.js";
+} from "../../threads/wait.js";
+import { reconcileThreadWaitRule, type ThreadWaitPorts } from "../../threads/wait-reconcile.js";
 
 const NOW = 1_800_000_000_000;
 const CI_MS = 15 * 60_000;
@@ -574,6 +575,105 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
     // The re-told notice restarts the interval.
     await tickWithProbe(toldAt + 13 * THREAD_WAIT_PR_REPROBE_MS + 13, green);
     expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+  });
+
+  it("re-told unchanged at most 3 times, the interval doubling (12, 24, 48 h); then only a change is told", async () => {
+    seedTurn("cap1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "cccccccc33", checks: "success", conflict: false };
+    const hour = THREAD_WAIT_PR_REPROBE_MS;
+    let at = now + CI_MS + 1_000;
+    await tickWithProbe(at, green);
+    const told = () => events().filter((event) => event === "thread.wait_changed").length;
+    // Walk hour by hour for 10 days: re-told at +12 h, then +24 h after that, then +48 h after that, then never.
+    const toldAt: number[] = [];
+    for (let h = 1; h <= 240; h++) {
+      const before = told();
+      await tickWithProbe(at + h * hour + h, green);
+      if (told() > before) toldAt.push(h);
+    }
+    expect(toldAt).toEqual([12, 36, 84]);
+    expect((publishPrompt.mock.calls.at(-1)![1] as { prompt: string }).prompt).toContain("Último aviso sem mudança");
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ reinforms: 3 });
+    // A change is still told, and it resets the count.
+    at = at + 242 * hour;
+    await tickWithProbe(at, { ...green, conflict: true });
+    expect(told()).toBe(4);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ reinforms: 0 });
+  });
+
+  it("a PR closed after the notice is told once and then stays quiet", async () => {
+    seedTurn("cl1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "dddddddd44", checks: "success", conflict: false };
+    const at = now + CI_MS + 1_000;
+    await tickWithProbe(at, green);
+    const closed: PrCiState = { pr: "closed", headSha: "dddddddd44", checks: "none" };
+    await tickWithProbe(at + THREAD_WAIT_PR_REPROBE_MS + 1, closed);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+    for (const h of [13, 40, 100, 300]) await tickWithProbe(at + h * THREAD_WAIT_PR_REPROBE_MS + h, closed);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+  });
+
+  it("a wait told before fingerprints existed is seeded silently on its first read; a conflict is still told", async () => {
+    seedTurn("leg1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "eeeeeeee55", checks: "success", conflict: false };
+    const at = now + CI_MS + 1_000;
+    await tickWithProbe(at, green);
+    // The row as an older release left it: told, but with no fingerprint.
+    getDb().prepare("UPDATE slack_thread_wait_watch SET informed_state = NULL, state_checked_at = NULL").run();
+    await tickWithProbe(at + THREAD_WAIT_PR_REPROBE_MS + 1, { ...green, headSha: "ffffffff66" });
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ informedState: "open|ffffffff66|success|merges" });
+
+    getDb().prepare("UPDATE slack_thread_wait_watch SET informed_state = NULL, state_checked_at = NULL").run();
+    await tickWithProbe(at + 3 * THREAD_WAIT_PR_REPROBE_MS, { ...green, conflict: true });
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed", "thread.wait_conflict"]);
+  });
+
+  it("the conflict wake shares the per-tick budget: with none left only the parent is told", async () => {
+    seedTurn("b1", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const conflicted: PrCiState = { pr: "open", headSha: "abababab77", checks: "success", conflict: true };
+    const calls: string[] = [];
+    const ports = (at: number): ThreadWaitPorts => ({
+      now: at,
+      probePr: async () => conflicted,
+      showWait: async () => true,
+      canWakeThread: true,
+      wakeThread: async ({ kind }) => {
+        calls.push(`wake:${kind}`);
+      },
+      informParent: async ({ kind }) => {
+        calls.push(`parent:${kind}`);
+      },
+    });
+    const subject = {
+      requestId,
+      open: true,
+      childSessionKey: childKey,
+      childSessionName: childName,
+      turn: { turnId: "b1", startedAt: now - 3 * 60_000, completedAt: now - 2 * 60_000 },
+      turnOrigin: "agent" as const,
+      queuedPrompt: false,
+      returnFollowup: null,
+      parentSessionName: () => parentKey,
+    };
+    const empty = { nudges: 0 };
+    await reconcileThreadWaitRule(subject, ports(now + CI_MS + 1_000), empty);
+    expect(calls).toEqual(["parent:resolved"]);
+    expect(empty.nudges).toBe(0);
+
+    // A new head in conflict, with budget: the thread is woken and the budget spent.
+    const budget = { nudges: 1 };
+    const later: ThreadWaitPorts = {
+      ...ports(now + CI_MS + THREAD_WAIT_PR_REPROBE_MS + 2_000),
+      probePr: async () => ({ ...conflicted, headSha: "cdcdcdcd88" }),
+    };
+    await reconcileThreadWaitRule(subject, later, budget);
+    expect(calls).toEqual(["parent:resolved", "parent:changed", "wake:conflict"]);
+    expect(budget.nudges).toBe(0);
   });
 
   it("a merge wait on a PR in conflict is told to the parent at its first deadline, with the cause", async () => {

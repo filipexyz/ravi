@@ -2,7 +2,7 @@ import { executeWrite } from "../../db/write-retry.js";
 import { getDb } from "../../router/router-db.js";
 import type { TurnOrigin } from "../../runtime/turn-provenance.js";
 import type { SessionTurnRecord } from "../../session-trace/types.js";
-import { findThreadBackgroundTask, findThreadCiFollow } from "./thread-wait.js";
+import { findThreadBackgroundTask, findThreadCiFollow } from "../../threads/wait.js";
 
 /**
  * Stalled thread rule.

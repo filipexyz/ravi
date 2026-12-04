@@ -1,14 +1,14 @@
-import { executeWrite } from "../../db/write-retry.js";
-import { parsePrRef, prCiStateSignature, type PrCiState } from "../../hooks/gh-pr-ci-state.js";
-import { listDecisions } from "../../decisions/store.js";
-import { HANDOFF_KINDS, type HandoffKind, listHandoffs } from "../../handoffs/store.js";
-import { DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS } from "../../runtime/background-work.js";
-import { BACKGROUND_TASK_LOST_EVENT } from "../../runtime/restart-background-tasks.js";
-import type { TurnOrigin } from "../../runtime/turn-provenance.js";
-import { dbGetSetting, getDb } from "../../router/router-db.js";
-import type { SessionTurnRecord } from "../../session-trace/types.js";
-import { GH_FOLLOW_TRIGGER_PREFIX, isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
-import { dbListTriggers } from "../../triggers/triggers-db.js";
+import { executeWrite } from "../db/write-retry.js";
+import { parsePrRef, prCiStateSignature, type PrCiState } from "../hooks/gh-pr-ci-state.js";
+import { listDecisions } from "../decisions/store.js";
+import { HANDOFF_KINDS, type HandoffKind, listHandoffs } from "../handoffs/store.js";
+import { DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS } from "../runtime/background-work.js";
+import { BACKGROUND_TASK_LOST_EVENT } from "../runtime/restart-background-tasks.js";
+import type { TurnOrigin } from "../runtime/turn-provenance.js";
+import { dbGetSetting, getDb } from "../router/router-db.js";
+import type { SessionTurnRecord } from "../session-trace/types.js";
+import { GH_FOLLOW_TRIGGER_PREFIX, isGhFollowTriggerName } from "../triggers/follow-trigger-names.js";
+import { dbListTriggers } from "../triggers/triggers-db.js";
 
 /**
  * Waiting thread rule.
@@ -69,6 +69,12 @@ export const THREAD_WAIT_PR_REPROBE_MS = 60 * 60_000;
 /** A wait on a PR still open and still not moving is told to the parent again after this long. */
 export const THREAD_WAIT_DEFAULT_REINFORM_MINUTES = 12 * 60;
 export const THREAD_WAIT_REINFORM_SETTING = "threads.wait.reinformMinutes";
+/**
+ * A wait whose PR stays open and unchanged is told again at most this many times (after the re-inform
+ * interval, doubling each time: 12 h, 24 h, 48 h by default). After that only a change of the PR is told:
+ * the attention of the parent is the cost, and a decision already told is not repeated.
+ */
+export const THREAD_WAIT_MAX_UNCHANGED_REINFORMS = 3;
 export const THREAD_WAIT_MAX_RECHECKS_SETTING = "threads.wait.maxRechecks";
 export function threadWaitDeadlineSetting(kind: ThreadWaitKind): string {
   return `threads.wait.${kind}.deadlineMinutes`;
@@ -107,6 +113,8 @@ export interface ThreadWaitWatch {
   informedState?: string | null;
   /** When the PR of a wait already told to the parent was last read. */
   stateCheckedAt?: number | null;
+  /** Notices since the last change of the PR that told it unchanged (see THREAD_WAIT_MAX_UNCHANGED_REINFORMS). */
+  reinforms?: number;
 }
 
 export type ThreadWaitTurn = Pick<SessionTurnRecord, "turnId" | "startedAt" | "completedAt">;
@@ -347,6 +355,7 @@ interface WatchRow {
   updated_at: number;
   informed_state: string | null;
   state_checked_at: number | null;
+  reinforms: number | null;
 }
 
 export function getThreadWaitWatch(requestId: string): ThreadWaitWatch | null {
@@ -364,6 +373,7 @@ export function getThreadWaitWatch(requestId: string): ThreadWaitWatch | null {
         updatedAt: row.updated_at,
         informedState: row.informed_state ?? null,
         stateCheckedAt: row.state_checked_at ?? null,
+        reinforms: row.reinforms ?? 0,
       }
     : null;
 }
@@ -387,8 +397,8 @@ function writeThreadWaitWatch(
             .prepare(`
         INSERT INTO slack_thread_wait_watch
           (request_id, wait_key, rechecks, last_recheck_at, informed_at, card_wait_key, updated_at,
-           informed_state, state_checked_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
+           informed_state, state_checked_at, reinforms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
       `)
             .run(
               requestId,
@@ -400,6 +410,7 @@ function writeThreadWaitWatch(
               next.updatedAt,
               next.informedState ?? null,
               next.stateCheckedAt ?? null,
+              next.reinforms ?? 0,
             ).changes > 0
         );
       }
@@ -408,7 +419,7 @@ function writeThreadWaitWatch(
           .prepare(`
         UPDATE slack_thread_wait_watch
         SET wait_key = ?, rechecks = ?, last_recheck_at = ?, informed_at = ?, card_wait_key = ?, updated_at = ?,
-            informed_state = ?, state_checked_at = ?
+            informed_state = ?, state_checked_at = ?, reinforms = ?
         WHERE request_id = ? AND updated_at = ? AND wait_key IS ? AND rechecks = ?
       `)
           .run(
@@ -420,6 +431,7 @@ function writeThreadWaitWatch(
             next.updatedAt,
             next.informedState ?? null,
             next.stateCheckedAt ?? null,
+            next.reinforms ?? 0,
             requestId,
             expected.updatedAt,
             expected.waitKey,
@@ -440,6 +452,7 @@ function baseWatch(watch: ThreadWaitWatch | null): Omit<ThreadWaitWatch, "reques
     cardWaitKey: watch?.cardWaitKey ?? null,
     informedState: watch?.informedState ?? null,
     stateCheckedAt: watch?.stateCheckedAt ?? null,
+    reinforms: watch?.reinforms ?? 0,
   };
 }
 
@@ -461,6 +474,7 @@ export function claimThreadWaitRecheck(
       informedAt: null,
       informedState: null,
       stateCheckedAt: null,
+      reinforms: 0,
       updatedAt: Math.max(now, (watch?.updatedAt ?? 0) + 1),
     },
     "thread-wait-recheck-claim",
@@ -474,6 +488,7 @@ export function claimThreadWaitInform(
   action: { waitKey: string; rechecks: number },
   now: number,
   informedState: string | null = null,
+  reinforms = 0,
 ): boolean {
   return writeThreadWaitWatch(
     requestId,
@@ -485,18 +500,32 @@ export function claimThreadWaitInform(
       informedAt: now,
       informedState,
       stateCheckedAt: now,
+      reinforms,
       updatedAt: Math.max(now, (watch?.updatedAt ?? 0) + 1),
     },
     "thread-wait-inform-claim",
   );
 }
 
-/** Record that the PR of an already-told wait was read now and did not change: the next read waits again. */
-export function claimThreadWaitStateCheck(requestId: string, watch: ThreadWaitWatch, now: number): boolean {
+/**
+ * Record that the PR of an already-told wait was read now and nothing is told: the next read waits again.
+ * `seed` records the fingerprint of a wait told before fingerprints existed, without a notice.
+ */
+export function claimThreadWaitStateCheck(
+  requestId: string,
+  watch: ThreadWaitWatch,
+  now: number,
+  seed?: string,
+): boolean {
   return writeThreadWaitWatch(
     requestId,
     watch,
-    { ...baseWatch(watch), stateCheckedAt: now, updatedAt: Math.max(now, watch.updatedAt + 1) },
+    {
+      ...baseWatch(watch),
+      stateCheckedAt: now,
+      ...(seed !== undefined ? { informedState: seed } : {}),
+      updatedAt: Math.max(now, watch.updatedAt + 1),
+    },
     "thread-wait-state-check",
   );
 }
@@ -513,7 +542,7 @@ export function restoreThreadWaitWatch(requestId: string, previous: ThreadWaitWa
       db.prepare(`
         UPDATE slack_thread_wait_watch
         SET wait_key = ?, rechecks = ?, last_recheck_at = ?, informed_at = ?, card_wait_key = ?, updated_at = ?,
-            informed_state = ?, state_checked_at = ?
+            informed_state = ?, state_checked_at = ?, reinforms = ?
         WHERE request_id = ?
       `).run(
         previous.waitKey,
@@ -524,6 +553,7 @@ export function restoreThreadWaitWatch(requestId: string, previous: ThreadWaitWa
         previous.updatedAt,
         previous.informedState ?? null,
         previous.stateCheckedAt ?? null,
+        previous.reinforms ?? 0,
         requestId,
       );
     },
