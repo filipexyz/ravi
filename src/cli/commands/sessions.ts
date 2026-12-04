@@ -275,8 +275,7 @@ import {
   type ScopeContext,
 } from "../../permissions/scope.js";
 import { formatInspectionSection, printInspectionBlock, printInspectionField } from "../inspection-output.js";
-import { isActorBreakGlassLimited } from "../../permissions/provider-config-paths.js";
-import { isRelayHeldBelowAgent } from "../../permissions/source/hold.js";
+import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../../permissions/source/hold.js";
 import { requestReply } from "../../utils/request-reply.js";
 import { parseSessionTraceTime, querySessionTrace, type SessionTraceQueryResult } from "../../session-trace/query.js";
 import { explainSessionTrace, type SessionTraceExplanation } from "../../session-trace/explain.js";
@@ -644,7 +643,7 @@ function threadWorkspaceAgentRefusal(
 ): { message: string; next: string } | null {
   if (!scopeCtx) return null;
   const context = scopeCtx.context;
-  if (isActorBreakGlassLimited(context) || isRelayHeldBelowAgent(context?.metadata)) {
+  if (isActorBreakGlassLimitedContext(context) || isRelayHeldBelowAgent(context?.metadata)) {
     return {
       message: `--workspace-from: this turn is held below its agent (a person without operator power), so it cannot choose another agent's workspace (${agentId})`,
       next: "Ask the operator to open the thread, or open it without --workspace-from",

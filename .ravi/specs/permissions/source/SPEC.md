@@ -176,6 +176,13 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   chat grants, and the cause automation may not be written for. It replaces `actor-limit.ts`, `automation-hold.ts` and
   the decision inside `user-overlay-automation.ts`, which keeps only what needs the CLI (the ambient turn and the
   refusal it throws). `hold.golden.json` keeps the four answers of 148 combinations of marks byte for byte.
+- 1b-2: what a derived context inherits of its parent's limits (`inheritedTurnLimits`, the marks it carries) and which
+  live contexts a revoked contact grant or a narrowed permission profile takes with it (`contextRestsOnContactGrant`,
+  `contextRestsOnProfile`, `relayCallerContextIdOf`) are decided in `lineage.ts`, pure over what a context record
+  carries. The registry keeps the store, the cascade and the revocation itself. `context-lineage.golden.json` keeps the
+  inherited limits of eleven parents and the roots, the cascade and the withdrawal marks of a grant and a profile
+  revocation byte for byte. There is one way to ask whether a person is held below the agent's break-glass
+  (`isActorBreakGlassLimitedContext`): the alias that lived beside the provider-config guard is gone.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

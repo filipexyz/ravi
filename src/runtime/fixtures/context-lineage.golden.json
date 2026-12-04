@@ -1,0 +1,152 @@
+{
+ "inheritedTurnLimits": {
+  "plain": {
+   "capabilities": [],
+   "metadata": {}
+  },
+  "no-metadata": {
+   "capabilities": [],
+   "metadata": {}
+  },
+  "only-denies": {
+   "capabilities": [
+    {
+     "permission": "deny_admin",
+     "objectType": "system",
+     "objectId": "*"
+    },
+    {
+     "permission": "deny_execute",
+     "objectType": "executable",
+     "objectId": "*"
+    }
+   ],
+   "metadata": {}
+  },
+  "withheld": {
+   "capabilities": [],
+   "metadata": {
+    "actorBreakGlassWithheld": [
+     "admin:system:*"
+    ]
+   }
+  },
+  "relay-narrowing": {
+   "capabilities": [],
+   "metadata": {
+    "relayNarrowing": true
+   }
+  },
+  "relay-unrestricted": {
+   "capabilities": [],
+   "metadata": {
+    "relayNarrowing": true,
+    "relayCallerUnrestricted": true
+   }
+  },
+  "overlay-chat": {
+   "capabilities": [],
+   "metadata": {
+    "userOverlayChat": "chat:one"
+   }
+  },
+  "user-overlay-mode": {
+   "capabilities": [],
+   "metadata": {
+    "actorAuthorizationMode": "user-overlay"
+   }
+  },
+  "other-mode": {
+   "capabilities": [],
+   "metadata": {}
+  },
+  "undefined-values": {
+   "capabilities": [],
+   "metadata": {}
+  },
+  "everything-held": {
+   "capabilities": [
+    {
+     "permission": "deny_admin",
+     "objectType": "system",
+     "objectId": "*"
+    },
+    {
+     "permission": "deny_execute",
+     "objectType": "executable",
+     "objectId": "*"
+    }
+   ],
+   "metadata": {
+    "actorBreakGlassWithheld": [
+     "admin:system:*",
+     "execute:executable:*"
+    ],
+    "relayNarrowing": true,
+    "relayCallerUnrestricted": true,
+    "userOverlayChat": "chat:one",
+    "actorAuthorizationMode": "user-overlay"
+   }
+  }
+ },
+ "contactGrantRevocation": {
+  "roots": [
+   "ctx_chat_turn",
+   "ctx_cron_run"
+  ],
+  "cascaded": [
+   "ctx_chat_child"
+  ],
+  "revokedAfter": {
+   "ctx_chat_turn": true,
+   "ctx_chat_child": true,
+   "ctx_cron_run": true,
+   "ctx_other_contact": false,
+   "ctx_other_grant": false,
+   "ctx_grants_not_array": false,
+   "ctx_no_grants": false
+  }
+ },
+ "permissionProfileRevocation": {
+  "roots": [
+   "ctx_other_contact",
+   "ctx_p_by_chat_profile",
+   "ctx_p_by_tag",
+   "ctx_p_overlay_grant",
+   "ctx_p_projection_of_chat_profile",
+   "ctx_p_relay_of_overlay"
+  ],
+  "cascaded": [
+   "ctx_p_child_of_tag",
+   "ctx_p_grandchild"
+  ],
+  "markedAsWithdrawn": {
+   "ctx_p_overlay_grant": true,
+   "ctx_p_similar_name": false,
+   "ctx_p_by_tag": true,
+   "ctx_p_by_chat_profile": true,
+   "ctx_p_other_tag": false,
+   "ctx_p_child_of_tag": true,
+   "ctx_p_relay_of_overlay": true,
+   "ctx_p_not_a_relay": false,
+   "ctx_p_relay_narrowing_false": false,
+   "ctx_p_projection_of_chat_profile": true,
+   "ctx_p_grandchild": true,
+   "ctx_p_unrelated": false
+  },
+  "revokedAfter": {
+   "ctx_p_overlay_grant": true,
+   "ctx_p_similar_name": false,
+   "ctx_p_by_tag": true,
+   "ctx_p_by_chat_profile": true,
+   "ctx_p_other_tag": false,
+   "ctx_p_child_of_tag": true,
+   "ctx_p_relay_of_overlay": true,
+   "ctx_p_not_a_relay": false,
+   "ctx_p_relay_narrowing_false": false,
+   "ctx_p_projection_of_chat_profile": true,
+   "ctx_p_grandchild": true,
+   "ctx_p_unrelated": false
+  }
+ }
+}
