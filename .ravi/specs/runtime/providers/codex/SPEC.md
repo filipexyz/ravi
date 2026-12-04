@@ -156,6 +156,31 @@ Stored goal control initializes an experimental app-server connection without `t
   `isCodexOverridableMcpKey`, decides it, for the launch and for `ravi
   doctor`'s warning about such an entry (spec mcp); one exported walk,
   `collectCodexMcpConfigSources`, lists the layers and their keys for both.
+- Codex also starts the MCP servers that installed plugins ship, and a
+  per-server override cannot reach them (`-c mcp_servers.<plugin server>.enabled=false`
+  makes Codex refuse to start with "invalid transport"). The provider MUST
+  therefore read every installed plugin under
+  `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/` and append
+  `-c plugins.<plugin>@<marketplace>.enabled=false` for each one that ships MCP
+  servers: a `.mcp.json` with a non-empty `mcpServers` table (or without one),
+  or an `mcpServers` entry in `.codex-plugin/plugin.json` (a path or a
+  non-empty table). A manifest Ravi cannot read counts as shipping servers
+  (turning a plugin off is harmless; missing one is not). A plugin without MCP
+  servers stays on, so its skills still load. Only ids matching
+  `^[A-Za-z0-9_-]+@[A-Za-z0-9_-]+$` can be turned off (`@` is an ordinary
+  character for `-c`, verified on Codex 0.167.1); any other id MUST fail the
+  start closed (`key_not_overridable`), naming the plugin. A plugin directory
+  that exists but cannot be listed MUST fail the start closed. Origin of the
+  rule: on 04/12 the `claude-mem` plugin's `mcp-search` server made every Codex
+  session on the operator's Mac fail (60 refusals in the daemon log).
+- Every isolation refusal (`config_unreadable`, `key_not_overridable`,
+  `server_active`, `status_failed`, `mcp_tool_call`) MUST end the turn as ONE
+  `turn.failed` with `recoverable: false`, code `RUNTIME_CODEX_MCP_ISOLATION`,
+  the refusal message (which names the server, plugin or file, never a value)
+  and a `suggestedAction`; it MUST NOT surface as a thrown error that closes
+  the runtime event loop, because the host reads a closed loop as
+  `runtime_event_loop_closed` and restarts the session, which fails the same
+  way.
 - A leading UTF-8 byte order mark is dropped before a file is parsed (Bun's
   TOML parser reads such a file as an empty table). Bun's parser also rejects
   valid TOML that Codex accepts (offset and local date-times, local dates,

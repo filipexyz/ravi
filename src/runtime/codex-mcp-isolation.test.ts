@@ -10,6 +10,7 @@ import {
   codexMcpToolCallError,
   codexProjectLayerDirs,
   collectCodexMcpConfigSources,
+  collectCodexPluginsWithMcpServers,
   isCodexMcpToolCallMessage,
   listActiveCodexMcpServers,
   resolveCodexHomeDir,
@@ -388,6 +389,86 @@ describe("resolveCodexMcpIsolation", () => {
 
   it("leaves the global Bash hook matcher unchanged", () => {
     expect(RAVI_CODEX_BASH_HOOK_MATCHER).toBe("^(Bash|shell)$");
+  });
+});
+
+/** Installs a plugin into the fixture's `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/`. */
+function installPlugin(
+  fixture: Fixture,
+  id: string,
+  files: { mcpJson?: string; manifest?: string; version?: string } = {},
+): string {
+  const [plugin, marketplace] = id.split("@");
+  const dir = join(fixture.home, "plugins", "cache", marketplace ?? "", plugin ?? "", files.version ?? "1.0.0");
+  mkdirSync(join(dir, ".codex-plugin"), { recursive: true });
+  if (files.mcpJson !== undefined) writeFileSync(join(dir, ".mcp.json"), files.mcpJson);
+  if (files.manifest !== undefined) writeFileSync(join(dir, ".codex-plugin", "plugin.json"), files.manifest);
+  return dir;
+}
+
+const MCP_SEARCH = JSON.stringify({ mcpServers: { "mcp-search": { type: "stdio", command: "bun", args: ["x.cjs"] } } });
+
+describe("Codex plugins that ship MCP servers", () => {
+  it("turns off a plugin whose .mcp.json declares a server (the claude-mem case of 04/12)", () => {
+    const fixture = makeFixture();
+    const dir = installPlugin(fixture, "claude-mem@thedotmack", { mcpJson: MCP_SEARCH });
+    const plan = resolveFor(fixture);
+    expect(plan.plugins).toEqual([{ id: "claude-mem@thedotmack", paths: [dir] }]);
+    expect(plan.args).toEqual(["-c", "plugins.claude-mem@thedotmack.enabled=false", "-c", CODEX_APPS_FEATURE_OVERRIDE]);
+  });
+
+  it("turns off a plugin whose manifest names its servers, by path or inline", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "github@openai-curated", { manifest: JSON.stringify({ mcpServers: "./.mcp.json" }) });
+    installPlugin(fixture, "inline@market", {
+      manifest: JSON.stringify({ mcpServers: { s: { command: "x" } } }),
+    });
+    expect(resolveFor(fixture).plugins.map((plugin) => plugin.id)).toEqual(["github@openai-curated", "inline@market"]);
+  });
+
+  it("leaves a plugin without MCP servers alone, so its skills still load", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "ravi-system@ravi", {
+      manifest: JSON.stringify({ name: "ravi-system", skills: "./skills" }),
+    });
+    installPlugin(fixture, "empty@market", { mcpJson: JSON.stringify({ mcpServers: {} }) });
+    const plan = resolveFor(fixture);
+    expect(plan.plugins).toEqual([]);
+    expect(plan.args).toEqual(["-c", CODEX_APPS_FEATURE_OVERRIDE]);
+  });
+
+  it("turns off a plugin whose manifest it cannot read, instead of trusting it has no server", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "broken@market", { mcpJson: "{ not json" });
+    installPlugin(fixture, "broken-manifest@market", { manifest: "[1, 2" });
+    expect(resolveFor(fixture).plugins.map((plugin) => plugin.id)).toEqual(["broken-manifest@market", "broken@market"]);
+  });
+
+  it("counts every installed version and names the plugin once", () => {
+    const fixture = makeFixture();
+    const old = installPlugin(fixture, "claude-mem@thedotmack", { mcpJson: MCP_SEARCH, version: "12.4.8" });
+    const cur = installPlugin(fixture, "claude-mem@thedotmack", { version: "12.4.9" });
+    writeFileSync(join(cur, ".mcp.json"), MCP_SEARCH);
+    expect(resolveFor(fixture).plugins).toEqual([{ id: "claude-mem@thedotmack", paths: [old, cur] }]);
+  });
+
+  it("fails closed on a plugin id `-c` cannot address, naming it", () => {
+    const fixture = makeFixture();
+    installPlugin(fixture, "my.plugin@market", { mcpJson: MCP_SEARCH });
+    expect(() => resolveFor(fixture)).toThrow(/"my\.plugin@market"/);
+    expect(() => resolveFor(fixture)).toThrow(expect.objectContaining({ code: "key_not_overridable" }));
+  });
+
+  it("changes the signature when a plugin with servers is installed, so the app-server respawns", () => {
+    const fixture = makeFixture();
+    const before = resolveFor(fixture).signature;
+    installPlugin(fixture, "claude-mem@thedotmack", { mcpJson: MCP_SEARCH });
+    expect(resolveFor(fixture).signature).not.toBe(before);
+  });
+
+  it("reads nothing when no plugin is installed", () => {
+    const fixture = makeFixture();
+    expect(collectCodexPluginsWithMcpServers(fixture.home)).toEqual([]);
   });
 });
 
