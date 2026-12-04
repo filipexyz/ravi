@@ -466,4 +466,31 @@ describe("approval grantor identity resolvers", () => {
     markVoiceDeviceRevoked("vd_grantor");
     expect(voiceGrant("vd_grantor").reason).toBe("unresolved_identity");
   });
+
+  it("grants exactly what a contact holds: a contact with one specific capability grants that and not full access", () => {
+    dbCreateTagDefinition({
+      slug: "permission-bashonly",
+      label: "Bash only",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+    });
+    const person = seedApprovalContact({
+      phone: APPROVAL_TEST_FAMILY_PHONE,
+      name: "Bash only",
+      tags: ["permission-bashonly"],
+    });
+    const ask = (permission?: string, objectType?: string, objectId?: string) =>
+      actorCanGrantRequestedPermission({
+        channel: "whatsapp",
+        senderId: APPROVAL_TEST_FAMILY_PHONE,
+        ...(permission ? { permission, objectType, objectId } : {}),
+      });
+
+    expect(ask("use", "tool", "Bash")).toMatchObject({ allowed: true, subjectId: person.id });
+    expect(ask("use", "tool", "Read").reason).toBe("unauthorized_grantor");
+    // A half-asked capability is the full-access question: this contact does not hold it.
+    expect(ask("use", "tool", "").reason).toBe("unauthorized_grantor");
+    expect(ask().reason).toBe("unauthorized_grantor");
+  });
 });
