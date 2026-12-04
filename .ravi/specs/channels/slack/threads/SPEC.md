@@ -96,7 +96,10 @@ When a user replies in a Slack thread, Ravi MUST create or reuse a dedicated chi
   first turn has not started, and MUST reopen a closed thread without dropping a
   pending parent completion.
 - A thread child MUST be able to send progress to its parent with
-  `thread.report` without closing the thread. No `access session` grant is
+  `thread.report` without closing the thread while it keeps working or waits
+  (`--awaiting`); a report that ends the turn with nothing waited on is the
+  thread's last word and the thread then closes by itself
+  (`sessions/handoffs/SPEC.md`, "A thread that delivered MUST close by itself"). No `access session` grant is
   needed for `thread.report` or `thread.send`: the parent/child relation is the
   authority, and both stay within one agent.
 - Threads MUST NOT reach each other through `thread.send`: it is refused from a

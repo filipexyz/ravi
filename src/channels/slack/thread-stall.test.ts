@@ -297,7 +297,9 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
     expect(nudge.session).toBe(childName);
     expect(nudge.payload._slackThreadLifecycle).toMatchObject({ eventType: "thread.stall_nudge", turnId: "s1" });
     expect(nudge.payload.prompt).toContain("--awaiting");
-    expect(nudge.payload.prompt).toContain("close-thread");
+    // Done means "hand the result": the thread then closes by itself, nobody closes it by hand.
+    expect(nudge.payload.prompt).toContain("closes by itself");
+    expect(nudge.payload.prompt).not.toContain("close-thread");
     expect(nudge.options.messageId).toBe(`slack-thread-stall-nudge:${requestId}:s1`);
 
     // Idempotent.
