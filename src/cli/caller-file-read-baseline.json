@@ -239,7 +239,7 @@
       "reason": "ingests the file or folder an artifact points at: `ravi artifacts create --path` passes it through resolveCallerPath (resolveArtifactSourcePath, artifacts.ts:329) and the other creators (image, devin, meetings) pass a file the command itself wrote; the ledger helpers only hash and walk it"
     },
     "cli/caller-cwd.ts::readCallerFileOnce": {
-      "count": 6,
+      "count": 4,
       "reason": "The primitive itself: it resolves the path, checks the REAL path with assertCallerFileAccess, opens it once without following a final link and reads from the descriptor, so the scanner cannot tell the check from the open. The 6th is the type check (statSync, opens nothing, reads no bytes) that keeps a FIFO from blocking realpathSync; it is part of the primitive, not a new read of a caller path."
     },
     "cli/commands/agents.ts::debug": {
