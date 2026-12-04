@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
 import {
+  appLivesInHeldWorkspace,
   authorizeRestrictedAppCommand,
   authorizeRestrictedRaviCommand,
   resolveShellRaviPath,
   hasCallableRestrictedApp,
   restrictedAppArgv,
 } from "./restricted-turn.js";
+import { runAppOperation } from "./router.js";
 import { getAppManifest } from "./service.js";
 import { isAppTrusted, trustApp, untrustApp } from "./trust.js";
 import { AppsCommands } from "../cli/commands/apps.js";
@@ -38,7 +40,7 @@ function record() {
   return getAppManifest("sample", { cwd: dir, env });
 }
 function call(command = "ravi apps run sample read --json") {
-  return authorizeRestrictedAppCommand(command, context, { cwd: dir, env, raviBin });
+  return authorizeRestrictedAppCommand(command, context, { cwd: join(dir, "workspace"), env, raviBin });
 }
 
 beforeEach(async () => {
@@ -72,7 +74,9 @@ beforeEach(async () => {
       sandbox: { callableFromRestrictedTurns: true },
     }),
   );
-  dbCreateAgent({ id: "held-app", cwd: dir });
+  // The agent's workspace (the held turn's writable cwd) is a sibling of the app's folder.
+  mkdirSync(join(dir, "workspace"));
+  dbCreateAgent({ id: "held-app", cwd: join(dir, "workspace") });
   dbUpdateAgent("held-app", { defaults: { runtimePermissions: { capabilities: ["use:app:sample"] } } });
   context = dbCreateContext({
     contextId: "ctx_held_app",
@@ -108,7 +112,7 @@ describe("restricted app sandbox exception", () => {
     expect(call().approved).toBe(true);
     expect(call("ravi apps show sample --json").approved).toBe(true);
     expect(call("ravi apps run sample read -- 'a; b | c'").approved).toBe(true);
-    expect(hasCallableRestrictedApp(context, { cwd: dir, env })).toBe(true);
+    expect(hasCallableRestrictedApp(context, { cwd: join(dir, "workspace"), env })).toBe(true);
     expect(restrictedCodexApprovalPolicy(true, env, dir)).toBe("on-request");
     expect(restrictedCodexApprovalPolicy(false, env, dir)).toBe("never");
     expect(restrictedCodexApprovalPolicy(true, { ...env, RAVI_CONTEXT_KEY: "invalid" }, dir)).toBe("never");
@@ -116,14 +120,14 @@ describe("restricted app sandbox exception", () => {
       authorizeRestrictedAppCommand(
         "ravi apps show sample",
         { ...context, capabilities: [caps[1]!] },
-        { cwd: dir, env, raviBin },
+        { cwd: join(dir, "workspace"), env, raviBin },
       ).approved,
     ).toBe(false);
     expect(
       authorizeRestrictedAppCommand(
         "ravi apps show sample",
         { ...context, capabilities: [caps[0]!] },
-        { cwd: dir, env, raviBin },
+        { cwd: join(dir, "workspace"), env, raviBin },
       ).approved,
     ).toBe(false);
   });
@@ -192,7 +196,10 @@ describe("restricted app sandbox exception", () => {
     const launcher = join(dir, "launcher/ravi");
     writeFileSync(launcher, "#!/bin/sh\nexit 0\n");
     chmodSync(launcher, 0o700);
-    const invocation = { cwd: dir, env: { ...env, PATH: join(dir, "launcher"), RAVI_BIN: launcher } };
+    const invocation = {
+      cwd: join(dir, "workspace"),
+      env: { ...env, PATH: join(dir, "launcher"), RAVI_BIN: launcher },
+    };
     expect(authorizeRestrictedAppCommand("ravi apps show sample", context, invocation).approved).toBe(false);
     process.env.RAVI_BIN = launcher;
     expect(authorizeRestrictedAppCommand("ravi apps show sample", context, invocation).approved).toBe(true);
@@ -407,6 +414,73 @@ describe("restricted Ravi CLI sandbox exception", () => {
   });
 });
 
+describe("app inside the held turn's writable workspace (#1089 B2)", () => {
+  it("is never trusted for a held turn, even after the operator trusts it", () => {
+    trustApp(record(), env);
+    expect(call().approved).toBe(true);
+    // The agent's workspace now contains the app's code: the person could edit it.
+    dbUpdateAgent("held-app", { cwd: dir });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    expect(call().approved).toBe(false);
+  });
+
+  it("does not run from a held turn through the app router", async () => {
+    dbUpdateAgent("held-app", { cwd: dir });
+    const result = await runWithContext({ agentId: "held-app", context }, () =>
+      runAppOperation({ appId: "sample", operation: "read", args: [], json: true, cwd: dir, env }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.errorCode).toBe("APP_IN_HELD_WORKSPACE");
+  });
+
+  it("fails closed when the workspace cannot be resolved, and expands ~", () => {
+    dbUpdateAgent("held-app", { cwd: join(dir, "does-not-exist") });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    const home = process.env.HOME;
+    process.env.HOME = dir;
+    try {
+      dbUpdateAgent("held-app", { cwd: "~" });
+      expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+      dbUpdateAgent("held-app", { cwd: "~/workspace" });
+      expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+      // A bare ~ is expanded too, not treated as an unresolved path.
+      process.env.HOME = join(dir, "workspace");
+      dbUpdateAgent("held-app", { cwd: "~" });
+      expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+    } finally {
+      process.env.HOME = home;
+    }
+  });
+
+  it("also looks at the turn's own cwd", () => {
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+    expect(appLivesInHeldWorkspace(record(), context, { cwd: dir })).toBe(true);
+  });
+
+  it("refuses an app that imports code from inside the workspace", () => {
+    writeFileSync(join(dir, "workspace", "tool.ts"), "export const x = 1;\n");
+    const appDir = join(dir, "src/apps/sample");
+    writeFileSync(join(appDir, "cli.ts"), 'import { x } from "../../../workspace/tool.ts";\nconsole.log(x);\n');
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    writeFileSync(join(appDir, "cli.ts"), 'import { y } from "./local.ts";\nconsole.log(y);\n');
+    writeFileSync(join(appDir, "local.ts"), "export const y = 1;\n");
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+  });
+
+  it("names only the agent's own workspace", () => {
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+    // Fails closed: no workspace to compare against counts as inside.
+    expect(appLivesInHeldWorkspace(record(), null)).toBe(true);
+    dbUpdateAgent("held-app", { cwd: join(dir, "src/apps") });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(true);
+    // A folder whose path is only a string prefix of the app's folder is not its parent:
+    // the app lives in src/apps/sample, the workspace is src/apps/sampl.
+    mkdirSync(join(dir, "src/apps/sampl"));
+    dbUpdateAgent("held-app", { cwd: join(dir, "src/apps/sampl") });
+    expect(appLivesInHeldWorkspace(record(), context)).toBe(false);
+  });
+});
+
 function hookDecision(result: Record<string, unknown> | undefined): string | undefined {
   return (result?.hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision;
 }
@@ -418,7 +492,7 @@ it("Bash hook makes only the exact trusted call usable without granting Bash", a
   const bash = createBashPermissionHook({ getAgentId: () => "held-app" }).hooks[0]!;
   const check = (command: string, tool_name = "Bash") =>
     runWithContext({ agentId: "held-app", context }, async () => {
-      const input = { hook_event_name: "PreToolUse", tool_name, tool_input: { command }, cwd: dir };
+      const input = { hook_event_name: "PreToolUse", tool_name, tool_input: { command }, cwd: join(dir, "workspace") };
       const tool = await hook(input, null, { signal: new AbortController().signal });
       const shell = await bash(input, null, { signal: new AbortController().signal });
       return [tool, shell];
@@ -482,13 +556,13 @@ createInterface({input:process.stdin}).on('line', line => {
   chmodSync(command, 0o700);
   const session = createCodexRuntimeProvider({ command }).startSession({
     model: "gpt-5",
-    cwd: dir,
+    cwd: join(dir, "workspace"),
     env: {
       ...env,
       SHELL: loginShell,
       RAVI_CODEX_TRANSPORT: "stdio",
       RAVI_TURN_HELD_BELOW_AGENT: "1",
-      TEST_CWD_JSON: JSON.stringify(dir),
+      TEST_CWD_JSON: JSON.stringify(join(dir, "workspace")),
     },
     prompt: (async function* () {
       yield {
