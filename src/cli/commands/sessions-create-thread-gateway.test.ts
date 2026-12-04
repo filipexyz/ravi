@@ -390,7 +390,20 @@ describe("create-thread --agent", () => {
     expect(stronger.body.error.message).toContain("never runs with more power than the one that opens it");
     expect(limited.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
     expect(limited.body.error.message).toContain("held below its agent");
-    expect(count("slack_thread_lifecycle")).toBe(0);
+    // A relay held below its agent, with every grant the agent needs, is refused the same way; one carried by an
+    // unrestricted caller is not.
+    const heldRelay = await createThread(
+      { message: "Review the PR, relayed", agent: "reviewer" },
+      { ...context, metadata: { ...context.metadata, relayNarrowing: true } },
+    );
+    expect(heldRelay.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
+    expect(heldRelay.body.error.message).toContain("held below its agent");
+    const freeRelay = await createThread(
+      { message: "Review the PR, relayed by the operator", agent: "reviewer" },
+      { ...context, metadata: { ...context.metadata, relayNarrowing: true, relayCallerUnrestricted: true } },
+    );
+    expect(freeRelay.status).toBe(200);
+    expect(count("slack_thread_lifecycle")).toBe(1);
   });
 
   it("refuses an agent the caller can see and covers but cannot change (view without modify agent:X)", async () => {

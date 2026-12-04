@@ -13,7 +13,7 @@ export function chosenThreadChildAgentId(sessionKey: string): string | null {
   if (!sessionKey.includes(":thread:")) return null;
   const row = getDb()
     .prepare(
-      "SELECT child_agent_id FROM slack_thread_lifecycle WHERE child_session_key = ? AND child_agent_id IS NOT NULL LIMIT 1",
+      "SELECT child_agent_id FROM slack_thread_lifecycle WHERE child_session_key = ? AND child_agent_id IS NOT NULL ORDER BY created_at DESC, request_id DESC LIMIT 1",
     )
     .get(sessionKey) as { child_agent_id: string | null } | undefined;
   return row?.child_agent_id ?? null;
