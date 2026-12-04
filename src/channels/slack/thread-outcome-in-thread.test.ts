@@ -268,6 +268,21 @@ describe("a failed thread turn shows up in the thread itself", () => {
     expect(jobs[0]!.request.idempotencyKey).toBe(`slack-thread-outcome:${requestId}:t1`);
   });
 
+  it("treats an outbox that answers not-ok like a failed hand-off: the claim fails and a later pass sends it", async () => {
+    turn("t1", startedAt + 1_000, "interrupted");
+    runtimeGivesUp("runtime_event_loop_closed", startedAt + 2_000);
+    const pending = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      publishOutbound: async () => ({ ok: false }),
+      now: () => now,
+    });
+    expect(pending.failures).toBe(1);
+    now += 6 * 60_000;
+    await tick();
+    expect(jobs).toHaveLength(1);
+  });
+
   it("warns that part of the work may have run when the failed turn started a tool", async () => {
     turn("t1", startedAt + 1_000, "interrupted", "runtime_event_loop_closed", true);
     runtimeGivesUp("runtime_event_loop_closed", startedAt + 2_000);
