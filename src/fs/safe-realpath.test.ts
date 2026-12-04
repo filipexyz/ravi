@@ -132,6 +132,36 @@ describe("safeRealpathSync", () => {
     await expect(safeRealpath(join(dir, "bad-target"))).rejects.toThrow(/ENOTDIR/);
   });
 
+  it("fails with ENOTDIR for 'plain/.' and 'plain/' in a link target too", async () => {
+    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
+    writeFileSync(join(dir, "plain3"), "P");
+    symlinkSync("plain3/.", join(dir, "dot-target"));
+    symlinkSync("plain3/", join(dir, "slash-target"));
+    for (const name of ["dot-target", "slash-target"]) {
+      expect(() => safeRealpathSync(join(dir, name))).toThrow(/ENOTDIR/);
+      await expect(safeRealpath(join(dir, name))).rejects.toThrow(/ENOTDIR/);
+    }
+  });
+
+  it("the native variant takes the on-disk case of the last name without opening the file", async () => {
+    const { safeRealpathSync } = await import("./safe-realpath.js");
+    writeFileSync(join(dir, "CaseFile.txt"), "C");
+    for (const given of ["CaseFile.txt", "casefile.TXT"]) {
+      const path = join(dir, given);
+      let nativeResult: string | undefined;
+      try {
+        nativeResult = realpathSync.native(path);
+      } catch {
+        nativeResult = undefined; // case-sensitive volume: the miscased name does not exist
+      }
+      if (nativeResult === undefined) {
+        expect(() => safeRealpathSync(path, { native: true })).toThrow(/ENOENT/);
+      } else {
+        expect(safeRealpathSync(path, { native: true })).toBe(nativeResult);
+      }
+    }
+  });
+
   it("a link that points through itself ends in ELOOP, not in a stack overflow", async () => {
     const { safeRealpathSync } = await import("./safe-realpath.js");
     symlinkSync("selfloop/../x", join(dir, "selfloop"));

@@ -114,6 +114,10 @@ describe("native realpath ratchet (self-tests)", () => {
     expect(countNativeRealpath(`const a = require("node:fs").realpathSync(p);`)).toBe(1);
   });
 
+  it("counts a call inside a template interpolation", () => {
+    expect(countNativeRealpath("const text = `" + "$" + "{fs.realpathSync(p)}`;")).toBe(1);
+  });
+
   it("a backtick inside a regex literal does not hide the call that follows it", () => {
     expect(countNativeRealpath("const marker = /[`]/; realpathSync(p); const label = `x`;")).toBe(1);
     expect(countNativeRealpath("const re = /`/g; const a = fs.realpathSync.native(p); const b = `y`;")).toBe(1);

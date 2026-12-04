@@ -22,6 +22,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   statSync,
@@ -100,10 +101,17 @@ function elooped(path: string): NodeJS.ErrnoException {
  */
 function foldTarget(realDir: string, target: string, resolvePrefix: (prefix: string) => string): string {
   let acc = isAbsolute(target) ? sep : realDir;
-  for (const segment of target.split(sep)) {
-    if (segment === "" || segment === ".") continue;
-    acc = segment === ".." ? dirname(resolvePrefix(acc)) : join(acc, segment);
-  }
+  const segments = target.split(sep);
+  segments.forEach((segment, index) => {
+    if (segment === "..") {
+      acc = dirname(resolvePrefix(acc));
+    } else if (segment === "." || (segment === "" && index > 0 && index === segments.length - 1)) {
+      // `plain/.` and `plain/` must fail with ENOTDIR when `plain` is a file: the prefix has to be a directory.
+      resolvePrefix(acc);
+    } else if (segment !== "") {
+      acc = join(acc, segment);
+    }
+  });
   return acc;
 }
 
@@ -113,9 +121,16 @@ async function foldTargetAsync(
   resolvePrefix: (prefix: string) => Promise<string>,
 ): Promise<string> {
   let acc = isAbsolute(target) ? sep : realDir;
-  for (const segment of target.split(sep)) {
-    if (segment === "" || segment === ".") continue;
-    acc = segment === ".." ? dirname(await resolvePrefix(acc)) : join(acc, segment);
+  const segments = target.split(sep);
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index]!;
+    if (segment === "..") {
+      acc = dirname(await resolvePrefix(acc));
+    } else if (segment === "." || (segment === "" && index > 0 && index === segments.length - 1)) {
+      await resolvePrefix(acc);
+    } else if (segment !== "") {
+      acc = join(acc, segment);
+    }
   }
   return acc;
 }
@@ -134,8 +149,8 @@ function enotdir(path: string): NodeJS.ErrnoException {
  *
  * A final component that is not a symlink is returned as `real(parent)/name` and the native call never touches it: a
  * regular file swapped for a pipe between the `lstat` and a native `realpath` of that same name would otherwise park the
- * process. Only `native` (the case-canonicalizing variant, used on an already physical path) still asks the OS about the
- * final component itself.
+ * process. The `native` (case-canonicalizing) variant takes the on-disk spelling of that last name from the directory
+ * listing ({@link canonicalName}) instead of asking the OS about the file.
  */
 function walkSync(path: string, real: (p: string) => string, native: boolean, budget: { left: number }): string {
   const directoryPrefix = (prefix: string): string => {
@@ -151,8 +166,8 @@ function walkSync(path: string, real: (p: string) => string, native: boolean, bu
       current = foldTarget(real(dirname(current)), readlinkSync(current), directoryPrefix);
       continue;
     }
-    if (native && !specialKind(stats)) return real(current);
-    return join(real(dirname(current)), basename(current));
+    const parent = real(dirname(current));
+    return join(parent, native && !specialKind(stats) ? canonicalName(parent, basename(current)) : basename(current));
   }
 }
 
@@ -172,6 +187,27 @@ async function walkAsync(path: string, budget: { left: number }): Promise<string
     }
     return join(await realpathAsync(dirname(current)), basename(current));
   }
+}
+
+/**
+ * The on-disk spelling of `name` inside `parent` (what the native `realpath` returns for the last component on a
+ * case-insensitive volume), read from the directory listing: nothing opens the file itself, so a regular file swapped for
+ * a pipe cannot park it. An exact entry wins (also on a case-sensitive volume); otherwise the one entry that matches
+ * ignoring case; otherwise the name as given.
+ */
+function canonicalName(parent: string, name: string): string {
+  let entries: string[];
+  try {
+    entries = readdirSync(parent);
+  } catch (error) {
+    // no-cause: a listing that cannot be read leaves the name as given; the caller already proved the entry exists with lstat.
+    void error;
+    return name;
+  }
+  if (entries.includes(name)) return name;
+  const lower = name.toLowerCase();
+  const matches = entries.filter((entry) => entry.toLowerCase() === lower);
+  return matches.length === 1 ? matches[0]! : name;
 }
 
 /**
