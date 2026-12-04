@@ -39,44 +39,25 @@ describe("threadAgentWithinCaller", () => {
     expect(threadAgentWithinCaller(caller, "reviewer", agent).within).toBe(false);
   });
 
-  it("is not within when a narrow caller deny reaches the agent's wildcard, unless the agent carries that deny", () => {
+  // One rule, the core overlap (`capabilityDeniedInPart`, tabled in delegation.test.ts): a caller deny that reaches
+  // any part of an agent grant refuses it. No exception for a similar agent deny or an exact caller grant.
+  const wildcard = [cap("execute", "executable", "*")];
+  it.each([
+    ["exact object", cap("deny_execute", "executable", "git"), [cap("execute", "executable", "git")], false],
+    ["under the agent's wildcard", cap("deny_execute", "executable", "git"), wildcard, false],
+    ["prefix pattern", cap("deny_execute", "executable", "git*"), wildcard, false],
+    ["wildcard object type", cap("deny_execute", "*", "git"), wildcard, false],
+    ["another object", cap("deny_execute", "executable", "git"), [cap("execute", "executable", "rg")], true],
+    ["another type", cap("deny_execute", "group", "git"), wildcard, true],
+  ] as const)("a caller deny of %s: within=%p", (_case, deny, agent, within) => {
+    const caller = [cap("execute", "executable", "*"), cap("execute", "executable", "git"), deny];
+    expect(threadAgentWithinCaller(caller, "reviewer", [...agent]).within).toBe(within);
+  });
+
+  it("lists the grant a caller deny reaches, even when the agent carries a similar deny", () => {
     const caller = [cap("execute", "executable", "*"), cap("deny_execute", "executable", "git")];
-    const wildcard = [cap("execute", "executable", "*")];
-    const result = threadAgentWithinCaller(caller, "reviewer", wildcard);
-    expect(result.within).toBe(false);
-    expect(result.missing).toEqual([cap("execute", "executable", "*")]);
-    // The child would be denied `git` as well: nothing beyond the caller.
-    expect(
-      threadAgentWithinCaller(caller, "reviewer", [...wildcard, cap("deny_execute", "executable", "git")]).within,
-    ).toBe(true);
-    // A caller deny overridden by the caller's own exact grant takes nothing away: the caller can run `git`.
-    expect(threadAgentWithinCaller([...caller, cap("execute", "executable", "git")], "reviewer", wildcard).within).toBe(
-      true,
-    );
-    // A pattern deny is never exempt by a grant of the same pattern: the caller still cannot run `git-push`.
-    const patternCaller = [
-      cap("execute", "executable", "*"),
-      cap("execute", "executable", "git*"),
-      cap("deny_execute", "executable", "git*"),
-    ];
-    expect(threadAgentWithinCaller(patternCaller, "reviewer", wildcard).within).toBe(false);
-    // A deny with a wildcard object type reaches the agent's grant of any type (the core matcher applies it).
-    expect(
-      threadAgentWithinCaller(
-        [cap("execute", "executable", "*"), cap("deny_execute", "*", "git")],
-        "reviewer",
-        wildcard,
-      ).within,
-    ).toBe(false);
-    // ...unless the agent carries a deny that covers it the same way.
-    expect(
-      threadAgentWithinCaller([cap("execute", "executable", "*"), cap("deny_execute", "*", "git")], "reviewer", [
-        ...wildcard,
-        cap("deny_execute", "*", "git"),
-      ]).within,
-    ).toBe(true);
-    // A deny of something else does not reach the grant.
-    expect(threadAgentWithinCaller(caller, "reviewer", [cap("execute", "executable", "rg")]).within).toBe(true);
+    const result = threadAgentWithinCaller(caller, "reviewer", [...wildcard, cap("deny_execute", "executable", "git")]);
+    expect(result).toEqual({ within: false, missing: [cap("execute", "executable", "*")] });
   });
 });
 

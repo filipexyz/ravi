@@ -207,6 +207,14 @@ function capabilitySetDenies(capabilities: ContextCapability[], candidate: Conte
 }
 
 function capabilityOverlaps(left: ContextCapability, right: ContextCapability): boolean {
+  // A wildcard object type (`deny_execute:*:git`) is every type, as the core matcher applies it: compare it as the
+  // other side's type.
+  if (left.objectType === "*" && right.objectType !== "*") {
+    return capabilityOverlaps({ ...left, objectType: right.objectType }, right);
+  }
+  if (right.objectType === "*" && left.objectType !== "*") {
+    return capabilityOverlaps(left, { ...right, objectType: left.objectType });
+  }
   if (capabilitySetAllows([left], right)) return true;
   if (capabilitySetAllows([right], left)) return true;
 

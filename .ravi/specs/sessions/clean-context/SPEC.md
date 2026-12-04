@@ -66,14 +66,15 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   refused whatever its grants. Each later turn in the thread is still limited by the verified person who sent it.
   Codes: `THREAD_AGENT_NOT_FOUND`, `THREAD_AGENT_NOT_ALLOWED` (not visible, not changeable, or a held turn),
   `THREAD_AGENT_EXCEEDS_CALLER` (lists up to five missing capabilities); nothing is created on a refusal.
-- A caller deny that reaches part of an agent grant (a deny of `git` under the agent's `executable:*`) counts as
-  missing, unless the agent carries that same deny. An agent the caller cannot see answers `THREAD_AGENT_NOT_FOUND`
-  with the same message as an absent one.
+- A caller deny that reaches any part of an agent grant counts as missing, by the core overlap
+  (`capabilityDeniedInPart` in `src/permissions/delegation.ts`, the one the effective set uses): exact object,
+  prefix pattern, wildcard object and wildcard object type (`deny_execute:*:git`). No exception for a similar
+  agent deny or an exact caller grant. An agent the caller cannot see answers `THREAD_AGENT_NOT_FOUND` with the
+  same message as an absent one.
 - The request stores the agent's grants it was checked against (`slack_thread_lifecycle.child_agent_ceiling`,
   JSON, additive and nullable). A child materialized later (a pending creation reconciled after a restart) is
   refused, before any session, chat or attachment is written, when the agent holds a grant beyond it or no longer
-  carries a deny it had. A review fallback carries the replaced request's ceiling as is. A caller deny of one object that the
-  caller's own exact grant overrides does not count; a pattern deny (`git*`) always counts.
+  carries a deny it had. A review fallback carries the replaced request's ceiling as is.
 - Every message that arrives in a `--agent` thread runs as that agent, limited by the grant of the person who
   sent it in that chat. In a shared channel where a person holds `full-access`, that person reaches the agent's
   power (never more than the creator's, by the ceiling). Open `--agent` threads in a DM or a private channel.
