@@ -89,7 +89,6 @@
       "src/runtime/codex-provider.ts": 1
     },
     "turn-marks": {
-      "src/bridge/authority.ts": 2,
       "src/cli/commands/permissions.ts": 4,
       "src/permissions/audit-provenance.ts": 16,
       "src/permissions/delegation.ts": 10,
@@ -113,10 +112,6 @@
       "src/permissions/delegation.ts": {
         "lines": 10,
         "reason": "The delegation algebra: `turnCapabilities` is the name of an input of the intersection (`buildEffectiveCapabilities`), the same function the source's issuer calls. It names a parameter of the calculation, it does not read a mark off a context."
-      },
-      "src/bridge/authority.ts": {
-        "lines": 2,
-        "reason": "Issues the context of a Console bridge turn: it WRITES the authorization mode and the turn's capabilities. A producer of marks like `turn-power.ts`, not a reader of them. Declared debt: moving the bridge issuer behind the source."
       }
     }
   }

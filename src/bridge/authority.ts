@@ -1,4 +1,5 @@
 import type { ContextCapability } from "../router/router-db.js";
+import { consoleBridgeTurnMarks } from "../permissions/source/issued-marks.js";
 import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import { buildEffectiveCapabilities } from "../permissions/delegation.js";
 import { BridgeError, type BridgeGrant } from "./protocol.js";
@@ -81,7 +82,7 @@ export function resolveBridgeInvocation(turnId: string, sessionKey: string, agen
     metadata: {
       authorityMode: "delegated",
       authorityResolver: "console-bridge-v2",
-      actorAuthorizationMode: "console-bridge",
+      ...consoleBridgeTurnMarks(capabilities),
       actorPrincipal: `console:${authority.grant.iss}:${authority.grant.sub}`,
       actorResolution: "resolved",
       consoleUserId: authority.grant.sub,
@@ -89,7 +90,6 @@ export function resolveBridgeInvocation(turnId: string, sessionKey: string, agen
       bridgeTurnId: turnId,
       bridgeConversationId: c.id,
       executorAgentId: agentId,
-      turnCapabilities: capabilities,
       effectiveCapabilityCount: capabilities.length,
     },
   };

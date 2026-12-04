@@ -4,6 +4,8 @@
 // audit-provenance readers without a change of logic (the golden `issued-marks.golden.json` is byte for byte the one taken
 // before). Pure over a metadata record: the issuer (`turn-power.ts`) writes the marks, these are the only readers.
 
+import type { ContextCapability } from "../../router/router-db.js";
+
 type MetadataLike = Record<string, unknown> | null | undefined;
 
 /** The turn carries an installation owner's authority (`ownerAuthority` names a principal). */
@@ -93,4 +95,16 @@ export function issuedIdentityStillHolds(issued: MetadataLike, current: Record<s
   return IDENTITY_FIELDS.every(
     (field) => current[field] === issued?.[field] || (field === "actorAuthorizationMode" && liftedSinceIssued),
   );
+}
+
+/**
+ * The marks the Console bridge writes when it issues the context of a turn: the authorization mode (`console-bridge`)
+ * and the capabilities the Console delegated to the turn. A writer that pairs with the readers above (the narrowing
+ * and the lease read `turnCapabilities` back); the bridge asks for it here so the marks are named in one place.
+ */
+export function consoleBridgeTurnMarks(capabilities: ContextCapability[]): {
+  actorAuthorizationMode: "console-bridge";
+  turnCapabilities: ContextCapability[];
+} {
+  return { actorAuthorizationMode: "console-bridge", turnCapabilities: capabilities };
 }
