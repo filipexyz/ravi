@@ -1,7 +1,7 @@
 import { findContactsByTag } from "../../contacts.js";
 import { OWNER_CONTACT_TAG } from "../../knowledge/owner.js";
 import { deriveTurnAuthority } from "../../runtime/runtime-request-context.js";
-import { agentCan, canWithCapabilityContext, localOperatorCan } from "../provider-runtime.js";
+import { agentCan, canWithCapabilities, canWithCapabilityContext, localOperatorCan } from "../provider-runtime.js";
 import { createLocalPermissionSource } from "./local.js";
 import type { PermissionSource } from "./types.js";
 
@@ -23,6 +23,8 @@ export function getLocalPermissionSource(): PermissionSource {
           return localOperatorCan(permission, objectType, objectId);
         case "agent":
           return agentCan(subject.agentId, permission, objectType, objectId);
+        case "capabilities":
+          return canWithCapabilities([...subject.capabilities], permission, objectType, objectId);
         case "context":
           return canWithCapabilityContext(
             { ...subject.context, agentId: subject.context.agentId ?? subject.agentId },
