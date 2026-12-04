@@ -89,7 +89,11 @@ wherever it runs, shared session or not, a group included (spec
   guard.
 - Owner set unreadable: fail closed, the DM is held.
 - The omni path records the rejection as `route.rejected` with reason
-  `dm_owner_session_non_owner`.
+  `dm_owner_session_non_owner`, or `dm_no_owner_closed` (code `NO_OWNER`) when the DM of an installation with no owner
+  is closed. The Slack log carries the same reason and code.
+- "Owner" is the permission source's `ownerPresence` (tag, not blocked): one definition, read once per message. Every
+  owner contact blocked: the DM is held (`non_owner_dm_to_owner_session`) whatever the close switch says. The guard
+  never writes the grace clock.
 
 ## The owner's turn
 

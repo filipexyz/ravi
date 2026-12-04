@@ -1,32 +1,28 @@
 import { logger } from "../../utils/logger.js";
 import type { ContextCapability } from "../../router/router-db.js";
 import { getSnapshotPermissionSource } from "./local-snapshot.js";
-import { permissionSourceMode, type PermissionSourceArea } from "./mode.js";
-import { PermissionSourceError, type CapabilityCandidate } from "./types.js";
+import { PermissionSourceError, type CapabilityCandidate, type PermissionSource } from "./types.js";
 
 const log = logger.child("permissions:source");
 
 /**
- * The migration seam of a "can this snapshot do any of these?" check. While the area's flag is `legacy` (the default)
- * it returns `null` and the caller keeps the code that decides today, untouched. When an operator has switched the flag
- * to `source` it asks the permission source and returns its yes or no.
+ * "Can this snapshot do any of these?", asked of the permission source: the one place that decides the media-send
+ * availability and the Knowledge section of the prompt. There is no second path.
  *
- * A failed or malformed question is a NO and is logged: for a check that can only open a door ("may this turn send
- * media?", "show the knowledge section?"), refusing is the safe side of a failed read (invariant I6: a failure is
- * never a yes). The flag is read on every call, so switching it back is immediate.
+ * A source that cannot answer is a NO, logged with its cause: the checks that ask build a turn's prompt and its actions
+ * and must not break it, and a door that can only be opened ("may this turn send media?") stays shut on a failed read
+ * (invariant I6: a failure is never a yes). An error that is not a permission failure is raised, never hidden.
  */
 export function askSnapshotSource(
-  area: PermissionSourceArea,
   capabilities: readonly ContextCapability[],
   candidates: readonly CapabilityCandidate[],
-): boolean | null {
-  if (permissionSourceMode(area) !== "source") return null;
+  source: PermissionSource = getSnapshotPermissionSource(),
+): boolean {
   try {
-    return getSnapshotPermissionSource().decide({ kind: "snapshot-any", capabilities, candidates }).allowed;
+    return source.decide({ kind: "snapshot-any", capabilities, candidates }).allowed;
   } catch (error) {
     if (error instanceof PermissionSourceError) {
       log.warn("The permission source could not answer a snapshot check; refusing", {
-        area,
         code: error.code,
         error: error.message,
       });

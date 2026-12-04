@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { runWithContext } from "../cli/context.js";
+// Registers who counts as the owner for a contact status write: a block is the owner's alone, and this test blocks as the local operator.
+import "../permissions/source/owner-check.js";
 import * as slackTextSend from "../channels/slack/text-send.js";
 import * as credentialBackends from "../credentials/backends.js";
 import { withoutRaviRuntimeContextEnv } from "../test/ravi-state.js";

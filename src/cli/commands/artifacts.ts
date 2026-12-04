@@ -443,6 +443,7 @@ function validateLocalPublishTarget(
   if (!reference) failArtifactUsage("artifacts publish", "target is required.", asJson);
 
   if (reference.startsWith("art_")) {
+    failIfHiddenFromHeldTurn("artifacts publish", reference, asJson);
     const inspection = inspectArtifactPublishStateReadOnly(reference, artifactVersion);
     if (!inspection.artifactExists) {
       failArtifactNotFound("artifacts publish", reference, asJson, inspection.candidates);
@@ -480,6 +481,7 @@ function validateLocalReleaseActivation(
   asJson?: boolean,
 ): void {
   if (!id.trim()) failArtifactUsage("artifacts release activate", "id is required.", asJson);
+  failIfHiddenFromHeldTurn("artifacts release activate", id, asJson);
   const inspection = inspectArtifactPublishStateReadOnly(id, artifactVersion);
   if (!inspection.artifactExists) {
     failArtifactNotFound("artifacts release activate", id, asJson, inspection.candidates);
@@ -528,9 +530,42 @@ function validateLocalReleaseActivation(
  * whether the id exists. The operator and a turn with break-glass are not narrowed.
  */
 function failIfHiddenFromHeldTurn(op: string, id: string, asJson?: boolean): void {
-  if (!heldTurnArtifactScope(getContext()?.context)) return;
+  const context = getContext()?.context;
+  if (!heldTurnArtifactScope(context)) return;
   const artifact = getArtifact(id);
-  if (artifact && isArtifactHiddenFromHeldTurn(artifact, getContext()?.context)) failArtifactNotFound(op, id, asJson);
+  // An unknown id answers the same as another session's: the turn cannot tell them apart, so this runs BEFORE any
+  // argument validation (a missing --version, an unreadable --file) that would otherwise answer differently.
+  if (!artifact || isArtifactHiddenFromHeldTurn(artifact, context)) failArtifactNotFound(op, id, asJson);
+}
+
+const ARTIFACT_ID_IN_TEXT = /art_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*/g;
+
+/** For a held turn: replace every artifact id of ANOTHER session found inside a value (strings, arrays, objects). */
+function redactForeignArtifactIds<T>(value: T, ownId: string): T {
+  const context = getContext()?.context;
+  if (!heldTurnArtifactScope(context)) return value;
+  const verdict = new Map<string, boolean>();
+  const hidden = (artifactId: string): boolean => {
+    if (artifactId === ownId) return false;
+    let known = verdict.get(artifactId);
+    if (known === undefined) {
+      const record = getArtifact(artifactId);
+      known = Boolean(record && isArtifactHiddenFromHeldTurn(record, context));
+      verdict.set(artifactId, known);
+    }
+    return known;
+  };
+  const walk = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      return node.replace(ARTIFACT_ID_IN_TEXT, (match) => (hidden(match) ? "art_[hidden]" : match));
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (node && typeof node === "object") {
+      return Object.fromEntries(Object.entries(node).map(([key, entry]) => [key, walk(entry)]));
+    }
+    return node;
+  };
+  return walk(value) as T;
 }
 
 function failArtifactNotFound(op: string, artifactRef: string, asJson?: boolean, readOnlyCandidates?: string[]): never {
@@ -660,7 +695,10 @@ export class ArtifactsCommands {
       ...(prompt !== undefined ? { prompt } : {}),
       ...(command?.trim() ? { command } : {}),
       ...(session?.trim() ? { sessionName: session } : {}),
-      ...(ctx.sessionKey && !session ? { sessionKey: ctx.sessionKey } : {}),
+      // a held turn always stamps its own session key (--session stays a label): it must see what it creates
+      ...(ctx.sessionKey && (!session || heldTurnArtifactScope(getContext()?.context))
+        ? { sessionKey: ctx.sessionKey }
+        : {}),
       ...(ctx.sessionName && !session ? { sessionName: ctx.sessionName } : {}),
       ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
       ...(taskId?.trim() ? { taskId } : {}),
@@ -850,7 +888,9 @@ export class ArtifactsCommands {
     if (!details || isArtifactHiddenFromHeldTurn(details.artifact, getContext()?.context)) {
       failArtifactNotFound("artifacts show", id, asJson);
     }
-    const payload = { ...details };
+    // A held turn sees its own artifact, but links, events and lineage can name artifacts of other sessions (a derived
+    // image, a package source): those ids are replaced, so the id of someone else's artifact is not learned here either.
+    const payload = redactForeignArtifactIds({ ...details }, id);
     if (asJson) {
       printJson(payload);
     } else {
@@ -881,6 +921,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--metadata <json>", description: "Version metadata JSON object" }) metadata?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts snapshot", id, asJson);
     const ctx = contextDefaults();
     const version = withArtifactContract("artifacts snapshot", id, asJson, () =>
       createArtifactVersion(id, {
@@ -910,7 +952,10 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     failIfHiddenFromHeldTurn("artifacts versions", id, asJson);
-    const versions = withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id));
+    const versions = redactForeignArtifactIds(
+      withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id)),
+      id,
+    );
     const payload = {
       artifactId: id,
       total: versions.length,
@@ -938,7 +983,10 @@ export class ArtifactsCommands {
   ) {
     const parsedVersion = versionNumber ? parseInteger(versionNumber, "--version") : undefined;
     failIfHiddenFromHeldTurn("artifacts version", id, asJson);
-    const version = withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion));
+    const version = redactForeignArtifactIds(
+      withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion)),
+      id,
+    );
     if (!version) failArtifactVersionNotFound("artifacts version", id, parsedVersion, asJson);
     const payload = { artifactId: id, version: summarizeVersion(version) };
     if (asJson) {
@@ -961,6 +1009,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--message <text>", description: "Event message for the restore" }) message?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts restore", id, asJson);
     if (!versionNumber?.trim()) fail("--version is required.");
     const parsedVersion = parseInteger(versionNumber, "--version");
     if (parsedVersion === undefined) fail("--version is required.");
@@ -1021,6 +1071,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--tags <csv>", description: "Replace tags" }) tags?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts update", id, asJson);
     const source = filePath?.trim()
       ? resolveArtifactSourcePath("artifacts update", filePath, { allowDirectory: false, asJson })
       : undefined;
@@ -1076,6 +1128,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--metadata <json>", description: "Link metadata JSON object" }) metadata?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts attach", id, asJson);
     const link = withArtifactContract("artifacts attach", id, asJson, () =>
       attachArtifact(id, targetType, targetId, relation?.trim() || "related", parseJsonObject(metadata, "--metadata")),
     );
@@ -1095,6 +1149,8 @@ export class ArtifactsCommands {
     @Arg("id", { description: "Artifact id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts archive", id, asJson);
     // Declared UNBRAKED (Manual v2): archive is a reversible soft-delete — the
     // artifact stays consultable with --include-deleted and its content stays
     // recoverable through `artifacts restore` — so no --execute brake applies.
@@ -1122,6 +1178,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--payload <json>", description: "Structured event payload JSON object" }) payload?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts event", id, asJson);
     const ctx = contextDefaults();
     const { artifact, event } = withArtifactContract("artifacts event", id, asJson, () => ({
       artifact: status?.trim() ? updateArtifact(id, { status }, { actor: ctx.agentId }) : undefined,
@@ -1152,7 +1210,10 @@ export class ArtifactsCommands {
   ) {
     try {
       failIfHiddenFromHeldTurn("artifacts events", id, asJson);
-      const events = withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id));
+      const events = redactForeignArtifactIds(
+        withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id)),
+        id,
+      );
       const payload = { artifactId: id, total: events.length, events: events.map(summarizeEvent) };
       if (asJson) {
         printJson(payload);

@@ -7,7 +7,10 @@ import {
   listSessionSubscriptions,
 } from "../../../router/index.js";
 import { applyChannelAccountConfigs } from "../../../router/config.js";
-import { dbGetMessageMeta, dbUpsertChat, getDb, type ChannelConfig } from "../../../router/router-db.js";
+import { addContactTag, createContact } from "../../../contacts.js";
+import { dbGetMessageMeta, dbSetSetting, dbUpsertChat, getDb, type ChannelConfig } from "../../../router/router-db.js";
+import { NO_OWNER_CLOSE_DM_SETTING, NO_OWNER_SINCE_SETTING } from "../../../permissions/source/no-owner.js";
+import { listRecentSessionEventsByType } from "../../../session-trace/session-trace-db.js";
 import type { RouterConfig } from "../../../router/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../../test/ravi-state.js";
 import { type InboundRouteInput, resolveInboundRoute, saveInboundMessageMeta } from "./inbound-route.js";
@@ -271,5 +274,65 @@ describe("saveInboundMessageMeta", () => {
     saveInboundMessageMeta({ externalId: undefined, chatJid: CHAT_JID, actorMetadata });
     saveInboundMessageMeta({ externalId: "m-10", chatJid: "", actorMetadata });
     expect(dbGetMessageMeta("m-10")).toBeNull();
+  });
+});
+
+describe("resolveInboundRoute: owner DM close (an installation with no owner after the grace period)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const sharedSession = () =>
+    config({ defaultDmScope: "main", agents: { main: { id: "main", cwd: "/tmp/main", dmScope: "main" } } });
+
+  function pastGrace() {
+    dbSetSetting(NO_OWNER_SINCE_SETTING, String(Date.now() - 30 * DAY));
+  }
+
+  function rejections() {
+    return listRecentSessionEventsByType("agent:main:main", "route.rejected");
+  }
+
+  it("holds a stranger with the switch on and the grace over: the result and the trace carry the cause (NO_OWNER)", () => {
+    dbSetSetting(NO_OWNER_CLOSE_DM_SETTING, "on");
+    pastGrace();
+
+    const outcome = resolveInboundRoute(input({ routerConfig: sharedSession() }));
+
+    expect(outcome).toEqual({ kind: "ignored", reason: "dm_no_owner_closed" });
+    expect(rejections().map((event) => event.payloadJson)).toEqual([
+      expect.objectContaining({ reason: "dm_no_owner_closed", code: "NO_OWNER", senderPhone: PEER }),
+    ]);
+    // The sender waits as a pending contact for review, like any other held DM.
+    expect(emitSpy?.mock.calls.map((call) => call[0])).toContain("ravi.contacts.pending");
+  });
+
+  it("delivers the same DM with the switch off (nothing closes)", () => {
+    pastGrace();
+
+    const outcome = resolveInboundRoute(input({ routerConfig: sharedSession() }));
+
+    expect(outcome.kind).toBe("routed");
+    expect(rejections()).toEqual([]);
+  });
+
+  it("delivers a DM inside the grace period even with the switch on, and never starts the clock on the message path", () => {
+    dbSetSetting(NO_OWNER_CLOSE_DM_SETTING, "on");
+
+    const outcome = resolveInboundRoute(input({ routerConfig: sharedSession() }));
+
+    expect(outcome.kind).toBe("routed");
+    expect(getDb().prepare("SELECT value FROM settings WHERE key = ?").get(NO_OWNER_SINCE_SETTING)).toBeNull();
+  });
+
+  it("delivers the owner's DM, and holds a colleague with the generic cause once an owner exists", () => {
+    dbSetSetting(NO_OWNER_CLOSE_DM_SETTING, "on");
+    pastGrace();
+    const owner = createContact({ phone: "5511900000009", name: "Owner", status: "allowed" });
+    addContactTag(owner.phone, "permission-owner");
+    const ownerActor = { ...input().actor, contactId: owner.id };
+
+    expect(resolveInboundRoute(input({ routerConfig: sharedSession(), actor: ownerActor })).kind).toBe("routed");
+    expect(resolveInboundRoute(input({ routerConfig: sharedSession() }))).toEqual({
+      kind: "ignored",
+      reason: "dm_owner_session_non_owner",
+    });
   });
 });

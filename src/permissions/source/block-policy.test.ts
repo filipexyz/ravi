@@ -16,10 +16,9 @@ import {
   upsertContact,
 } from "../../contacts.js";
 import type { ContextCapability } from "../../router/router-db.js";
-import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
+import { dbSetSetting } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { dbCreateTagDefinition } from "../../tags/index.js";
-import { BLOCK_REVOKES_SETTING } from "./block-policy.js";
 import { applyBlockRevocation, planBlockRevocation } from "./block-revocation.js";
 import { dbEnsureContactChatGrant, dbListContactChatGrants } from "../contact-chat-grants.js";
 
@@ -104,10 +103,6 @@ function seed(phone: string, name: string) {
   return contact;
 }
 
-function flagOn() {
-  dbSetSetting(BLOCK_REVOKES_SETTING, "on");
-}
-
 function codeOf(fn: () => unknown): string | undefined {
   try {
     fn();
@@ -117,8 +112,9 @@ function codeOf(fn: () => unknown): string | undefined {
   return undefined;
 }
 
-describe("with permissions.block.revokes off, nothing changes", () => {
-  it("lets a limited turn block and unblock, and leaves the access on the contact", () => {
+describe("there is no switch: a stale value of the retired setting changes nothing", () => {
+  it("a limited turn cannot block and the block takes the access, even with the old setting written as off", () => {
+    dbSetSetting("permissions.block.revokes", "off");
     const contact = seed("5511900008201", "Pedro");
     dbEnsureContactChatGrant({
       contactId: contact.id,
@@ -127,17 +123,22 @@ describe("with permissions.block.revokes off, nothing changes", () => {
       scopeId: "chat_a",
     });
     runWithContext(LIMITED, () => {
-      blockContact(contact.phone);
-      allowContact(contact.phone);
+      expect(codeOf(() => blockContact(contact.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
     });
     expect(getContact(contact.phone)?.status).toBe("allowed");
-    expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(1);
+    runWithContext(OWNER, () => {
+      const plan = planBlockRevocation(contact.id);
+      expect(plan.grants).toHaveLength(1);
+      applyBlockRevocation(plan, contact.phone);
+      blockContact(contact.phone);
+    });
+    expect(getContact(contact.phone)?.status).toBe("blocked");
+    expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(0);
   });
 });
 
 describe("blocking takes the access away", () => {
   it("plans and applies the removal of every chat grant and permission tag, idempotently", () => {
-    flagOn();
     const contact = seed("5511900008202", "Pedro");
     dbEnsureContactChatGrant({
       contactId: contact.id,
@@ -167,7 +168,6 @@ describe("blocking takes the access away", () => {
   });
 
   it("the block command previews with --dry-run and applies by default", () => {
-    flagOn();
     const contact = seed("5511900008203", "Pedro");
     dbEnsureContactChatGrant({
       contactId: contact.id,
@@ -190,7 +190,6 @@ describe("blocking takes the access away", () => {
 
 describe("only the owner blocks, and the owner is never blocked", () => {
   it("refuses a limited turn blocking", () => {
-    flagOn();
     const contact = seed("5511900008204", "Pedro");
     runWithContext(LIMITED, () => {
       expect(codeOf(() => blockContact(contact.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
@@ -198,8 +197,23 @@ describe("only the owner blocks, and the owner is never blocked", () => {
     expect(getContact(contact.phone)?.status).toBe("allowed");
   });
 
+  it("a refused block through the command leaves nothing half done: the grants stay and the contact stays allowed", () => {
+    const contact = seed("5511900008216", "Pedro");
+    dbEnsureContactChatGrant({
+      contactId: contact.id,
+      profileSlug: "permission-chat-reader",
+      scopeType: "chat",
+      scopeId: "chat_a",
+    });
+    runWithContext(LIMITED, () => {
+      expect(codeOf(() => new ContactsCommands().block(contact.phone, true))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+    // The judgement runs BEFORE the access is taken away: a refusal that came after would have revoked the grant.
+    expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(1);
+    expect(getContact(contact.phone)?.status).toBe("allowed");
+  });
+
   it("refuses to block the installation owner, even for the owner", () => {
-    flagOn();
     const owner = getContact(ownerContactId)!;
     runWithContext(OWNER, () => {
       expect(codeOf(() => blockContact(owner.phone))).toBe("OWNER_PROTECTED");
@@ -210,7 +224,6 @@ describe("only the owner blocks, and the owner is never blocked", () => {
 
 describe("only the owner lifts a block, through every door", () => {
   function blocked(phone: string) {
-    flagOn();
     const contact = seed(phone, "Pedro");
     runWithContext(OWNER, () => blockContact(contact.phone));
     expect(getContact(contact.phone)?.status).toBe("blocked");
@@ -264,18 +277,10 @@ describe("only the owner lifts a block, through every door", () => {
     runWithContext(OWNER, () => allowContact(contact.phone));
     expect(getContact(contact.phone)?.status).toBe("allowed");
   });
-
-  it("with the flag off the same doors stay open (nothing changed)", () => {
-    const contact = blocked("5511900008215");
-    dbDeleteSetting(BLOCK_REVOKES_SETTING);
-    runWithContext(LIMITED, () => allowContact(contact.phone));
-    expect(getContact(contact.phone)?.status).toBe("allowed");
-  });
 });
 
 describe("holding admin:system:* is not being the owner", () => {
   it("a contact with a chat-scoped full-access grant cannot block or lift a block", () => {
-    flagOn();
     const victim = seed("5511900008301", "Pedro");
     runWithContext(ADMIN_NOT_OWNER, () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
@@ -288,7 +293,6 @@ describe("holding admin:system:* is not being the owner", () => {
   });
 
   it("the local operator, with no turn, is the owner", () => {
-    flagOn();
     const victim = seed("5511900008302", "Pedro");
     blockContact(victim.phone);
     allowContact(victim.phone);
@@ -296,7 +300,6 @@ describe("holding admin:system:* is not being the owner", () => {
   });
 
   it("a turn with no contact actor is refused even with admin", () => {
-    flagOn();
     const victim = seed("5511900008303", "Pedro");
     runWithContext(ctx(["admin:system:*"]), () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
@@ -306,7 +309,6 @@ describe("holding admin:system:* is not being the owner", () => {
 
 describe("the other doors out of a block", () => {
   function blockedContact(phone: string) {
-    flagOn();
     const contact = seed(phone, "Pedro");
     runWithContext(OWNER, () => blockContact(contact.phone));
     return contact;
@@ -365,7 +367,6 @@ describe("the other doors out of a block", () => {
 
 describe("merging a blocked contact and the owner", () => {
   it("the owner contact survives with its mark and status when a blocked duplicate merges into it", () => {
-    flagOn();
     const duplicate = seed("5511900008401", "Dona duplicada");
     runWithContext(OWNER, () => blockContact(duplicate.phone));
     const owner = getContact(ownerContactId)!;
@@ -377,7 +378,6 @@ describe("merging a blocked contact and the owner", () => {
   });
 
   it("refuses to fold the owner contact into a blocked one, and merges nothing", () => {
-    flagOn();
     const blockedOne = seed("5511900008402", "Bloqueado");
     runWithContext(OWNER, () => blockContact(blockedOne.phone));
     const owner = getContact(ownerContactId)!;
@@ -387,7 +387,6 @@ describe("merging a blocked contact and the owner", () => {
   });
 
   it("a thread that only carries the owner's identity does not count as the owner", () => {
-    flagOn();
     const victim = seed("5511900008403", "Pedro");
     runWithContext(ctx(["admin:system:*"], ownerContactId, true), () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
@@ -401,7 +400,6 @@ describe("merging a blocked contact and the owner", () => {
 
 describe("the owner cannot be forged through a context someone else issued", () => {
   it("a child context that carries the owner's identity is not the owner (context issue --with-session-actor)", () => {
-    flagOn();
     const victim = seed("5511900008501", "Pedro");
     runWithContext(OWNER, () => blockContact(victim.phone));
     // Step by step: a holder of admin:system:* (not the owner) issues a child on the owner's session with the owner's
@@ -419,7 +417,6 @@ describe("the owner cannot be forged through a context someone else issued", () 
   });
 
   it("a child that only has a parent (no delegation) is not the owner either", () => {
-    flagOn();
     const victim = seed("5511900008503", "Pedro");
     runWithContext(ctx(["admin:system:*"], ownerContactId, false, { parentContextId: "ctx_parent" }), () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
@@ -443,7 +440,6 @@ describe("the owner is only a direct human turn stamped by the host (positive al
 
   for (const [label, metadata] of NOT_DIRECT) {
     it(`${label} is not the owner`, () => {
-      flagOn();
       const victim = seed(`55119000087${NOT_DIRECT.findIndex(([name]) => name === label)}1`, "Pedro");
       runWithContext(ctx(ADMIN, ownerContactId, false, metadata), () => {
         expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");
@@ -453,14 +449,12 @@ describe("the owner is only a direct human turn stamped by the host (positive al
   }
 
   it("control: the same owner with the host's stamp blocks", () => {
-    flagOn();
     const victim = seed("5511900008799", "Pedro");
     runWithContext(ctx(ADMIN, ownerContactId, false, { directHumanTurn: true }), () => blockContact(victim.phone));
     expect(getContact(victim.phone)?.status).toBe("blocked");
   });
 
   it("a stamp on a child context does not make it the owner", () => {
-    flagOn();
     const victim = seed("5511900008798", "Pedro");
     runWithContext(ctx(ADMIN, ownerContactId, false, { directHumanTurn: true, parentContextId: "ctx_parent" }), () => {
       expect(codeOf(() => blockContact(victim.phone))).toBe("OWNER_REQUIRED_TO_BLOCK");

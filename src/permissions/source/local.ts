@@ -13,6 +13,7 @@ import {
   type PermissionSourceFailure,
   type ResourceAccessDecision,
   type ResourceAccessQuery,
+  type ResourceSubject,
   type PermissionSourceStatus,
 } from "./types.js";
 
@@ -34,7 +35,7 @@ export interface LocalPermissionSourceDeps {
    * The resource-access calculation: what the mailbox and calendar checks ask the permission provider chain today.
    * Absent in a source that does not answer it: the question fails with `AUTHORITY_UNAVAILABLE`, never with a yes.
    */
-  resourceAccess?(query: ResourceAccessQuery): boolean;
+  resourceAccess?(subject: ResourceSubject, permission: string, objectType: string, objectId: string): boolean;
   /** The contacts that hold the owner tag, with their status. Not wired: `ownerPresence()` says so instead of guessing. */
   ownerContacts?(): ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
   now?: () => number;
@@ -135,9 +136,15 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
         "This permission source has no resource-access calculation wired. Nothing was decided.",
       );
     }
-    let allowed: boolean;
+    let matched: string | null = null;
     try {
-      allowed = deps.resourceAccess(query);
+      // The names are tried in the order the caller gave them, stopping at the first yes: the `||` chain of the old code.
+      for (const objectId of query.objectIds) {
+        if (deps.resourceAccess(query.subject, query.permission, query.objectType, objectId) === true) {
+          matched = objectId;
+          break;
+        }
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       return fail(
@@ -149,7 +156,7 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
     const decidedAt = now();
     reads += 1;
     lastReadAt = decidedAt;
-    return { kind: "local", query, allowed: allowed === true, decidedAt };
+    return { kind: "local", query, allowed: matched !== null, matched, decidedAt };
   }
 
   function decide(query: PersonTurnQuery): AccessDecision;
@@ -230,10 +237,12 @@ function invalidQueryReason(query: AccessQuery): string | null {
     return null;
   }
   if (query.kind === "resource-access") {
-    for (const field of ["permission", "objectType", "objectId"] as const) {
+    for (const field of ["permission", "objectType"] as const) {
       const value = query[field];
       if (typeof value !== "string" || value.length === 0) return `${field} is empty`;
     }
+    if (!Array.isArray(query.objectIds) || query.objectIds.length === 0) return "objectIds is empty";
+    if (query.objectIds.some((id) => typeof id !== "string" || id.length === 0)) return "an objectId is empty";
     const subject = query.subject;
     if (!subject || typeof subject !== "object") return "subject is missing";
     if (subject.kind === "local-operator") return null;

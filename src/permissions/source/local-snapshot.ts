@@ -12,16 +12,3 @@ export function getSnapshotPermissionSource(): PermissionSource {
   instance ??= createLocalPermissionSource({});
   return instance;
 }
-
-/**
- * For tests: stand in for the shared instance with a double. Prefer this to `mock.module`, which outlives the test file
- * and leaks into every other file of the same test process.
- */
-export function setSnapshotPermissionSourceForTests(source: PermissionSource | null): void {
-  instance = source;
-}
-
-/** For tests: forget the shared instance (and its counters). */
-export function resetSnapshotPermissionSourceForTests(): void {
-  instance = null;
-}

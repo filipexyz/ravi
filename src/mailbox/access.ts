@@ -1,6 +1,5 @@
-import { agentCan, canWithCapabilityContext, localOperatorCan } from "../permissions/provider-runtime.js";
 import { getScopeContext, type ScopeContext } from "../permissions/scope.js";
-import { askResourceSource } from "../permissions/source/resource-ask.js";
+import { askResourceSource, resourceSubjectOf } from "../permissions/source/resource-ask.js";
 import type { MailMailbox } from "./types.js";
 
 export type MailboxPermission = "read" | "search" | "send" | "manage";
@@ -16,17 +15,11 @@ export function canUseMailMailbox(
   permission: MailboxPermission,
   mailbox: Pick<MailMailbox, "id" | "address" | "normalizedAddress">,
 ): boolean {
-  if (!ctx.agentId) return localOperatorCan(permission, "mailbox", mailbox.id);
-  return (
-    scopeCan(ctx, permission, "mailbox", mailbox.id) ||
-    scopeCan(ctx, permission, "mailbox", mailbox.normalizedAddress) ||
-    scopeCan(ctx, permission, "mailbox", mailbox.address)
-  );
+  return scopeCan(ctx, permission, "mailbox", [mailbox.id, mailbox.normalizedAddress, mailbox.address]);
 }
 
 export function canUseAnyMailbox(ctx: MailScopeContext, permission: MailboxPermission): boolean {
-  if (!ctx.agentId) return localOperatorCan(permission, "mailbox", "*");
-  return scopeCan(ctx, permission, "mailbox", "*");
+  return scopeCan(ctx, permission, "mailbox", ["*"]);
 }
 
 export function canUseMailProvider(
@@ -34,32 +27,21 @@ export function canUseMailProvider(
   permission: MailProviderPermission,
   provider: string,
 ): boolean {
-  if (!ctx.agentId) return localOperatorCan(permission, "mail-provider", provider);
-  return scopeCan(ctx, permission, "mail-provider", provider) || scopeCan(ctx, permission, "mail-provider", "*");
+  return scopeCan(ctx, permission, "mail-provider", [provider, "*"]);
 }
 
-function scopeCan(ctx: MailScopeContext, permission: string, objectType: string, objectId: string): boolean {
-  // With `permissions.source.gateway` at `legacy` (the default) this returns null and the code below decides, untouched.
-  const viaSource = askResourceSource(
-    "gateway",
-    !ctx.agentId
-      ? { kind: "local-operator" }
-      : ctx.context
-        ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
-        : { kind: "agent", agentId: ctx.agentId },
-    permission,
-    objectType,
-    objectId,
-  );
-  if (viaSource !== null) return viaSource;
-  if (!ctx.agentId) return localOperatorCan(permission, objectType, objectId);
-  if (ctx.context) {
-    return canWithCapabilityContext(
-      { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
-      permission,
-      objectType,
-      objectId,
-    );
-  }
-  return agentCan(ctx.agentId, permission, objectType, objectId);
+/**
+ * Any of the names an object answers to, in order: the first grant that allows one decides. One question to the
+ * permission source, which is the only place that decides; the local operator, an agent and an issued context are all
+ * answered there. A name that is empty (a calendar with no name) is no name a grant can use and is not asked.
+ */
+function scopeCan(
+  ctx: MailScopeContext,
+  permission: string,
+  objectType: string,
+  objectIds: readonly string[],
+): boolean {
+  const named = objectIds.filter((id) => id.length > 0);
+  if (named.length === 0) return false;
+  return askResourceSource(resourceSubjectOf(ctx), permission, objectType, named);
 }

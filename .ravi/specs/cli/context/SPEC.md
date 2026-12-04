@@ -205,19 +205,41 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   `slack canvas-artifact-publish <artifact id>` of a held turn publishes only artifacts made
   by its own session (`assertHeldTurnMayPublishArtifact`): the ledger entry points at a file or
   blob the daemon reads, so another session's artifact is another person's file.
-- The artifact ledger is per session for a held turn, on every command that reads it:
+- The artifact ledger is per session for a held turn, on every command that takes an artifact id:
   `artifacts list` (also `--rich`) lists only the artifacts whose `session_key` is the turn's own
   (the `--session` flag cannot widen it; a held turn with no session lists none), and `show`,
-  `versions`, `version`, `events` and `blob` answer another session's artifact exactly as an
-  unknown id (`ARTIFACT_NOT_FOUND` / `404 not_found`, no suggestions), so the turn learns neither
-  the data nor that the id exists. `artifacts publish art_<id>` and `artifacts release activate`
-  refuse it (`PERMISSION_DENIED`), because they make it live on the hosted site. The operator and a
-  turn with break-glass are not narrowed. The commands that CHANGE an artifact (`update`, `restore`,
-  `snapshot`, `attach`, `archive`, `event`) are not narrowed yet: a gap, in the backlog.
+  `versions`, `version`, `events`, `blob`, `publish art_<id>`, `release activate`, `update`,
+  `restore`, `snapshot`, `attach`, `archive` and `event` answer another session's artifact exactly
+  as an unknown id (`ARTIFACT_NOT_FOUND` / `404 not_found`, no suggestions, checked BEFORE any
+  version or release message), so the turn learns neither the data, nor that the id exists, nor
+  can it change the artifact. `artifacts create` always stamps the turn's own session key (a
+  `--session` stays a label), so a held turn sees what it creates. The operator and a turn with
+  break-glass are not narrowed. `artifacts show`, `events`, `versions` and `version` of the turn's OWN artifact replace, in the links, events,
+  versions, lineage and metadata they return, every id of ANOTHER session's artifact with `art_[hidden]` (ids only: free text that
+  quotes another artifact's CONTENT is not redacted). An id that does not exist answers the same
+  `ARTIFACT_NOT_FOUND` as another session's, BEFORE any argument validation (a missing `--version`, an unreadable
+  `--path`, bad `--metadata`), so the two cannot be told apart. Not covered yet:
+  a test through the gateway dispatcher with the real capabilities of a contact grant (the tests call the
+  commands directly; backlog `artefatos-show-links-alheios-e-teste-gateway`), and `list` items that carry a
+  lineage naming another session's artifact; and `attach` of the turn's OWN artifact to a target of another
+  person (backlog `artefatos-attach-alvo-arbitrario-turno-retido`).
 - When the session workspace of a held turn is unknown (no session in the
   context, or a session without a cwd) nothing is a workspace: only the session temp
   directory is reachable (none without a session), and the refusal says the workspace is unknown. The
   caller's declared cwd never stands in for it (fail closed).
+- Check then read is one pass for a held turn (`readCallerFileOnce`): the path is resolved
+  through links, the REAL path is checked, the file is opened once with `O_NOFOLLOW`, and the
+  bytes come from that open descriptor; a non-regular file, a file with more than one hard
+  link and a path whose inode or real path changed while it was open are refused. A FIFO or device at the
+  path is refused BEFORE the path is resolved (Bun's `realpathSync` opens what it resolves and would wait on a
+  writer forever), and the open itself is `O_NONBLOCK` for one swapped in after the check. The
+  residual window is a swap of a directory ABOVE the file between the resolution and the
+  open; the check after the open narrows it, it does not close it. The Slack canvas
+  publisher (`canvas-artifact-publish`) reads the hash and the markdown of the artifact's
+  `filePath` this way, and a held turn does not refresh the artifact by path (a second read):
+  when the file changed since the artifact was made and the refresh is on (the default), the publish is
+  REFUSED (`PERMISSION_DENIED`: create a new artifact in this session, or `--skip-refresh` to publish the
+  stored version), never the stale stored version presented as the file.
 - Forms the ratchet does NOT see YET (a gap, not a choice; each is pinned by a test in
   `caller-file-read-ratchet.test.ts` and listed in the backlog `catraca-de-leitura-formas-que-ainda-nao-vemos`):
   `.bind` (the path bound or the function called later), `util.promisify(fs.readFile)`,

@@ -113,7 +113,7 @@ describe("SettingsCommands", () => {
     expect(settingsStore["permissions.provider_ids"]).toBe("external-authority");
   });
 
-  it("refuses the permissions.source.<area> flags to a scoped caller, for set and delete, and leaves them on legacy", () => {
+  it("refuses any permissions.source.* key to a scoped caller, for set and delete (the prefix guard)", () => {
     scopeEnforced = true;
     settingsStore = {};
     const commands = new SettingsCommands();
@@ -128,14 +128,20 @@ describe("SettingsCommands", () => {
 
   it("keeps the no-owner grace period for the installation owner: an admin agent can neither stretch it nor reset its clock", () => {
     const commands = new SettingsCommands();
-    settingsStore = { "permissions.no_owner.since": "1764000000000" };
+    settingsStore = { "permissions.no_owner.since": "1764000000000", "permissions.no_owner.close_dm": "on" };
 
-    // An agent that holds admin (the scope is not enforced) is still not the owner.
-    for (const key of ["permissions.no_owner.grace_days", "permissions.no_owner.since"]) {
+    // An agent that holds admin (the scope is not enforced) is still not the owner: it can neither stretch the grace
+    // period, reset its clock, switch the DM close on nor off.
+    for (const key of [
+      "permissions.no_owner.grace_days",
+      "permissions.no_owner.since",
+      "permissions.no_owner.close_dm",
+    ]) {
       expect(() => commands.set(key, "365")).toThrow(/only the installation owner/);
       expect(() => commands.delete(key, false, true)).toThrow(/only the installation owner/);
     }
     expect(settingsStore["permissions.no_owner.since"]).toBe("1764000000000");
+    expect(settingsStore["permissions.no_owner.close_dm"]).toBe("on");
     expect(settingsStore["permissions.no_owner.grace_days"]).toBeUndefined();
 
     // The operator at the host terminal (no turn, no agent) may.

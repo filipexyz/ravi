@@ -60,6 +60,20 @@ describe("session trace query", () => {
     expect(event.payloadJson).toMatchObject({ reason: "dm_owner_session_non_owner", senderPhone: "5511988887777" });
   });
 
+  it("records a DM closed because the installation has no owner with its own reason and the NO_OWNER code", () => {
+    const event = recordRouteRejectedTrace({
+      sessionKey: "agent:main:main",
+      sessionName: null,
+      agentId: "main",
+      source: { channel: "whatsapp", accountId: "main", chatId: "5511988887777@s.whatsapp.net" } as never,
+      reason: "dm_no_owner_closed",
+      payloadJson: { senderPhone: "5511988887777", sessionKey: "agent:main:main", code: "NO_OWNER" },
+    });
+
+    expect(event.eventType).toBe("route.rejected");
+    expect(event.payloadJson).toMatchObject({ reason: "dm_no_owner_closed", code: "NO_OWNER" });
+  });
+
   it("persists only normalized failure diagnostics in trace events and artifacts", () => {
     const cause = "provider returned 401 on POST /v1/audio; cookie=session=fixture-cookie; private-tail";
     const projectedCause = "provider returned 401 on POST /v1/audio; cookie=[redacted:cookie]";

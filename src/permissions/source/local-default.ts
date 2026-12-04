@@ -9,8 +9,7 @@ let instance: PermissionSource | null = null;
 
 /**
  * The local permission source wired to today's calculation: the capabilities a live turn of that person in that chat
- * gets (`contactTurnAuthority`). Nothing imports this yet; the PRs that migrate callers will, area by area, behind
- * their `permissions.source.<area>` flag. It lives apart from `local.ts` so the source itself has no path into the
+ * gets (`contactTurnAuthority`), and the resource checks of the gateway. It lives apart from `local.ts` so the source itself has no path into the
  * runtime.
  */
 export function getLocalPermissionSource(): PermissionSource {
@@ -18,22 +17,27 @@ export function getLocalPermissionSource(): PermissionSource {
     turnAuthority: contactTurnAuthority,
     ownerContacts: () => findContactsByTag(OWNER_CONTACT_TAG),
     // The very functions the mailbox and calendar checks call today, so the answer is the same by construction.
-    resourceAccess(query) {
-      const { subject, permission, objectType, objectId } = query;
+    resourceAccess(subject, permission, objectType, objectId) {
       switch (subject.kind) {
         case "local-operator":
           return localOperatorCan(permission, objectType, objectId);
         case "agent":
           return agentCan(subject.agentId, permission, objectType, objectId);
         case "context":
-          return canWithCapabilityContext(subject.context, permission, objectType, objectId);
+          return canWithCapabilityContext(
+            { ...subject.context, agentId: subject.context.agentId ?? subject.agentId },
+            permission,
+            objectType,
+            objectId,
+          );
       }
     },
   });
   return instance;
 }
 
-/** For tests: forget the shared instance (and its counters). */
+/** For tests only: forget the shared instance (and its counters). Refused anywhere but a test run. */
 export function resetLocalPermissionSourceForTests(): void {
+  if (process.env.NODE_ENV !== "test") throw new Error("resetLocalPermissionSourceForTests is for tests only");
   instance = null;
 }

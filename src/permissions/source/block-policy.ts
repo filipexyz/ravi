@@ -1,26 +1,12 @@
 import { CliExpectedError } from "../../cli/expected-error.js";
-import { dbGetSetting } from "../../router/router-db.js";
 
 /**
- * "Block revokes, and only the owner lifts it" (permission design, PR 2).
- *
- * The behaviour is behind `permissions.block.revokes`. Like every `permissions.*` setting it is refused to any
- * enforced scope (`settings set` checks the prefix), so an agent or a contact can never flip it. Anything but the
- * exact value `on` keeps today's behaviour, including an unreadable setting.
+ * "Block revokes, and only the owner lifts it" (permission design, PR 2). It is how blocking works, with no switch:
+ * the setting that guarded it during the migration is retired (`src/permissions/source/retired-settings.ts`).
  */
-export const BLOCK_REVOKES_SETTING = "permissions.block.revokes";
 
 /** Slug of the tag that marks the installation owner. The owner is never blocked. */
 export const OWNER_PERMISSION_TAG = "permission-owner";
-
-export function blockRevokesEnabled(): boolean {
-  try {
-    return dbGetSetting(BLOCK_REVOKES_SETTING) === "on";
-  } catch {
-    // no-cause: an unreadable setting means "not switched on", which is the unchanged behaviour.
-    return false;
-  }
-}
 
 let ownerSideCheck: () => boolean = () => false;
 
@@ -58,10 +44,9 @@ export interface BlockTransitionInput {
 
 /**
  * Judge a contact status write before it happens. Called from the one function that writes a contact's status, so every
- * door (allow, approve, set status, merge, intake) is judged the same way. No-op unless the flag is on.
+ * door (allow, approve, set status, merge, intake) is judged the same way.
  */
 export function assertBlockTransitionAllowed(input: BlockTransitionInput): void {
-  if (!blockRevokesEnabled()) return;
   const { contactId, previousStatus, nextStatus } = input;
   if (nextStatus === undefined || nextStatus === null || nextStatus === previousStatus) return;
   if (nextStatus === "blocked") {
@@ -90,13 +75,13 @@ export function assertBlockTransitionAllowed(input: BlockTransitionInput): void 
   }
 }
 
-/** An identity owned by a blocked contact is not moved or detached while the flag is on: the block stays with it. */
+/** An identity owned by a blocked contact is not moved or detached: the block stays with it. */
 export function assertIdentityNotOfBlockedContact(
   action: string,
   contactId: string,
   contactStatus: string | null,
 ): void {
-  if (!blockRevokesEnabled() || contactStatus !== "blocked") return;
+  if (contactStatus !== "blocked") return;
   throw refusal(
     "IDENTITY_OF_BLOCKED_CONTACT",
     `${action}: contact ${contactId} is blocked, so its identities stay with it.`,
@@ -119,7 +104,7 @@ export function assertMayBlock(contact: { id: string; status: string | null; tag
 
 /** Merging a blocked contact moves its identities past the block: only the owner does it, and the result stays blocked. */
 export function assertOwnerMayMergeBlocked(action: string, contactId: string, contactStatus: string | null): void {
-  if (!blockRevokesEnabled() || contactStatus !== "blocked" || callerIsOwnerSide()) return;
+  if (contactStatus !== "blocked" || callerIsOwnerSide()) return;
   throw refusal(
     "IDENTITY_OF_BLOCKED_CONTACT",
     `${action}: contact ${contactId} is blocked, so only the installation owner may merge it.`,
@@ -130,7 +115,7 @@ export function assertOwnerMayMergeBlocked(action: string, contactId: string, co
 export type BlockedMergePlan = "none" | "block-survivor" | "keep-owner";
 
 /**
- * What a merge involving a blocked contact does (flag on). The owner contact must be the survivor, and then it keeps its
+ * What a merge involving a blocked contact does. The owner contact must be the survivor, and then it keeps its
  * mark and its status: the blocked contact enters with none of its power. Any other survivor ends blocked and holds none of
  * the access the two carried. Judged before the merge writes anything, so a refusal leaves the merge undone.
  */
@@ -138,7 +123,7 @@ export function planBlockedMerge(
   source: { id: string; status: string | null; tags: readonly string[] },
   target: { id: string; status: string | null; tags: readonly string[] },
 ): BlockedMergePlan {
-  if (!blockRevokesEnabled() || (source.status !== "blocked" && target.status !== "blocked")) return "none";
+  if (source.status !== "blocked" && target.status !== "blocked") return "none";
   const sourceIsOwner = source.tags.includes(OWNER_PERMISSION_TAG);
   const targetIsOwner = target.tags.includes(OWNER_PERMISSION_TAG);
   if (targetIsOwner) return "keep-owner";

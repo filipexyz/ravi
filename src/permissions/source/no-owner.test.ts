@@ -247,3 +247,68 @@ describe("closing the DM of an installation with no owner", () => {
     ).toMatchObject({ closed: true });
   });
 });
+
+describe("the message path writes nothing (the DM guard asks decideNoOwnerDm for every DM)", () => {
+  it("never starts the clock: with no recorded clock the grace period counts as just started, so nothing closes", () => {
+    const writes: string[] = [];
+    const decision = decideNoOwnerDm({
+      ...sourceOf(() => []),
+      closeEnabled: () => true,
+      getSetting: () => null,
+      setSetting: (key) => {
+        writes.push(key);
+      },
+      now: () => NOW,
+    });
+    expect(decision).toEqual({ closed: false, why: "in_grace" });
+    expect(writes).toEqual([]);
+  });
+
+  it("never clears the clock either, and a closed decision does not write", () => {
+    const writes: string[] = [];
+    const base = {
+      closeEnabled: () => true,
+      setSetting: (key: string) => {
+        writes.push(key);
+      },
+      now: () => NOW,
+    };
+    expect(
+      decideNoOwnerDm({
+        ...base,
+        ...sourceOf(() => [{ id: "c1", status: "allowed" }]),
+        getSetting: (key) => (key === NO_OWNER_SINCE_SETTING ? String(NOW - DAY) : null),
+      }),
+    ).toEqual({ closed: false, why: "has_owner" });
+    expect(
+      decideNoOwnerDm({
+        ...base,
+        ...sourceOf(() => []),
+        getSetting: (key) => (key === NO_OWNER_SINCE_SETTING ? String(NOW - 30 * DAY) : null),
+      }).closed,
+    ).toBe(true);
+    expect(writes).toEqual([]);
+  });
+
+  it("uses the reading the caller already made instead of asking the source again", () => {
+    let asked = 0;
+    const source = {
+      source: createLocalPermissionSource({
+        turnAuthority: () => ({ today: [], ceiling: [] }),
+        ownerContacts: () => {
+          asked += 1;
+          return [];
+        },
+      }),
+    };
+    const decision = decideNoOwnerDm({
+      ...source,
+      presence: { kind: "no_owner", blockedOwnerCount: 0 },
+      closeEnabled: () => true,
+      getSetting: (key) => (key === NO_OWNER_SINCE_SETTING ? String(NOW - 30 * DAY) : null),
+      now: () => NOW,
+    });
+    expect(decision.closed).toBe(true);
+    expect(asked).toBe(0);
+  });
+});

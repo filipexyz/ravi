@@ -18,6 +18,7 @@
  * the same tools it would need to touch them directly.
  */
 
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { followedSpecialFileKind, NOT_A_REGULAR_FILE } from "../fs/safe-realpath.js";
@@ -153,4 +154,59 @@ function authenticatedSessionWorkspace(context: { sessionKey?: string }): string
   const { expandHome } = require("../router/resolver.js") as typeof import("../router/resolver.js");
   const agentCwd = getSession(context.sessionKey)?.agentCwd;
   return agentCwd ? expandHome(agentCwd) : null;
+}
+
+export interface CallerFileReadHooks {
+  /** Test seam: runs after the path was checked and before the open, where a swap of the path would land. */
+  readonly beforeOpen?: () => void;
+  /** Test seam: runs between the open and the read, where a swap of the path would land. */
+  readonly afterOpen?: () => void;
+}
+
+/**
+ * Read a file the caller's file authority covers, in ONE pass, so a path swapped between the check and the read
+ * cannot make the daemon read another file: the path is resolved through links, the REAL path is checked, the file is
+ * opened once without following a final link, and the bytes come from that open descriptor (never from the path
+ * again). A file with more than one hard link, one that is not a regular file and one whose path changed meaning
+ * while it was open are refused. The directories above the file can still be swapped inside the window between the
+ * resolution and the open; the check after the open narrows it, it does not close it (the spec says so).
+ */
+export function readCallerFileOnce(path: string, hooks: CallerFileReadHooks = {}): Buffer {
+  // A FIFO (or a device) at the path would block `realpathSync` itself, which opens what it resolves: look at the
+  // type first with a stat, which opens nothing, so the daemon never waits on a writer that does not exist.
+  if (!statSync(path).isFile()) {
+    throw new CliExpectedError(`Permission denied: ${path} is not a regular file`, "PERMISSION_DENIED", 1);
+  }
+  const real = realpathSync(path);
+  assertCallerFileAccess(real, "read");
+  hooks.beforeOpen?.();
+  // O_NONBLOCK: a FIFO swapped in for the file would otherwise block this open until a writer shows up (a hang of the
+  // daemon); the open returns at once and the regular-file check below refuses it. It changes nothing for a file.
+  const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    hooks.afterOpen?.();
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) {
+      throw new CliExpectedError(`Permission denied: ${real} is not a regular file`, "PERMISSION_DENIED", 1);
+    }
+    if (opened.nlink > 1) {
+      throw new CliExpectedError(
+        `Permission denied: ${real} has more than one hard link, so it may be another person's file`,
+        "PERMISSION_DENIED",
+        1,
+      );
+    }
+    const now = lstatSync(real);
+    if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) {
+      throw new CliExpectedError(
+        `Permission denied: ${path} changed while it was being read`,
+        "PERMISSION_DENIED",
+        1,
+        "Write the file again and retry",
+      );
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }

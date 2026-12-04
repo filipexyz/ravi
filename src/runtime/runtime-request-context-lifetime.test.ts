@@ -1,3 +1,5 @@
+// Registers who counts as the owner for a contact status write: these tests block contacts as the local operator.
+import "../permissions/source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { nats } from "../nats.js";
 import { createContact, updateContact } from "../contacts.js";
