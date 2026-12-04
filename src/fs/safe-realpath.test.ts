@@ -191,6 +191,34 @@ describe("safeRealpathSync", () => {
     expect(result.stdout).toBe(fifo);
   });
 
+  it("the async twin returns a FIFO path and a link to one without blocking", () => {
+    for (const name of ["FIFO", "LINK"] as const) {
+      const result = probe(
+        `import { safeRealpath } from "./src/fs/safe-realpath.ts"; console.log(await safeRealpath(process.env.${name}))`,
+      );
+      expect(result.blocked, name).toBe(false);
+      expect(result.stdout, name).toBe(fifo);
+    }
+  });
+
+  it("a RELATIVE link to a FIFO, held in a directory reached through a directory-symlink of another depth, lands on the FIFO (relative to the real directory)", () => {
+    const base = join(dir, "pipe-chain");
+    mkdirSync(join(base, "a", "b", "c"), { recursive: true });
+    mkdirSync(join(base, "q1", "q2", "q3", "q4"), { recursive: true });
+    mkfifo(join(base, "a", "pipe2"));
+    symlinkSync(join(base, "a", "b", "c"), join(base, "q1", "q2", "q3", "q4", "e"));
+    symlinkSync("../../pipe2", join(base, "a", "b", "c", "f")); // physical: c/../../pipe2 = a/pipe2
+    const via = join(base, "q1", "q2", "q3", "q4", "e", "f");
+    for (const fn of ["safeRealpathSync", "safeRealpath"] as const) {
+      const result = probe(
+        `import { ${fn} } from "./src/fs/safe-realpath.ts"; console.log(await ${fn}(process.env.VIA))`,
+        { VIA: via },
+      );
+      expect(result.blocked, fn).toBe(false);
+      expect(result.stdout, fn).toBe(join(realpathSync(base), "a", "pipe2"));
+    }
+  });
+
   it("resolves regular files, directories and symlinks like realpathSync", async () => {
     const { safeRealpathSync } = await import("./safe-realpath.js");
     const link = join(dir, "link-to-regular");
