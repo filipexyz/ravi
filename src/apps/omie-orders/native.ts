@@ -6,7 +6,8 @@ import { getCredentialConnection } from "../../credentials/store.js";
 import { resolveCredentialSecret } from "../../credentials/broker.js";
 import { registerOmieProviderReads } from "./provider-reads.js";
 import { resolveRuntimeContext, resolveRuntimeContextById } from "../../runtime/context-registry.js";
-import { canWithCapabilities, canWithCapabilityContext } from "../../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../../permissions/source/resource-ask.js";
+import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import { type VerifiedIdentity } from "./access.js";
 import { createOmieHostAction, type ProtectedRuntime } from "./adapter.js";
 import { AppError } from "./domain.js";
@@ -51,7 +52,9 @@ function identityStore(
 function allowed(permission: string, objectType: string, objectId: string): boolean {
   const current = getContext({ localOnly: true })?.context;
   const context = current && resolveRuntimeContext(current.contextKey, { touch: false });
-  return Boolean(context && canWithCapabilityContext(context, permission, objectType, objectId));
+  return Boolean(
+    context && askResourceSourceOrRefuse({ kind: "context", context }, permission, objectType, [objectId]),
+  );
 }
 function sameActor(expected: VerifiedIdentity, identities: IdentityStore): void {
   const now = verifiedCaller(identities);
@@ -104,7 +107,9 @@ export function nativeRuntime(operationId: string, dependencies: NativeDependenc
     contactGoverned ||= Boolean(identity.contactGoverned || overlay.active);
     const holds = ([permission, type, id]: readonly [string, string, string]) =>
       can(permission, type, id) &&
-      (!contactGoverned || (overlay.eligible && canWithCapabilities(overlay.capabilities, permission, type, id)));
+      (!contactGoverned ||
+        (overlay.eligible &&
+          askSnapshotSource(overlay.capabilities, [{ permission, objectType: type, objectId: id }])));
     // Access to `apps run`: the run-specific form or the legacy Apps group, exactly as the gateway admits it.
     return OMIE_APP_ACCESS.some((access) => holds(parseOmieCapability(access))) && requirements.every(holds);
   };

@@ -7,7 +7,7 @@
  */
 
 import { semver } from "bun";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { tryParseRaviAppCapability } from "./command.js";
 import type {
@@ -314,10 +314,7 @@ function uncoveredAllow(provider: RaviAppManifestRecord, holder: RaviAppManifest
   return (Array.isArray(asked) ? asked : []).filter((entry) => {
     // An entry that is not a capability is the provider's own validation error, not a gap in the holder's declaration.
     const capability = typeof entry === "string" ? tryParseRaviAppCapability(entry) : null;
-    return (
-      capability !== null &&
-      !canWithCapabilities(held, capability.permission, capability.objectType, capability.objectId)
-    );
+    return capability !== null && !askSnapshotSource(held, [capability]);
   });
 }
 

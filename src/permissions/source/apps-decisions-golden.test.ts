@@ -2,7 +2,7 @@
 // entries a provider asks for that the app requiring it does not hold, and which public `apps run` form a router
 // invoker holds. Taken from the code as it is (PR 1c-1 of the permission source) and kept by the change that moves
 // those checks behind the source. A difference is a person who could run an app and cannot, or the reverse: stop and
-// read it, never edit the fixture to fit. The only rows allowed to differ are named in INTENDED_CHANGES, in this file,
+// read it, never edit the fixture to fit. The only rows allowed to differ are the ones `intendedChanges` derives, in this file,
 // each with its reason; the fixture itself is never touched.
 //
 // Regenerate (only for an intended, reviewed change of the rule itself): UPDATE_GOLDEN=1 bun test <this file>.
@@ -13,16 +13,35 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
 import { canAccessApp } from "../../apps/permissions.js";
+import { publicRoutingCapability } from "../../apps/router.js";
 import { resolveDependencyClosure } from "../../apps/composition.js";
 import { discoverAppManifests } from "../../apps/service.js";
 import type { ContextCapability, ContextRecord } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
-import { canWithCapabilityContext } from "../provider-runtime.js";
 
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "apps-decisions.golden.json");
 
-/** Rows whose answer is meant to change in 1c-1, by key, with the answer after and why. Nothing else may differ. */
-export const INTENDED_CHANGES: Record<string, { after: unknown; reason: string }> = {};
+/**
+ * The rows whose answer is meant to change in 1c-1, with the answer after and why. Nothing else may differ.
+ *
+ * A context issued with no agent (the voice device key) used to be read as the local operator by the app check, which
+ * allowed it every app. It is what it carries, as in mail and calendar (#1323) and in the scope checks (#1326): its
+ * answer is now the answer of a context with an agent and the same capabilities, row by row.
+ */
+function intendedChanges(golden: Record<string, unknown>): Record<string, { after: unknown; reason: string }> {
+  const changes: Record<string, { after: unknown; reason: string }> = {};
+  for (const key of Object.keys(golden)) {
+    if (!key.startsWith("access|context-without-agent|")) continue;
+    const withAgent = key.replace("access|context-without-agent|", "access|context-with-agent|");
+    expect(withAgent in golden).toBe(true);
+    if (golden[withAgent] === golden[key]) continue;
+    changes[key] = {
+      after: golden[withAgent],
+      reason: "a context issued with no agent is its own grants, not the local operator",
+    };
+  }
+  return changes;
+}
 
 const CAPABILITY_SETS: ReadonlyArray<{ name: string; capabilities: ContextCapability[] }> = [
   { name: "none", capabilities: [] },
@@ -187,9 +206,7 @@ function compositionRows(): Record<string, unknown> {
   return rows;
 }
 
-const APPS_RUN_ACCESS_FORMS = ["mutate:apps:run", "mutate:apps.run:*", "execute:group:apps_run"] as const;
-
-/** The public `apps run` form an invoker holds, from the one primitive the router has always asked. */
+/** The public `apps run` form an invoker holds. The fixture was taken from the router's own check before it moved. */
 function routingRows(): Record<string, string | null> {
   const rows: Record<string, string | null> = {};
   const sets: ReadonlyArray<{ name: string; capabilities: ContextCapability[] }> = [
@@ -203,11 +220,7 @@ function routingRows(): Record<string, string | null> {
   ];
   for (const set of sets) {
     const invoker = contextRecord(set.capabilities, "dev");
-    const held = APPS_RUN_ACCESS_FORMS.find((form) => {
-      const [permission, objectType, objectId] = form.split(":") as [string, string, string];
-      return canWithCapabilityContext(invoker, permission, objectType, objectId);
-    });
-    rows[`routing|${set.name}`] = held ?? null;
+    rows[`routing|${set.name}`] = publicRoutingCapability(invoker) ?? null;
   }
   return rows;
 }
@@ -225,10 +238,9 @@ describe("app checks that ask the permission source (golden)", () => {
     expect(existsSync(GOLDEN_PATH)).toBe(true);
     const golden = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>;
     const expected: Record<string, unknown> = { ...golden };
-    for (const [key, change] of Object.entries(INTENDED_CHANGES)) {
-      expect(key in golden).toBe(true);
-      expected[key] = change.after;
-    }
+    const changes = intendedChanges(golden);
+    expect(Object.keys(changes).length).toBeGreaterThan(0);
+    for (const [key, change] of Object.entries(changes)) expected[key] = change.after;
     expect(rows).toEqual(expected);
   });
 });
