@@ -401,6 +401,27 @@ describe("credential broker authorization boundary", () => {
     });
   });
 
+  // The other half of "passa ou falha": the same write runs from the operator's terminal (no agent context).
+  it("runs the same write from the operator's terminal, outside an agent turn, and asks nobody", async () => {
+    const approval = spyOn(approvalService, "requestCascadingApproval");
+    const result = await resolveCredentialSecret({
+      provider,
+      connection: "fixture",
+      action: "chat.postMessage",
+      authority: { kind: "local-operator" },
+    });
+    expect(result.secret).toBe(fakeSecret);
+    expect(result.policy.approval.required).toBe(true);
+    expect(approval).not.toHaveBeenCalled();
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(audits().at(-1)).toMatchObject({
+      decision: "allow",
+      approval_status: "operator_control",
+      result_status: "secret_resolved",
+      actor_context_id: "operator:local",
+    });
+  });
+
   it("still reads, without asking anyone, on a provider that refuses writes from a turn", async () => {
     const approval = spyOn(approvalService, "requestCascadingApproval");
     await asCaller(caller(), () => resolve("auth.check"));

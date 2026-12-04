@@ -45,7 +45,7 @@ export async function resolveCredentialSecret(input: {
   authority?: CredentialBrokerAuthority;
   /** What the write touches. Description only; never changes the decision (no card shows it since 04/12/2026). */
   target?: CredentialActionTarget;
-  /** Host-only additional guard, after approval and immediately before backend access. */
+  /** Host-only additional guard, after authorization and immediately before backend access. */
   beforeResolve?: () => Promise<void>;
   options?: CredentialStoreOptions;
 }): Promise<{ connection: CredentialConnectionRecord; secret: string; policy: CredentialPolicyExplanation }> {
@@ -87,8 +87,8 @@ export async function resolveCredentialSecret(input: {
       // autorizações não podem mais chegar. ou passa, ou falha"). A write that
       // needs approval fails here, before any card, with the cause; the operator
       // runs it from the terminal, outside an agent turn, where it passes.
-      throw new CredentialBrokerError("approval_required", "Credential write is not run from an agent turn.", {
-        detail: `Credential action ${connection.provider}:${connection.connection} / ${input.action} is a write that is not run from an agent turn. Nobody is asked to approve it in the chat. Run it from the operator's terminal, outside an agent turn.`,
+      throw new CredentialBrokerError("approval_required", "Credential write cannot run from an agent turn.", {
+        detail: `Credential action ${connection.provider}:${connection.connection} / ${input.action} is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. Run it from the operator's terminal, outside an agent turn.`,
       });
     } else if (policy.approval.required) {
       approvalStatus = "operator_control";
@@ -224,8 +224,10 @@ export function publicCredentialConnection(record: CredentialConnectionRecord): 
   };
 }
 
-// Provider reads that change nothing. Anything else is a write and asks a
-// human, except for a provider in PROVIDERS_WITHOUT_APPROVAL.
+// Provider reads that change nothing. Anything else is a write: from an agent
+// turn it fails as approval_required (nobody is asked), from the operator's
+// terminal it runs, except for a provider in PROVIDERS_WITHOUT_APPROVAL, which
+// runs either way.
 const READ_ONLY_ACTIONS = new Set([
   "auth.check",
   "auth.test",

@@ -43,12 +43,15 @@ Tests MUST cover:
 - Disabled connection denies before backend read.
 - Missing `use:credential:<provider>:<connection>` denies before backend read.
 - Missing `execute:<provider>:<action>` denies before backend read.
-- Sensitive action requests approval before backend read.
-- Approval denial prevents backend read.
-- The approval card text carries the declared target (`Where:`, `Item:`,
-  `Content: "..."`), one line each, bounded, with `<`, `>` and `&`
-  neutralized; with no target it is the bare question (tested on a provider
-  that still asks; mutants: target dropped, `<` kept).
+- A sensitive write from an agent turn fails as `approval_required` before
+  backend read: no approval request, no secret read, audit
+  `needs_approval/pending/failed` (`broker-authorization.test.ts` "fails a
+  write that needs approval at once in an agent turn, and asks nobody";
+  mutant `if (false && ...)` fails it).
+- The same write from the operator's terminal (`local-operator`, no agent
+  context) runs without asking, audited `operator_control` (test "runs the
+  same write from the operator's terminal"; mutant: `&& authorization.context`
+  removed fails it).
 - Slack never asks: every bot action (`chat.postMessage`, `chat.update`,
   `chat.delete`, `files.getUploadURLExternal`, `conversations.create`,
   `conversations.rename`, `conversations.invite`, `conversations.kick`,
@@ -60,7 +63,7 @@ Tests MUST cover:
   `write_or_destructive_provider_action` for the same name on another
   provider (mutant: `slack` removed from `PROVIDERS_WITHOUT_APPROVAL`).
 - A Slack caller without `execute:slack:<action>` is still denied before any
-  card or secret read.
+  secret read.
 - Sensitive upload refusal (`src/security/sensitive-upload-path.test.ts`,
   `src/channels/slack/media.test.ts`): state directory and `~/.ravi`,
   credentials directories and files under home, secrets by name (env
@@ -68,17 +71,16 @@ Tests MUST cover:
   them, and a hard link are refused; `sendSlackMedia` refuses before
   resolving credentials or calling the transport (mutants: hard-link check
   removed; guard removed from `sendSlackMedia`).
-- An approval refusal keeps `detail` only for fixed approval-service text;
-  an arbitrary reason (exception text) is dropped.
+- A refusal keeps `detail` only for the broker's fixed `approval_required`
+  text; an arbitrary reason (exception text) is dropped.
 - Conversation reads (`conversations.history` and the rest of the read set)
   ask nobody.
 - An invalid key never falls back to default credentials or operator-control.
 - Stale in-process context copies cannot survive revocation or capability removal.
 - A missing executor or blocked invocation actor cannot use a saved snapshot.
 - Both the issued scope and current executor ceiling apply, including narrowed children.
-- External provider `deny` and `needs_approval` prevent backend read, including
-  after a local human approves a sensitive operation.
-- Revocation or connection changes during approval prevent backend read.
+- External provider `deny` and `needs_approval` prevent backend read.
+- Revocation or connection changes during the host guard prevent backend read.
 - Named internal Slack bootstrap authority works without an invocation and
   cannot override an invocation, select another provider or run unrelated actions.
 - Slack adapter resolution uses the checked broker path and does not expose the
@@ -218,7 +220,7 @@ built.
 ## Native Omie guard regression
 
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/credentials/broker-authorization.test.ts`
-  proves the host guard runs after approval and before secret access; denial,
+  proves the host guard runs after authorization and before secret access; denial,
   revoked caller and changed/disabled connection prevent backend resolution.
 - `bun run test:omie-orders` proves exact provider read classification, secrets
   remain inside the host, echo values are redacted, and identity/membership/live
@@ -251,8 +253,4 @@ built.
 - the bounds come after the sync redactor: text at its limit that the redactor lengthens ("Bearer x" in `purpose` at 200 and `connection` at 100, and in every other text field), in the payload builder and end to end through the store and the outbox, still passes a copy of the Console `pageSchema`, and the payload stays a fixed point of `sanitizeSyncPayload` (B1 of the #971 review; mutants: the bounds before the redactor; no redactor in the builder).
 - every bounded string goes up cut to the Console limit and a value at the limit goes up as it is, checked against that copy of the Console `pageSchema`: item `id` 200, `provider` 100, `connection` 100, `secretRefAlias` 250, `label`, `owner` and `purpose` 200, each scope 100; audit `provider` 100, `connection` 100, `action`, `decision`, `resultStatus` and `errorCode` 200 (N1 of the #971 review; mutants: each bound removed, one at a time; each limit moved by one, both ways). The copy of the schema is refreshed whenever ravi-console `src/server/console/vault-inventory.ts` changes.
 
-- Relay a credential write from Slack and WhatsApp: a pending request must preserve the exact chat/thread and caller context.
-- Revoke/delete/expire that caller during delivery: inspect the raw request row, reject a late claim, finalize the delivered prompt, and prove no secret was read.
-- Let delivery complete after the caller or request-reply deadline: the gateway must still persist correlation and finalize terminal cards.
-- With no source or no delivery adapter, assert fixed safe diagnostics; caller invalidation must be `caller_invalid`.
-- Check schema readiness before any CLI/channel consumer; only daemon/isolated initialization adds approval linkage.
+- Relay a credential write from Slack and WhatsApp: it must fail as `approval_required` with nothing posted in either chat, and caller invalidation must be `caller_invalid`.
