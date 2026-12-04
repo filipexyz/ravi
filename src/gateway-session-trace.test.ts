@@ -1141,6 +1141,61 @@ describe("Gateway session trace instrumentation", () => {
     ]);
   });
 
+  it("keeps the person's indicator when an earlier turn ends after their message reached the live runtime", async () => {
+    // 2026-12-04 10:55:15Z, session main: a thread notice (its own source, presence suppressed) was
+    // running; the person's message was pushed into the live runtime, so prompt.received arrived for
+    // it BEFORE the notice's turn.complete. The notice's terminal event then stopped the person's
+    // indicator and marked the session terminal: no presence at all for the next two minutes of work.
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const noticeTarget = { ...target, sourceMessageId: "1796269565.683289", suppressPresence: true };
+    const personTarget = { ...target, sourceMessageId: "1796381713.599049" };
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+    // Receipt before publish, as in the trace (the publish event is fire-and-forget).
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personTarget });
+    emitted.length = 0;
+
+    // The notice's turn ends.
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+    expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
+
+    // The person's turn keeps working: its activity renews the indicator.
+    (
+      gateway as unknown as {
+        presenceRenewedAt: Map<string, number>;
+      }
+    ).presenceRenewedAt.set(sessionName, Date.now() - 5_000);
+    await handleRuntimePresence(gateway, sessionName, { type: "tool.started", _source: personTarget });
+    expect(emitted).toContainEqual([
+      "ravi.channel.presence.slack",
+      expect.objectContaining({
+        active: true,
+        target: expect.objectContaining({ sourceMessageId: "1796381713.599049" }),
+      }),
+    ]);
+
+    // Its own end stops it.
+    emitted.length = 0;
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: personTarget });
+    expect(emitted).toContainEqual([
+      "ravi.channel.presence.slack",
+      expect.objectContaining({
+        active: false,
+        target: expect.objectContaining({ sourceMessageId: "1796381713.599049" }),
+      }),
+    ]);
+  });
+
   it("does not clear the queued WhatsApp message's typing when an earlier turn ends", async () => {
     const { sessionName } = seedSession();
     const queuedTarget = makeResponse().target!;
