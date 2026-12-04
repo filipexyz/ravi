@@ -150,6 +150,13 @@ export interface PagesPasswordCommandDeps extends PagesCommandDeps {
   readPassword?: (options: ConfirmedSecretInputOptions) => Promise<string>;
 }
 
+/**
+ * How long the CLI waits on the gateway for an upload (`ship`, `publish`). A ship makes several Console calls in a
+ * row, each allowed up to 30 s, so the gateway's 30 s default gave up while the upload was still going: the page went
+ * live and the caller got GATEWAY_TIMEOUT (04/12, blog post of #1357). The wait covers the calls, not a busy daemon.
+ */
+export const PAGES_UPLOAD_REMOTE_TIMEOUT_MS = 180_000;
+
 const PAGES_SHIP_HELP = `
 Examples:
   ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json
@@ -613,6 +620,7 @@ export class PagesCommands {
     name: "ship",
     description: "One-shot: publish a route on the project default Pages host",
     helpAfter: PAGES_SHIP_HELP,
+    remoteTimeoutMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
   })
   @CommandAccess({ kind: "mutate", resource: "pages", action: "ship", risk: "high" })
   async ship(
@@ -804,6 +812,7 @@ export class PagesCommands {
     description:
       "Advanced/compat: upload to an existing host or local art_*; prefer pages ship unless the HTML is already art_*",
     helpAfter: PAGES_PUBLISH_HELP,
+    remoteTimeoutMs: PAGES_UPLOAD_REMOTE_TIMEOUT_MS,
   })
   @CommandAccess({ kind: "mutate", resource: "pages", action: "publish", risk: "high", requiresConfirmation: true })
   async publish(
