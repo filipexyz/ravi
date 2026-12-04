@@ -51,6 +51,12 @@ function contextWith(capabilities: ContextCapability[]): ToolContext {
   return { agentId: "dev", context };
 }
 
+/** A context issued with no agent anywhere: not on the tool context and not on the record (the voice device key). */
+function contextWithNoAgent(capabilities: ContextCapability[]): ToolContext {
+  const { agentId: _recordAgent, ...record } = contextWith(capabilities).context as ContextRecord;
+  return { context: record as ContextRecord };
+}
+
 describe("app permission gate", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-app-permissions-test-");
@@ -94,15 +100,13 @@ describe("app permission gate", () => {
     });
     // The gate is about which AGENT an app is exposed to: a context issued with no agent has none to be exposed to and
     // is judged by what it carries, as before.
-    const noAgent = contextWith(wildcard);
-    runWithContext({ context: noAgent.context } as ToolContext, () => {
+    runWithContext(contextWithNoAgent(wildcard), () => {
       expect(canUseApp("blog")).toBe(true);
     });
   });
 
   it("a context issued with no agent (the voice device key) gets the apps it carries, not every app", () => {
-    const noAgent = contextWith([appCapability("use", "alpha")]);
-    runWithContext({ context: noAgent.context } as ToolContext, () => {
+    runWithContext(contextWithNoAgent([appCapability("use", "alpha")]), () => {
       expect(canUseApp("alpha")).toBe(true);
       expect(canUseApp("beta")).toBe(false);
       expect(canExecuteApp("alpha")).toBe(false);
@@ -111,7 +115,7 @@ describe("app permission gate", () => {
       ]);
     });
     // And with nothing in it, it gets none: before, it was read as the local operator and got them all.
-    runWithContext({ context: contextWith([]).context } as ToolContext, () => {
+    runWithContext(contextWithNoAgent([]), () => {
       expect(canUseApp("alpha")).toBe(false);
       expect(canExecuteApp("alpha")).toBe(false);
     });
