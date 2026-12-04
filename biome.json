@@ -13,7 +13,8 @@
       "!src/runtime/fixtures/turn-authority-relay.golden.json",
       "!src/runtime/fixtures/turn-metadata.golden.json",
       "!src/permissions/source/fixtures/hold.golden.json",
-      "!src/runtime/fixtures/context-lineage.golden.json"
+      "!src/runtime/fixtures/context-lineage.golden.json",
+      "!src/permissions/source/fixtures/issued-marks.golden.json"
     ]
   },
   "formatter": {
