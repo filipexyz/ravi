@@ -1553,7 +1553,11 @@ function defaultIsOperatorDirectTurn(): boolean {
   try {
     const result = resolveConnectorTurn();
     return result.ok && result.turn.speaker.kind === "owner" && result.turn.conversation === "dm";
-  } catch {
+  } catch (error) {
+    // A turn Ravi cannot classify is not the operator's own: refuse (fail closed), but keep the cause.
+    logger.child("cli:sessions").warn("create-thread: could not classify the turn; refusing the Slack home", {
+      diagnostic: errorDiagnostic(error, { operation: "sessions.create-thread" }),
+    });
     return false;
   }
 }
