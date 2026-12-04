@@ -9,7 +9,7 @@ import { parseBashCommand } from "../bash/parser.js";
 import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import type { ContextRecord } from "../router/router-db.js";
-import { appLivesInHeldWorkspace } from "../permissions/held-workspace.js";
+import { appLivesInHeldWorkspace } from "../permissions/source/held-workspace.js";
 import { discoverAppManifests, getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
 import { isAppTrusted } from "./trust.js";

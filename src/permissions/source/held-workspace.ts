@@ -2,13 +2,14 @@
  * Held turns and the agent's workspace (security review of #1089, B2). The paths read here come from host records
  * (an app manifest's folder, the agent's configured cwd) and the turn's own cwd, only to decide containment: nothing a
  * command names is opened for its content on behalf of the caller, so this module is outside the caller-file-read
- * ratchet's scope (`src/cli`, `src/sdk`, `src/apps`, `src/artifacts`).
+ * ratchet's scope (`src/cli`, `src/sdk`, `src/apps`, `src/artifacts`). It lives under `src/permissions/source/` because it also reads the turn's held mark (I5).
  */
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { RaviAppManifestRecord } from "../apps/types.js";
-import { dbGetAgent, type ContextRecord } from "../router/router-db.js";
+import type { RaviAppManifestRecord } from "../../apps/types.js";
+import { dbGetAgent, dbGetContext, type ContextRecord } from "../../router/router-db.js";
+import { isTurnHeldBelowAgent } from "../actor-limit.js";
 
 function realDir(path: string): string | null {
   try {
@@ -97,4 +98,16 @@ export function appLivesInHeldWorkspace(
   if (!appDir) return true;
   if (roots.some((root) => isInside(appDir, root))) return true;
   return appImportsReachRoots(appDir, roots);
+}
+
+/** Is this turn, or any context it was composed from, held below its agent? A chain deeper than any real composition is not proven unheld. */
+export function heldInLineage(context: ContextRecord): boolean {
+  let current: ContextRecord | null = context;
+  for (let depth = 0; current && depth < 32; depth++) {
+    if (isTurnHeldBelowAgent(current)) return true;
+    const parentId: unknown = current.metadata?.parentContextId;
+    if (typeof parentId !== "string" || !parentId) return false;
+    current = dbGetContext(parentId);
+  }
+  return current !== null;
 }

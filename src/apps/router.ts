@@ -58,8 +58,7 @@ import {
 import { logger } from "../utils/logger.js";
 import { assertStoreAppRunnable } from "./store/run-guard.js";
 import { AppStoreError } from "./store/types.js";
-import { appLivesInHeldWorkspace } from "./restricted-turn.js";
-import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { appLivesInHeldWorkspace, heldInLineage } from "../permissions/source/held-workspace.js";
 import { AppScriptError, runAppScript } from "./script-sandbox.js";
 import { checkThenArgs, collectScriptInput, readScriptSource, stageScriptOutput } from "./script-operation.js";
 import { rmSync } from "node:fs";
@@ -1198,16 +1197,4 @@ function resolveCommandTokens(command: string): string[] {
   } catch {
     return [];
   }
-}
-
-function heldInLineage(context: ContextRecord): boolean {
-  let current: ContextRecord | null = context;
-  for (let depth = 0; current && depth < 32; depth++) {
-    if (isTurnHeldBelowAgent(current)) return true;
-    const parentId: unknown = current.metadata?.parentContextId;
-    if (typeof parentId !== "string" || !parentId) return false;
-    current = dbGetContext(parentId);
-  }
-  // A chain deeper than any real composition is not proven unheld.
-  return current !== null;
 }
