@@ -142,5 +142,12 @@ describe("the allowlist of a finished family", () => {
       "turn-marks": { "src/a.ts": { lines: 1, reason } },
     });
     expect(withAllowlistCarried(next, null)).toBe(next);
+    // A file that grew beyond what its reason was written for loses the reason: the update does not carry it over.
+    const grown = {
+      version: 1,
+      method: "m",
+      families: { "turn-marks": { "src/a.ts": 3 } },
+    } as unknown as PermissionCodeBaseline;
+    expect(withAllowlistCarried(grown, previous).allowlist?.["turn-marks"]?.["src/a.ts"]).toBeUndefined();
   });
 });

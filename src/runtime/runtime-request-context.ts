@@ -26,7 +26,6 @@ import {
 } from "../permissions/agent-identity-permissions-provider.js";
 import {
   resolveContactChatOverlay,
-  USER_OVERLAY_AUTHORIZATION_MODE,
   type ContactChatOverlay,
 } from "../permissions/contact-policy-permissions-provider.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
@@ -73,7 +72,7 @@ import {
   carriesOwnerAuthority,
   isNarrowedRelay,
   isOverlayActive,
-  isOverlayLifted,
+  issuedIdentityStillHolds,
 } from "../permissions/source/issued-marks.js";
 
 export interface RuntimeRequestContextOptions {
@@ -183,19 +182,7 @@ export function startActiveRuntimeRequestContextLease(
         capabilities: buildRuntimeContextCapabilities(options.agent.id, options.sessionName, prompt),
         metadata: issued.metadata ?? {},
       });
-      const identityFields = ["actorPrincipal", "actorResolution", "actorAuthorizationMode", "agentIdentityPrincipal"];
-      // An overlay turn whose overlay is lifted now (the contact gained full access mid-turn) gained
-      // authority and lost none: it keeps its issued overlay snapshot, mode and holds until it ends,
-      // and the lift applies from the next turn. The reverse (lifted, then the power is withdrawn)
-      // still changes the mode and revokes.
-      const liftedSinceIssued =
-        issued.metadata?.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE &&
-        isOverlayLifted(current.metadata);
-      const sameIdentity = identityFields.every(
-        (field) =>
-          current.metadata[field] === issued.metadata?.[field] ||
-          (field === "actorAuthorizationMode" && liftedSinceIssued),
-      );
+      const sameIdentity = issuedIdentityStillHolds(issued.metadata, current.metadata);
       // `deny_*` (a person held below break-glass) is never fed to the
       // intersection: a deny of the admin shortcut would erase every key.
       const positive = (capabilities: ContextCapability[]) =>

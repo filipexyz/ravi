@@ -61,3 +61,36 @@ export function overlayChatRef(record: { userOverlayChat?: unknown } | null | un
     ? record.userOverlayChat
     : undefined;
 }
+
+/** The turn is narrowed to a contact's chat grants (`actorAuthorizationMode: user-overlay`); works on metadata or provenance. */
+export function isOverlayTurn(record: { actorAuthorizationMode?: unknown } | null | undefined): boolean {
+  return record?.actorAuthorizationMode === "user-overlay";
+}
+
+/** The turn carries a narrowing of its own capabilities: a narrowed relay, or a recorded set of turn capabilities. */
+export function hasTurnCapabilityNarrowing(metadata: MetadataLike): boolean {
+  if (isNarrowedRelay(metadata)) return true;
+  const count = metadata?.turnCapabilityCount;
+  if (typeof count === "number" && count > 0) return true;
+  return Array.isArray(metadata?.turnCapabilities) && (metadata.turnCapabilities as unknown[]).length > 0;
+}
+
+const IDENTITY_FIELDS = [
+  "actorPrincipal",
+  "actorResolution",
+  "actorAuthorizationMode",
+  "agentIdentityPrincipal",
+] as const;
+
+/**
+ * Whether the identity an issued turn ran with is still the one derived now (the runtime lease revokes the turn when it
+ * is not). An overlay turn whose overlay is lifted now (the contact gained full access mid-turn) gained authority and lost
+ * none: it keeps its issued overlay snapshot, mode and holds until it ends, and the lift applies from the next turn. The
+ * reverse (lifted, then the power is withdrawn) still changes the mode and revokes.
+ */
+export function issuedIdentityStillHolds(issued: MetadataLike, current: Record<string, unknown>): boolean {
+  const liftedSinceIssued = isOverlayTurn(issued) && isOverlayLifted(current);
+  return IDENTITY_FIELDS.every(
+    (field) => current[field] === issued?.[field] || (field === "actorAuthorizationMode" && liftedSinceIssued),
+  );
+}

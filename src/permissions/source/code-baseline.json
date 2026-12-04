@@ -104,15 +104,17 @@
       "src/runtime/codex-provider.ts": 1
     },
     "turn-marks": {
-      "src/cli/commands/permissions.ts": 3,
-      "src/permissions/audit-provenance.ts": 10,
+      "src/bridge/authority.ts": 2,
+      "src/cli/commands/permissions.ts": 4,
+      "src/permissions/audit-provenance.ts": 16,
+      "src/permissions/delegation.ts": 10,
       "src/runtime/turn-acting-for.ts": 5
     }
   },
   "allowlist": {
     "turn-marks": {
       "src/permissions/audit-provenance.ts": {
-        "lines": 10,
+        "lines": 16,
         "reason": "The audit record copies the marks a turn was issued with into the denial and audit log as data: the field list and its types. It records what happened and decides nothing; the readers that decide are in src/permissions/source/issued-marks.ts, hold.ts and lineage.ts."
       },
       "src/runtime/turn-acting-for.ts": {
@@ -120,8 +122,16 @@
         "reason": "Describes, for the session trace, who a turn acts for and how Ravi verified it (the module says it decides nothing): the owner flag is a field of that description, set from the issued mark, never an input to a guard."
       },
       "src/cli/commands/permissions.ts": {
-        "lines": 3,
-        "reason": "`ravi permissions show` prints, for the operator, the overlay chat and the withheld break-glass recorded in a context: display of what was issued, not a decision."
+        "lines": 4,
+        "reason": "`inferResolutionTargets`, used only by `ravi permissions resolve`, picks the subject, the agent and the chat of a grant to plan from the marks recorded in the denial; the operator applies it with `--apply`. It reads the recorded marks to choose a target, it does not decide what the turn may do."
+      },
+      "src/permissions/delegation.ts": {
+        "lines": 10,
+        "reason": "The delegation algebra: `turnCapabilities` is the name of an input of the intersection (`buildEffectiveCapabilities`), the same function the source's issuer calls. It names a parameter of the calculation, it does not read a mark off a context."
+      },
+      "src/bridge/authority.ts": {
+        "lines": 2,
+        "reason": "Issues the context of a Console bridge turn: it WRITES the authorization mode and the turn's capabilities. A producer of marks like `turn-power.ts`, not a reader of them. Declared debt: moving the bridge issuer behind the source."
       }
     }
   }

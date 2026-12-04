@@ -195,26 +195,33 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   mutant of the scan for each. `automationHoldCause` is the adapter's wrapper (it reads the ambient CLI turn) and is not
   covered by the name scan: a copy of it that read a raw mark would still be counted by the ratchet.
 - 1b-3b: how the marks a turn is issued with are READ by the code that decides on them is in one module,
-  `issued-marks.ts` (who carries the owner's authority and which contact, whether a relay is narrowed, whether the overlay
-  is active or lifted, the chat a job may bind to, the chat the overlay was issued for, and the writer that stamps a narrowed
-  relay). The bash hook, the cron guard, the org-tag guard, the runtime lease and env, the clone seed and the scope and grant
-  metadata readers call it; none reads the raw field. `issued-marks.golden.json` keeps the answers for 1353 combinations of
-  marks byte for byte, taken from the inline expressions before they moved.
-- What stays counted by the ratchet is data and display, not a decision, and each file is allowlisted in
-  `code-baseline.json` with its reason (the architecture test fails on a counted file without one, with a thin one, or with
-  a different count): `audit-provenance.ts` (10 lines) copies the marks of a turn into the audit and denial log as data;
-  `turn-acting-for.ts` (5) describes for the session trace who a turn acts for, and decides nothing; `permissions.ts`
-  (3) prints the overlay chat and the withheld break-glass of a context for the operator. Nothing else in the "turn marks"
-  family is left: 18 lines in 3 files, from 114 at the start of 1b. A new file that reads a raw mark fails the ratchet; it is
-  moved behind the source or, if it is data or display, allowlisted with its reason in the PR that adds it.
-- `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
-  authority mode, counts), so it can never disagree with them.
-- Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the
-  metadata of eight fixtures (no grant, profile grant, someone else governs the chat, blocked contact, unknown
-  contact, installation owner, task barrier, full-access agent), taken from the code before this change; a byte of
-  difference is a change of the power a person's turn runs with and is never fixed by editing the fixture. The same test
-  counts exactly one read of the source per direct human turn and none for a turn that is not, and proves the trace hash
-  is the hash of the issued context. A source that returned another set fails the golden (mutant).
+  `issued-marks.ts` (who carries the owner's authority and which contact, whether a relay is narrowed, whether the overlay is
+  active or lifted, whether the turn is narrowed to a contact's chat grants, whether it carries a narrowing of its own
+  capabilities, whether the identity an issued turn ran with still holds now, the chat a job may bind to, the chat the overlay
+  was issued for, and the writer that stamps a narrowed relay); `lineage.ts` drops what a caller supplied of a derived
+  context's limits. The bash hook, the cron guard, the org-tag guard, the Omie identity, the runtime lease and env, the
+  clone seed, the registry and the scope and grant-metadata readers call them; none reads those raw fields. Two goldens keep
+  the answers byte for byte, taken from the inline expressions before they moved: `issued-marks.golden.json` (1353
+  combinations) and `issued-marks-decisions.golden.json` (the mode and the capability narrowing, 432 issued/current identity
+  pairs for the lease, 91 derived contexts). `overlayChatRef` is the one reader the golden does not prove equal to its
+  original: the old reader tested the truthiness of the provenance field and called `.replace` on it, and the new one also
+  refuses a value that is not a string (the provenance type is `string | undefined`).
+- The ruler's "turn marks" family counts the raw names of what a turn is issued with: `actorBreakGlassWithheld`,
+  `relayCallerUnrestricted`, `ownerAuthority`, `relayNarrowing`, `userOverlay`, and, since the review of 1b-3b,
+  `actorAuthorizationMode`, `turnCapabilityCount` and `turnCapabilities`. Widening the pattern RAISED the count (from 18 to
+  47 lines), and the migration of the decisions that read them brought it down to 37 lines in 5 files. Of the 18 lines that
+  were counted before the widening, about 5 left by renaming a local variable and an input field that carried a mark's name
+  or by rewording a comment, not by moving a decision; the rest moved behind the source.
+- What the ruler still counts is data, display or a producer of marks, never a decision, and each file is allowlisted in
+  `code-baseline.json` with its line count and its reason (the architecture test fails on a counted file with no entry, a
+  thin reason or a different count, and an update drops the reason of a file that grew): `audit-provenance.ts` (16) copies
+  the marks of a turn into the audit and denial log as data; `turn-acting-for.ts` (5) describes for the session trace who a
+  turn acts for, and decides nothing; `delegation.ts` (10) is the delegation algebra, where `turnCapabilities` names an input
+  of the intersection, not a mark read off a context; `permissions.ts` (4) is `inferResolutionTargets` of `permissions
+  resolve`, which picks the target of a grant to plan from the marks recorded in the denial (the operator applies it with
+  `--apply`); `bridge/authority.ts` (2) is the issuer of a Console bridge turn, which WRITES the mode and the turn's
+  capabilities. Declared debt: the bridge issuer and the audit provenance record are the two places that still know the
+  names of the marks; moving the issuer behind the source is the only item of the 1b that is not done.
 
 ## Gateway checks (media send, Knowledge, mailbox, calendar)
 

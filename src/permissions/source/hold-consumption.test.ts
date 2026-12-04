@@ -46,11 +46,27 @@ function importedFromHold(text: string): Set<string> {
   return names;
 }
 
+/** The local names a file gives to the source's answers (`import { isTurnHeldBelowAgent as held }`). */
+function aliasesFromHold(text: string): Set<string> {
+  const aliases = new Set<string>();
+  for (const match of text.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+["'][^"']*source\/hold\.js["']/g)) {
+    for (const part of match[1]!.split(",")) {
+      const alias = part
+        .trim()
+        .split(/\s+as\s+/)[1]
+        ?.trim();
+      if (alias) aliases.add(alias);
+    }
+  }
+  return aliases;
+}
+
 /** Every use of the names in the given files that is not an import from the source followed by a call. */
 export function findOffenders(files: Readonly<Record<string, string>>): string[] {
   const offenders: string[] = [];
   for (const [file, text] of Object.entries(files)) {
     const imported = importedFromHold(text);
+    const aliases = aliasesFromHold(text);
     let block: "import" | "export" | null = null;
     text.split("\n").forEach((line, index) => {
       const where = `${file}:${index + 1} ${line.trim()}`;
@@ -63,6 +79,15 @@ export function findOffenders(files: Readonly<Record<string, string>>): string[]
       if (opensImport && !/\bfrom\s+["']/.test(line)) block = "import";
       else if (opensExport && !/\}/.test(line)) block = "export";
       else if (block && closes) block = null;
+      if (!inImport && !inExport) {
+        for (const alias of aliases) {
+          for (const use of line.matchAll(new RegExp(`\\b${alias}\\b`, "g"))) {
+            const after = line.slice(use.index! + alias.length);
+            const before = line.slice(0, use.index!);
+            if (!/^\s*\(/.test(after) && !before.endsWith(".")) offenders.push(`alias not a call: ${where}`);
+          }
+        }
+      }
       for (const match of line.matchAll(new RegExp(NAME_SOURCE, "g"))) {
         const name = match[1]!;
         const before = line.slice(0, match.index!);
@@ -157,6 +182,11 @@ describe("the scan refuses every way a file could answer under those names itsel
     refused(`${HOLD_IMPORT}const checks = [\n  isTurnHeldBelowAgent,\n];\n`, /not a call/);
     refused(`${HOLD_IMPORT}const held = contexts.filter(isTurnHeldBelowAgent);\n`, /not a call/);
     refused(`${HOLD_IMPORT}const f = isTurnHeldBelowAgent;\n`, /not a call/);
+    // An alias of the source's answer is the same answer: used as a value it escapes by another name.
+    refused(
+      'import { isTurnHeldBelowAgent as held } from "../permissions/source/hold.js";\nconst held2 = contexts.filter(held);\n',
+      /alias/,
+    );
   });
 
   it("refuses a field read, a property definition and a name that does not come from the source", () => {

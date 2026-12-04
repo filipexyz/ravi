@@ -18,9 +18,9 @@ import { canWithCapabilityContext, materializeSubjectCapabilities } from "../per
 import {
   contextRestsOnContactGrant,
   contextRestsOnProfile,
+  dropCallerSuppliedTurnLimits,
   inheritedTurnLimits,
   relayCallerContextIdOf,
-  TURN_LIMIT_METADATA_KEYS,
 } from "../permissions/source/lineage.js";
 import { TURN_SCOPED_AUTHORITY_KIND } from "../permissions/delegation.js";
 import { isRuntimeContextLive } from "./context-liveness.js";
@@ -629,8 +629,7 @@ function buildDerivedContextMetadata(
 
   // The marks that hold a turn below its agent are host-owned like the lineage:
   // a child carries the parent's, and caller-supplied metadata cannot forge or drop them.
-  for (const key of TURN_LIMIT_METADATA_KEYS) delete derived[key];
-  if (derived.actorAuthorizationMode === "user-overlay") delete derived.actorAuthorizationMode;
+  dropCallerSuppliedTurnLimits(derived);
   Object.assign(derived, inheritedTurnLimits(parent).metadata);
 
   // A child cannot discard or replace the parent's live bridge lease.

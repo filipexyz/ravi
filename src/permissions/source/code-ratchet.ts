@@ -67,7 +67,8 @@ export function withAllowlistCarried(
     const kept: Record<string, AllowlistedFile> = {};
     for (const [file, entry] of Object.entries(files)) {
       const lines = next.families[family]?.[file];
-      if (lines !== undefined) kept[file] = { lines, reason: entry.reason };
+      // A count that rose beyond what the reason was written for keeps no reason: someone writes it again, in the diff.
+      if (lines !== undefined && lines <= entry.lines) kept[file] = { lines, reason: entry.reason };
     }
     if (Object.keys(kept).length > 0) allowlist[family] = kept;
   }

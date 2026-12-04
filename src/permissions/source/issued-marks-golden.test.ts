@@ -15,6 +15,7 @@ import {
   isNarrowedRelay,
   isOverlayActive,
   isOverlayLifted,
+  narrowedRelayMark,
   overlayChatRef,
   ownerContactOfTurn,
 } from "./issued-marks.js";
@@ -85,5 +86,13 @@ describe("how the marks a turn is issued with are read (golden)", () => {
     }
     expect(existsSync(GOLDEN_PATH)).toBe(true);
     expect(text).toBe(readFileSync(GOLDEN_PATH, "utf8"));
+  });
+});
+
+describe("the writer pairs with its reader", () => {
+  it("stamps exactly the mark isNarrowedRelay reads, and nothing else", () => {
+    expect(narrowedRelayMark()).toEqual({ relayNarrowing: true });
+    expect(isNarrowedRelay(narrowedRelayMark())).toBe(true);
+    expect(isNarrowedRelay({})).toBe(false);
   });
 });

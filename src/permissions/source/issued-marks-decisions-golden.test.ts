@@ -1,5 +1,5 @@
-// The golden of four more decisions that read the marks a turn is issued with, taken from the expressions as they were written
-// inline in the consumers (PR 1b-3b of the permission source, after the review that found them outside the ratchet): whether a
+// The golden of four more decisions that read the marks a turn is issued with, taken (in the commit before the readers
+// existed) from the expressions as they were written inline in the consumers (PR 1b-3b of the permission source, after the review that found them outside the ratchet): whether a
 // turn is narrowed to a contact's chat grants (bash hook, Omie identity, scope), whether a turn carries a narrowing of its own
 // capabilities (bash hook), whether the identity an issued turn ran with still holds now (the runtime lease), and what a derived
 // context keeps of its parent's limits (the registry). The fixture is taken before the readers exist and kept byte for byte by
@@ -10,36 +10,20 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { hasTurnCapabilityNarrowing, isOverlayTurn, issuedIdentityStillHolds } from "./issued-marks.js";
+import { dropCallerSuppliedTurnLimits } from "./lineage.js";
 
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "issued-marks-decisions.golden.json");
 
 type Metadata = Record<string, unknown> | null | undefined;
 
-/** The expressions as they were inline in the consumers, copied verbatim (the oracle of the golden). */
 const READERS = {
-  // bash/hook.ts isUserOverlayTurn; apps/omie-orders/identity.ts contactGoverned; permissions/scope.ts
-  isOverlayTurn: (metadata: Metadata) => metadata?.actorAuthorizationMode === "user-overlay",
-  // bash/hook.ts hasTurnCapabilityNarrowing
-  hasTurnCapabilityNarrowing: (metadata: Metadata) => {
-    if (metadata?.relayNarrowing === true) return true;
-    const count = metadata?.turnCapabilityCount;
-    if (typeof count === "number" && count > 0) return true;
-    return Array.isArray(metadata?.turnCapabilities) && (metadata.turnCapabilities as unknown[]).length > 0;
-  },
-  // runtime/runtime-request-context.ts, the lease: the identity an issued turn ran with, against the one derived now
-  issuedIdentityStillHolds: (issued: Metadata, current: Record<string, unknown>) => {
-    const identityFields = ["actorPrincipal", "actorResolution", "actorAuthorizationMode", "agentIdentityPrincipal"];
-    const liftedSinceIssued = issued?.actorAuthorizationMode === "user-overlay" && current?.userOverlay === "lifted";
-    return identityFields.every(
-      (field) => current[field] === issued?.[field] || (field === "actorAuthorizationMode" && liftedSinceIssued),
-    );
-  },
-  // runtime/context-registry.ts: what a derived context drops of the limits the caller supplied, before the parent's are put back
+  isOverlayTurn,
+  hasTurnCapabilityNarrowing,
+  issuedIdentityStillHolds,
   withoutCallerSuppliedTurnLimits: (derived: Record<string, unknown>) => {
     const out = { ...derived };
-    for (const key of ["actorBreakGlassWithheld", "relayNarrowing", "relayCallerUnrestricted", "userOverlayChat"])
-      delete out[key];
-    if (out.actorAuthorizationMode === "user-overlay") delete out.actorAuthorizationMode;
+    dropCallerSuppliedTurnLimits(out);
     return out;
   },
 };

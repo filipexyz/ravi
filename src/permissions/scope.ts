@@ -20,7 +20,7 @@ import { closeNats } from "../nats.js";
 import type { ContextRecord, ContextSource } from "../router/router-db.js";
 import type { SessionEntry } from "../router/types.js";
 import type { ScopeType } from "../cli/decorators.js";
-import { overlayChatRef } from "./source/issued-marks.js";
+import { isOverlayTurn, overlayChatRef } from "./source/issued-marks.js";
 
 /**
  * Flush pending audit events and exit the process.
@@ -145,7 +145,7 @@ function buildScopeDenialDiagnosis(
     const detailPrefix = `Agent identity scope denied for ${grant}: ${identityPrincipal}`;
 
     const overlayChat = overlayChatRef(provenance);
-    if (provenance.actorAuthorizationMode === "user-overlay" && overlayChat) {
+    if (isOverlayTurn(provenance) && overlayChat) {
       const chat = overlayChat;
       const chatId = chat.replace(/^chat:/, "");
       const actorLabel = formatPrincipalLabel(actorPrincipal, provenance.actorDisplayName);
