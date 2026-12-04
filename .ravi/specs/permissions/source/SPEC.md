@@ -324,6 +324,12 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   test (`DECLARED_CHANGES`): a half-formed capability asked of a child context (an empty permission or object id) that the
   parent's wildcard would cover failed in the context's own schema with no code; it is now refused as `PERMISSION_DENIED`
   ("Capability not granted by parent context") before anything is asked. Both refuse; the change is the error.
+- The resource questions are answered by `getResourcePermissionSource()` (`source/local-resource.ts`), the same calculation the
+  default local source runs (`resourceAccessCalculation`, shared) but with no person-turn calculation wired, so it never reaches
+  into the runtime. The modules the runtime itself imports (the scope gate, the context registry, shell automation, the cron-shell
+  allowlist) cannot ask the default source: it imports the runtime, and the cycle makes a module read a constant before it
+  exists (`Cannot access 'X' before initialization`, found by the CI on this PR). A person-turn question to the resource source
+  fails with `AUTHORITY_UNAVAILABLE`.
 - A source that cannot answer is never a yes. The commands that answer a person (`assertShellAutomationAuthorized`, the
   child context) raise the source's error; the scope gate and the cron-shell allowlist refuse (a door that can only open stays
   shut).
