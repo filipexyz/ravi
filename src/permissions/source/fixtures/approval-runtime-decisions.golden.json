@@ -1,0 +1,1250 @@
+{
+  "runtime|chain=default|surface=dm-admin|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-admin|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-admin|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-admin|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-admin|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-admin|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-admin|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-admin|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-agent-actor|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-blocked-admin|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-lead|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-lead|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-lead|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-lead|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-lead|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-lead|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar use:tool:: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o ",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-lead|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar :tool:Bash: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=dm-unresolved|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=group-lead|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=group-lead|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=group-lead|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=group-lead|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=group-lead|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=group-lead|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=group-lead|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=admin-but-denied|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=slack-lead|set=admin-but-denied|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=slack-lead|set=admin-but-denied|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 2
+  },
+  "runtime|chain=default|surface=slack-lead|set=admin-system|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=admin-system|asks=half-no-object": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=admin-system|asks=half-no-permission": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=all-wildcard|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=all-wildcard|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=all-wildcard|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=execute-any-group|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=execute-any-group|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=execute-any-group|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=slack-lead|set=none|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=slack-lead|set=none|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=default|surface=slack-lead|set=the-capability|asks=complete": {
+    "allowed": true,
+    "approved": false,
+    "inherited": true,
+    "reason": "",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=the-capability|asks=half-no-object": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=default|surface=slack-lead|set=the-capability|asks=half-no-permission": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-admin|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-admin|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=external-authority-only|surface=dm-admin|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-agent-actor|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-agent-actor|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=external-authority-only|surface=dm-agent-actor|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-blocked-admin|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-blocked-admin|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=external-authority-only|surface=dm-blocked-admin|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-lead|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-lead|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=external-authority-only|surface=dm-lead|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-unresolved|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=external-authority-only|surface=dm-unresolved|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=external-authority-only|surface=dm-unresolved|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-admin|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-admin|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=unknown-provider|surface=dm-admin|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-agent-actor|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-agent-actor|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=unknown-provider|surface=dm-agent-actor|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-blocked-admin|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-blocked-admin|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=unknown-provider|surface=dm-blocked-admin|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-lead|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-lead|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=unknown-provider|surface=dm-lead|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "promptPosted": false,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-unresolved|set=admin-system|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  },
+  "runtime|chain=unknown-provider|surface=dm-unresolved|set=none|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 0
+  },
+  "runtime|chain=unknown-provider|surface=dm-unresolved|set=the-capability|asks=complete": {
+    "allowed": false,
+    "approved": false,
+    "inherited": false,
+    "reason": "Timeout — nenhuma resposta em 5 minutos.",
+    "promptPosted": true,
+    "capabilitiesAfter": 1
+  }
+}

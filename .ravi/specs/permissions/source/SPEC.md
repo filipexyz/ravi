@@ -329,9 +329,22 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   approve). The only rows that differ are 17, declared in the test (`DECLARED_CHANGES`), all toward NO: a half-asked requirement
   that a wildcard used to cover is covered by nobody (15 rows), and a blocked or pending contact with the owner tag is no
   owner of an org decision (2 rows).
-- A source that cannot answer is never a yes. Every one of these checks only OPENS something (a grantor, an inherited capability,
-  a held admin): on a failed read the same admin is no grantor, holds no admin and a set covers nothing
-  (`approval-source-unavailable.test.ts`).
+- `authorizeRuntimeContext` (the approval service on a turn's context) is covered by its own golden,
+  `approval-runtime-decisions.golden.json`, taken from the code before the move: 7 surfaces (a Slack turn; a direct chat of a
+  requester who may grant, who may not, whose contact is blocked, whose actor is an agent or is unresolved; a group), 6
+  capability sets and 3 shapes of ask, plus three provider chains for the direct chats. Every question with all three fields is
+  byte for byte the same. A question with an empty permission, object type or object id (84 rows) is now refused before anyone is
+  asked, with its own reason (`runtime_capability_incomplete`): 28 of those rows used to be inherited by a holder of a wildcard,
+  40 posted a card for a capability with no object (approved, it stored one), 16 were already refused by another guard. None moves
+  toward allowed or toward a prompt.
+- A source that cannot answer is never a yes and never a card. The checks that only OPEN something (a grantor, a held admin, a
+  cover, the direct-chat guard) answer NO on a failed read: the same admin is no grantor, holds no admin and a set covers nothing
+  (`approval-source-unavailable.test.ts`). `authorizeRuntimeContext` refuses with the cause (`runtime_authority_unavailable`) and
+  asks NOBODY: during an outage a prompt for every tool would be a storm of cards, and a person could grant what the source could
+  not decide (`approval-runtime-decisions-golden.test.ts`).
+- An agent as the actor of a direct chat is not refused by the direct-chat guard (the guard asks only about a contact); it cannot
+  approve, because the approval is decided by the verified sender of the channel, which resolves to a contact. The golden rows
+  `surface=dm-agent-actor` pin that the prompt is posted.
 - Remaining in this area by design: the lines of the marks a turn was issued with that only copy them as data (audit record,
   trace description, delegation inputs) stay allowlisted with their reason; three lines of user-facing text name the owner tag so a
   person knows whom to ask. The mutant "a half-asked requirement is covered" survives by design: the caller's guard and the source's
