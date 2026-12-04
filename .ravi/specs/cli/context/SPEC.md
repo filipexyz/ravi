@@ -212,7 +212,9 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
 - Check then read is one pass for a held turn (`readCallerFileOnce`): the path is resolved
   through links, the REAL path is checked, the file is opened once with `O_NOFOLLOW`, and the
   bytes come from that open descriptor; a non-regular file, a file with more than one hard
-  link and a path whose inode or real path changed while it was open are refused. The
+  link and a path whose inode or real path changed while it was open are refused. A FIFO or device at the
+  path is refused BEFORE the path is resolved (Bun's `realpathSync` opens what it resolves and would wait on a
+  writer forever), and the open itself is `O_NONBLOCK` for one swapped in after the check. The
   residual window is a swap of a directory ABOVE the file between the resolution and the
   open; the check after the open narrows it, it does not close it. The Slack canvas
   publisher (`canvas-artifact-publish`) reads the hash and the markdown of the artifact's

@@ -26,6 +26,7 @@ import { AgendaCommands } from "./commands/agenda.js";
 import { ArtifactsCommands } from "./commands/artifacts.js";
 import { DevinSessionCommands } from "./commands/devin.js";
 import { SlackCommands } from "./commands/slack.js";
+import { execFileSync } from "node:child_process";
 import { readCallerFileOnce } from "./caller-cwd.js";
 import { runWithContext, type ToolContext } from "./context.js";
 
@@ -358,6 +359,29 @@ describe("commands that read a caller-named file refuse before they read it (tur
     const viaHard = await failure(() => runWithContext(reader(), () => readCallerFileOnce(original)));
     expect(`${viaHard.code ?? ""} ${viaHard.message}`).toMatch(/PERMISSION_DENIED/);
   });
+
+  it("readCallerFileOnce refuses a FIFO at the path, and one swapped in after the check, without blocking", async () => {
+    const fifo = join(workspace, "present.fifo");
+    execFileSync("mkfifo", [fifo]);
+    const present = await failure(() => runWithContext(reader(), () => readCallerFileOnce(fifo)));
+    expect(`${present.code ?? ""} ${present.message}`).toMatch(/PERMISSION_DENIED.*not a regular file/);
+
+    // The race: a regular file passes the check and a FIFO takes its place before the open. Without O_NONBLOCK that
+    // open waits for a writer forever (this test would hang, not fail).
+    const raced = join(workspace, "raced-to-fifo.md");
+    writeFileSync(raced, "# mine\n");
+    const swapped = await failure(() =>
+      runWithContext(reader(), () =>
+        readCallerFileOnce(raced, {
+          beforeOpen: () => {
+            rmSync(raced);
+            execFileSync("mkfifo", [raced]);
+          },
+        }),
+      ),
+    );
+    expect(`${swapped.code ?? ""} ${swapped.message}`).toMatch(/PERMISSION_DENIED.*not a regular file/);
+  }, 5000);
 
   it("readCallerFileOnce refuses a file that gets a second hard link between the check and the read", async () => {
     const file = join(workspace, "linked-late.md");
