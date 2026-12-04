@@ -82,6 +82,36 @@ describe("safeRealpathSync", () => {
     expect(result.stdout).toBe(fifo);
   });
 
+  it("resolves a RELATIVE link target from the real directory, not the lexical one (security: ~/.aws/credentials escape)", async () => {
+    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
+    // physical: dir/a/b/c/f -> ../../secret  == dir/a/secret
+    mkdirSync(join(dir, "a", "b", "c"), { recursive: true });
+    mkdirSync(join(dir, "q1", "q2", "q3", "q4"), { recursive: true });
+    writeFileSync(join(dir, "a", "secret"), "REAL");
+    // a decoy where the LEXICAL reading would land: dir/q1/q2/secret
+    writeFileSync(join(dir, "q1", "q2", "secret"), "DECOY");
+    symlinkSync(join(dir, "a", "b", "c"), join(dir, "q1", "q2", "q3", "q4", "e"));
+    symlinkSync("../../secret", join(dir, "a", "b", "c", "f"));
+    const viaDirLink = join(dir, "q1", "q2", "q3", "q4", "e", "f");
+    const expected = realpathSync(viaDirLink);
+    expect(expected).toBe(join(realpathSync(dir), "a", "secret"));
+    expect(safeRealpathSync(viaDirLink)).toBe(expected);
+    expect(await safeRealpath(viaDirLink)).toBe(expected);
+  });
+
+  it("walks a '..' after a directory-symlink inside a link target physically, like realpathSync", async () => {
+    const { safeRealpathSync, safeRealpath } = await import("./safe-realpath.js");
+    mkdirSync(join(dir, "real1", "inner"), { recursive: true });
+    writeFileSync(join(dir, "real1", "marker"), "M");
+    symlinkSync(join(dir, "real1", "inner"), join(dir, "dl"));
+    const chain = join(dir, "chain");
+    symlinkSync("dl/../marker", chain); // OS: dl -> real1/inner, '..' -> real1, so real1/marker
+    const expected = realpathSync(chain);
+    expect(expected).toBe(join(realpathSync(dir), "real1", "marker"));
+    expect(safeRealpathSync(chain)).toBe(expected);
+    expect(await safeRealpath(chain)).toBe(expected);
+  });
+
   it("follows a symlink to a FIFO by hand and returns the FIFO, not a hang", () => {
     const result = probe(
       `import { safeRealpathSync } from "./src/fs/safe-realpath.ts"; console.log(safeRealpathSync(process.env.LINK))`,

@@ -27,7 +27,7 @@ import {
   statSync,
 } from "node:fs";
 import { lstat, readlink, realpath as realpathAsync } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const NOT_A_REGULAR_FILE = "NOT_A_REGULAR_FILE";
 
@@ -82,46 +82,91 @@ export function followedSpecialFileKind(path: string): SpecialKind | null {
 
 const MAX_LINKS = 40;
 
+function elooped(path: string): NodeJS.ErrnoException {
+  const error = new Error(`ELOOP: too many symbolic links encountered, realpath '${path}'`) as NodeJS.ErrnoException;
+  error.code = "ELOOP";
+  return error;
+}
+
 /**
- * `realpathSync` that does not block on a special file. A symlink chain is walked by hand with
- * `lstat`/`readlink` (bounded); only a final component that is a regular file or directory goes
- * through the native `realpath`. A special final component keeps its name under the real
- * directory. Missing paths throw `ENOENT` exactly as `realpathSync` does.
+ * Where a symlink points, the way the OS reads it, with every `..` already folded PHYSICALLY.
+ *
+ * A relative target is relative to the REAL directory that holds the link (`realDir`), never to the lexical spelling of
+ * the path: a directory in the middle can itself be a symlink of a different depth. And a `..` that follows a
+ * directory-symlink inside the target must go up from the directory the link points to, not from its name, so neither
+ * `path.resolve` nor the runtime's own path handling can be trusted to fold it: each `..` resolves the prefix
+ * accumulated so far and then takes its parent. `resolvePrefix` is the (shared-budget) walk of the caller.
+ * What remains has no `.` or `..`, so `join` on plain names is exact.
  */
-export function safeRealpathSync(path: string, options: { native?: boolean } = {}): string {
-  const real = options.native ? realpathSync.native : realpathSync;
+function foldTarget(realDir: string, target: string, resolvePrefix: (prefix: string) => string): string {
+  let acc = isAbsolute(target) ? sep : realDir;
+  for (const segment of target.split(sep)) {
+    if (segment === "" || segment === ".") continue;
+    acc = segment === ".." ? dirname(resolvePrefix(acc)) : join(acc, segment);
+  }
+  return acc;
+}
+
+async function foldTargetAsync(
+  realDir: string,
+  target: string,
+  resolvePrefix: (prefix: string) => Promise<string>,
+): Promise<string> {
+  let acc = isAbsolute(target) ? sep : realDir;
+  for (const segment of target.split(sep)) {
+    if (segment === "" || segment === ".") continue;
+    acc = segment === ".." ? dirname(await resolvePrefix(acc)) : join(acc, segment);
+  }
+  return acc;
+}
+
+/** The walk; `budget` is shared with the nested prefix walks so a link that points through itself ends in ELOOP. */
+function walkSync(path: string, real: (p: string) => string, budget: { left: number }): string {
   let current = resolve(path);
-  for (let links = 0; links <= MAX_LINKS; links += 1) {
+  for (;;) {
     const stats = lstatSync(current);
     if (stats.isSymbolicLink()) {
-      const target = readlinkSync(current);
-      current = isAbsolute(target) ? resolve(target) : resolve(dirname(current), target);
+      if (budget.left-- <= 0) throw elooped(path);
+      current = foldTarget(real(dirname(current)), readlinkSync(current), (prefix) => walkSync(prefix, real, budget));
       continue;
     }
     if (specialKind(stats)) return join(real(dirname(current)), basename(current));
     return real(current);
   }
-  const error = new Error(`ELOOP: too many symbolic links encountered, realpath '${path}'`) as NodeJS.ErrnoException;
-  error.code = "ELOOP";
-  throw error;
 }
 
-/** Async twin of {@link safeRealpathSync}: same walk, same result, never parks on a special file. */
-export async function safeRealpath(path: string): Promise<string> {
+async function walkAsync(path: string, budget: { left: number }): Promise<string> {
   let current = resolve(path);
-  for (let links = 0; links <= MAX_LINKS; links += 1) {
+  for (;;) {
     const stats = await lstat(current);
     if (stats.isSymbolicLink()) {
-      const target = await readlink(current);
-      current = isAbsolute(target) ? resolve(target) : resolve(dirname(current), target);
+      if (budget.left-- <= 0) throw elooped(path);
+      current = await foldTargetAsync(await realpathAsync(dirname(current)), await readlink(current), (prefix) =>
+        walkAsync(prefix, budget),
+      );
       continue;
     }
     if (specialKind(stats)) return join(await realpathAsync(dirname(current)), basename(current));
     return realpathAsync(current);
   }
-  const error = new Error(`ELOOP: too many symbolic links encountered, realpath '${path}'`) as NodeJS.ErrnoException;
-  error.code = "ELOOP";
-  throw error;
+}
+
+/**
+ * `realpathSync` that does not block on a special file. A symlink chain is walked by hand with
+ * `lstat`/`readlink` (bounded by one budget of {@link MAX_LINKS} links, nested walks included); only a final component
+ * that is a regular file or directory goes through the native `realpath`. A special final component keeps its name
+ * under the real directory. Missing paths throw `ENOENT` exactly as `realpathSync` does. The INPUT path is normalized
+ * lexically first (`..` after a directory-symlink folds textually), the same as the native call does; link TARGETS are
+ * read physically (see {@link foldTarget}).
+ */
+export function safeRealpathSync(path: string, options: { native?: boolean } = {}): string {
+  const real = options.native ? realpathSync.native : realpathSync;
+  return walkSync(path, real, { left: MAX_LINKS });
+}
+
+/** Async twin of {@link safeRealpathSync}: same walk, same result, never parks on a special file. */
+export async function safeRealpath(path: string): Promise<string> {
+  return walkAsync(path, { left: MAX_LINKS });
 }
 
 /** Refuse anything that is not a regular file (directories included); follows symlinks. */

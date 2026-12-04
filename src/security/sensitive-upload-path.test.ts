@@ -46,6 +46,20 @@ describe("files Ravi never uploads or sends as media", () => {
     expect(sensitiveUploadReason(file(join(home, ".ravi", "credentials.json")), options())).toBe("ravi_state");
   });
 
+  it("refuses a credential reached through a relative link inside a directory-symlink of another depth", () => {
+    // physical: work/a/b/c/f -> ../../../home/.aws/credentials (up from c: b, a, work... lands on home/.aws)
+    const credentials = file(join(home, ".aws", "credentials"), "AWS_SECRET");
+    const physicalDir = join(outside, "a", "b", "c");
+    mkdirSync(physicalDir, { recursive: true });
+    mkdirSync(join(outside, "q1", "q2", "q3", "q4"), { recursive: true });
+    symlinkSync(physicalDir, join(outside, "q1", "q2", "q3", "q4", "e"));
+    symlinkSync(join("..", "..", "..", "..", "home", ".aws", "credentials"), join(physicalDir, "f"));
+    const viaLinks = join(outside, "q1", "q2", "q3", "q4", "e", "f");
+    // the OS (and the old realpath) read the link from the REAL directory; so must the guard
+    expect(realpathSync(viaLinks)).toBe(realpathSync(credentials));
+    expect(sensitiveUploadReason(viaLinks, options())).toBe("credential_directory");
+  });
+
   it("refuses every credentials directory under home", () => {
     for (const dir of [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh"]) {
       expect(sensitiveUploadReason(file(join(home, dir, "anything.txt")), options())).toBe("credential_directory");
