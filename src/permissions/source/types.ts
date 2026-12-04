@@ -46,7 +46,12 @@ export interface SnapshotAnyQuery {
 export type ResourceSubject =
   | { readonly kind: "local-operator" }
   | { readonly kind: "agent"; readonly agentId: string }
-  | { readonly kind: "context"; readonly context: CapabilityContextLike };
+  | {
+      readonly kind: "context";
+      readonly context: CapabilityContextLike;
+      /** The agent of the scope, for a context that carries none. Applied by the source, inside its read. */
+      readonly agentId?: string;
+    };
 
 /**
  * "May this subject do `permission` on any of these names of the object?": the question the resource checks of the

@@ -113,7 +113,7 @@ describe("SettingsCommands", () => {
     expect(settingsStore["permissions.provider_ids"]).toBe("external-authority");
   });
 
-  it("refuses the permissions.source.<area> flags to a scoped caller, for set and delete, and leaves them on legacy", () => {
+  it("refuses any permissions.source.* key to a scoped caller, for set and delete (the prefix guard)", () => {
     scopeEnforced = true;
     settingsStore = {};
     const commands = new SettingsCommands();

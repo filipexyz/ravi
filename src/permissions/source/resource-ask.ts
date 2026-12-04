@@ -1,14 +1,25 @@
 import { logger } from "../../utils/logger.js";
+import type { ScopeContext } from "../scope.js";
 import { getLocalPermissionSource } from "./local-default.js";
-import { permissionSourceMode, type PermissionSourceArea } from "./mode.js";
 import { PermissionSourceError, type PermissionSource, type ResourceSubject } from "./types.js";
 
 const log = logger.child("permissions:source");
 
 /**
- * The migration seam of a resource check ("may this subject do `permission` on this object?"), the sibling of
- * `askSnapshotSource`. While the area's flag is `legacy` (the default) it returns `null` and the caller keeps the code
- * that decides today, untouched. With the flag at `source` it asks the permission source and returns its yes or no.
+ * Who is asking, from the scope of the running command. An issued context comes first, exactly as
+ * `permissions/scope.ts` does: a context carries what it was issued, with or without an agent. Only a scope with no
+ * context and no agent is the local operator (the terminal of the person who runs Ravi). Before, mail and calendar
+ * looked at the agent first, so a context issued without an agent was treated as the operator and allowed everything.
+ */
+export function resourceSubjectOf(ctx: Pick<ScopeContext, "agentId" | "context">): ResourceSubject {
+  if (ctx.context) return { kind: "context", context: ctx.context, ...(ctx.agentId ? { agentId: ctx.agentId } : {}) };
+  if (!ctx.agentId) return { kind: "local-operator" };
+  return { kind: "agent", agentId: ctx.agentId };
+}
+
+/**
+ * "May this subject do `permission` on any of the names of this object?", asked of the permission source: the one place
+ * that decides the mailbox and calendar grants. There is no second path.
  *
  * A source that cannot answer is NOT turned into "permission denied": the `PermissionSourceError` (with its code and the
  * real cause) is logged and raised, so the command says "authority unavailable" and not "no permission" (invariant I6:
@@ -16,14 +27,12 @@ const log = logger.child("permissions:source");
  * the honest answer there (the prompt-side seam, `askSnapshotSource`, refuses instead).
  */
 export function askResourceSource(
-  area: PermissionSourceArea,
   subject: ResourceSubject,
   permission: string,
   objectType: string,
   objectIds: readonly string[],
   source?: PermissionSource,
-): boolean | null {
-  if (permissionSourceMode(area) !== "source") return null;
+): boolean {
   try {
     return (source ?? getLocalPermissionSource()).decide({
       kind: "resource-access",
@@ -35,7 +44,6 @@ export function askResourceSource(
   } catch (error) {
     if (error instanceof PermissionSourceError) {
       log.warn("The permission source could not answer a resource check", {
-        area,
         code: error.code,
         error: error.message,
       });

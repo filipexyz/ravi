@@ -1,36 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { dbDeleteSetting, dbSetSetting } from "../../router/router-db.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { describe, expect, it } from "bun:test";
 import { createLocalPermissionSource } from "./local.js";
-import { askResourceSource } from "./resource-ask.js";
+import { askResourceSource, resourceSubjectOf } from "./resource-ask.js";
 import { PermissionSourceError, type PermissionSource } from "./types.js";
-
-let stateDir: string | null = null;
 
 const operator = { kind: "local-operator" as const };
 
 describe("askResourceSource", () => {
-  beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-resource-ask-test-");
-  });
-  afterEach(async () => {
-    await cleanupIsolatedRaviState(stateDir);
-    stateDir = null;
-  });
-
-  it("with the flag off it returns null and never asks, even a source that would throw", () => {
-    const throwing = createLocalPermissionSource({
-      resourceAccess() {
-        throw new Error("must not be asked");
+  it("returns what the source decides, trying the names in order", () => {
+    const asked: string[] = [];
+    const yes = createLocalPermissionSource({
+      resourceAccess(_s, _p, _t, id) {
+        asked.push(id);
+        return id === "m2";
       },
     });
-    dbDeleteSetting("permissions.source.gateway");
-    expect(askResourceSource("gateway", operator, "read", "mailbox", ["m1"], throwing)).toBeNull();
-    expect(throwing.status().reads + throwing.status().failures).toBe(0);
+    expect(askResourceSource(operator, "read", "mailbox", ["m1", "m2", "m3"], yes)).toBe(true);
+    expect(asked).toEqual(["m1", "m2"]);
+    expect(askResourceSource(operator, "read", "mailbox", ["m1"], yes)).toBe(false);
   });
 
-  it("with the flag on, a source that cannot answer raises its own error with the cause: never a quiet 'denied'", () => {
-    dbSetSetting("permissions.source.gateway", "source");
+  it("a source that cannot answer raises its own error with the cause: never a quiet 'denied'", () => {
     const locked = createLocalPermissionSource({
       resourceAccess() {
         throw new Error("database is locked");
@@ -38,7 +27,7 @@ describe("askResourceSource", () => {
     });
     let caught: unknown;
     try {
-      askResourceSource("gateway", operator, "read", "mailbox", ["m1"], locked);
+      askResourceSource(operator, "read", "mailbox", ["m1"], locked);
     } catch (error) {
       caught = error;
     }
@@ -48,21 +37,32 @@ describe("askResourceSource", () => {
     expect((caught as PermissionSourceError).retryable).toBe(true);
   });
 
-  it("with the flag on, an error that is not a permission failure is raised too, and a yes or no is returned as is", () => {
-    dbSetSetting("permissions.source.gateway", "source");
-    const bug: PermissionSource = {
+  it("an error that is not a permission failure is raised too", () => {
+    const bug = {
       kind: "local",
       decide() {
         throw new TypeError("a bug");
       },
-      ownerPresence() {
-        throw new Error("not asked");
-      },
-      status: () => ({ kind: "local", reads: 0, failures: 0, lastReadAt: null, lastFailure: null }),
-    };
-    expect(() => askResourceSource("gateway", operator, "read", "mailbox", ["m1"], bug)).toThrow("a bug");
-    const yes = createLocalPermissionSource({ resourceAccess: (_s, _p, _t, id) => id === "m2" });
-    expect(askResourceSource("gateway", operator, "read", "mailbox", ["m1", "m2"], yes)).toBe(true);
-    expect(askResourceSource("gateway", operator, "read", "mailbox", ["m1"], yes)).toBe(false);
+    } as unknown as PermissionSource;
+    expect(() => askResourceSource(operator, "read", "mailbox", ["m1"], bug)).toThrow("a bug");
+  });
+});
+
+describe("resourceSubjectOf", () => {
+  const context = { contextId: "c", capabilities: [] } as never;
+  it("puts an issued context before the agent and before the operator", () => {
+    expect(resourceSubjectOf({ agentId: "a", context })).toMatchObject({ kind: "context" });
+    // A context with no agent anywhere is NOT the operator.
+    expect(resourceSubjectOf({ agentId: undefined, context })).toMatchObject({ kind: "context" });
+    expect(resourceSubjectOf({ agentId: "a", context: undefined })).toEqual({ kind: "agent", agentId: "a" });
+    expect(resourceSubjectOf({ agentId: undefined, context: undefined })).toEqual({ kind: "local-operator" });
+  });
+
+  it("gives the context the agent of the scope when it carries none", () => {
+    expect(resourceSubjectOf({ agentId: "scope-agent", context })).toMatchObject({
+      kind: "context",
+      agentId: "scope-agent",
+    });
+    expect(resourceSubjectOf({ agentId: undefined, context })).not.toHaveProperty("agentId");
   });
 });
