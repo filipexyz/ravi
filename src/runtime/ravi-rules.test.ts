@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import { importRaviRules, loadRaviRuleFiles } from "./ravi-rules.js";
 
 const dirs: string[] = [];
@@ -63,4 +64,18 @@ describe("ravi rules stay inside the agent workspace", () => {
     );
     expect(existsSync(join(outside, "claude"))).toBe(false);
   });
+});
+
+describe("a named pipe never parks the rules loader", () => {
+  it("returns no rules when .ravi/rules is a FIFO (real mkfifo, child process with a hard timeout)", () => {
+    const cwd = tempDir("ravi-rules-fifo-");
+    mkdirSync(join(cwd, ".ravi"), { recursive: true });
+    makeFifo(join(cwd, ".ravi", "rules"));
+    const result = probeInChild(
+      `import { loadRaviRuleFiles } from "./src/runtime/ravi-rules.ts"; console.log(JSON.stringify((await loadRaviRuleFiles(process.env.CWD!)).length));`,
+      { CWD: cwd },
+    );
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe("0");
+  }, 20_000);
 });

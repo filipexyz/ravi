@@ -8,7 +8,7 @@
  * agent cwd plus a temp transcript file (see createMemoryAgentToolGuard).
  */
 
-import { existsSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, dirname, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { query, type HookInput } from "@anthropic-ai/claude-agent-sdk";
@@ -16,6 +16,7 @@ import { filterAgentRuntimeBaseEnv } from "../runtime/agent-env-policy.js";
 import { applyClaudeRequiredPromptEnv } from "../runtime/claude-prompt-env.js";
 import { logger } from "../utils/logger.js";
 import { parseTranscript, formatTranscript } from "./transcript-parser.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 const log = logger.child("hooks:pre-compact");
 
@@ -422,7 +423,7 @@ function canonicalPath(path: string): string | null {
   const tail: string[] = [];
   for (;;) {
     try {
-      return join(realpathSync(existing), ...tail);
+      return join(safeRealpathSync(existing), ...tail);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") {

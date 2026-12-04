@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { listGroupSkillRules } from "../cli/skill-gates.js";
 import { canWithCapabilities } from "../permissions/capability-snapshot.js";
@@ -12,6 +11,7 @@ import {
 } from "../skills/manager.js";
 import { isLibrarySkillId, normalizeLibrarySkillId } from "../library/refs.js";
 import { skillIdentifiersMatch } from "./skill-visibility.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /**
  * Capability → official system skill implication.
@@ -163,7 +163,7 @@ function isKnownSkillDirectory(skill: RaviSkill, directory: string): boolean {
   const canonical = (path: string) => {
     const resolved = resolve(path);
     try {
-      return realpathSync(resolved);
+      return safeRealpathSync(resolved);
     } catch {
       return resolved;
     }

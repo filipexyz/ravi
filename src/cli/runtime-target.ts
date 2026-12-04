@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
 import { parsePm2Jlist } from "../pm2-output.js";
 import { getRaviDbPath, dbGetChannel, dbGetInstance } from "../router/router-db.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 type DaemonRuntimeInfo = {
   online: boolean;
@@ -30,7 +30,7 @@ export type CliRuntimeTargetSummary = {
 function safeRealpath(value: string | null | undefined): string | null {
   if (!value) return null;
   try {
-    return realpathSync(value);
+    return safeRealpathSync(value);
   } catch {
     return value;
   }

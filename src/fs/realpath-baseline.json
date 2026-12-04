@@ -1,0 +1,78 @@
+{
+  "runtime-process-identity.ts": {
+    "count": 1,
+    "reason": "the daemon's own bundle path (process.argv), not a caller value"
+  },
+  "triggers/shell-env-file.ts": {
+    "count": 2,
+    "reason": "realpath only after stat says regular file or directory (statWithoutOpening); any other type is resolved lexically"
+  },
+  "runtime/model-broker-materializer.ts": {
+    "count": 2,
+    "reason": "the broker's own state root under the Ravi state directory"
+  },
+  "cli/commands/daemon.ts": {
+    "count": 2,
+    "reason": "operator-only CLI flag that names the daemon binary; runs in the operator's own CLI process, never in a turn"
+  },
+  "cli/commands/channels.ts": {
+    "count": 1,
+    "reason": "operator-only CLI flag that names the channel runner binary; runs in the operator's own CLI process"
+  },
+  "cli/commands/update.ts": {
+    "count": 1,
+    "reason": "the installed package path discovered by the updater; operator terminal only"
+  },
+  "managed-runtime.ts": {
+    "count": 2,
+    "reason": "operator-configured runtime binary paths, resolved at start-up"
+  },
+  "threads/schema-fence.ts": {
+    "count": 2,
+    "reason": "the open SQLite database filename, a state-directory path"
+  },
+  "db/daemon-schema-owner.ts": {
+    "count": 1,
+    "reason": "the Ravi state directory, resolved at start-up"
+  },
+  "db/schema-lock.ts": {
+    "count": 1,
+    "reason": "dirname of the state lock file, a directory under the state directory"
+  },
+  "db/state-boundary.ts": {
+    "count": 1,
+    "reason": "state-directory boundary check, internal paths only"
+  },
+  "pm2.ts": {
+    "count": 1,
+    "reason": "the installed ravi package path, operator terminal only"
+  },
+  "pages/ship.ts": {
+    "count": 2,
+    "reason": "a directory: resolveCallerPath already refuses a pipe, socket or device before realpath, and the temp root is created here"
+  },
+  "apps/restricted-turn.ts": {
+    "count": 2,
+    "reason": "the expected ravi executable and the shell resolved from PATH, never a caller value"
+  },
+  "daemon-stdin.ts": {
+    "count": 3,
+    "reason": "the bun executable of the daemon itself"
+  },
+  "channels/delivery-boot.ts": {
+    "count": 8,
+    "reason": "delivery boot identity: bundle path, process argv and state directory of this process"
+  },
+  "channels/delivery-process.ts": {
+    "count": 2,
+    "reason": "/proc or lsof identity of this process's own executable"
+  },
+  "channels/slack/automatic-pending-reply.ts": {
+    "count": 1,
+    "reason": "the open database filename"
+  },
+  "channels/whatsapp/transport/fake.ts": {
+    "count": 2,
+    "reason": "test fake transport: media directory chosen by the test, not by a turn"
+  }
+}
