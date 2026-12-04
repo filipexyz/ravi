@@ -18,7 +18,6 @@ import {
 import {
   buildEffectiveCapabilities,
   capabilitySetCovers,
-  DENY_RELATION_PREFIX,
   hasAnyCapability,
   TURN_SCOPED_AUTHORITY_KIND,
   type AuthorityPrincipal,
@@ -43,7 +42,6 @@ import { normalizePermissionTag } from "../permissions/permission-tags.js";
 const OWNER_PERMISSION_TAG = "permission-owner";
 import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
 import {
-  isRelayHeldBelowAgent,
   isTurnHeldBelowAgent,
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
@@ -84,6 +82,7 @@ import {
   resolveActorResolution,
   resolveSurfacePrincipal,
 } from "../permissions/source/turn-actor.js";
+import { contactPowerCoversAgent, deriveRelayCaller, type RelayCaller } from "../permissions/source/relay-caller.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -974,103 +973,13 @@ function buildAgentIdentityRuntimeContextInput(options: {
  * contact's chat grants. The caller context is looked up in ravi.db; one that
  * no longer exists or whose profile authority was reduced narrows to nothing.
  */
-function resolveRelayCaller(prompt: RuntimeLaunchPrompt): {
-  narrowing?: ContextCapability[];
-  /** The producing turn's withheld break-glass (`deny_*`), carried as-is to the relayed turn. */
-  breakGlassDenies?: ContextCapability[];
-  /** The contact the producing turn acted for, so Console calls stay attributed to them. */
-  contactId?: string;
-  /** The producing turn held the agent's whole authority: the relay narrows its lineage, not its power. */
-  unrestricted?: boolean;
-  /**
-   * The owner whose authority the producing turn carried (`permissions/owner-authority`), still valid now:
-   * that turn's chat does not narrow them today. Never set for a person credential (a paired device or
-   * a call lends a person's turn, not the owner's authority: a guest can speak on it).
-   */
-  ownerContactId?: string;
-} {
+function resolveRelayCaller(prompt: RuntimeLaunchPrompt): RelayCaller {
   const origin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
-  const callerContextId = origin?.callerContextId;
-  if (!callerContextId) return {};
-  const caller = dbGetContext(callerContextId);
-  if (!caller) return { narrowing: [] };
-  // A person's credential lends nothing of its own: the relay is that person's
-  // turn (resolveAuthorityActorMetadata), built from their grants and with the
-  // break-glass they do not hold withheld. A dead credential lends nothing.
-  const person = resolvePersonCredentialCaller(prompt);
-  if (person) return person.usable ? { contactId: person.contactId } : { narrowing: [], contactId: person.contactId };
-  const metadata = caller.metadata ?? {};
-  const human = resolveHumanRequestCaller(prompt);
-  // A lost/revoked human handoff must not fall back to the agent's ambient
-  // ceiling. The requester is explicit even when its proof no longer passes.
-  const humanHandoffRefused = Boolean(
-    origin &&
-      isWorkHandoff(origin) &&
-      (String(metadata.actorPrincipal).startsWith("contact:") || metadata.humanRequest) &&
-      !human,
-  );
-  // Ordinary turn rotation revokes the key but intentionally keeps queued relays
-  // usable. A profile reduction invalidates the authority snapshot as well.
-  const profileRevoked = typeof metadata.permissionProfileRevokedAt === "number";
-  // A lifted caller lent the agent's authority because its contact's own full access lifted the
-  // chat overlay. A relay built later (an inform, answer or return queued after that turn, or any
-  // handoff) re-validates the lift as the grants and tags stand now: once the full access is
-  // withdrawn (an untag or `permissions deny`) or a grant in the chat narrows the contact, the
-  // caller lends nothing, as a profile withdrawal does (review of #990, N2).
-  const liftWithdrawn = metadata.userOverlay === "lifted" && !callerLiftStillHolds(metadata);
-  const narrowed =
-    metadata.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE ||
-    metadata.relayNarrowing === true ||
-    human !== null;
-  const actorPrincipal = typeof metadata.actorPrincipal === "string" ? metadata.actorPrincipal : "";
-  const contactId = actorPrincipal.startsWith("contact:")
-    ? actorPrincipal.slice("contact:".length)
-    : typeof metadata.relayCallerContactId === "string"
-      ? metadata.relayCallerContactId
-      : undefined;
-  // A person's turn in an ungoverned chat carries `deny_*` for withheld
-  // break-glass. They are never a positive narrowing (a deny of the admin
-  // shortcut would erase everything): the relayed turn gets the caller's
-  // positive capabilities and re-applies the same denies, whether or not the
-  // relay is a narrowed work handoff.
-  const breakGlassDenies = caller.capabilities.filter(isActorBreakGlassDeny);
-  const positiveCapabilities = caller.capabilities.filter((capability) => !isActorBreakGlassDeny(capability));
-  // `narrowed` also covers a verified human handoff whose person (the operator) holds the agent's
-  // whole authority: that relay carries its caller's capabilities as a ceiling, nothing less.
-  // Held means the caller was narrowed to a contact's grants, held below break-glass, revoked or
-  // itself a held relay; automation guards refuse only those (`isRelayHeldBelowAgent`).
-  const callerHeld =
-    profileRevoked ||
-    humanHandoffRefused ||
-    liftWithdrawn ||
-    metadata.actorAuthorizationMode === USER_OVERLAY_AUTHORIZATION_MODE ||
-    breakGlassDenies.length > 0 ||
-    isRelayHeldBelowAgent(metadata);
-  // A caller held below break-glass also caps the relay at its own positive
-  // authority (even for inform/answer), so the target agent's own admin does
-  // not reopen what the caller's denies withheld.
-  const narrowedByCaller = narrowed || breakGlassDenies.length > 0;
-  const lendsNothing = profileRevoked || humanHandoffRefused || liftWithdrawn;
-  // Owner authority travels only from a turn that carried it, for the same contact, and only while the
-  // chat that turn ran in still does not narrow the owner: a `deny_*` added there after a queued inform
-  // was produced withdraws it (Devin on #1029).
-  const callerOwner =
-    typeof metadata.ownerAuthority === "string" && metadata.ownerAuthority.startsWith("contact:")
-      ? metadata.ownerAuthority.slice("contact:".length)
-      : undefined;
-  const callerChat =
-    typeof metadata.surfacePrincipal === "string" && metadata.surfacePrincipal.startsWith("chat:")
-      ? metadata.surfacePrincipal.slice("chat:".length)
-      : undefined;
-  const ownerStillHolds = callerOwner !== undefined && !ownerNarrowedInChat(callerOwner, callerChat);
-  const ownerContactId = callerOwner === contactId && !lendsNothing && ownerStillHolds ? callerOwner : undefined;
-  return {
-    ...(lendsNothing || narrowedByCaller ? { narrowing: lendsNothing ? [] : positiveCapabilities } : {}),
-    ...(narrowed && !callerHeld ? { unrestricted: true } : {}),
-    ...(ownerContactId ? { ownerContactId } : {}),
-    ...(breakGlassDenies.length > 0 ? { breakGlassDenies } : {}),
-    ...(contactId ? { contactId } : {}),
-  };
+  return deriveRelayCaller({
+    origin: origin ? { callerContextId: origin.callerContextId, workHandoff: isWorkHandoff(origin) } : null,
+    personCredential: () => resolvePersonCredentialCaller(prompt),
+    humanRequest: () => resolveHumanRequestCaller(prompt) !== null,
+  });
 }
 
 /**
@@ -1132,31 +1041,6 @@ function resolveOwnerAuthorityContact(input: {
  *   effective sets cannot see it: an agent `deny_*` drops admin from both sides, while the live
  *   ceiling would hand back what the chat denied (CodeRabbit on #990).
  */
-function contactPowerCoversAgent(overlay: ContactChatOverlay): boolean {
-  if (!canWithCapabilities(overlay.globalCapabilities, "admin", "system", "*")) return false;
-  return !overlay.capabilities.some((capability) => capability.permission.startsWith(DENY_RELATION_PREFIX));
-}
-
-/**
- * Whether a lifted caller's lift still holds: the same rule, read from the owner and chat its
- * context recorded, against the grants and tags as they are now. A lifted context without both
- * fails closed.
- */
-/** The chat (if any) holds this owner below the agent now: a governing overlay with a `deny_*` that keeps it. */
-function ownerNarrowedInChat(contactId: string, chatId: string | undefined): boolean {
-  if (!chatId) return false;
-  const overlay = resolveContactChatOverlay({ contactId, chatId });
-  return overlay.active && !contactPowerCoversAgent(overlay);
-}
-
-function callerLiftStillHolds(metadata: Record<string, unknown>): boolean {
-  const owner = typeof metadata.userOverlayContact === "string" ? metadata.userOverlayContact : "";
-  const chat = typeof metadata.userOverlayChat === "string" ? metadata.userOverlayChat : "";
-  if (!owner.startsWith("contact:") || !chat.startsWith("chat:")) return false;
-  return contactPowerCoversAgent(
-    resolveContactChatOverlay({ contactId: owner.slice("contact:".length), chatId: chat.slice("chat:".length) }),
-  );
-}
 
 function buildUserOverlayMetadata(
   overlay: ContactChatOverlay,

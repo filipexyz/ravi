@@ -159,6 +159,12 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   (`turn-actor.ts`: the actor principal, the chat principal and the actor resolution) is read in the source from the
   message metadata; the runtime hands in the two facts about the surface only it can compute (whether the prompt and the
   actor carry an external surface, which knows the local sentinel that is not one). Pure, no store, no runtime import.
+- The source answers only for the person and the chat it was asked about: a turn handed to it whose actor is not a
+  contact with that id, or whose chat is not that chat (an agent or an automation with the same id included), is refused
+  instead of answered. 1b-0b: what a relayed turn borrows from the turn that produced it (`relay-caller.ts`: the caller's
+  capabilities as a ceiling, the break-glass it withheld, the contact it acted for, the owner authority it still holds)
+  is derived in the source; the runtime resolves the turn origin, the person credential and the human request and hands
+  them in, the credential and the request read lazily and only once the caller is known, as before.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the

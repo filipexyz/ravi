@@ -42,7 +42,7 @@
       "src/permissions/turn-executable.ts": 3,
       "src/runtime/context-registry.ts": 3,
       "src/runtime/host-services.ts": 7,
-      "src/runtime/runtime-request-context.ts": 4,
+      "src/runtime/runtime-request-context.ts": 3,
       "src/runtime/skill-capability-implication.ts": 4,
       "src/sdk/gateway/streaming/handler.ts": 3
     },
@@ -122,7 +122,7 @@
       "src/permissions/user-overlay-automation.ts": 10,
       "src/runtime/context-registry.ts": 11,
       "src/runtime/host-services.ts": 2,
-      "src/runtime/runtime-request-context.ts": 42,
+      "src/runtime/runtime-request-context.ts": 36,
       "src/runtime/turn-acting-for.ts": 5,
       "src/sessions/clone-seed-turn.ts": 1
     }
