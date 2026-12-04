@@ -60,6 +60,21 @@ describe("threadAgentWithinCaller", () => {
       cap("deny_execute", "executable", "git*"),
     ];
     expect(threadAgentWithinCaller(patternCaller, "reviewer", wildcard).within).toBe(false);
+    // A deny with a wildcard object type reaches the agent's grant of any type (the core matcher applies it).
+    expect(
+      threadAgentWithinCaller(
+        [cap("execute", "executable", "*"), cap("deny_execute", "*", "git")],
+        "reviewer",
+        wildcard,
+      ).within,
+    ).toBe(false);
+    // ...unless the agent carries a deny that covers it the same way.
+    expect(
+      threadAgentWithinCaller([cap("execute", "executable", "*"), cap("deny_execute", "*", "git")], "reviewer", [
+        ...wildcard,
+        cap("deny_execute", "*", "git"),
+      ]).within,
+    ).toBe(true);
     // A deny of something else does not reach the grant.
     expect(threadAgentWithinCaller(caller, "reviewer", [cap("execute", "executable", "rg")]).within).toBe(true);
   });

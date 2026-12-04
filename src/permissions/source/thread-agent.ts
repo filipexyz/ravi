@@ -37,6 +37,7 @@ function callerDenyReaches(
 ): boolean {
   return caller
     .filter((deny) => deny.permission.startsWith("deny_"))
+    .map((deny) => scopeDenyTo(deny, capability))
     .some(
       (deny) =>
         capabilityDeniedInPart([deny], capability) &&
@@ -46,13 +47,23 @@ function callerDenyReaches(
           !/[*?]/.test(deny.objectId) &&
           canWithCapabilities(caller, deny.permission.slice("deny_".length), deny.objectType, deny.objectId)
         ) &&
-        !agentDenies.some(
-          (own) =>
-            own.permission === deny.permission &&
-            own.objectType === deny.objectType &&
-            (own.objectId === "*" || own.objectId === deny.objectId),
-        ),
+        !agentDenies.some((own) => {
+          const scoped = scopeDenyTo(own, capability);
+          return (
+            scoped.permission === deny.permission &&
+            scoped.objectType === deny.objectType &&
+            (scoped.objectId === "*" || scoped.objectId === deny.objectId)
+          );
+        }),
     );
+}
+
+/**
+ * A deny with a wildcard object type (`deny_execute:*:git`) applies to every type, as the core matcher reads it:
+ * compare it with `capability` as the deny of that type, so the overlap check sees it.
+ */
+function scopeDenyTo(deny: ContextCapability, capability: ContextCapability): ContextCapability {
+  return deny.objectType === "*" ? { ...deny, objectType: capability.objectType } : deny;
 }
 
 /**
