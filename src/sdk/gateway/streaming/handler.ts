@@ -71,9 +71,25 @@ export async function handleStreamingRequest(
       [matched.match.scope.objectId],
     );
   } catch (error) {
-    if (error instanceof PermissionSourceError)
-      return errorResponse(503, "AuthorityUnavailable", { reason: error.message });
-    throw error;
+    if (!(error instanceof PermissionSourceError)) throw error;
+    // The attempt reaches the stream audit trail under the `denied` event type (there is no `unavailable` one yet) with
+    // its own reason. It is not a permission denial (nothing was denied), so it is not written to the denials table.
+    await emitStreamAudit(
+      buildAuditEvent(
+        "sdk.gateway.stream.denied",
+        matched.channel,
+        matched.match,
+        url,
+        contextRecord,
+        0,
+        error.retryable ? "authority_unavailable" : "authority_query_invalid",
+      ),
+      options.streaming?.emitAudit,
+    );
+    // A failed read may work on the next try (503, retry); a malformed question never will (500, do not retry).
+    return error.retryable
+      ? errorResponse(503, "AuthorityUnavailable", { reason: error.message })
+      : errorResponse(500, "InternalError", { reason: error.message });
   }
   if (!allowed) {
     const audit = buildAuditEvent(
@@ -128,7 +144,7 @@ export async function handleStreamingRequest(
           authLoss = "permission_revoked";
       } catch (error) {
         if (!(error instanceof PermissionSourceError)) throw error;
-        authLoss = "authority_unavailable";
+        authLoss = error.retryable ? "authority_unavailable" : "authority_query_invalid";
       }
     }
     if (authLoss) streamAbort.abort();
@@ -201,6 +217,14 @@ function safeDecodePathSegment(segment: string): string | null {
   }
 }
 
+/**
+ * A stream accepts any query string on a matched path, and the audit copies it as `filters`. The values of keys that
+ * carry a secret (a token, a password, a key, a signature, a code, a cookie, an authorization) never reach the audit
+ * trail: the key stays, so the trail still says it was sent.
+ */
+const SENSITIVE_QUERY_KEY =
+  /token|secret|pass(word|wd)?|pwd|key|auth|bearer|signature|sig|code|cookie|credential|session/i;
+
 function buildAuditEvent(
   type: StreamAuditEvent["type"],
   channel: StreamChannel,
@@ -213,7 +237,8 @@ function buildAuditEvent(
   const parentContextId =
     typeof contextRecord.metadata?.parentContextId === "string" ? contextRecord.metadata.parentContextId : null;
   const filters: Record<string, string> = {};
-  for (const [key, value] of url.searchParams.entries()) filters[key] = value;
+  for (const [key, value] of url.searchParams.entries())
+    filters[key] = SENSITIVE_QUERY_KEY.test(key) ? "[redacted]" : value;
   return {
     type,
     channel: channel.name,

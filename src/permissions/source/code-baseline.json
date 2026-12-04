@@ -13,8 +13,6 @@
       "src/bridge/native.ts": 5,
       "src/bridge/service.ts": 2,
       "src/cli/caller-cwd.ts": 2,
-      "src/cli/commands/agents.ts": 2,
-      "src/cli/commands/doctor.ts": 2,
       "src/cli/commands/permissions.ts": 3,
       "src/credentials/authorization.ts": 3,
       "src/cron/shell-context.ts": 2,
