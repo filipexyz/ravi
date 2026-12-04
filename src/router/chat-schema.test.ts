@@ -82,6 +82,14 @@ describe("identity chat schema", () => {
     ]);
   });
 
+  it("adds the told-PR columns to slack_thread_wait_watch", () => {
+    const columns = (
+      getDb().prepare("PRAGMA table_info(slack_thread_wait_watch)").all() as Array<{ name: string }>
+    ).map((column) => column.name);
+    expect(columns).toContain("informed_state");
+    expect(columns).toContain("state_checked_at");
+  });
+
   it("adds the thread workspace columns to slack_thread_lifecycle", () => {
     const columns = (getDb().prepare("PRAGMA table_info(slack_thread_lifecycle)").all() as Array<{ name: string }>).map(
       (column) => column.name,

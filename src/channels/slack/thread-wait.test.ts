@@ -17,6 +17,8 @@ import {
   decideThreadWait,
   getThreadWaitWatch,
   THREAD_WAIT_DEFAULT_DEADLINE_MINUTES,
+  THREAD_WAIT_PERSON_QUIET_MS,
+  THREAD_WAIT_PR_REPROBE_MS,
   threadWaitDeadlineMs,
   threadWaitMaxRechecks,
   type ThreadWaitInput,
@@ -120,6 +122,50 @@ describe("decideThreadWait", () => {
       kind: "recheck",
       attempt: 2,
     });
+  });
+});
+
+describe("decideThreadWait: never silent forever", () => {
+  it("a turn with no recorded origin holds the rule for a day, then the wait is counted without waking the thread", () => {
+    const turn = { turnId: "t1", startedAt: NOW - CI_MS - 10, completedAt: NOW - CI_MS - 1 };
+    expect(decideThreadWait(input({ turn, turnOrigin: "unknown" }))).toEqual({ kind: "none" });
+    const old = {
+      turnId: "t1",
+      startedAt: NOW - THREAD_WAIT_PERSON_QUIET_MS - 10,
+      completedAt: NOW - THREAD_WAIT_PERSON_QUIET_MS,
+    };
+    expect(decideThreadWait(input({ turn: old, turnOrigin: "unknown" }))).toMatchObject({
+      kind: "recheck",
+      wakeThread: false,
+    });
+    // A person's turn, too: shown and counted, never a wake of the model in their conversation.
+    expect(decideThreadWait(input({ turn: old, turnOrigin: "human" }))).toMatchObject({
+      kind: "recheck",
+      wakeThread: false,
+    });
+    // The runtime's own background wake is not a person.
+    expect(decideThreadWait(input({ turn, turnOrigin: "background" }))).toMatchObject({
+      kind: "recheck",
+      wakeThread: true,
+    });
+  });
+
+  it("a wait already told is read again on its PR, at most once an hour, and only when it names a PR", () => {
+    const told = watch({ rechecks: 0, informedAt: NOW - THREAD_WAIT_PR_REPROBE_MS, lastRecheckAt: null });
+    expect(decideThreadWait(input({ watch: told, namesPr: true }))).toEqual({
+      kind: "reprobe",
+      waitKey: "ci:filipexyz/ravi#1",
+      rechecks: 0,
+    });
+    expect(decideThreadWait(input({ watch: told, namesPr: false }))).toEqual({ kind: "none" });
+    const recent = watch({ rechecks: 0, informedAt: NOW - 10 * 60_000, lastRecheckAt: null });
+    expect(decideThreadWait(input({ watch: recent, namesPr: true }))).toEqual({ kind: "none" });
+    const checked = watch({
+      rechecks: 0,
+      informedAt: NOW - 5 * THREAD_WAIT_PR_REPROBE_MS,
+      stateCheckedAt: NOW - 60_000,
+    });
+    expect(decideThreadWait(input({ watch: checked, namesPr: true }))).toEqual({ kind: "none" });
   });
 });
 
@@ -447,6 +493,104 @@ describe.each(["claude", "codex", "pi"])("waiting thread through the gateway rec
     await tick(at + 170_000 + CI_MS + 1_000);
     expect(events().filter((event) => event === "thread.wait_recheck")).toHaveLength(2);
     expect(getThreadWaitWatch(requestId)).toMatchObject({ rechecks: 2 });
+  });
+
+  function armFollowFor(pr: number) {
+    dbCreateTrigger({
+      name: `gh-follow:filipexyz/ravi#${pr}`,
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: childName,
+    });
+  }
+
+  it("#1089: a thread whose last turn was the runtime's own wake, on a PR that went into conflict, is told and woken", async () => {
+    // 28/11: the thread published, armed the CI follow, then the runtime's lost-task wake was its last turn.
+    seedTurn("c1", now - 3 * 60_000, now - 2 * 60_000, "background");
+    armFollowFor(1089);
+    const conflicted: PrCiState = { pr: "open", headSha: "92eb93f5acad833d", checks: "failure", conflict: true };
+    const probe = await tickWithProbe(now + CI_MS + 1_000, conflicted);
+    expect(probe).toHaveBeenCalledWith("filipexyz/ravi#1089");
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_conflict"]);
+    const [toParent, notice] = publishPrompt.mock.calls[0]!;
+    expect(toParent).toBe(parentKey);
+    expect((notice as { prompt: string }).prompt).toContain("em conflito com a base (head 92eb93f5)");
+    expect((notice as { prompt: string }).prompt).toContain("integrar a base por merge");
+    const [toThread, wake] = publishPrompt.mock.calls[1]!;
+    expect(toThread).toBe(childName);
+    expect((wake as { prompt: string }).prompt).toContain("integrate the base by merge (never rebase)");
+  });
+
+  it("a thread whose last turn had no recorded origin a day ago is not woken, but its parent is told the cause", async () => {
+    seedTurn("u1", now - 3 * 60_000, now - 2 * 60_000, "unknown");
+    armFollowFor(1089);
+    const conflicted: PrCiState = { pr: "open", headSha: "92eb93f5acad833d", checks: "success", conflict: true };
+    // Within the day: a person may be talking, nothing is sent.
+    await tickWithProbe(now + 2 * CI_MS, conflicted);
+    expect(events()).toEqual([]);
+    await tickWithProbe(now + THREAD_WAIT_PERSON_QUIET_MS + CI_MS, conflicted);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(publishPrompt.mock.calls[0]![0]).toBe(parentKey);
+  });
+
+  it("a wait told green is read again: told when the PR goes into conflict, quiet while unchanged, re-told after 12 h", async () => {
+    seedTurn("g2", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "aaaaaaaa11", checks: "success", conflict: false };
+    const toldAt = now + CI_MS + 1_000;
+    await tickWithProbe(toldAt, green);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(getThreadWaitWatch(requestId)).toMatchObject({ informedState: "open|aaaaaaaa11|success|merges" });
+
+    // An hour later, unchanged: read, nothing sent.
+    const unchanged = await tickWithProbe(toldAt + THREAD_WAIT_PR_REPROBE_MS, green);
+    expect(unchanged).toHaveBeenCalledTimes(1);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    // Within the next hour the PR is not read again.
+    const early = await tickWithProbe(toldAt + THREAD_WAIT_PR_REPROBE_MS + 10 * 60_000, green);
+    expect(early).not.toHaveBeenCalled();
+
+    // `dev` moved and the PR now conflicts: the parent and the thread are told, once.
+    const conflicted: PrCiState = { ...green, conflict: true };
+    await tickWithProbe(toldAt + 2 * THREAD_WAIT_PR_REPROBE_MS + 1, conflicted);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed", "thread.wait_conflict"]);
+    expect((publishPrompt.mock.calls[1]![1] as { prompt: string }).prompt).toContain("a PR mudou");
+    expect((publishPrompt.mock.calls[1]![1] as { prompt: string }).prompt).toContain("em conflito com a base");
+  });
+
+  it("a wait on a PR still open and unchanged is re-told after the long interval, never in a loop", async () => {
+    seedTurn("g3", now - 3 * 60_000, now - 2 * 60_000);
+    armFollowFor(1089);
+    const green: PrCiState = { pr: "open", headSha: "bbbbbbbb22", checks: "success", conflict: false };
+    const toldAt = now + CI_MS + 1_000;
+    await tickWithProbe(toldAt, green);
+    for (let hour = 1; hour < 12; hour++) await tickWithProbe(toldAt + hour * THREAD_WAIT_PR_REPROBE_MS + hour, green);
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    await tickWithProbe(toldAt + 12 * THREAD_WAIT_PR_REPROBE_MS + 12, green);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+    expect((publishPrompt.mock.calls[1]![1] as { prompt: string }).prompt).toContain(
+      "segue parada 12 h depois do último aviso",
+    );
+    // The re-told notice restarts the interval.
+    await tickWithProbe(toldAt + 13 * THREAD_WAIT_PR_REPROBE_MS + 13, green);
+    expect(events()).toEqual(["thread.wait_resolved", "thread.wait_changed"]);
+  });
+
+  it("a merge wait on a PR in conflict is told to the parent at its first deadline, with the cause", async () => {
+    seedTurn("h1", now - 3 * 60_000, now - 2 * 60_000);
+    openHandoff({
+      childSessionKey: childKey,
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: "filipexyz/ravi#1089@92eb93f5acad833dfd6921be4d9f17eec0595fff",
+      now,
+    });
+    const conflicted: PrCiState = { pr: "open", headSha: "92eb93f5acad833d", checks: "success", conflict: true };
+    const probe = await tickWithProbe(now + 30 * 60_000 + 1_000, conflicted);
+    expect(probe).toHaveBeenCalledWith("filipexyz/ravi#1089@92eb93f5acad833dfd6921be4d9f17eec0595fff");
+    expect(events()).toEqual(["thread.wait_resolved"]);
+    expect(publishPrompt.mock.calls[0]![0]).toBe(parentKey);
+    expect((publishPrompt.mock.calls[0]![1] as { prompt: string }).prompt).toContain("está aguardando merge");
   });
 
   it("a thread conversing with a person shows its wait but is not woken", async () => {

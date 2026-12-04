@@ -165,6 +165,13 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
     );
   }
   if (prompt?._heartbeat) return result("heartbeat", "prompt._heartbeat", "heartbeat");
+  // The runtime's own wake about a native background task (finished or lost with the provider's process).
+  // Without this it read as `unknown`, which the thread rules take for a person talking, so a thread whose
+  // last turn was such a wake was never rechecked again (#1089 sat 6 days on a CI wait, 28/11 → 04/12).
+  if (prompt?._backgroundTask && typeof prompt._backgroundTask === "object") {
+    const kind = prompt._backgroundTask.kind === "native_task_lost" ? "native_task_lost" : "native_task_finished";
+    return result("background", "prompt._backgroundTask", `background-task:${kind}`);
+  }
   const taskId = cleanString(prompt?.taskBarrierTaskId);
   if (taskId) return result("task", "prompt.taskBarrierTaskId", `task:${taskId}`);
   if (prompt?._daemonRestartResume) {

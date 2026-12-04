@@ -256,6 +256,11 @@ export interface PromptMessage {
   _observationNotice?: { bindingId: string; sourceSessionKey: string };
   /** Task runtime metadata for reports, stall notices and observer nudges. */
   _taskRuntime?: TaskRuntimePromptMetadata;
+  /**
+   * A wake the runtime itself sends when a native background task of the session finished or was lost
+   * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
+   */
+  _backgroundTask?: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] };
   /** Heartbeat runner prompt marker. */
   _heartbeat?: boolean;
   /** Cron runner prompt marker. */
