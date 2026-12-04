@@ -29,7 +29,7 @@ This follows bug follow and gh-follow:
 - **Duplicate ship.** A second ship of a route reuses its trigger. When another session shipped it, the trigger moves there: the latest publisher answers for the route. Another installation shipping the route takes the Console event with it.
 - **Cooldown.** 0. A cooldown dropped every comment after the first in a burst.
 - **Comment from the creator.** The operator's own comments still wake the session: that is how they ask it for a change. Console owns fanout.
-- **Anchors.** Comment anchors are left in the payload and are not part of the filter or the prompt contract.
+- **Anchors.** Comment anchors are not part of the filter. They are part of the notice since 04/12/2026: a notice with only the comment text left the agent guessing what "baixa prioridade" referred to (Tars, Prisma AI Commerce page), although Console already sent `payload.target`.
 - **Resolved.** The inbox subject is reserved. Ship does not arm it.
 - **Missing creator.** A ship from a CLI session with no agent id records `missing_creator` and does not guess the default agent.
 - **Project slug.** An explicit `--project slug` is not a `projectId`. The filter includes `projectId` only when Console or scope returns an id.
