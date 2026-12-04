@@ -3827,8 +3827,11 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "slack_thread_lifecycle", "origin_json", "TEXT");
   // Additive and nullable: `skip` marks a thread asked for with `create-thread --clean-context`.
   ensureColumn(db, "slack_thread_lifecycle", "workspace_instructions", "TEXT");
-  // Additive and nullable: the agent whose workspace a `create-thread --workspace-from` child runs in.
+  // Inert since `--workspace-from` was replaced by `--agent`: nothing reads or writes it. Kept so a rollback to a
+  // release that still writes it does not fail its INSERT.
   ensureColumn(db, "slack_thread_lifecycle", "workspace_agent_id", "TEXT");
+  // Additive and nullable: the agent a `create-thread --agent` child runs as (its workspace, skills and permissions).
+  ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
   ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
   migrateTriggerDebounce(db);
   ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");

@@ -47,8 +47,8 @@ export interface RuntimeSystemPromptInput {
   allowedSkills?: readonly string[];
   /**
    * Where the workspace instructions (AGENTS.md / CLAUDE.md and `.ravi/rules`) come from: the session's
-   * own directory (default), none (`--clean-context`), or another agent's workspace (`--workspace-from`),
-   * read for instructions only. The runtime's sections and the agent's own instructions always stay.
+   * own directory (default; a `create-thread --agent` child runs in that agent's directory) or none
+   * (`--clean-context`). The runtime's sections and the agent's own instructions always stay.
    */
   workspaceSource?: WorkspaceInstructionsSource;
 }
@@ -196,62 +196,32 @@ function buildStickerPromptSectionsForRuntime(
   return section ? [section] : [];
 }
 
-/** Where the instructions of an `agent` workspace source come from, for the section that explains it. */
-interface ChosenWorkspaceOrigin {
-  agentId: string;
-  /** The session's own working directory, which a chosen workspace does not change. */
-  sessionCwd: string;
-}
-
 /**
  * A model runtime that finds no AGENTS.md, CLAUDE.md or MEMORY.md of its own (Ravi turns its discovery off for a
- * chosen or clean workspace) may say they are "no longer present". Said here, so the model does not read that
- * notice as "this session has no instructions" (04/12: a reviewer child reported exactly that while the
- * reviewer's AGENTS.md was in its prompt).
+ * clean context) may say they are "no longer present". Said here, so the model does not read that notice as a
+ * sign that its instructions went missing (04/12: a child read Claude's notice and reported it had none).
  */
 export const RUNTIME_DISCOVERY_NOTICE =
-  "If the model runtime says AGENTS.md, CLAUDE.md or MEMORY.md are not present, that refers to its own file discovery, which Ravi turns off for this session; it does not mean this session has no instructions.";
+  "If the model runtime says AGENTS.md, CLAUDE.md or MEMORY.md are not present, that refers to its own file discovery, which Ravi turns off for this session; it does not mean this session lost instructions.";
 
-async function buildWorkspacePromptSections(
-  cwd: string,
-  chosen?: ChosenWorkspaceOrigin,
-): Promise<PromptContextSection[]> {
+async function buildWorkspacePromptSections(cwd: string): Promise<PromptContextSection[]> {
   const workspaceInstructions = await loadAgentWorkspaceInstructions(cwd);
   if (!workspaceInstructions) {
-    if (!chosen) return [];
-    // A chosen workspace without an instruction file: say so, instead of leaving the child with no explanation.
-    return [
-      {
-        id: "workspace.instructions",
-        title: "Workspace Instructions",
-        priority: 25,
-        source: cwd,
-        content: [
-          `This thread was opened in the workspace of agent \`${chosen.agentId}\` (${cwd}), which has no AGENTS.md or CLAUDE.md: no workspace instructions apply.`,
-          `Your working directory stays ${chosen.sessionCwd}.`,
-          RUNTIME_DISCOVERY_NOTICE,
-        ].join("\n"),
-      },
-    ];
+    return [];
   }
 
-  const header = chosen
-    ? [
-        `Workspace instructions loaded from ${workspaceInstructions.path}: the workspace of agent \`${chosen.agentId}\`, chosen when this thread was opened. Treat them as authoritative for this session.`,
-        `Relative file references inside these instructions resolve from ${cwd}/. Your working directory stays ${chosen.sessionCwd}: the commands you run and the relative paths you use start there.`,
-        RUNTIME_DISCOVERY_NOTICE,
-      ]
-    : [
-        `Workspace instructions loaded from ${workspaceInstructions.path}. Treat them as authoritative for this workspace.`,
-        `Resolve relative file references from ${cwd}/.`,
-      ];
   return [
     {
       id: "workspace.instructions",
       title: "Workspace Instructions",
       priority: 25,
       source: workspaceInstructions.path,
-      content: [...header, "", workspaceInstructions.content].join("\n"),
+      content: [
+        `Workspace instructions loaded from ${workspaceInstructions.path}. Treat them as authoritative for this workspace.`,
+        `Resolve relative file references from ${cwd}/.`,
+        "",
+        workspaceInstructions.content,
+      ].join("\n"),
     },
   ];
 }
@@ -259,13 +229,7 @@ async function buildWorkspacePromptSections(
 async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<PromptContextSection[]> {
   const source = input.workspaceSource ?? { mode: "load" };
   if (source.mode === "skip") return [buildCleanContextSection()];
-  // `agent`: another agent's workspace, for instructions only; the session still works in its own directory.
-  const instructionsCwd = source.mode === "agent" ? source.cwd : input.cwd;
-  const chosen = source.mode === "agent" ? { agentId: source.agentId, sessionCwd: input.cwd } : undefined;
-  return [
-    ...(await buildWorkspacePromptSections(instructionsCwd, chosen)),
-    ...(await buildRaviRulesPromptSections(instructionsCwd)),
-  ];
+  return [...(await buildWorkspacePromptSections(input.cwd)), ...(await buildRaviRulesPromptSections(input.cwd))];
 }
 
 export const CLEAN_CONTEXT_SECTION_ID = "workspace.clean_context";

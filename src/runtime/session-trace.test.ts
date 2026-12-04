@@ -24,7 +24,6 @@ import {
 import {
   getOrCreateSession,
   getSession,
-  updateSdkSessionId,
   updateSessionName,
   updateSessionSource,
   updateRuntimeProviderState,
@@ -37,8 +36,8 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { getSessionTraceBlob, getSessionTurn } from "../session-trace/session-trace-db.js";
 import { recordAdapterRequestTrace } from "../session-trace/runtime-trace.js";
-import { providerConfigWriteDenial } from "../permissions/provider-config-paths.js";
-import { resolveSessionWorkspaceInstructions } from "./workspace-instructions-mode.js";
+import { chosenThreadChildAgentId } from "../threads/child-agent.js";
+import { configStore } from "../config-store.js";
 import {
   claimSlackThreadCreation,
   completeSlackThreadCreation,
@@ -1211,15 +1210,17 @@ describe("runtime session trace instrumentation", () => {
     });
   }
 
-  it("a thread asked for with --workspace-from reads that agent's instructions and keeps its own working directory", async () => {
+  it("a thread asked for with --agent runs as that agent: its directory, instructions and identity, kept across prompts", async () => {
     const parentCwd = stateDir ?? "/tmp";
     writeFileSync(
       join(parentCwd, "AGENTS.md"),
       "# Orchestration\n\nYou orchestrate: open threads, never do the work.\n",
     );
-    // Another agent's workspace, outside the parent's directory and outside the temp directory (always writable).
+    // The chosen agent's workspace, outside the parent's directory.
     const reviewerCwd = mkdtempSync(join(process.cwd(), ".ravi-reviewer-workspace-"));
     writeFileSync(join(reviewerCwd, "AGENTS.md"), "# Reviewer\n\nYou are an independent reviewer: follow the brief.\n");
+    mkdirSync(join(reviewerCwd, ".ravi", "rules"), { recursive: true });
+    writeFileSync(join(reviewerCwd, ".ravi", "rules", "lenses.md"), "Reviewer lens rule.\n");
     dbCreateAgent({ id: "reviewer", cwd: reviewerCwd });
     try {
       const threadKey = `${SESSION_KEY}:thread:1796297000.000300`;
@@ -1231,7 +1232,7 @@ describe("runtime session trace instrumentation", () => {
         instanceId: "instance-1",
         platformChatId: "D0TEST",
         initialPrompt: "review",
-        workspaceAgentId: "reviewer",
+        childAgentId: "reviewer",
       });
       markSlackThreadRootDelivered({ requestId: lifecycle.requestId, providerThreadId: "1796297000.000300" });
       const claim = claimSlackThreadCreation({ requestId: lifecycle.requestId });
@@ -1242,10 +1243,16 @@ describe("runtime session trace instrumentation", () => {
         childSessionName: childName,
         threadCanonicalChatId: "chat_thread_3",
       });
-      // The child is the parent's agent in the parent's directory, as the lifecycle materializes it.
-      getOrCreateSession(threadKey, AGENT_ID, parentCwd, { name: childName });
-      const identity = resolveRuntimeSessionIdentity({ sessionName: childName, prompt: { prompt: "review", source } });
-      expect(identity).toMatchObject({ agentId: AGENT_ID, sessionCwd: parentCwd, dbSessionKey: threadKey });
+      // The child is the chosen agent in the chosen agent's directory, as the lifecycle materializes it.
+      getOrCreateSession(threadKey, "reviewer", reviewerCwd, { name: childName });
+      expect(chosenThreadChildAgentId(threadKey)).toBe("reviewer");
+      // A prompt that names the parent's agent (a relay or a notice addressed by the parent) does not move it back.
+      const identity = resolveRuntimeSessionIdentity({
+        sessionName: childName,
+        prompt: { prompt: "review", source, _agentId: AGENT_ID },
+      });
+      expect(identity).toMatchObject({ agentId: "reviewer", sessionCwd: reviewerCwd, dbSessionKey: threadKey });
+      expect(getSession(threadKey)).toMatchObject({ agentId: "reviewer", agentCwd: reviewerCwd });
 
       const streaming = makeStreamingSession({
         sessionKey: threadKey,
@@ -1257,11 +1264,11 @@ describe("runtime session trace instrumentation", () => {
         startSession: () => makeRuntimeSession([]),
       };
       const { runtimeRequest } = await buildRuntimeStartRequest({
-        runId: "run-workspace-from",
+        runId: "run-agent-child",
         sessionName: childName,
         prompt: { prompt: "review", source },
         session: identity!.session,
-        agent: makeAgent({ systemPromptAppend: "Agent contract line." }),
+        agent: makeAgent({ id: "reviewer", cwd: reviewerCwd, systemPromptAppend: "Reviewer contract line." }),
         runtimeProviderId: PROVIDER,
         runtimeProvider: provider,
         runtimeCapabilities: capabilities,
@@ -1283,21 +1290,13 @@ describe("runtime session trace instrumentation", () => {
         crashRecovery,
       });
 
-      // The reviewer's instructions are read; the parent's are not, and providers do not load them on their own.
+      // The reviewer's workspace is the child's own: its instructions and rules load the normal way.
       expect(runtimeRequest.systemPromptAppend).toContain("You are an independent reviewer");
+      expect(runtimeRequest.systemPromptAppend).toContain("Reviewer lens rule.");
       expect(runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
-      expect(runtimeRequest.systemPromptAppend).toContain("Agent contract line.");
-      expect(runtimeRequest.workspaceInstructions).toBe("skip");
-      // The working directory, and so the file boundary of a limited person, stays the parent's.
-      expect(runtimeRequest.cwd).toBe(parentCwd);
-      const limitedWrite = providerConfigWriteDenial({
-        can: () => false,
-        agentId: AGENT_ID,
-        targets: [join(reviewerCwd, "AGENTS.md")],
-        cwd: runtimeRequest.cwd,
-        restrictToWorkspace: true,
-      });
-      expect(limitedWrite).toContain("cannot write outside the session workspace");
+      expect(runtimeRequest.systemPromptAppend).toContain("Reviewer contract line.");
+      expect(runtimeRequest.workspaceInstructions).toBeUndefined();
+      expect(runtimeRequest.cwd).toBe(reviewerCwd);
 
       await runtimeRequest.prompt.next();
       const turn = getSessionTurn(streaming.currentTraceTurnId ?? "");
@@ -1305,56 +1304,20 @@ describe("runtime session trace instrumentation", () => {
       expect(systemPrompt).toContain("You are an independent reviewer");
       expect(systemPrompt).not.toContain("You orchestrate");
       expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({
-        cwd: parentCwd,
-        workspace_instructions: "agent",
-        workspace_agent_id: "reviewer",
+        cwd: reviewerCwd,
+        workspace_instructions: "load",
       });
 
-      // A second message routed into the same thread: the router commits the session with the agent's own
-      // directory (commitMatchedRoute → getOrCreateSession), which is the one it already has. Nothing resets,
-      // the provider session survives, and the next runtime start reads the reviewer's instructions again.
-      updateSdkSessionId(threadKey, "sdk-review-1");
-      const afterRoute = getOrCreateSession(threadKey, AGENT_ID, makeAgent().cwd);
-      expect(afterRoute).toMatchObject({ agentCwd: parentCwd, sdkSessionId: "sdk-review-1" });
-      const second = await buildRuntimeStartRequest({
-        runId: "run-workspace-from-2",
-        sessionName: childName,
-        prompt: { prompt: "second message", source },
-        session: afterRoute,
-        agent: makeAgent({ systemPromptAppend: "Agent contract line." }),
-        runtimeProviderId: PROVIDER,
-        runtimeProvider: provider,
-        runtimeCapabilities: capabilities,
-        sessionCwd: afterRoute.agentCwd,
-        dbSessionKey: threadKey,
-        model: MODEL,
-        configModel: MODEL,
-        runtimeResolution: {
-          options: { model: MODEL },
-          sources: { model: "agent_default", effort: null, thinking: null },
-          hasTaskRuntimeContext: false,
-        },
-        storedRuntimeSessionParams: undefined,
-        canResumeStoredSession: false,
-        resolvedSource: source,
-        streamingSession: makeStreamingSession({
-          sessionKey: threadKey,
-          pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "second message", source })],
-        }),
-        stashedMessages: new Map(),
-        defaultRuntimeProviderId: "claude",
-        crashRecovery,
-      });
-      expect(second.runtimeRequest.systemPromptAppend).toContain("You are an independent reviewer");
-      expect(second.runtimeRequest.systemPromptAppend).not.toContain("You orchestrate");
-      expect(second.runtimeRequest.cwd).toBe(parentCwd);
-
-      // The chosen agent removed later: no workspace instructions, never the parent's, and the trace says why.
+      // The chosen agent removed later: the next start refuses with the cause, never the parent's agent.
       dbDeleteAgent("reviewer");
-      expect(resolveSessionWorkspaceInstructions(threadKey)).toEqual({
-        mode: "skip",
-        reason: "workspace agent not found: reviewer",
-      });
+      configStore.refresh();
+      expect(() =>
+        resolveRuntimeSessionIdentity({
+          sessionName: childName,
+          prompt: { prompt: "again", source, _agentId: AGENT_ID },
+        }),
+      ).toThrow("The agent this thread runs as no longer exists: reviewer");
+      expect(getSession(threadKey)?.agentId).toBe("reviewer");
     } finally {
       rmSync(reviewerCwd, { recursive: true, force: true });
     }

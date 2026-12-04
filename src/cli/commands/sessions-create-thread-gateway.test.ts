@@ -16,10 +16,11 @@ mock.module("../../nats.js", () => ({
 afterAll(() => mock.restore());
 
 const { cleanupIsolatedRaviState, createIsolatedRaviState } = await import("../../test/ravi-state.js");
-const { dbCreateAgent, dbUpsertChannel, dbUpsertChat, getDb } = await import("../../router/router-db.js");
-const { attachChatToSession, getOrCreateSession, getSession, renameSessionName } = await import(
-  "../../router/sessions.js"
+const { dbCreateAgent, dbUpdateAgent, dbUpsertChannel, dbUpsertChat, getDb } = await import(
+  "../../router/router-db.js"
 );
+const { attachChatToSession, getOrCreateSession, getSession, renameSessionName, updateSessionRuntimeProviderOverride } =
+  await import("../../router/sessions.js");
 const { buildRegistry } = await import("../registry-snapshot.js");
 const { dispatch } = await import("../../sdk/gateway/dispatcher.js");
 const { returnContractViolationCount } = await import("../../sdk/gateway/return-contract.js");
@@ -45,9 +46,11 @@ const context = {
     { permission: "modify", objectType: "session", objectId: "main-slack", source: "test" },
     { permission: "access", objectType: "session", objectId: "main-renamed", source: "test" },
     { permission: "modify", objectType: "session", objectId: "main-renamed", source: "test" },
-    // `--workspace-from` needs to use the agent: modify on `reviewer`; only view on `viewonly`.
-    { permission: "modify", objectType: "agent", objectId: "reviewer", source: "test" },
-    { permission: "view", objectType: "agent", objectId: "viewonly", source: "test" },
+    // `--agent` needs to see the agent: `reviewer` and `strong` are visible, `hidden` is not.
+    { permission: "view", objectType: "agent", objectId: "reviewer", source: "test" },
+    { permission: "view", objectType: "agent", objectId: "strong", source: "test" },
+    // What the `reviewer` agent of these tests holds, so the caller covers it; `strong` holds more.
+    { permission: "execute", objectType: "group", objectId: "sessions", source: "test" },
   ],
   metadata: { authorityMode: "delegated" },
   createdAt: Date.now(),
@@ -297,13 +300,42 @@ describe("the thread commands that follow create-thread", () => {
   });
 });
 
-describe("create-thread --workspace-from", () => {
-  it("reads the chosen agent's instructions, but the child stays the parent's agent in the parent's directory", async () => {
-    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
-    const created = await createThread({ message: "Review the PR", workspaceFrom: "reviewer" });
+/** An agent whose only capability is one the test caller holds, and one that holds one more. */
+function createReviewerAgents(): void {
+  dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace", provider: "claude", model: "opus" });
+  dbUpdateAgent("reviewer", {
+    defaults: {
+      runtimePermissions: {
+        profile: "explicit-only",
+        capabilities: [{ permission: "execute", objectType: "group", objectId: "sessions" }],
+      },
+    },
+  });
+  dbCreateAgent({ id: "strong", cwd: "/tmp/strong" });
+  dbUpdateAgent("strong", {
+    defaults: {
+      runtimePermissions: {
+        profile: "explicit-only",
+        capabilities: [
+          { permission: "execute", objectType: "group", objectId: "sessions" },
+          { permission: "execute", objectType: "group", objectId: "agents" },
+        ],
+      },
+    },
+  });
+}
+
+describe("create-thread --agent", () => {
+  it("runs the child as the chosen agent: its directory, its runtime defaults, not the parent's", async () => {
+    createReviewerAgents();
+    // The parent pinned its own runtime; a child that runs as another agent must not inherit it.
+    updateSessionRuntimeProviderOverride("agent:ravi:slack:ravi-slack:D1", "codex");
+    const created = await createThread({ message: "Review the PR", agent: "reviewer" });
     expect(created.status).toBe(200);
     expect(sessionCreateThreadReturnSchema.safeParse(created.body).error?.issues ?? []).toEqual([]);
-    expect(created.body.child).toMatchObject({ workspaceAgentId: "reviewer", cleanContext: false });
+    expect(created.body.child).toMatchObject({ agentId: "reviewer", cleanContext: false });
+    // The parent's pinned runtime (codex) is the parent's: a child that runs as another agent takes that agent's.
+    expect(created.body.child.providerOverride).toBeNull();
     const requestId = created.body.requestId as string;
     markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000200" });
     await finalizeSlackThreadCreation(requestId, {
@@ -312,35 +344,30 @@ describe("create-thread --workspace-from", () => {
       publishOutbound: async () => {},
     });
     const child = getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000200");
-    // Agent, permissions and working directory (the file boundary of a limited person) stay the parent's;
-    // the request carries the workspace whose instructions the runtime reads.
-    expect(child).toMatchObject({ agentId: "ravi", agentCwd: "/tmp/ravi" });
+    expect(child).toMatchObject({ agentId: "reviewer", agentCwd: "/tmp/reviewer-workspace" });
     expect(
       (
-        getDb()
-          .prepare("SELECT workspace_agent_id FROM slack_thread_lifecycle WHERE request_id = ?")
-          .get(requestId) as {
-          workspace_agent_id: string | null;
+        getDb().prepare("SELECT child_agent_id FROM slack_thread_lifecycle WHERE request_id = ?").get(requestId) as {
+          child_agent_id: string | null;
         }
-      ).workspace_agent_id,
+      ).child_agent_id,
     ).toBe("reviewer");
-    // A thread in another workspace is another request, not a repeat of the same message.
+    // A thread as another agent is another request, not a repeat of the same message.
     const plain = await createThread({ message: "Review the PR" });
     expect(plain.body.replayed).toBe(false);
-    expect(plain.body.child.workspaceAgentId).toBeNull();
+    expect(plain.body.child.agentId).toBeNull();
   });
 
-  it("refuses an agent that does not exist, one the caller can only see, or any agent from a limited turn", async () => {
+  it("refuses an unknown agent, one the caller cannot see, one with more power, and any agent from a limited turn", async () => {
+    createReviewerAgents();
     dbCreateAgent({ id: "hidden", cwd: "/tmp/hidden" });
-    dbCreateAgent({ id: "viewonly", cwd: "/tmp/viewonly" });
-    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
-    const missing = await createThread({ message: "Review the PR", workspaceFrom: "ghost" });
-    const hidden = await createThread({ message: "Review the PR", workspaceFrom: "hidden" });
-    const viewOnly = await createThread({ message: "Review the PR", workspaceFrom: "viewonly" });
-    // A person held below the agent (deny_admin / deny_execute) cannot choose another workspace, even one the
-    // agent may use: a contact must not steer a thread with the instructions of an agent above it.
+    const missing = await createThread({ message: "Review the PR", agent: "ghost" });
+    const hidden = await createThread({ message: "Review the PR", agent: "hidden" });
+    const stronger = await createThread({ message: "Review the PR", agent: "strong" });
+    // A person held below the agent (deny_admin / deny_execute) cannot open a thread as another agent, even one
+    // the caller covers: a contact must not steer a thread with another agent's instructions.
     const limited = await createThread(
-      { message: "Review the PR", workspaceFrom: "reviewer" },
+      { message: "Review the PR", agent: "reviewer" },
       {
         ...context,
         capabilities: [
@@ -350,22 +377,24 @@ describe("create-thread --workspace-from", () => {
         ],
       },
     );
-    expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_FOUND" } });
-    for (const refused of [hidden, viewOnly, limited]) {
-      expect(refused.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_AGENT_NOT_ALLOWED" } });
-    }
+    expect(missing.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_FOUND" } });
+    expect(hidden.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
+    expect(hidden.body.error.message).toContain("cannot see agent hidden");
+    expect(stronger.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
+    expect(stronger.body.error.message).toContain("never runs with more power than the one that opens it");
+    expect(limited.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_NOT_ALLOWED" } });
     expect(limited.body.error.message).toContain("held below its agent");
     expect(count("slack_thread_lifecycle")).toBe(0);
   });
-  it("refuses --clean-context together with --workspace-from instead of silently loading the agent's instructions", async () => {
-    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
-    const both = await createThread({ message: "Review the PR", workspaceFrom: "reviewer", cleanContext: true });
-    expect(both.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_OPTIONS_CONFLICT" } });
-    expect(both.body.error.message).toContain("--clean-context and --workspace-from cannot be used together");
+
+  it("refuses --clean-context together with --agent; each alone still works", async () => {
+    createReviewerAgents();
+    const both = await createThread({ message: "Review the PR", agent: "reviewer", cleanContext: true });
+    expect(both.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_OPTIONS_CONFLICT" } });
+    expect(both.body.error.message).toContain("--clean-context and --agent cannot be used together");
     expect(count("slack_thread_lifecycle")).toBe(0);
-    // Each one alone still works.
     const clean = await createThread({ message: "Review the PR", cleanContext: true });
     expect(clean.status).toBe(200);
-    expect(clean.body.child).toMatchObject({ cleanContext: true, workspaceAgentId: null });
+    expect(clean.body.child).toMatchObject({ cleanContext: true, agentId: null });
   });
 });

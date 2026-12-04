@@ -115673,8 +115673,12 @@ class RaviSchemas {
 {
   "additionalProperties": false,
   "properties": {
+    "agent": {
+      "description": "Run the child as this agent: its working directory, AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules, skills, instructions, default provider/model/effort (--provider/--model/--effort still override) and its own identity and permissions. Refused unless the caller sees the agent and already holds every capability it has: opening a thread never gives more power. Not with --clean-context",
+      "type": "string"
+    },
     "cleanContext": {
-      "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --workspace-from",
+      "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --agent",
       "type": "boolean"
     },
     "effort": {
@@ -115708,10 +115712,6 @@ class RaviSchemas {
     "thinking": {
       "description": "Thinking level for the child session: off|normal|verbose (claude and pi runtimes)",
       "type": "string"
-    },
-    "workspaceFrom": {
-      "description": "Load this agent's workspace instructions (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) instead of the parent's. The child stays the parent's agent, with the parent's permissions and working directory; you need modify agent:<agent>, and a turn held below its agent cannot use it. Not with --clean-context",
-      "type": "string"
     }
   },
   "required": [
@@ -115732,6 +115732,16 @@ class RaviSchemas {
     "child": {
       "additionalProperties": false,
       "properties": {
+        "agentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "cleanContext": {
           "type": "boolean"
         },
@@ -115778,16 +115788,6 @@ class RaviSchemas {
               "type": "null"
             }
           ]
-        },
-        "workspaceAgentId": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -115797,7 +115797,7 @@ class RaviSchemas {
         "effortOverride",
         "thinkingLevel",
         "cleanContext",
-        "workspaceAgentId"
+        "agentId"
       ],
       "type": "object"
     },

@@ -15,6 +15,8 @@ import {
   isSessionNameReserved,
 } from "./sessions.js";
 import { logger } from "../utils/logger.js";
+import { chosenThreadChildAgentId } from "../threads/child-agent.js";
+import { dbGetAgent } from "./router-db.js";
 
 const log = logger.child("router");
 
@@ -256,7 +258,8 @@ export function commitMatchedRoute(
     peerKind?: string;
   },
 ): ResolvedRoute {
-  const { agentId, agent, dmScope, sessionKey, route } = matched;
+  const { dmScope, sessionKey, route } = matched;
+  let { agentId, agent } = matched;
   const { isGroup, groupId, phone } = params;
   const threadId = cleanThreadId(params.threadId);
   const forcedRouteSessionName = route?.session?.trim();
@@ -301,8 +304,23 @@ export function commitMatchedRoute(
     forcedRouteSessionName,
     forcedRouteParentSessionKey: forcedRouteSession?.sessionKey ?? null,
   });
+  // A thread opened with `create-thread --agent` runs as that agent: a message in it goes to the child's agent, not
+  // to the route's, or committing the route would hand the child back to the parent's agent and drop its session.
+  const chosenChildAgentId = threadId ? chosenThreadChildAgentId(effectiveSessionKey) : null;
+  let sessionAgentCwd = agentCwd;
+  if (chosenChildAgentId && chosenChildAgentId !== agentId) {
+    const chosen = dbGetAgent(chosenChildAgentId);
+    if (!chosen?.cwd) {
+      throw new Error(
+        `The agent this thread runs as no longer exists: ${chosenChildAgentId} (session ${effectiveSessionKey})`,
+      );
+    }
+    agentId = chosen.id;
+    agent = chosen;
+    sessionAgentCwd = expandHome(chosen.cwd);
+  }
   const createdSession = !getSession(effectiveSessionKey);
-  const existing = getOrCreateSession(effectiveSessionKey, agentId, agentCwd, {
+  const existing = getOrCreateSession(effectiveSessionKey, agentId, sessionAgentCwd, {
     ...(threadId ? { lastThreadId: threadId } : {}),
   });
   let sessionName = existing.name;

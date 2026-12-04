@@ -16,8 +16,8 @@ export interface SlackThreadRequestIdentity {
   thinkingLevel?: string;
   /** `skip` for `--clean-context`: a clean thread and a normal one are different requests. */
   workspaceInstructions?: "skip";
-  /** `--workspace-from`: a thread in another agent's workspace is another request. */
-  workspaceAgentId?: string;
+  /** `--agent`: a thread that runs as another agent is another request. */
+  childAgentId?: string;
 }
 
 /**
@@ -53,7 +53,7 @@ export function slackThreadRequestMatches(
     | "effortOverride"
     | "thinkingLevel"
     | "workspaceInstructions"
-    | "workspaceAgentId"
+    | "childAgentId"
   >,
   identity: SlackThreadRequestIdentity,
   options: { providerFromParent?: boolean } = {},
@@ -66,6 +66,6 @@ export function slackThreadRequestMatches(
     (record.effortOverride ?? null) === normalizeSlackThreadOption(identity.effortOverride) &&
     (record.thinkingLevel ?? null) === normalizeSlackThreadOption(identity.thinkingLevel) &&
     (record.workspaceInstructions ?? null) === (identity.workspaceInstructions ?? null) &&
-    (record.workspaceAgentId ?? null) === normalizeSlackThreadOption(identity.workspaceAgentId)
+    (record.childAgentId ?? null) === normalizeSlackThreadOption(identity.childAgentId)
   );
 }

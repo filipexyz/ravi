@@ -4,6 +4,7 @@ const actualCliContextModule = await import("../context.js");
 const actualRuntimeContextRegistryModule = await import("../../runtime/context-registry.js");
 const actualRouterDbModule = await import("../../router/router-db.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
+const actualAllowedSkillsModule = await import("../../runtime/allowed-skills.js");
 const actualWorkspaceInstructionsModule = await import("../../runtime/workspace-instructions-mode.js");
 
 type FakeContext = {
@@ -54,13 +55,25 @@ mock.module("../../runtime/context-registry.js", () => ({
   },
 }));
 
-let workspaceSource: ReturnType<typeof actualWorkspaceInstructionsModule.resolveSessionWorkspaceInstructions> | null =
-  null;
+// The session of these tests is not a thread child, so the real answer is always `load`; `skip` is set by a test.
+let workspaceSource: { mode: "load" } | { mode: "skip"; reason?: string } | null = null;
 
 mock.module("../../runtime/workspace-instructions-mode.js", () => ({
   ...actualWorkspaceInstructionsModule,
-  resolveSessionWorkspaceInstructions: (sessionKey: string) =>
-    workspaceSource ?? actualWorkspaceInstructionsModule.resolveSessionWorkspaceInstructions(sessionKey),
+  resolveSessionWorkspaceInstructions: () => workspaceSource ?? { mode: "load" },
+}));
+
+// The skills the session's agent sees: resolved from the agent's capabilities and grants in the real code; fixed here.
+let agentSkills: { hasConfiguration: boolean; allowlist: string[] } = { hasConfiguration: false, allowlist: [] };
+mock.module("../../runtime/allowed-skills.js", () => ({
+  ...actualAllowedSkillsModule,
+  resolveAgentSkills: () => ({
+    ...agentSkills,
+    fromSkillCapabilitiesOnly: [],
+    libraryGrants: [],
+    libraryPins: [],
+    provenance: { baseline: [], fromCapabilities: [], fromGrants: [], fromPins: [] },
+  }),
 }));
 
 mock.module("../../router/sessions.js", () => ({
@@ -305,32 +318,31 @@ describe("SelfCommands", () => {
     expect(JSON.stringify(payload)).not.toContain("rctx_env_secret");
   });
 
-  it("shows where the session's workspace instructions come from next to its working directory", () => {
+  it("shows the session's instruction source and visible skills next to its agent and working directory", () => {
     workspaceSource = null;
     const own = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+    expect(own.session.data).toMatchObject({ agentId: "main", agentCwd: "/Users/luis/ravi/main" });
     expect(own.session.data.workspaceInstructions).toEqual({
       mode: "load",
-      agentId: null,
       cwd: "/Users/luis/ravi/main",
       reason: null,
     });
+    expect(own.session.data.skills).toEqual({ mode: "all", names: [] });
+    agentSkills = { hasConfiguration: true, allowlist: ["ravi-system:sessions", "ravi-system:artifacts"] };
+    const limited = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+    expect(limited.session.data.skills).toEqual({
+      mode: "allowlist",
+      names: ["ravi-system:artifacts", "ravi-system:sessions"],
+    });
+    agentSkills = { hasConfiguration: false, allowlist: [] };
 
-    workspaceSource = { mode: "agent", agentId: "reviewer", cwd: "/Users/luis/ravi/reviewer" };
+    workspaceSource = { mode: "skip", reason: "thread request unreadable: boom" };
     try {
-      const chosen = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
-      expect(chosen.session.data.agentCwd).toBe("/Users/luis/ravi/main");
-      expect(chosen.session.data.workspaceInstructions).toEqual({
-        mode: "agent",
-        agentId: "reviewer",
-        cwd: "/Users/luis/ravi/reviewer",
-        reason: null,
-      });
-      workspaceSource = { mode: "skip", reason: "workspace agent not found: reviewer" };
       const skipped = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
-      expect(skipped.session.data.workspaceInstructions).toMatchObject({
+      expect(skipped.session.data.workspaceInstructions).toEqual({
         mode: "skip",
-        agentId: null,
-        reason: "workspace agent not found: reviewer",
+        cwd: "/Users/luis/ravi/main",
+        reason: "thread request unreadable: boom",
       });
     } finally {
       workspaceSource = null;

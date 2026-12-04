@@ -1,3 +1,4 @@
+import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { isSlackMessageTs } from "../../channels/slack/chat-action-target.js";
 import { findChannelOutboundPlatformMessageIdByCanonicalMessageId } from "../../channels/outbound-receipts.js";
@@ -271,6 +272,7 @@ import {
   canAccessSession,
   canModifySession,
   canAccessResource,
+  canViewAgent,
   filterAccessibleSessions,
   type ScopeContext,
 } from "../../permissions/scope.js";
@@ -302,7 +304,7 @@ import {
   replayedReviewDecision,
   isFullSha,
   parsePullRequestRef,
-  pickReviewerWorkspace,
+  pickReviewerAgent,
   pullRequestFollowedHere,
   readPullClosure,
   readReviewEvidence,
@@ -601,58 +603,73 @@ export const sessionCloneReturnSchema = z
   .strict();
 
 /**
- * Where a reviewer's thread starts: never with the parent agent's workspace instructions, where reviewers
- * read themselves as the orchestrator and stopped (#1205, #1209). The configured reviewer agent's minimal
- * workspace when it exists and is visible (`--workspace-from`), otherwise a clean context. Every review
- * thread the runtime opens uses it: the single review, each lens of a high-risk review and the fallback.
+ * Where a reviewer's thread starts: never as the parent agent with its orchestration instructions, where reviewers
+ * read themselves as the orchestrator and stopped (#1205, #1209). As the configured reviewer agent when it exists and
+ * the author may run a thread as it (`--agent`), otherwise a clean context. Every review thread the runtime opens uses
+ * it: the single review, each lens of a high-risk review and the fallback.
  */
-function reviewerWorkspaceThreadOptions(): { workspaceFrom: string } | { cleanContext: true } {
-  const picked = pickReviewerWorkspace((agentId) => {
+function reviewerThreadOptions(): { childAgent: string } | { cleanContext: true } {
+  const picked = pickReviewerAgent((agentId) => {
     if (!(getAgent(agentId) ?? loadRouterConfig().agents[agentId])) return false;
-    return threadWorkspaceAgentRefusal(agentId, getScopeContext()) === null;
+    return threadChildAgentRefusal(agentId, getScopeContext()) === null;
   });
-  return "workspaceAgentId" in picked ? { workspaceFrom: picked.workspaceAgentId } : { cleanContext: true };
+  return "agentId" in picked ? { childAgent: picked.agentId } : { cleanContext: true };
 }
 
 /**
- * Validates `--workspace-from`. The chosen workspace is read for instructions only: the child keeps the
- * parent's agent, permissions and working directory (the file boundary of a limited person). Still, its
- * instructions steer the child, so the caller must be able to use that agent: `modify agent:<id>` (or own it,
- * or be the operator), and never from a turn held below the agent (a limited person or a held relay).
+ * Validates `--agent`. The child runs as that agent, with its workspace, skills, runtime defaults, identity and
+ * permissions, so opening it must never widen the caller's power: the caller must see the agent and already hold
+ * every capability the agent has, and a turn held below its agent (a limited person, a held relay) is refused.
  */
-function resolveThreadWorkspaceAgent(workspaceFrom: string | undefined, scopeCtx: ScopeContext): string | undefined {
-  const agentId = workspaceFrom?.trim();
+function resolveThreadChildAgent(childAgent: string | undefined, scopeCtx: ScopeContext): string | undefined {
+  const agentId = childAgent?.trim();
   if (!agentId) return undefined;
   const agent = getAgent(agentId) ?? loadRouterConfig().agents[agentId] ?? null;
   if (!agent?.cwd) {
     throw slackThreadError(
-      "THREAD_WORKSPACE_AGENT_NOT_FOUND",
-      `--workspace-from: agent not found: ${agentId}`,
+      "THREAD_AGENT_NOT_FOUND",
+      `--agent: agent not found: ${agentId}`,
       "List the agents with: ravi agents list",
     );
   }
-  const refusal = threadWorkspaceAgentRefusal(agentId, scopeCtx);
-  if (refusal) throw slackThreadError("THREAD_WORKSPACE_AGENT_NOT_ALLOWED", refusal.message, refusal.next);
+  const refusal = threadChildAgentRefusal(agentId, scopeCtx);
+  if (refusal) throw slackThreadError(refusal.code, refusal.message, refusal.next);
   return agent.id ?? agentId;
 }
 
-/** Why this caller may not start a thread in that agent's workspace, or null when it may. */
-function threadWorkspaceAgentRefusal(
+/** Why this caller may not open a thread that runs as that agent, or null when it may. */
+function threadChildAgentRefusal(
   agentId: string,
   scopeCtx: ScopeContext | undefined,
-): { message: string; next: string } | null {
+): { code: "THREAD_AGENT_NOT_ALLOWED" | "THREAD_AGENT_EXCEEDS_CALLER"; message: string; next: string } | null {
   if (!scopeCtx) return null;
   const context = scopeCtx.context;
   if (isActorBreakGlassLimitedContext(context) || isRelayHeldBelowAgent(context?.metadata)) {
     return {
-      message: `--workspace-from: this turn is held below its agent (a person without operator power), so it cannot choose another agent's workspace (${agentId})`,
-      next: "Ask the operator to open the thread, or open it without --workspace-from",
+      code: "THREAD_AGENT_NOT_ALLOWED",
+      message: `--agent: this turn is held below its agent (a person without operator power), so it cannot open a thread as another agent (${agentId})`,
+      next: "Ask the operator to open the thread, or open it without --agent",
     };
   }
-  if (isScopeEnforced(scopeCtx) && !canAccessResource(scopeCtx, agentId, "mutate")) {
+  if (!isScopeEnforced(scopeCtx)) return null;
+  if (!canViewAgent(scopeCtx, agentId)) {
     return {
-      message: `--workspace-from: this session cannot use agent ${agentId}: it needs modify agent:${agentId}`,
-      next: `Ask the owner for modify agent:${agentId}, or pick an agent this session owns`,
+      code: "THREAD_AGENT_NOT_ALLOWED",
+      message: `--agent: this session cannot see agent ${agentId}`,
+      next: `Ask the owner for view agent:${agentId}, or pick an agent this session can see`,
+    };
+  }
+  const { within, missing } = threadAgentWithinCaller(context?.capabilities ?? [], agentId);
+  if (!within) {
+    const shown = missing
+      .slice(0, 5)
+      .map((capability) => `${capability.permission} ${capability.objectType}:${capability.objectId}`)
+      .join(", ");
+    const more = missing.length > 5 ? ` and ${missing.length - 5} more` : "";
+    return {
+      code: "THREAD_AGENT_EXCEEDS_CALLER",
+      message: `--agent: agent ${agentId} holds capabilities this session does not (${shown}${more}); a thread never runs with more power than the one that opens it`,
+      next: `Open it from a session that holds those capabilities, or ask the operator to narrow agent ${agentId}`,
     };
   }
   return null;
@@ -734,8 +751,8 @@ export const sessionCreateThreadReturnSchema = z
       thinkingLevel: z.string().nullable(),
       /** The child starts without the workspace's instruction files (`--clean-context`). */
       cleanContext: z.boolean(),
-      /** Agent whose workspace the child runs in (`--workspace-from`), or null for the parent's. */
-      workspaceAgentId: z.string().nullable(),
+      /** Agent the child runs as (`--agent`), or null for the parent's. */
+      agentId: z.string().nullable(),
     }),
   })
   .strict();
@@ -8273,15 +8290,15 @@ export class SessionCommands {
     @Option({
       flags: "--clean-context",
       description:
-        "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --workspace-from",
+        "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --agent",
     })
     cleanContext?: boolean,
     @Option({
-      flags: "--workspace-from <agent>",
+      flags: "--agent <agent>",
       description:
-        "Load this agent's workspace instructions (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) instead of the parent's. The child stays the parent's agent, with the parent's permissions and working directory; you need modify agent:<agent>, and a turn held below its agent cannot use it. Not with --clean-context",
+        "Run the child as this agent: its working directory, AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules, skills, instructions, default provider/model/effort (--provider/--model/--effort still override) and its own identity and permissions. Refused unless the caller sees the agent and already holds every capability it has: opening a thread never gives more power. Not with --clean-context",
     })
-    workspaceFrom?: string,
+    childAgent?: string,
   ) {
     const queued = await this.queueThread({
       message,
@@ -8293,7 +8310,7 @@ export class SessionCommands {
       idempotencyKey,
       from,
       cleanContext: cleanContext === true,
-      workspaceFrom,
+      childAgent,
     });
     if (!queued) return;
     const { payload } = queued;
@@ -8322,7 +8339,7 @@ export class SessionCommands {
     idempotencyKey,
     from,
     cleanContext,
-    workspaceFrom,
+    childAgent,
     initiatorContextId,
     requestedBy: requestedByOverride,
   }: {
@@ -8337,8 +8354,8 @@ export class SessionCommands {
     from?: string;
     /** The child starts without the workspace's instruction files (`--clean-context`). */
     cleanContext?: boolean;
-    /** Agent whose workspace the child runs in (`--workspace-from`); the child keeps the parent's agent. */
-    workspaceFrom?: string;
+    /** Agent the child runs as (`--agent`): its workspace, skills, runtime defaults and permissions. */
+    childAgent?: string;
     /** A thread reopened by the daemon carries the origin of the one it replaces (no turn is running to ask). */
     initiatorContextId?: string;
     requestedBy?: string;
@@ -8417,19 +8434,22 @@ export class SessionCommands {
     // A thread is a fork of the parent's intent: an explicit provider override on
     // the parent travels with it. Without this the child silently ran on the
     // agent default while `--model` was measured against a different runtime.
-    const inheritedProvider = creationTarget.parentSession.runtimeProviderOverride?.trim() || undefined;
+    // A child that runs as another agent takes that agent's runtime defaults, not the parent's override.
+    const inheritedProvider = childAgent?.trim()
+      ? undefined
+      : creationTarget.parentSession.runtimeProviderOverride?.trim() || undefined;
     const resolvedProvider = normalizedProvider ?? inheritedProvider;
     const requestedBy = requestedByOverride ?? resolveSlackThreadRequester();
-    if (cleanContext && workspaceFrom?.trim()) {
-      // The two say opposite things about the child's instructions: none (`--clean-context`) or another agent's
-      // (`--workspace-from`). Before, the request kept both and the runtime silently picked the agent's.
+    if (cleanContext && childAgent?.trim()) {
+      // The two say opposite things about the child's instructions: none (`--clean-context`) or the chosen agent's
+      // whole workspace (`--agent`).
       throw slackThreadError(
-        "THREAD_WORKSPACE_OPTIONS_CONFLICT",
-        "--clean-context and --workspace-from cannot be used together: one starts the child without workspace instructions, the other loads another agent's",
-        "Pick one: --workspace-from <agent> to load that agent's instructions, or --clean-context for none",
+        "THREAD_AGENT_OPTIONS_CONFLICT",
+        "--clean-context and --agent cannot be used together: one starts the child without workspace instructions, the other runs it as another agent with that agent's workspace",
+        "Pick one: --agent <agent> to run the child as that agent, or --clean-context for the parent's agent without workspace instructions",
       );
     }
-    const workspaceAgentId = resolveThreadWorkspaceAgent(workspaceFrom, scopeCtx);
+    const childAgentId = resolveThreadChildAgent(childAgent, scopeCtx);
 
     // A call whose outcome the caller lost (a timeout, an interrupted turn, a retry after an error) repeats
     // itself. The same request must then come back, not a second thread: with a key it is the request that key
@@ -8441,7 +8461,7 @@ export class SessionCommands {
       ...(normalizedEffort ? { effortOverride: normalizedEffort } : {}),
       ...(normalizedThinking ? { thinkingLevel: normalizedThinking } : {}),
       ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
-      ...(workspaceAgentId ? { workspaceAgentId } : {}),
+      ...(childAgentId ? { childAgentId } : {}),
     };
     const keyReused = () =>
       slackThreadError(
@@ -8516,7 +8536,7 @@ export class SessionCommands {
       effortOverride: normalizedEffort,
       thinkingLevel: normalizedThinking,
       ...(cleanContext ? { workspaceInstructions: "skip" as const } : {}),
-      ...(workspaceAgentId ? { workspaceAgentId } : {}),
+      ...(childAgentId ? { childAgentId } : {}),
     });
     // Two first calls with one key can both find no row: the insert keeps the first and answers with it. When that
     // row is another message or runtime, this call asked for what the key already refused, so it gets the same
@@ -8593,7 +8613,7 @@ export class SessionCommands {
         effortOverride: lifecycle.effortOverride ?? null,
         thinkingLevel: lifecycle.thinkingLevel ?? null,
         cleanContext: lifecycle.workspaceInstructions === "skip",
-        workspaceAgentId: lifecycle.workspaceAgentId ?? null,
+        agentId: lifecycle.childAgentId ?? null,
       },
     } satisfies z.input<typeof sessionCreateThreadReturnSchema>;
     return { payload, status: lifecycle.status, chatId: creationTarget.platformChatId };
@@ -9343,7 +9363,7 @@ export class SessionCommands {
             effort: lensReviewer.effort,
             sessionOverride: session.sessionKey,
             idempotencyKey: reviewThreadKey(target, entry.lens),
-            ...reviewerWorkspaceThreadOptions(),
+            ...reviewerThreadOptions(),
           });
           if (!queuedLens) return { status: "skipped", reason: "the review thread could not be queued" };
           lenses.push({
@@ -9392,7 +9412,7 @@ export class SessionCommands {
         // From the author's session, whatever session runs this command (`report --session`).
         sessionOverride: session.sessionKey,
         idempotencyKey: key,
-        ...reviewerWorkspaceThreadOptions(),
+        ...reviewerThreadOptions(),
       });
       if (!queued) return { status: "skipped", reason: "the review thread could not be queued" };
       return {
@@ -9507,7 +9527,7 @@ export class SessionCommands {
       effort: input.effort,
       sessionOverride: input.authorSessionKey,
       idempotencyKey: input.idempotencyKey,
-      ...reviewerWorkspaceThreadOptions(),
+      ...reviewerThreadOptions(),
     });
     return queued ? { requestId: queued.payload.requestId } : null;
   }

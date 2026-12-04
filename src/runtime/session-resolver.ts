@@ -1,3 +1,4 @@
+import { chosenThreadChildAgentId } from "../threads/child-agent.js";
 import { configStore } from "../config-store.js";
 import { DecisionError, DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
@@ -215,7 +216,20 @@ export function resolveRuntimeSessionIdentity(options: {
   ) {
     throw new Error("Task assignment session changed before runtime launch");
   }
-  const agentId = options.prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
+  // A thread child opened with `create-thread --agent` runs as that agent whatever agent a queued prompt names (a
+  // relay or notice addressed by the parent's agent): following the prompt would move the child back to the parent.
+  const chosenChildAgentId = sessionEntry ? chosenThreadChildAgentId(sessionEntry.sessionKey) : null;
+  if (chosenChildAgentId && sessionEntry?.agentId === chosenChildAgentId && !routerConfig.agents[chosenChildAgentId]) {
+    // Never the default or the parent's agent in its place: the thread was opened to run as this one.
+    throw new Error(
+      `The agent this thread runs as no longer exists: ${chosenChildAgentId}. Open the thread again with an existing agent.`,
+    );
+  }
+  const agentId =
+    (chosenChildAgentId && sessionEntry?.agentId === chosenChildAgentId ? chosenChildAgentId : undefined) ??
+    options.prompt._agentId ??
+    sessionEntry?.agentId ??
+    routerConfig.defaultAgent;
   const agent =
     routerConfig.agents[agentId] ??
     (options.prompt._decisionDeliveryId || options.prompt._taskAssignmentId || isThreadAttentionPrompt(options.prompt)
