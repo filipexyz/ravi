@@ -1022,6 +1022,17 @@ function resolveSlackCanvasArtifactSource(input: {
     : undefined;
   const sourceFileChanged = Boolean(liveFileSha256 && artifact.sha256 && liveFileSha256 !== artifact.sha256);
 
+  // A held turn cannot refresh by path, and the stored version is older than the file it checked: publishing it would
+  // send stale content while the turn believes it sent the file. Refuse, and say the two ways out.
+  if (held && input.refreshSource && sourceFileChanged) {
+    throw new CliExpectedError(
+      `Permission denied: the source file of artifact ${artifact.id} changed since it was made, and a turn held below the agent cannot refresh an artifact from a path`,
+      "PERMISSION_DENIED",
+      1,
+      "Create a new artifact from the file in this session, or publish the stored version with --skip-refresh",
+    );
+  }
+
   if (input.execute && input.refreshSource && sourceFileChanged && artifact.filePath && !held) {
     artifact = updateArtifact(
       artifact.id,

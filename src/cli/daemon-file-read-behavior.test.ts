@@ -369,4 +369,34 @@ describe("commands that read a caller-named file refuse before they read it (tur
     );
     expect(`${error.code ?? ""} ${error.message}`).toMatch(/PERMISSION_DENIED.*hard link/);
   });
+
+  it("canvas-artifact-publish refuses a held turn's refresh when the source file changed, instead of sending the stale stored version", async () => {
+    const file = join(workspace, "canvas-source.md");
+    writeFileSync(file, "# first\n");
+    const artifact = createArtifact({
+      kind: "markdown",
+      title: "canvas source",
+      filePath: file,
+      sessionKey: SESSION,
+    } as never);
+    writeFileSync(file, "# second, written after the artifact was made\n");
+    const publish = (skipRefresh: boolean | undefined) =>
+      runWithContext(reader(), () =>
+        new SlackCommands().canvasArtifactPublish(
+          artifact.id,
+          undefined,
+          "C0TESTCANVAS",
+          undefined,
+          undefined,
+          skipRefresh,
+          true,
+          true,
+        ),
+      );
+    // refreshSource is the default (not --skip-refresh): the refresh cannot run by path, so the publish is refused
+    const refused = await failure(() => publish(undefined));
+    expect(`${refused.code ?? ""} ${refused.message}`).toMatch(
+      /PERMISSION_DENIED.*cannot refresh an artifact from a path/,
+    );
+  });
 });

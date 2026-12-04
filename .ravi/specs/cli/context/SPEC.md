@@ -216,7 +216,10 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
   residual window is a swap of a directory ABOVE the file between the resolution and the
   open; the check after the open narrows it, it does not close it. The Slack canvas
   publisher (`canvas-artifact-publish`) reads the hash and the markdown of the artifact's
-  `filePath` this way, and a held turn does not refresh the artifact by path (a second read).
+  `filePath` this way, and a held turn does not refresh the artifact by path (a second read):
+  when the file changed since the artifact was made and the refresh is on (the default), the publish is
+  REFUSED (`PERMISSION_DENIED`: create a new artifact in this session, or `--skip-refresh` to publish the
+  stored version), never the stale stored version presented as the file.
 - Forms the ratchet does NOT see YET (a gap, not a choice; each is pinned by a test in
   `caller-file-read-ratchet.test.ts` and listed in the backlog `catraca-de-leitura-formas-que-ainda-nao-vemos`):
   `.bind` (the path bound or the function called later), `util.promisify(fs.readFile)`,
