@@ -29,7 +29,7 @@ export function canUseCalendar(
   permission: CalendarPermission,
   calendar: Pick<CalendarCalendar, "id" | "name" | "providerCalendarId" | "visibility" | "ownerType" | "ownerId">,
 ): boolean {
-  if (!ctx.agentId) return scopeCan(ctx, permission, "calendar", calendar.id);
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", calendar.id);
   if (calendarScopeSubjects(ctx).some((subject) => calendarSubjectOwnsCalendar(subject, calendar))) return true;
   if (
     calendar.visibility === "public" &&
@@ -47,7 +47,7 @@ export function canUseCalendar(
 }
 
 export function canUseAnyCalendar(ctx: CalendarScopeContext, permission: CalendarPermission): boolean {
-  if (!ctx.agentId) return scopeCan(ctx, permission, "calendar", "*");
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", "*");
   return scopeCan(ctx, permission, "calendar", "*");
 }
 
@@ -56,7 +56,7 @@ export function canUseCalendarProvider(
   permission: CalendarProviderPermission,
   provider: string,
 ): boolean {
-  if (!ctx.agentId) return scopeCan(ctx, permission, "calendar-provider", provider);
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar-provider", provider);
   return (
     scopeCan(ctx, permission, "calendar-provider", provider) || scopeCan(ctx, permission, "calendar-provider", "*")
   );
@@ -115,21 +115,30 @@ function hasDetailCalendarAccess(
   return canUseCalendar(ctx, "read", calendar) || canUseCalendar(ctx, "search", calendar);
 }
 
+/**
+ * The local operator is a scope with no issued context and no agent (the terminal of the person who runs Ravi). A
+ * context issued without an agent (a voice device key, for one) is NOT the operator: it carries what it was issued, as
+ * in `permissions/scope.ts`. Before, `!ctx.agentId` alone made it the operator, and the operator provider always allows.
+ */
+function isLocalOperator(ctx: { agentId?: string; context?: unknown }): boolean {
+  return !ctx.agentId && !ctx.context;
+}
+
 function scopeCan(ctx: CalendarScopeContext, permission: string, objectType: string, objectId: string): boolean {
   // With `permissions.source.gateway` at `legacy` (the default) this returns null and the code below decides, untouched.
   const viaSource = askResourceSource(
     "gateway",
-    !ctx.agentId
-      ? { kind: "local-operator" }
-      : ctx.context
-        ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
+    ctx.context
+      ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
+      : !ctx.agentId
+        ? { kind: "local-operator" }
         : { kind: "agent", agentId: ctx.agentId },
     permission,
     objectType,
     objectId,
   );
   if (viaSource !== null) return viaSource;
-  if (!ctx.agentId) return localOperatorCan(permission, objectType, objectId);
+  if (isLocalOperator(ctx)) return localOperatorCan(permission, objectType, objectId);
   if (ctx.context) {
     return canWithCapabilityContext(
       { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
@@ -147,7 +156,7 @@ function canWithCalendarMembershipProvider(
   calendar: Pick<CalendarCalendar, "id" | "name" | "providerCalendarId">,
 ): boolean {
   const subjects = calendarScopeSubjects(ctx);
-  if (subjects.length === 0 && !ctx.agentId) return scopeCan(ctx, permission, "calendar", calendar.id);
+  if (subjects.length === 0 && isLocalOperator(ctx)) return scopeCan(ctx, permission, "calendar", calendar.id);
   return subjects.some(
     (subject) =>
       authorizePermission(
