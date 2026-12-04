@@ -42,6 +42,30 @@ const NOTICE_ANCHOR_TEXT_MAX = 500;
 /** Longest CSS selector kept in the notice. */
 const NOTICE_SELECTOR_MAX = 300;
 
+/**
+ * Characters a URL may carry and still be pasted into a shell as one plain
+ * word: no blank, quote, backtick, `$`, `;`, `|`, `&`, `<`, `>`, parentheses,
+ * and no glob (`*`, `?`, `[`) or history (`!`) character either. A page URL
+ * with a query string simply gets no command line.
+ */
+const SHELL_SAFE_URL = /^[A-Za-z0-9._~:/%-]+$/;
+const PAGES_HOST_SUFFIX = ".ravi.page";
+const SHELL_SAFE_URL_MAX = 500;
+
+/** True only for an https URL on a `*.ravi.page` host made only of `SHELL_SAFE_URL` characters. */
+export function isShellSafePageUrl(url: string): boolean {
+  if (url.length > SHELL_SAFE_URL_MAX || !SHELL_SAFE_URL.test(url)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return false;
+  const host = parsed.hostname.toLowerCase();
+  return host.endsWith(PAGES_HOST_SUFFIX) && host.length > PAGES_HOST_SUFFIX.length;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -125,7 +149,10 @@ export function renderPageCommentNotice(
   if (commentId) lines.push(`Comment id: ${oneLine(commentId, 120)}`);
   if (url) {
     lines.push(`Page: ${oneLine(url, 500)}`);
-    lines.push(`Read the page: ravi pages read ${oneLine(url, 500)}`);
+    // A ready-to-paste command is only offered for a plain https URL on a
+    // Ravi Pages host: the URL comes from the event, and a shell metacharacter
+    // in it would turn the line into a different command.
+    if (isShellSafePageUrl(url)) lines.push(`Read the page: ravi pages read ${url}`);
   }
   return lines.join("\n");
 }
