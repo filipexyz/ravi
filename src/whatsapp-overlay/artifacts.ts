@@ -171,6 +171,8 @@ export interface BuildOverlayArtifactsPayloadArgs {
   tag?: string | null;
   taskId?: string | null;
   sessionId?: string | null;
+  /** Exact session key the listing is limited to (a held turn: its own session); `null` lists nothing. */
+  sessionKey?: string | null;
   agentId?: string | null;
   liveBySessionName?: Map<string, OverlayLiveState>;
   sessions?: SessionEntry[];
@@ -205,6 +207,7 @@ export function buildOverlayArtifactsPayload(args: BuildOverlayArtifactsPayloadA
     ...(kind ? { kind } : {}),
     ...(tag ? { tag } : {}),
     ...(sessionId ? { session: sessionId } : {}),
+    ...(args.sessionKey !== undefined ? { sessionKey: args.sessionKey } : {}),
     ...(taskId ? { taskId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(lifecycle ? { lifecycle } : {}),

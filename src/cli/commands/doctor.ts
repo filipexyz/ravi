@@ -22,7 +22,12 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { SQLQueryBindings } from "bun:sqlite";
 import { checkAppManifests, discoverAppManifests } from "../../apps/service.js";
-import { type NoOwnerState, noOwnerNotice, observeNoOwner } from "../../permissions/source/no-owner.js";
+import {
+  type NoOwnerState,
+  noOwnerCloseEnabled,
+  noOwnerNotice,
+  observeNoOwner,
+} from "../../permissions/source/no-owner.js";
 import {
   DEFAULT_PERMISSION_PROVIDER_IDS,
   PERMISSION_PROVIDER_IDS_SETTING,
@@ -2151,7 +2156,10 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
  * direct message from anyone lands in the operator's own agent session; the operator has a grace period to claim
  * ownership before that door is closed (spec permissions/owner-claim).
  */
-export function buildOwnerPresenceCheck(observe: () => NoOwnerState = observeNoOwner): LegacyDoctorCheck {
+export function buildOwnerPresenceCheck(
+  observe: () => NoOwnerState = observeNoOwner,
+  closeEnabled: () => boolean = noOwnerCloseEnabled,
+): LegacyDoctorCheck {
   const state = observe();
   if (state.kind === "owner") {
     return {
@@ -2175,15 +2183,19 @@ export function buildOwnerPresenceCheck(observe: () => NoOwnerState = observeNoO
       fixHint: "check that the Ravi database is readable (`ravi doctor --domain runtime`), then run this check again",
     };
   }
+  const dmClosed = state.graceExpired && closeEnabled();
   return {
     id: "permissions.owner_presence",
     domain: "permissions",
     title: "Installation owner",
     status: "warn",
-    // `warn` even after the grace period: nothing closes the DM until the close flag exists (PR 2b-2), and a doctor
-    // that exits 1 for it would turn a cron that runs `ravi doctor` red on an installation that has done nothing wrong.
-    severity: "warn",
-    summary: noOwnerNotice(state),
+    // `warn` while nothing is closed: a doctor that exits 1 for a missing owner would turn a cron that runs
+    // `ravi doctor` red on an installation that has done nothing wrong. It is an `error` only when the DM of this
+    // installation IS closed (the grace period is over and `permissions.no_owner.close_dm` is `on`): people are being held.
+    severity: dmClosed ? "error" : "warn",
+    summary: dmClosed
+      ? `${noOwnerNotice(state)} The DM of this installation is CLOSED (NO_OWNER): a direct message to the operator's agent is held for review.`
+      : noOwnerNotice(state),
     fixHint: "at the host terminal: `ravi owner claim`, then send the code to the bot in a direct message",
     data: {
       since: state.since,
@@ -2191,6 +2203,7 @@ export function buildOwnerPresenceCheck(observe: () => NoOwnerState = observeNoO
       graceEndsAt: state.graceEndsAt,
       graceExpired: state.graceExpired,
       daysLeft: state.daysLeft,
+      dmClosed,
     },
   };
 }

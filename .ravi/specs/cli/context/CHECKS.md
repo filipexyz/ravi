@@ -130,5 +130,6 @@
   it. `bun test src/permissions/source/artifact-publish.test.ts` MUST refuse a held turn another
   session's artifact (and one with no session) and not narrow the operator.
 - `readCallerFileOnce` reads from the descriptor it opened and refuses a path swapped, or a file that gains a hard link, between the open and the read (`daemon-file-read-behavior.test.ts`; both tests die with the post-open guards removed).
+- A turn held below the agent lists and reads only its own session's artifacts (`list`, `show`, `versions`, `version`, `events`, `blob`) and cannot activate another session's release; each guard dies on its own mutant (`daemon-file-read-behavior.test.ts`).
 
 - The forms the file read ratchet does not see yet (`.bind`, `promisify`, `$` imported from bun, `sh -c` with a positional path, `-ec`/`-xc`) are pinned in `caller-file-read-ratchet.test.ts`; the SPEC lists them as a known gap.

@@ -163,3 +163,42 @@ export function noOwnerNotice(state: Extract<NoOwnerState, { kind: "no_owner" }>
   }
   return `${lead} Claim ownership with ${claim}; ${state.daysLeft} day(s) left of the ${state.graceDays}-day grace period (ends ${when}).`;
 }
+
+/**
+ * Closing the DM of an installation with no owner after the grace period (spec permissions/owner-claim, PR 2b-2b).
+ * Switched on only by `permissions.no_owner.close_dm` = `on` (a `permissions.` setting: only the installation owner may
+ * change it, see `settings.ts`); anything else, an unreadable value included, keeps today's behaviour. The owner claim
+ * is read at the channel's first point (PR 2b-2a), so the operator can always come back with a code, no terminal.
+ */
+export const NO_OWNER_CLOSE_DM_SETTING = "permissions.no_owner.close_dm";
+
+export function noOwnerCloseEnabled(getSetting: (key: string) => string | null = dbGetSetting): boolean {
+  try {
+    return getSetting(NO_OWNER_CLOSE_DM_SETTING)?.trim() === "on";
+  } catch {
+    // no-cause: an unreadable switch is "off": the DM stays open, which is the behaviour of today.
+    return false;
+  }
+}
+
+export type NoOwnerDmDecision =
+  | { readonly closed: false; readonly why: "switch_off" | "has_owner" | "in_grace" | "unknown" }
+  | { readonly closed: true; readonly since: number; readonly graceEndsAt: number };
+
+/**
+ * Whether a DM to the shared session of an installation with no owner is closed. Closed only with the switch on, the
+ * installation seen without an owner for the whole grace period. An unknown owner set never closes (a failed read is
+ * not "no owner"; the guard already fails closed on an unreadable set by itself). The switch is read first: with it off
+ * nothing else is read and no clock is touched.
+ */
+export function decideNoOwnerDm(
+  deps: NoOwnerClockDeps & { readonly closeEnabled?: () => boolean } = {},
+): NoOwnerDmDecision {
+  const enabled = deps.closeEnabled ? deps.closeEnabled() : noOwnerCloseEnabled(deps.getSetting);
+  if (!enabled) return { closed: false, why: "switch_off" };
+  const state = observeNoOwner(deps);
+  if (state.kind === "owner") return { closed: false, why: "has_owner" };
+  if (state.kind === "unknown") return { closed: false, why: "unknown" };
+  if (!state.graceExpired) return { closed: false, why: "in_grace" };
+  return { closed: true, since: state.since, graceEndsAt: state.graceEndsAt };
+}

@@ -106,8 +106,16 @@ every access request reaches that person in the chat.
   and `settings delete` refuse them unless the caller is the operator at the host terminal or the owner's own direct
   turn, so holding `admin:system:*` (a full-access agent) cannot stretch the grace period or reset its clock. Reading
   them stays open: the values are a day count and a timestamp.
-  Closing the DM of an installation with no owner after the grace period, with the claim read before every guard
-  so the owner can always come back without a terminal, is PR 2b-2 and is not in force.
+  The DM close below is the one thing that acts on that clock.
+- **MUST** close the DM of an installation with no owner only when ALL of these hold: no contact holds the owner tag
+  that is not blocked (a blocked-only owner set counts as no usable owner), the grace period is over, and the
+  operator switched `permissions.no_owner.close_dm` to exactly `on` (anything else, an unreadable value included, is
+  off). The shared-session owner guard (`channels/owner-dm-guard`) then holds a DM to the operator's agent session
+  for review, as it does for a colleague, and reports `NO_OWNER`. An unreadable owner set never closes by this rule
+  (the guard already fails closed on it by itself). The owner claim is read at the channel BEFORE that guard, so the
+  operator comes back with a code and no terminal. With the switch off nothing is read and no clock is touched.
+- **MUST** keep `permissions.no_owner.close_dm` with the grace period: the installation owner changes it, not an agent
+  that merely holds `admin:system:*`. `ravi doctor` is an `error` only when the DM is actually closed.
 - **MUST NOT** depend on any channel: Slack, WhatsApp and the rest only deliver
   the message and its verified sender.
 

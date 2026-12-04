@@ -17,7 +17,11 @@ import {
   sanitizePublicContractMessage,
   suggestSimilar,
 } from "../agent-contract.js";
-import { assertHeldTurnMayPublishArtifact } from "../../permissions/source/artifact-publish.js";
+import {
+  assertHeldTurnMayPublishArtifact,
+  heldTurnArtifactScope,
+  isArtifactHiddenFromHeldTurn,
+} from "../../permissions/source/artifact-publish.js";
 import { assertCallerFileAccess, resolveCallerPath } from "../caller-cwd.js";
 import { fail, getContext } from "../context.js";
 import { CliExpectedError } from "../expected-error.js";
@@ -46,6 +50,7 @@ import {
   createArtifactPackage,
   createArtifactVersion,
   getArtifactVersion,
+  getArtifact,
   getArtifactDetails,
   inspectArtifactPublishStateReadOnly,
   listArtifactEvents,
@@ -482,6 +487,9 @@ function validateLocalReleaseActivation(
   if (artifactVersion !== undefined && inspection.versionExists !== true) {
     failArtifactVersionNotFound("artifacts release activate", id, artifactVersion, asJson);
   }
+  // Activating a release makes another session's artifact live on the hosted site: a turn held below the agent
+  // does it only for the artifacts its OWN session made.
+  if (inspection.artifact) assertHeldTurnMayPublishArtifact(inspection.artifact, getContext()?.context);
   if (artifactVersion === undefined && !release?.trim()) {
     failArtifactUsage(
       "artifacts release activate",
@@ -514,10 +522,24 @@ function validateLocalReleaseActivation(
 // 1 not-found/provider · 2 usage · 3 policy (write brake / dry-run).
 // ============================================================
 
+/**
+ * A turn held below the agent sees only the artifacts its OWN session made. Another session's artifact answers
+ * exactly like one that does not exist (same error, no suggestions), so the turn learns neither its content nor
+ * whether the id exists. The operator and a turn with break-glass are not narrowed.
+ */
+function failIfHiddenFromHeldTurn(op: string, id: string, asJson?: boolean): void {
+  if (!heldTurnArtifactScope(getContext()?.context)) return;
+  const artifact = getArtifact(id);
+  if (artifact && isArtifactHiddenFromHeldTurn(artifact, getContext()?.context)) failArtifactNotFound(op, id, asJson);
+}
+
 function failArtifactNotFound(op: string, artifactRef: string, asJson?: boolean, readOnlyCandidates?: string[]): never {
   // Artifact ids from the cheap local SQLite ledger feed suggestions without
-  // exposing artifact titles or content.
-  const candidates = readOnlyCandidates ?? listArtifactsPage({ limit: 40 }).items.map((artifact) => artifact.id);
+  // exposing artifact titles or content. A held turn gets none: the ids of other sessions' artifacts are not its.
+  const held = heldTurnArtifactScope(getContext()?.context);
+  const candidates = held
+    ? []
+    : (readOnlyCandidates ?? listArtifactsPage({ limit: 40 }).items.map((artifact) => artifact.id));
   contractFail(op, "ARTIFACT_NOT_FOUND", `Artifact not found: ${artifactRef}`, {
     ...{
       asJson,
@@ -729,6 +751,8 @@ export class ArtifactsCommands {
     })
     fields?: string,
   ) {
+    // A turn held below the agent lists only its OWN session's artifacts, whatever --session says.
+    const ownScope = heldTurnArtifactScope(getContext()?.context);
     if (rich) {
       const normalizedLifecycle = lifecycle?.trim() ? normalizeLifecycle(lifecycle.trim()) : null;
       if (lifecycle?.trim() && !normalizedLifecycle) {
@@ -744,6 +768,7 @@ export class ArtifactsCommands {
         ...(taskId?.trim() ? { taskId: taskId.trim() } : {}),
         ...(session?.trim() ? { sessionId: session.trim() } : {}),
         ...(agentId?.trim() ? { agentId: agentId.trim() } : {}),
+        ...(ownScope ? { sessionKey: ownScope.sessionKey } : {}),
       });
       printJson(payload);
       return payload;
@@ -755,6 +780,7 @@ export class ArtifactsCommands {
     const filterOptions = {
       ...(kind?.trim() ? { kind: kind.trim() } : {}),
       ...(session?.trim() ? { session: session.trim() } : {}),
+      ...(ownScope ? { sessionKey: ownScope.sessionKey } : {}),
       ...(taskId?.trim() ? { taskId: taskId.trim() } : {}),
       ...(tag?.trim() ? { tag: tag.trim() } : {}),
       ...(parsedOrderBy ? { orderBy: parsedOrderBy } : {}),
@@ -821,7 +847,9 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const details = getArtifactDetails(id);
-    if (!details) failArtifactNotFound("artifacts show", id, asJson);
+    if (!details || isArtifactHiddenFromHeldTurn(details.artifact, getContext()?.context)) {
+      failArtifactNotFound("artifacts show", id, asJson);
+    }
     const payload = { ...details };
     if (asJson) {
       printJson(payload);
@@ -881,6 +909,7 @@ export class ArtifactsCommands {
     @Arg("id", { description: "Artifact id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    failIfHiddenFromHeldTurn("artifacts versions", id, asJson);
     const versions = withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id));
     const payload = {
       artifactId: id,
@@ -908,6 +937,7 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const parsedVersion = versionNumber ? parseInteger(versionNumber, "--version") : undefined;
+    failIfHiddenFromHeldTurn("artifacts version", id, asJson);
     const version = withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion));
     if (!version) failArtifactVersionNotFound("artifacts version", id, parsedVersion, asJson);
     const payload = { artifactId: id, version: summarizeVersion(version) };
@@ -1121,6 +1151,7 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     try {
+      failIfHiddenFromHeldTurn("artifacts events", id, asJson);
       const events = withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id));
       const payload = { artifactId: id, total: events.length, events: events.map(summarizeEvent) };
       if (asJson) {
@@ -1259,7 +1290,16 @@ export class ArtifactsCommands {
   @CommandAccess({ kind: "read", resource: "artifacts", action: "blob", risk: "low" })
   @Returns.binary()
   async blob(@Arg("id", { description: "Artifact id" }) id: string): Promise<Response> {
-    const result = await resolveArtifactBlob({ artifactId: id });
+    // A turn held below the agent reads the bytes of its own session's artifacts only; another session's artifact is
+    // answered as not found (the same 404 as an unknown id).
+    const heldContext = getContext()?.context;
+    const result = await resolveArtifactBlob({
+      artifactId: id,
+      getArtifact: (artifactId) => {
+        const record = getArtifact(artifactId);
+        return record && isArtifactHiddenFromHeldTurn(record, heldContext) ? null : record;
+      },
+    });
     if (!result.ok) {
       return Response.json({ ok: false, error: result.error, code: result.code }, { status: result.status });
     }

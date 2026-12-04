@@ -10,6 +10,7 @@
 // interface.
 
 import type { ContextCapability } from "../../router/router-db.js";
+import type { CapabilityContextLike } from "../provider-types.js";
 
 export type PermissionSourceKind = "local" | "console";
 
@@ -41,8 +42,34 @@ export interface SnapshotAnyQuery {
   readonly candidates: readonly CapabilityCandidate[];
 }
 
+/** Who is asking about a resource: the local operator (no agent), an agent by its own grants, or a context a turn was issued. */
+export type ResourceSubject =
+  | { readonly kind: "local-operator" }
+  | { readonly kind: "agent"; readonly agentId: string }
+  | { readonly kind: "context"; readonly context: CapabilityContextLike };
+
+/**
+ * "May this subject do `permission` on this object?": the question the resource checks of the gateway (mailbox,
+ * calendar) ask through the permission provider chain, one object at a time. The local source answers it with the very
+ * functions those checks call today.
+ */
+export interface ResourceAccessQuery {
+  readonly kind: "resource-access";
+  readonly subject: ResourceSubject;
+  readonly permission: string;
+  readonly objectType: string;
+  readonly objectId: string;
+}
+
+export interface ResourceAccessDecision {
+  readonly kind: PermissionSourceKind;
+  readonly query: ResourceAccessQuery;
+  readonly allowed: boolean;
+  readonly decidedAt: number;
+}
+
 /** Grows by one variant per kind of question as the PRs that migrate them land. */
-export type AccessQuery = PersonTurnQuery | SnapshotAnyQuery;
+export type AccessQuery = PersonTurnQuery | SnapshotAnyQuery | ResourceAccessQuery;
 
 export interface SnapshotAnyDecision {
   readonly kind: PermissionSourceKind;
@@ -107,6 +134,7 @@ export interface PermissionSource {
    */
   decide(query: PersonTurnQuery): AccessDecision;
   decide(query: SnapshotAnyQuery): SnapshotAnyDecision;
+  decide(query: ResourceAccessQuery): ResourceAccessDecision;
   status(): PermissionSourceStatus;
 }
 

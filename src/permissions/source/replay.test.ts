@@ -197,8 +197,23 @@ describe("the parity replay", () => {
     const report = replayPermissionDecisions({ source, days: 30, now: NOW });
     expect(report.same).toBe(1);
     const byTurn = Object.fromEntries(report.missingDecision.map((row) => [row.turnId, row.reason]));
-    // The unreadable decision is no decision: the readable human request is missing it. The unreadable request is its own line.
-    expect(byTurn).toEqual({ "bad-decision": "no_decision", "bad-request": "request_unreadable" });
+    // The unreadable decision is named as such (one line, not also "no decision"); the unreadable request is its own line.
+    expect(byTurn).toEqual({ "bad-decision": "decision_unreadable", "bad-request": "request_unreadable" });
+  });
+
+  it("a broken decision is listed even when its turn has no request in the window", () => {
+    const source = sourceWithHash();
+    const hash = source.decide({ kind: "person-turn", agentId: "a", contactId: "c", chatId: "x" }).hash;
+    record({ agentId: "a", contactId: "good", chatId: "chat_1", hash, at: NOW - 5000, turnId: "ok" });
+    record({ agentId: "a", contactId: "c1", chatId: "chat_1", hash: "1".repeat(64), at: NOW - 4000, turnId: "orphan" });
+    require("../../router/router-db.js")
+      .getDb()
+      .prepare("UPDATE session_events SET payload_json = ? WHERE turn_id = ? AND event_type = ?")
+      .run("{not json", "orphan", TURN_PERMISSION_DECISION_EVENT);
+    const report = replayPermissionDecisions({ source, days: 30, now: NOW });
+    expect(report.missingDecision).toEqual([
+      expect.objectContaining({ turnId: "orphan", reason: "decision_unreadable", contactId: "c1" }),
+    ]);
   });
 
   function adapterRequest(input: {
