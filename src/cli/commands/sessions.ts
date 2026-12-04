@@ -654,7 +654,35 @@ function threadChildAgentRefusal(
       next: "Ask the operator to open the thread, or open it without --agent",
     };
   }
-  if (!isScopeEnforced(scopeCtx)) return null;
+  if (isScopeEnforced(scopeCtx)) {
+    const access = threadChildAgentAccessRefusal(agentId, scopeCtx);
+    if (access) return access;
+  }
+  // The ceiling applies to every caller with a context, `admin:system:*` included: an admin turn with a narrow deny
+  // (`deny_execute:executable:git`) must not get, through a thread, an agent without it. Only a caller without any
+  // context (the operator's terminal, the daemon) has nothing to compare and skips it.
+  if (!context) return null;
+  const { within, missing } = threadAgentWithinCaller(context.capabilities ?? [], agentId);
+  if (!within) {
+    const shown = missing
+      .slice(0, 5)
+      .map((capability) => `${capability.permission} ${capability.objectType}:${capability.objectId}`)
+      .join(", ");
+    const more = missing.length > 5 ? ` and ${missing.length - 5} more` : "";
+    return {
+      code: "THREAD_AGENT_EXCEEDS_CALLER",
+      message: `--agent: agent ${agentId} holds capabilities this session does not (${shown}${more}); a thread never runs with more power than the one that opens it`,
+      next: `Open it from a session that holds those capabilities, or ask the operator to narrow agent ${agentId}`,
+    };
+  }
+  return null;
+}
+
+/** Visibility and `modify agent:X`, checked only for a caller whose scope is enforced (not `admin:system:*`). */
+function threadChildAgentAccessRefusal(
+  agentId: string,
+  scopeCtx: ScopeContext,
+): { code: "THREAD_AGENT_NOT_ALLOWED"; message: string; next: string } | null {
   if (!canViewAgent(scopeCtx, agentId)) {
     return {
       code: "THREAD_AGENT_NOT_ALLOWED",
@@ -670,19 +698,6 @@ function threadChildAgentRefusal(
       code: "THREAD_AGENT_NOT_ALLOWED",
       message: `--agent: this session cannot change agent ${agentId} (modify agent:${agentId}), so it cannot run a thread as it`,
       next: `Ask the owner for modify agent:${agentId}, or open the thread without --agent`,
-    };
-  }
-  const { within, missing } = threadAgentWithinCaller(context?.capabilities ?? [], agentId);
-  if (!within) {
-    const shown = missing
-      .slice(0, 5)
-      .map((capability) => `${capability.permission} ${capability.objectType}:${capability.objectId}`)
-      .join(", ");
-    const more = missing.length > 5 ? ` and ${missing.length - 5} more` : "";
-    return {
-      code: "THREAD_AGENT_EXCEEDS_CALLER",
-      message: `--agent: agent ${agentId} holds capabilities this session does not (${shown}${more}); a thread never runs with more power than the one that opens it`,
-      next: `Open it from a session that holds those capabilities, or ask the operator to narrow agent ${agentId}`,
     };
   }
   return null;
@@ -8462,9 +8477,11 @@ export class SessionCommands {
     if (cleanContext && childAgent?.trim()) {
       // The two say opposite things about the child's instructions: none (`--clean-context`) or the chosen agent's
       // whole workspace (`--agent`).
-      throw slackThreadError(
-        "THREAD_AGENT_OPTIONS_CONFLICT",
+      // Invalid usage, not a failure: exit 2, like any other usage error.
+      throw new CliExpectedError(
         "--clean-context and --agent cannot be used together: one starts the child without workspace instructions, the other runs it as another agent with that agent's workspace",
+        "THREAD_AGENT_OPTIONS_CONFLICT",
+        2,
         "Pick one: --agent <agent> to run the child as that agent, or --clean-context for the parent's agent without workspace instructions",
       );
     }

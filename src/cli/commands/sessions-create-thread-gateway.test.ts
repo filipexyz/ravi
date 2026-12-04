@@ -406,6 +406,47 @@ describe("create-thread --agent", () => {
     expect(count("slack_thread_lifecycle")).toBe(1);
   });
 
+  it("applies the ceiling to an admin caller: a narrow or wildcard-type deny refuses an agent without it", async () => {
+    createReviewerAgents();
+    dbCreateAgent({ id: "full", cwd: "/tmp/full" });
+    dbUpdateAgent("full", {
+      defaults: {
+        runtimePermissions: {
+          profile: "explicit-only",
+          // A wildcard grant (not break-glass, so the test can write it) that a narrow deny reaches into.
+          capabilities: [{ permission: "execute", objectType: "group", objectId: "*" }],
+        },
+      },
+    });
+    const admin = (deny: { permission: string; objectType: string; objectId: string }) => ({
+      ...context,
+      capabilities: [
+        { permission: "admin", objectType: "system", objectId: "*", source: "test" },
+        { ...deny, source: "test" },
+      ],
+    });
+    const narrow = await createThread(
+      { message: "Push it", agent: "full" },
+      admin({ permission: "deny_execute", objectType: "group", objectId: "agents" }),
+    );
+    const anyType = await createThread(
+      { message: "Push it again", agent: "full" },
+      admin({ permission: "deny_execute", objectType: "*", objectId: "agents" }),
+    );
+    for (const refused of [narrow, anyType]) {
+      expect(refused.body).toMatchObject({ success: false, error: { code: "THREAD_AGENT_EXCEEDS_CALLER" } });
+      expect(refused.body.error.message).toContain("execute group:*");
+    }
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    // An admin without such a deny covers the agent and opens the thread.
+    const plainAdmin = await createThread(
+      { message: "Push it, plainly", agent: "full" },
+      { ...context, capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }] },
+    );
+    expect(plainAdmin.status).toBe(200);
+    expect(plainAdmin.body.child).toMatchObject({ agentId: "full" });
+  });
+
   it("refuses an agent the caller can see and covers but cannot change (view without modify agent:X)", async () => {
     createReviewerAgents();
     // Same capabilities, same visibility: only `modify agent:reviewer` is missing. The child would take the
