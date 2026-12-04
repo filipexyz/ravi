@@ -104,7 +104,6 @@ import {
   assertIdentityNotOfBlockedContact,
   assertMayBlock,
   assertOwnerMayMergeBlocked,
-  blockRevokesEnabled,
   planBlockedMerge,
 } from "../../permissions/source/block-policy.js";
 import { applyBlockRevocation, planBlockRevocation } from "../../permissions/source/block-revocation.js";
@@ -1007,8 +1006,7 @@ export class ContactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
     @Option({
       flags: "--dry-run",
-      description:
-        "Show the access the block takes away (with permissions.block.revokes on) and write nothing (exit 3)",
+      description: "Show the access the block takes away and write nothing (exit 3)",
     })
     dryRun?: boolean,
   ) {
@@ -1018,16 +1016,16 @@ export class ContactsCommands {
       failContactNotFound("contacts block", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
-    if (blockRevokesEnabled()) assertMayBlock(contact);
-    const plan = blockRevokesEnabled() ? planBlockRevocation(contact.id) : null;
+    assertMayBlock(contact);
+    const plan = planBlockRevocation(contact.id);
     if (dryRun === true) {
       contractDryRun(
         "contacts block",
         {
           contact: contact.id,
-          chatGrantsToRevoke: plan?.grants.length ?? 0,
-          permissionTagsToRemove: plan?.tags ?? [],
-          revokesAccess: plan !== null,
+          chatGrantsToRevoke: plan.grants.length,
+          permissionTagsToRemove: plan.tags,
+          revokesAccess: true,
         },
         {
           asJson,
@@ -1039,7 +1037,7 @@ export class ContactsCommands {
       );
     }
     // The access goes first: if this stops half way the contact is still allowed and running the command again finishes it.
-    const revoked = plan ? applyBlockRevocation(plan, contact.phone, resolveContactPolicyActor()) : null;
+    const revoked = applyBlockRevocation(plan, contact.phone, resolveContactPolicyActor());
     blockContact(contact.phone, resolveContactPolicyActor());
     const updated = getUpdatedContact(contact);
     const payload = {
@@ -1047,17 +1045,15 @@ export class ContactsCommands {
       target: contactRef,
       contact: serializeContact(updated),
       changedCount: 1,
-      ...(revoked ? { revoked } : {}),
+      revoked,
     };
     if (asJson) {
       printJson(payload);
     } else {
       console.log(`✗ Contact blocked: ${contact.id} (${contact.name || formatPhone(contact.phone)})`);
-      if (revoked) {
-        console.log(
-          `  Access revoked: ${revoked.grantsRevoked} chat grant(s), ${revoked.tagsRemoved} permission tag(s), ${revoked.liveContextsRevoked} live turn(s).`,
-        );
-      }
+      console.log(
+        `  Access revoked: ${revoked.grantsRevoked} chat grant(s), ${revoked.tagsRemoved} permission tag(s), ${revoked.liveContextsRevoked} live turn(s).`,
+      );
     }
     emitConfigChanged();
     return payload;

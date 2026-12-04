@@ -1,3 +1,5 @@
+// Registers who counts as the owner for a contact status write: these tests block contacts as the local operator.
+import "../permissions/source/owner-check.js";
 /**
  * Work the operator asked for keeps the operator when an agent does it in
  * another session: a Slack thread the parent session keeps handing work to,

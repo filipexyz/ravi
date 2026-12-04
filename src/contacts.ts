@@ -1314,7 +1314,7 @@ function contactPolicyBreakGlassReasons(
  * active). Reaches every activation path: approve, allow, add, instances
  * approve, platform-identity upserts, whichever contact the reference resolves to.
  */
-/** Spec permissions/block: a status write that blocks or leaves `blocked` is the owner's alone (behind `permissions.block.revokes`). */
+/** Spec permissions/block: a status write that blocks or leaves `blocked` is the owner's alone. */
 function assertContactBlockTransitionAllowed(
   database: Database,
   input: { contactId: string; status?: ContactStatus | null },

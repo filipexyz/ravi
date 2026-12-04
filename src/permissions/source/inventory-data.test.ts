@@ -1,3 +1,5 @@
+// Registers who counts as the owner for a contact status write: these tests block contacts as the local operator.
+import "./owner-check.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createContact } from "../../contacts.js";
 import { runApprovedBreakGlassGrant } from "../break-glass.js";

@@ -1,3 +1,5 @@
+// Registers who counts as the owner for a contact status write: these tests block contacts as the local operator.
+import "./source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { ContactsCommands } from "../cli/commands/contacts.js";
 import { PermissionsCommands } from "../cli/commands/permissions.js";
@@ -197,9 +199,15 @@ describe("the break-glass refusal says where the power is", () => {
       true,
     );
     expect(contactBreakGlassReasons(contact.id)).toEqual([]);
+    // The break-glass refusal is gone, and what is left is the block's own rule: an agent never lifts a block.
     runWithContext(ADMIN_AGENT, () => {
-      new ContactsCommands().approve(contact.id, undefined, undefined, true);
+      expect(caught(() => new ContactsCommands().approve(contact.id, undefined, undefined, true))).toMatchObject({
+        code: "OWNER_REQUIRED_TO_UNBLOCK",
+      });
     });
+    expect(getContact(contact.id)?.status).toBe("blocked");
+    // The operator at the terminal (the owner) lifts it.
+    new ContactsCommands().approve(contact.id, undefined, undefined, true);
     expect(getContact(contact.id)?.status).toBe("allowed");
   });
 

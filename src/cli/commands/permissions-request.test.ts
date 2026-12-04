@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import "../../permissions/source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   APPROVAL_TEST_SLACK_OWNER_PHONE,
@@ -28,6 +29,16 @@ import { AgentsCommands } from "./agents.js";
 
 let stateDir: string | null = null;
 let delivered: Array<{ contactId: string; requestId: string }> = [];
+
+/**
+ * A blocked contact that still holds the owner tag: data from before "the owner is never blocked". It cannot be made
+ * through the commands any more, so the tag goes back after the block.
+ */
+function blockOwnerLikeOldData() {
+  removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+  blockContact(APPROVAL_TEST_WA_OWNER_PHONE);
+  addContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+}
 
 describe("permissions request / request-status", () => {
   let admin: ReturnType<typeof seedApprovalContact>;
@@ -378,7 +389,7 @@ describe("permissions request: the owner approves widening an agent", () => {
 
   it("a blocked owner cannot approve a pending agent request", async () => {
     const asked = (await ask({ to: "agent:plain" })) as { requestId: string };
-    blockContact(APPROVAL_TEST_WA_OWNER_PHONE);
+    blockOwnerLikeOldData();
     const outcome = decide(asked.requestId, owner, APPROVAL_TEST_WA_OWNER_PHONE);
     expect(outcome.kind).toBe("refused");
     expect(agentRuntimeProfileOf("plain")).toBe("bootstrap");
@@ -486,7 +497,7 @@ describe("permissions request: the owner approves widening an agent", () => {
   });
 
   it("a blocked owner is no owner: the request is not offered to them", async () => {
-    blockContact(APPROVAL_TEST_WA_OWNER_PHONE);
+    blockOwnerLikeOldData();
     expect(await ask({ to: "agent:plain" })).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE" });
     expect(delivered).toEqual([]);
   });
