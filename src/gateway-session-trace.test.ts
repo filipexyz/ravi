@@ -1169,12 +1169,14 @@ describe("Gateway session trace instrumentation", () => {
     await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
     expect(emitted).not.toContainEqual(["ravi.channel.presence.slack", expect.objectContaining({ active: false })]);
 
-    // The person's turn keeps working: its activity renews the indicator.
-    (
-      gateway as unknown as {
-        presenceRenewedAt: Map<string, number>;
-      }
-    ).presenceRenewedAt.set(sessionName, Date.now() - 5_000);
+    // The person's turn keeps working: its activity renews the indicator (past the throttle and the
+    // native status refresh window, so the renewal reaches the platform and proves the turn is live).
+    const internals = gateway as unknown as {
+      presenceRenewedAt: Map<string, number>;
+      nativeStatusRefreshMs: number;
+    };
+    internals.presenceRenewedAt.set(sessionName, Date.now() - 5_000);
+    internals.nativeStatusRefreshMs = 0;
     await handleRuntimePresence(gateway, sessionName, { type: "tool.started", _source: personTarget });
     expect(emitted).toContainEqual([
       "ravi.channel.presence.slack",
