@@ -72,3 +72,5 @@ calendar grant checks are decided by the permission source. If it cannot answer,
 and the Knowledge section is not added (logged as `The permission source could not answer a snapshot check; refusing`),
 and a mailbox or calendar command raises `AUTHORITY_UNAVAILABLE` with its cause, so it reports an unavailable
 authority, not a denial. The parity replay does not measure these checks.
+
+A line "N turn(s) with a task barrier left out of the comparison" is not a finding: those turns carry the capabilities of the task the session runs for, built from the session, which the replay cannot rebuild from ids. They are counted, never compared.

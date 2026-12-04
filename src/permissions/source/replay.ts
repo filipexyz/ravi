@@ -71,6 +71,12 @@ export interface ReplayReport {
   readonly coveredDays: number;
   /** Whether the recording covers the whole window (a day of slack): a short recording proves nothing about 30 days. */
   readonly windowCovered: boolean;
+  /**
+   * Direct person turns left out of the comparison because they carried the capabilities of a task (a task barrier on
+   * the session): that part of their authority comes from the session, which the replay cannot rebuild from ids. By
+   * design, not a defect: it is reported, never counted as the same or as different.
+   */
+  readonly excludedTaskSelf: number;
   /** True when either list was cut by the scan limit: say so, never pretend it was all. */
   readonly truncated: boolean;
 }
@@ -109,7 +115,7 @@ interface EventRow {
 export function listReplayRows(
   sinceMs: number,
   maxEvents = REPLAY_MAX_EVENTS,
-): { rows: ReplayRow[]; unusable: ReplayMissing[]; truncated: boolean } {
+): { rows: ReplayRow[]; unusable: ReplayMissing[]; excludedTaskSelf: number; truncated: boolean } {
   const events = getDb()
     .prepare(
       `SELECT agent_id, contact_id, canonical_chat_id, source_channel, source_account_id, turn_id, timestamp, payload_json
@@ -124,11 +130,20 @@ export function listReplayRows(
   const truncated = events.length > maxEvents;
   const latest = new Map<string, ReplayRow>();
   const unusable: ReplayMissing[] = [];
+  let excludedTaskSelf = 0;
   for (const event of events.slice(0, maxEvents)) {
     let hash: unknown = null;
     let reason: ReplayMissingReason = "decision_without_hash";
     try {
-      hash = event.payload_json ? (JSON.parse(event.payload_json) as { hash?: unknown }).hash : null;
+      const payload = event.payload_json
+        ? (JSON.parse(event.payload_json) as { hash?: unknown; taskSelf?: unknown })
+        : null;
+      hash = payload?.hash ?? null;
+      if (payload?.taskSelf === true) {
+        // The task part of this turn's authority is built from its session, which ids cannot rebuild: left out, and counted.
+        excludedTaskSelf += 1;
+        continue;
+      }
     } catch {
       // no-cause: the turn is reported with reason `decision_unreadable`; the parser's own message says nothing more about it.
       reason = "decision_unreadable";
@@ -182,7 +197,7 @@ export function listReplayRows(
       reason: "decision_unreadable",
     });
   }
-  return { rows: [...latest.values()], unusable, truncated: truncated || broken.length > maxEvents };
+  return { rows: [...latest.values()], unusable, excludedTaskSelf, truncated: truncated || broken.length > maxEvents };
 }
 
 interface MissingRow {
@@ -303,6 +318,7 @@ export function replayPermissionDecisions(input: {
     same,
     different,
     unavailable,
+    excludedTaskSelf: decisions.excludedTaskSelf,
     missingDecision: mergeMissing(absent.missing, decisions.unusable),
     recordingStartedAt: absent.recordingStartedAt,
     coveredDays: Math.round(Math.min(coveredMs, input.days * DAY_MS) / (DAY_MS / 10)) / 10,
