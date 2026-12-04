@@ -1,3 +1,4 @@
+import { BUN_CWD_CONFIG_GUARD_ARGS } from "../../runtime/bun-cwd-guard.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Image Commands — provider-agnostic image generation.
@@ -107,7 +108,7 @@ function spawnDetachedCli(args: string[]): number | undefined {
   if (!entrypoint) {
     throw new Error("Cannot resolve Ravi CLI entrypoint for async worker.");
   }
-  const child = spawn(process.execPath, [entrypoint, ...args], {
+  const child = spawn(process.execPath, [...BUN_CWD_CONFIG_GUARD_ARGS, entrypoint, ...args], {
     detached: true,
     stdio: "ignore",
     env: process.env,

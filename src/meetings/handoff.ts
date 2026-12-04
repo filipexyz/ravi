@@ -1,3 +1,4 @@
+import { BUN_CWD_CONFIG_GUARD_ARGS } from "../runtime/bun-cwd-guard.js";
 import { spawn } from "node:child_process";
 import { appendArtifactEvent, type ArtifactRecord } from "../artifacts/store.js";
 
@@ -7,7 +8,7 @@ export function spawnDetachedCli(args: string[], envOverrides?: NodeJS.ProcessEn
   if (!entrypoint) {
     throw new Error("Cannot resolve Ravi CLI entrypoint for async worker.");
   }
-  const child = spawn(process.execPath, [entrypoint, ...args], {
+  const child = spawn(process.execPath, [...BUN_CWD_CONFIG_GUARD_ARGS, entrypoint, ...args], {
     detached: true,
     stdio: "ignore",
     env: envOverrides ? { ...process.env, ...envOverrides } : process.env,
