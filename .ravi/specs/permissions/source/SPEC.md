@@ -183,6 +183,11 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   inherited limits of eleven parents and the roots, the cascade and the withdrawal marks of a grant and a profile
   revocation byte for byte. There is one way to ask whether a person is held below the agent's break-glass
   (`isActorBreakGlassLimitedContext`): the alias that lived beside the provider-config guard is gone.
+- The ratchet's "turn marks" family counts the raw names of what a turn is issued with (`actorBreakGlassWithheld`,
+  `relayCallerUnrestricted`, `ownerAuthority`, `relayNarrowing`, `userOverlay`), not the calls that ask the source whether
+  a turn is held (`isTurnHeldBelowAgent`, `isActorBreakGlassLimitedContext`): since 1b-1 those calls are the target state,
+  and counting them would charge the code for doing what the rule asks. Taking the two names out of the pattern lowered
+  the family by the lines that only asked (20), without a change of code.
 - `AccessDecision.issuance.metadata` carries what the issuer records next to the capabilities (actor, resolution,
   authority mode, counts), so it can never disagree with them.
 - Proof: `src/runtime/turn-authority-golden.test.ts` keeps, byte for byte, the capabilities (with their source) and the
