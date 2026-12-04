@@ -197,6 +197,22 @@ describe("only the owner blocks, and the owner is never blocked", () => {
     expect(getContact(contact.phone)?.status).toBe("allowed");
   });
 
+  it("a refused block through the command leaves nothing half done: the grants stay and the contact stays allowed", () => {
+    const contact = seed("5511900008216", "Pedro");
+    dbEnsureContactChatGrant({
+      contactId: contact.id,
+      profileSlug: "permission-chat-reader",
+      scopeType: "chat",
+      scopeId: "chat_a",
+    });
+    runWithContext(LIMITED, () => {
+      expect(codeOf(() => new ContactsCommands().block(contact.phone, true))).toBe("OWNER_REQUIRED_TO_BLOCK");
+    });
+    // The judgement runs BEFORE the access is taken away: a refusal that came after would have revoked the grant.
+    expect(dbListContactChatGrants({ contactId: contact.id })).toHaveLength(1);
+    expect(getContact(contact.phone)?.status).toBe("allowed");
+  });
+
   it("refuses to block the installation owner, even for the owner", () => {
     const owner = getContact(ownerContactId)!;
     runWithContext(OWNER, () => {
