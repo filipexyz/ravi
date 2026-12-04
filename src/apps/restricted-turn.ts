@@ -6,7 +6,7 @@ import { basename, isAbsolute } from "node:path";
 import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
-import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
 import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { discoverAppManifests, getAppManifest } from "./service.js";

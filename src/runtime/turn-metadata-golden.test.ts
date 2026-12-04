@@ -218,10 +218,8 @@ describe("what a turn is issued beside its capabilities (golden)", () => {
         { [ana.id]: "contact", [chat.id]: "chat" },
       );
     }
-    {
-      // A launch with no person and no surface.
-      results["bare-prompt-no-person"] = issue("bare", { prompt: "no person" }, {});
-    }
+    // A launch with no person and no surface.
+    results["bare-prompt-no-person"] = issue("bare", { prompt: "no person" }, {});
     {
       // The installation owner in a chat that governs someone else: their own power lifts the overlay and they act with owner authority.
       const chat = groupChat("120363400000007004@g.us", "Owner among governed");
@@ -240,6 +238,35 @@ describe("what a turn is issued beside its capabilities (golden)", () => {
         [bia.id]: "other-contact",
         [chat.id]: "chat",
       });
+    }
+    {
+      // A contact whose own global tag holds full access, without being the installation owner: the overlay is lifted
+      // and the turn is the agent identity's, with no owner authority.
+      dbCreateTagDefinition({
+        slug: "permission-global-admin",
+        label: "Global admin",
+        kind: "system",
+        source: "permissions",
+        metadata: { permissions: { capabilities: ["admin:system:*"] } },
+      });
+      const chat = groupChat("120363400000007005@g.us", "Admin who is not the owner");
+      const admin = runApprovedBreakGlassGrant("test: global admin fixture", () =>
+        createContact({ phone: "5511900007006", name: "Admin", status: "allowed", tags: ["permission-global-admin"] }),
+      );
+      dbEnsureContactChatGrant({
+        contactId: admin.id,
+        profileSlug: "permission-image",
+        scopeType: "chat",
+        scopeId: chat.id,
+      });
+      results["global-admin-who-is-not-the-owner-lifts-the-overlay"] = issue(
+        "admin-lifts",
+        promptInChat(admin.id, chat),
+        {
+          [admin.id]: "contact",
+          [chat.id]: "chat",
+        },
+      );
     }
 
     const text = `${JSON.stringify(results, null, 2)}\n`;

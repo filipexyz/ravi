@@ -3,7 +3,7 @@ import { dbCreateAgent, dbDeleteAgent, dbGetContext, getDb } from "../router/rou
 import { getOrCreateSession } from "../router/sessions.js";
 import { JOB_CONTINUATION_ALLOWED_READS, jobContinuationAllowsCommand } from "./job-continuation-meta.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
 import { automationHoldCause } from "../permissions/user-overlay-automation.js";
 import {
   DELEGATED_SESSION_ACTOR_REQUIRES_SESSION,

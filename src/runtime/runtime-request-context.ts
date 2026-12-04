@@ -34,7 +34,7 @@ import {
   isTurnHeldBelowAgent,
   RAVI_TURN_HELD_BELOW_AGENT_ENV,
   RAVI_TURN_OWNER_AUTHORITY_ENV,
-} from "../permissions/actor-limit.js";
+} from "../permissions/source/hold.js";
 import { isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
 import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";

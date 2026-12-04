@@ -276,7 +276,7 @@ import {
 } from "../../permissions/scope.js";
 import { formatInspectionSection, printInspectionBlock, printInspectionField } from "../inspection-output.js";
 import { isActorBreakGlassLimited } from "../../permissions/provider-config-paths.js";
-import { isRelayHeldBelowAgent } from "../../permissions/actor-limit.js";
+import { isRelayHeldBelowAgent } from "../../permissions/source/hold.js";
 import { requestReply } from "../../utils/request-reply.js";
 import { parseSessionTraceTime, querySessionTrace, type SessionTraceQueryResult } from "../../session-trace/query.js";
 import { explainSessionTrace, type SessionTraceExplanation } from "../../session-trace/explain.js";

@@ -3,7 +3,7 @@ import "../permissions/source/owner-check.js";
 import { existsSync } from "node:fs";
 import { sessionCloneSeedPublisher } from "../cli/commands/sessions.js";
 import { buildSessionCloneSeedTurn } from "../sessions/clone-seed-turn.js";
-import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/source/hold.js";
 import {
   assertAutomationStoreWrite,
   assertNoUserOverlayAutomationWrite,

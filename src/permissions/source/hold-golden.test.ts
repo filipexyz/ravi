@@ -8,7 +8,7 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent, isTurnHeldBelowAgent } from "../actor-limit.js";
+import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent, isTurnHeldBelowAgent } from "./hold.js";
 import { automationHoldCause } from "../user-overlay-automation.js";
 
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "hold.golden.json");
