@@ -18,8 +18,7 @@ export function getLocalPermissionSource(): PermissionSource {
     turnAuthority: contactTurnAuthority,
     ownerContacts: () => findContactsByTag(OWNER_CONTACT_TAG),
     // The very functions the mailbox and calendar checks call today, so the answer is the same by construction.
-    resourceAccess(query) {
-      const { subject, permission, objectType, objectId } = query;
+    resourceAccess(subject, permission, objectType, objectId) {
       switch (subject.kind) {
         case "local-operator":
           return localOperatorCan(permission, objectType, objectId);

@@ -219,6 +219,11 @@ describe("calendar access gate", () => {
     expect(canUseAnyCalendar({}, "read")).toBe(true);
     expect(getLocalPermissionSource().status().reads).toBe(beforeOperator + 1);
 
+    // One question per grant check, however many names the calendar answers to (id, name, provider id).
+    const beforeOne = getLocalPermissionSource().status().reads;
+    canUseCalendarProvider(DEV, "sync", "google");
+    expect(getLocalPermissionSource().status().reads).toBe(beforeOne + 1);
+
     dbSetSetting("permissions.source.gateway", "legacy");
     const before = getLocalPermissionSource().status().reads;
     expect(answers()).toEqual(legacy);

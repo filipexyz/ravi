@@ -38,9 +38,14 @@ export function canUseCalendar(
     return true;
   }
   return (
-    scopeCan(ctx, permission, "calendar", calendar.id) ||
-    scopeCan(ctx, permission, "calendar", calendar.name) ||
-    Boolean(calendar.providerCalendarId && scopeCan(ctx, permission, "calendar", calendar.providerCalendarId)) ||
+    scopeCan(
+      ctx,
+      permission,
+      "calendar",
+      calendar.providerCalendarId
+        ? [calendar.id, calendar.name, calendar.providerCalendarId]
+        : [calendar.id, calendar.name],
+    ) ||
     canWithCalendarMembershipProvider(ctx, permission, calendar) ||
     (permission === "free-busy" && hasDetailCalendarAccess(ctx, calendar))
   );
@@ -57,9 +62,7 @@ export function canUseCalendarProvider(
   provider: string,
 ): boolean {
   if (!ctx.agentId) return scopeCan(ctx, permission, "calendar-provider", provider);
-  return (
-    scopeCan(ctx, permission, "calendar-provider", provider) || scopeCan(ctx, permission, "calendar-provider", "*")
-  );
+  return scopeCan(ctx, permission, "calendar-provider", [provider, "*"]);
 }
 
 export function calendarAccessLevel(
@@ -115,20 +118,36 @@ function hasDetailCalendarAccess(
   return canUseCalendar(ctx, "read", calendar) || canUseCalendar(ctx, "search", calendar);
 }
 
-function scopeCan(ctx: CalendarScopeContext, permission: string, objectType: string, objectId: string): boolean {
+/** Any of the names an object answers to, in order: the first grant that allows one decides (one question to the source). */
+function scopeCan(
+  ctx: CalendarScopeContext,
+  permission: string,
+  objectType: string,
+  objectIds: string | readonly string[],
+): boolean {
+  const ids = typeof objectIds === "string" ? [objectIds] : objectIds;
+  // A name that is empty (a calendar with no name) is no name a grant can use: it is not asked of the source.
+  const named = ids.filter((id) => id.length > 0);
   // With `permissions.source.gateway` at `legacy` (the default) this returns null and the code below decides, untouched.
-  const viaSource = askResourceSource(
-    "gateway",
-    !ctx.agentId
-      ? { kind: "local-operator" }
-      : ctx.context
-        ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
-        : { kind: "agent", agentId: ctx.agentId },
-    permission,
-    objectType,
-    objectId,
-  );
+  const viaSource =
+    named.length === 0
+      ? null
+      : askResourceSource(
+          "gateway",
+          !ctx.agentId
+            ? { kind: "local-operator" }
+            : ctx.context
+              ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
+              : { kind: "agent", agentId: ctx.agentId },
+          permission,
+          objectType,
+          named,
+        );
   if (viaSource !== null) return viaSource;
+  return ids.some((objectId) => scopeCanOne(ctx, permission, objectType, objectId));
+}
+
+function scopeCanOne(ctx: CalendarScopeContext, permission: string, objectType: string, objectId: string): boolean {
   if (!ctx.agentId) return localOperatorCan(permission, objectType, objectId);
   if (ctx.context) {
     return canWithCapabilityContext(

@@ -167,12 +167,17 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 ## Resource checks (area `gateway`, PRs 1c-b and 1c-c: mailbox, calendar)
 
 - A third question, `resource-access`: "may this subject (the local operator, an agent by its own grants, or an issued
-  context) do `permission` on this object?". The local source answers it with the functions the checks call today
+  context) do `permission` on any of these names of the object?". A mailbox answers to its id, normalized address and
+  address; a calendar to its id, name and provider id; a provider check also to `*`. One question carries all the names,
+  tried in order with the first yes deciding (the old `||` chain), so a check is one read of the source, not three. The local source answers it with the functions the checks call today
   (`localOperatorCan`, `agentCan`, `canWithCapabilityContext`), wired in `local-default.ts`; a source with no such
   calculation, or whose calculation throws, raises `AUTHORITY_UNAVAILABLE`, never a yes.
 - `askResourceSource("gateway", subject, ...)` is the seam, like `askSnapshotSource`: with `permissions.source.gateway`
   at `legacy` (the default) it returns `null` and the caller's own code decides, untouched; with `source` it asks the
-  source, and a source that cannot answer refuses (a NO, logged).
+  source. A source that cannot answer is not turned into "permission denied": its `PermissionSourceError`
+  (`AUTHORITY_UNAVAILABLE`, with the real cause and `retryable`) is logged and raised, so the command says the authority
+  was unavailable instead of denying. (The prompt-side seam, `askSnapshotSource`, still refuses: it builds a turn's
+  prompt and must not break it.)
 - The callers are `mailbox/access` and `calendar/access`, through their `scopeCan` (every mailbox, mail-provider, calendar and calendar-provider check ends there, the operator's own included: the direct `localOperatorCan` calls were routed through it).
   What stays in the code of the calendar, untouched and not behind the flag: ownership of a calendar, public visibility,
   the membership provider (`calendar-membership`, a custom provider over the calendar's member table) and the free-busy

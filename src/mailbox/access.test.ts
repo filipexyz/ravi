@@ -138,6 +138,13 @@ describe("mailbox Permission Provider Runtime access", () => {
     expect(canUseAnyMailbox(getMailScopeContext(), "read")).toBe(true);
     expect(getLocalPermissionSource().status().reads).toBe(beforeOperator + 1);
 
+    // One question per check, however many names the mailbox answers to (id, normalized address, address).
+    const beforeOne = getLocalPermissionSource().status().reads;
+    process.env.RAVI_AGENT_ID = "mail-agent";
+    canUseMailMailbox(getMailScopeContext(), "read", mailbox);
+    canUseMailProvider(getMailScopeContext(), "sync", "ravi-mail");
+    expect(getLocalPermissionSource().status().reads).toBe(beforeOne + 2);
+
     dbSetSetting("permissions.source.gateway", "legacy");
     const before = getLocalPermissionSource().status().reads;
     expect(answers()).toEqual(legacy);

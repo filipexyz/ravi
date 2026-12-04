@@ -79,7 +79,7 @@ ravi settings delete permissions.source.gateway          # back to the old code,
 The checks that move are the `media send` availability on a session's actions, the Knowledge section of the system
 prompt, the mailbox access checks (read, search, send, manage a mailbox, sync or manage a mail provider) and the calendar
 grant checks (the calendar's ownership, public visibility and membership rules stay in the calendar code). A source that cannot answer refuses (the media action shows as unavailable, the Knowledge section is not added)
-and logs `The permission source could not answer a snapshot check; refusing`.
+and logs `The permission source could not answer a snapshot check; refusing`. The mailbox and calendar checks do not refuse quietly: a source that cannot answer raises `AUTHORITY_UNAVAILABLE` with its cause (logged as `The permission source could not answer a resource check`), so the command reports an unavailable authority, not a denial.
 
 First boot after the release that adds `idx_session_events_permission_replay`: the daemon builds the index under the migration lock. Measured proxies on the real `ravi.db` (4 GB, 352 548 events): a full table scan that reads only `event_type` and `timestamp` takes 0.16 s (the wide payloads sit in overflow pages the scan skips), and building the same index on a 352 548-row table takes 0.13 s. Expect well under a few seconds; the real build was not run on the 4 GB file (no disk for a copy), so confirm on the first boot with `ravi daemon logs`.
 
