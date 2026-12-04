@@ -310,6 +310,46 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   before the move.
 - The broker's agent id is never missing at the capability check: a caller without one is `caller_invalid` before it.
 
+## Who may approve (area 1e, second step)
+
+- The checks that decide who may approve, or who holds what, ask the source instead of calling the capability matcher or
+  the owner tag: the grantor gate (`actorCanGrantRequestedPermission`: the verified sender's snapshot holds what is asked, or
+  `admin:system:*` when the ask is half-formed), the direct-chat guard and the inherited-capability check of the approval
+  service, `contactHoldsAdmin` and `contactHoldsFullAccessInChat` of a grant request, and the delegation algebra
+  (`capabilitySetCovers`). The approval core knows no channel: the verified sender comes from the channel's adapter and
+  nothing in these checks reads which channel it was.
+- The owner of the installation has ONE definition, `installationOwnerContactIds` in `source/owner-contacts.ts`: a contact tagged
+  `permission-owner` and `allowed`, read at the time of the check. The owner set of a plan that widens an agent (who is offered the
+  prompt, who may decide it) and the owner of an org decision both read it, as the turn of the owner already did. A blocked or
+  pending contact with the tag is no owner: it holds no capability.
+- Every answer equals the golden `approval-decisions.golden.json`, taken before the move, under three provider chains: ten kinds
+  of person (admin, owner, blocked and pending owner, blocked and pending admin, a contact that holds one specific capability and not
+  admin, lead, unknown, empty sender), seven shapes of ask, who is offered each plan, and the decision of a request one approver
+  at a time (blocked, pending, the card of another person, a card delivered to nobody, expired, the plans only the owner may
+  approve). The only rows that differ are 17, declared in the test (`DECLARED_CHANGES`), all toward NO: a half-asked requirement
+  that a wildcard used to cover is covered by nobody (15 rows), and a blocked or pending contact with the owner tag is no
+  owner of an org decision (2 rows). The same 15 `covers` rows are declared in the golden of the automation and delegation checks (1e-1), which also asks the algebra.
+- `authorizeRuntimeContext` (the approval service on a turn's context) is covered by its own golden,
+  `approval-runtime-decisions.golden.json`, taken from the code before the move: 7 surfaces (a Slack turn; a direct chat of a
+  requester who may grant, who may not, whose contact is blocked, whose actor is an agent or is unresolved; a group), 6
+  capability sets and 3 shapes of ask, plus three provider chains for the direct chats. Every question with all three fields is
+  byte for byte the same. A question with an empty permission, object type or object id (84 rows) is now refused before anyone is
+  asked, with its own reason (`runtime_capability_incomplete`): 28 of those rows used to be inherited by a holder of a wildcard,
+  40 posted a card for a capability with no object (approved, it stored one), 16 were already refused by another guard. None moves
+  toward allowed or toward a prompt.
+- A source that cannot answer is never a yes and never a card. The checks that only OPEN something (a grantor, a held admin, a
+  cover, the direct-chat guard) answer NO on a failed read: the same admin is no grantor, holds no admin and a set covers nothing
+  (`approval-source-unavailable.test.ts`). `authorizeRuntimeContext` refuses with the cause (`runtime_authority_unavailable`) and
+  asks NOBODY: during an outage a prompt for every tool would be a storm of cards, and a person could grant what the source could
+  not decide (`approval-runtime-decisions-golden.test.ts`).
+- An agent as the actor of a direct chat is not refused by the direct-chat guard (the guard asks only about a contact); it cannot
+  approve, because the approval is decided by the verified sender of the channel, which resolves to a contact. The golden rows
+  `surface=dm-agent-actor` pin that the prompt is posted.
+- Remaining in this area by design: the lines of the marks a turn was issued with that only copy them as data (audit record,
+  trace description, delegation inputs) stay allowlisted with their reason; three lines of user-facing text name the owner tag so a
+  person knows whom to ask. The mutant "a half-asked requirement is covered" survives by design: the caller's guard and the source's
+  own refusal give the same answer (the guard only keeps a half-asked question out of the source's log).
+
 ## Automation and delegation (area 1e, first step)
 
 - Four of the places that decide "may this context, or this capability set, do that?" ask the source instead of calling the
@@ -340,6 +380,23 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   context, in the scope, in both and in opposite order, under a chat-only ceiling, answer the same, because a context that
   carries capabilities does not read its agent's ceiling. The merge is kept because the source applies it for a context that
   carries none.
+
+## Scope gate follow-ups (area 1e, second step)
+
+- The scope gate raises the source's own error when the source cannot answer (`AUTHORITY_UNAVAILABLE`, "nothing was decided"), instead
+  of "Permission denied: requires ...": the command says why it stopped, and the gate stays shut either way. This holds for the
+  command checks and for the listings that use the same functions (`canAccessSession`, `canViewAgent`, ...); the allowlist of the
+  cron-shell keeps no command and a child context is not issued (`scope-source-unavailable.test.ts`).
+- A question about an EMPTY target (a session, an agent or a contact with an empty name) asked of a context is a NO before the
+  source is asked: nobody holds a capability with no object, and a malformed question of the caller is not counted as a failure of
+  the source. The old matcher told a holder of a wildcard yes (16 rows of `scope-decisions.golden.json`, all yes to no, declared in the
+  test); a scope with no context (the operator, an agent by its own grants) is unchanged.
+- The agent of the scope is the one the source uses for a context that carries none, and the context's own agent wins. The golden
+  `scope-decisions.golden.json` (taken from the code before the move, with a really signed external assertion that grants only
+  the agent `ops`) tells the two apart in 12 rows, and the mutant "the agent of the scope is not merged" dies in it.
+- There are two local sources with their own counters (`reads`, `failures`): the default source (person-turn, owner presence) and the
+  resource source (`local-resource.ts`, no runtime import). The resource checks (scope, mailbox, calendar, automation) count on the second;
+  nothing in production reads `status()` of either today, only tests. Whoever shows the counters one day must read both.
 
 ## Not in this version
 

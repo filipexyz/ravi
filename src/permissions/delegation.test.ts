@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { ContextCapability } from "../router/router-db.js";
 import { canWithCapabilities } from "./capability-context.js";
-import { buildEffectiveCapabilities, capabilityDeniedInPart, materializeDelegatedAuthority } from "./delegation.js";
+import { TOOL_GROUPS } from "../cli/tool-registry.js";
+import {
+  buildEffectiveCapabilities,
+  capabilityDeniedInPart,
+  capabilitySetCovers,
+  materializeDelegatedAuthority,
+} from "./delegation.js";
 
 const cap = (permission: string, objectType: string, objectId: string): ContextCapability => ({
   permission,
@@ -274,6 +280,40 @@ describe("the subagent tool in a governed chat", () => {
       actorCapabilities: [cap("use", "session", "Ag*"), deny("Task*")],
     });
     expect(allows(denyOnTool, "use", "session", "Agent-1")).toBe(true);
+  });
+});
+
+describe("a set covers a tool group only when it covers EVERY member of it", () => {
+  const group = Object.entries(TOOL_GROUPS).find(([, members]) => members.length >= 2);
+  const tool = (name: string): ContextCapability => ({
+    permission: "use",
+    objectType: "tool",
+    objectId: name,
+    source: "t",
+  });
+  const wholeGroup = (name: string): ContextCapability => ({
+    permission: "use",
+    objectType: "toolgroup",
+    objectId: name,
+    source: "t",
+  });
+
+  it("has a group with two members or more to test with", () => {
+    expect(group).toBeDefined();
+  });
+
+  it("covers the group when it holds every member, and not when it holds only one, or all but one", () => {
+    const [name, members] = group!;
+    const required = [wholeGroup(name)];
+
+    expect(capabilitySetCovers(members.map(tool), required)).toBe(true);
+    // One member out of two or more is NOT the group: a delegation by group must not open on a single covered tool.
+    expect(capabilitySetCovers([tool(members[0]!)], required)).toBe(false);
+    expect(capabilitySetCovers(members.slice(0, -1).map(tool), required)).toBe(false);
+    expect(capabilitySetCovers(members.slice(1).map(tool), required)).toBe(false);
+    // The group named by a grant on the group itself is covered as before.
+    expect(capabilitySetCovers([wholeGroup(name)], required)).toBe(true);
+    expect(capabilitySetCovers([], required)).toBe(false);
   });
 });
 

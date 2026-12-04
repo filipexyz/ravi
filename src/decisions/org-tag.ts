@@ -1,9 +1,8 @@
 import { CliExpectedError } from "../cli/expected-error.js";
-import { findContactsByTag } from "../contacts.js";
-import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import { callerIsAgentOrRemote } from "../permissions/break-glass.js";
 import { getScopeContext } from "../permissions/scope.js";
 import { ownerContactOfTurn } from "../permissions/source/issued-marks.js";
+import { isInstallationOwnerContact } from "../permissions/source/owner-contacts.js";
 import { dbGetAgent, dbGetSetting, dbSetSetting } from "../router/router-db.js";
 import { dbEnsureTagBinding, tryNormalizeTagSlug } from "../tags/tag-db.js";
 
@@ -14,10 +13,9 @@ import { dbEnsureTagBinding, tryNormalizeTagSlug } from "../tags/tag-db.js";
  */
 export const ORG_DECISIONS_AGENT_TAG = "org-internal";
 
-/** The installation's owner: a contact tagged `permission-owner` now, read at the time of the check. */
+/** The installation's owner: the contact the permission source names as owner now, read at the time of the check. */
 export function isInstallationOwner(contactId: string | null | undefined): boolean {
-  if (!contactId) return false;
-  return findContactsByTag(OWNER_CONTACT_TAG).some((contact) => contact.id === contactId);
+  return isInstallationOwnerContact(contactId);
 }
 
 /**
