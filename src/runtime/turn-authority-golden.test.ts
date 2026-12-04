@@ -320,4 +320,23 @@ describe("the authority a direct human turn is issued (golden)", () => {
     expect(noActor.metadata).toMatchObject({ actorResolution: "missing_contact" });
     expect(noActor.metadata?.directHumanTurn).not.toBe(true);
   });
+
+  it("answers only for the person and the chat of the turn it is handed", () => {
+    const chat = groupChat("120363400000009301@g.us", "Asked about");
+    const ana = createContact({ phone: "5511900009301", name: "Ana", status: "allowed" });
+    const bia = createContact({ phone: "5511900009302", name: "Bia", status: "allowed" });
+    const other = groupChat("120363400000009303@g.us", "Another chat");
+    const turn = { agentId: agent.id, prompt: promptInChat(ana.id, chat), capabilities: [] };
+    const ask = (contactId: string, chatId: string) =>
+      getLocalPermissionSource().decide({ kind: "person-turn", agentId: agent.id, contactId, chatId, turn });
+    // The turn is Ana's in this chat: asked about her, it answers.
+    expect(ask(ana.id, chat.id).issuance?.metadata).toMatchObject({ actorPrincipal: `contact:${ana.id}` });
+    // Asked about another person or another chat with that turn, it refuses instead of answering for who was not asked.
+    for (const [contactId, chatId] of [
+      [bia.id, chat.id],
+      [ana.id, other.id],
+    ] as const) {
+      expect(() => ask(contactId, chatId)).toThrow(/not the turn of the person and chat that were asked/);
+    }
+  });
 });

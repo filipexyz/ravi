@@ -579,7 +579,7 @@ function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTu
   metadata: Record<string, unknown>;
   agentIdentityCapabilities: ContextCapability[];
 } {
-  const facts = resolveTurnActorFacts(options);
+  const facts = options.facts ?? resolveTurnActorFacts(options);
   const { actorMetadata, actorPrincipal, surfacePrincipal, actorResolution } = facts;
   const consoleBinding = resolveConsoleBindingMetadata(actorPrincipal);
   const actorDisplayName = cleanStringValue(actorMetadata?.senderName);
@@ -626,9 +626,8 @@ function resolveTurnActorFacts(options: AgentIdentityTurnInput) {
  * Only such a turn is a person's turn the permission source can be asked about with ids alone.
  */
 function directHumanTurnRef(
-  options: AgentIdentityTurnInput,
+  facts: TurnActorFacts,
 ): { contactId: string; chatId: string; channel?: string; accountId?: string } | null {
-  const facts = resolveTurnActorFacts(options);
   if (!facts.directHumanTurn || facts.actorPrincipal?.subjectType !== "contact") return null;
   if (facts.surfacePrincipal?.subjectType !== "chat") return null;
   const channel = cleanStringValue(facts.actorMetadata?.channel);
@@ -651,13 +650,14 @@ function deriveAgentIdentityForTurn(options: AgentIdentityTurnInput): {
   metadata: Record<string, unknown>;
   agentIdentityCapabilities: ContextCapability[];
 } {
-  const ref = directHumanTurnRef(options);
-  if (!ref) return buildAgentIdentityRuntimeContextInputForPrompt(options);
+  const facts = resolveTurnActorFacts(options);
+  const ref = directHumanTurnRef(facts);
+  if (!ref) return buildAgentIdentityRuntimeContextInputForPrompt({ ...options, facts });
   const decision = getLocalPermissionSource().decide({
     kind: "person-turn",
     agentId: options.agentId,
     ...ref,
-    turn: options,
+    turn: { ...options, facts },
   });
   if (!decision.issuance) {
     throw new Error("The permission source answered a person's turn without the metadata its context is issued with.");
@@ -724,7 +724,11 @@ interface AgentIdentityTurnInput {
   prompt: RuntimeLaunchPrompt;
   resolvedSource?: RuntimeMessageTarget;
   capabilities: ContextCapability[];
+  /** The actor facts of this prompt when the caller already resolved them: they are read once per turn, not twice. */
+  facts?: TurnActorFacts;
 }
+
+type TurnActorFacts = ReturnType<typeof resolveTurnActorFacts>;
 
 function isAgentIdentityTurnInput(value: unknown): value is AgentIdentityTurnInput {
   if (!value || typeof value !== "object") return false;
@@ -753,7 +757,19 @@ export function deriveTurnAuthority(input: {
     if (!isAgentIdentityTurnInput(input.turn) || input.turn.agentId !== input.agentId) {
       throw new Error("The turn handed to the permission source is not the turn of the agent that asks.");
     }
-    const result = buildAgentIdentityRuntimeContextInputForPrompt(input.turn);
+    // The turn must be the one of the person and the chat the question names: a source answers for who it was asked.
+    const facts = input.turn.facts ?? resolveTurnActorFacts(input.turn);
+    if (
+      facts.actorPrincipal?.subjectType !== "contact" ||
+      facts.actorPrincipal.subjectId !== input.contactId ||
+      facts.surfacePrincipal?.subjectType !== "chat" ||
+      facts.surfacePrincipal.subjectId !== input.chatId
+    ) {
+      throw new Error(
+        "The turn handed to the permission source is not the turn of the person and chat that were asked.",
+      );
+    }
+    const result = buildAgentIdentityRuntimeContextInputForPrompt({ ...input.turn, facts });
     return { today: result.capabilities, ceiling: result.agentIdentityCapabilities, metadata: result.metadata };
   }
   const prompt: RuntimeLaunchPrompt = {
