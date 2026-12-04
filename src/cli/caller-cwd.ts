@@ -22,7 +22,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, sta
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { followedSpecialFileKind, NOT_A_REGULAR_FILE, safeRealpathSync } from "../fs/safe-realpath.js";
-import { isTurnHeldBelowAgent } from "../permissions/actor-limit.js";
+import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
 import {
   providerConfigWriteDenial,
   providerFileReadDenial,

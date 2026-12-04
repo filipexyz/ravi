@@ -3,7 +3,7 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
  * Cron Commands - Manage scheduled jobs
  */
 
-import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../../permissions/actor-limit.js";
+import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../../permissions/source/hold.js";
 import "reflect-metadata";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import {

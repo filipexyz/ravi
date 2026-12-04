@@ -11,7 +11,9 @@
       "!src/cli/commands/index.ts",
       "!src/runtime/fixtures/turn-authority.golden.json",
       "!src/runtime/fixtures/turn-authority-relay.golden.json",
-      "!src/runtime/fixtures/turn-metadata.golden.json"
+      "!src/runtime/fixtures/turn-metadata.golden.json",
+      "!src/permissions/source/fixtures/hold.golden.json",
+      "!src/runtime/fixtures/context-lineage.golden.json"
     ]
   },
   "formatter": {

@@ -9,6 +9,7 @@ import { dbCreateAgent, dbCreateContext, dbUpdateAgent, type ContextRecord } fro
 import {
   authorizeRestrictedAppCommand,
   authorizeRestrictedRaviCommand,
+  canEscalateRestrictedRaviCli,
   resolveShellRaviPath,
   hasCallableRestrictedApp,
   restrictedAppArgv,
@@ -536,4 +537,33 @@ catch (e) { console.log((e as { code?: string }).code ?? "error"); }`,
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+describe("which held turns may ask to take a Ravi CLI call out of the sandbox", () => {
+  const withKey = { RAVI_CONTEXT_KEY: "rctx_held_turn_fixture" } as NodeJS.ProcessEnv;
+  const turn = (metadata: Record<string, unknown>, capabilities: ContextRecord["capabilities"] = []) =>
+    ({ metadata, capabilities }) as ContextRecord;
+
+  it("lets a turn held below the agent ask, whichever way it is held, and only with its own context key", () => {
+    // A relay without the stamp, a person whose break-glass was withheld (by metadata or by the deny capability).
+    expect(canEscalateRestrictedRaviCli(turn({ relayNarrowing: true }), withKey)).toBe(true);
+    expect(canEscalateRestrictedRaviCli(turn({ actorBreakGlassWithheld: ["admin:system:*"] }), withKey)).toBe(true);
+    expect(
+      canEscalateRestrictedRaviCli(
+        turn({}, [{ permission: "deny_admin", objectType: "system", objectId: "*" }]),
+        withKey,
+      ),
+    ).toBe(true);
+    // No key of its own: nothing to escalate with.
+    expect(canEscalateRestrictedRaviCli(turn({ relayNarrowing: true }), {} as NodeJS.ProcessEnv)).toBe(false);
+  });
+
+  it("does not let a turn that holds the agent's whole authority, a bridge turn or an empty context ask", () => {
+    expect(canEscalateRestrictedRaviCli(turn({ relayNarrowing: true, relayCallerUnrestricted: true }), withKey)).toBe(
+      false,
+    );
+    expect(canEscalateRestrictedRaviCli(turn({ relayNarrowing: true, bridgeTurnId: "bridge_1" }), withKey)).toBe(false);
+    expect(canEscalateRestrictedRaviCli(turn({}), withKey)).toBe(false);
+    expect(canEscalateRestrictedRaviCli(null, withKey)).toBe(false);
+  });
 });

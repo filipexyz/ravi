@@ -25,10 +25,11 @@ export const PERMISSION_CODE_FAMILIES = [
   },
   { id: "agent-ceiling", label: "Agent ceiling readers", pattern: /runtimePermissions/ },
   {
+    // The raw names of what a turn is issued with. Asking the source whether a turn is held (`isTurnHeldBelowAgent`,
+    // `isActorBreakGlassLimitedContext`) is the target state, so those calls are not counted.
     id: "turn-marks",
     label: "Turn marks",
-    pattern:
-      /actorBreakGlassWithheld|relayCallerUnrestricted|ownerAuthority|relayNarrowing|userOverlay|isTurnHeldBelowAgent|isActorBreakGlassLimited/,
+    pattern: /actorBreakGlassWithheld|relayCallerUnrestricted|ownerAuthority|relayNarrowing|userOverlay/,
   },
 ] as const;
 

@@ -60,10 +60,10 @@ import { isOperatorOwnTurn } from "../library/turn.js";
 import {
   contextCan,
   fileWriteToolTargets,
-  isActorBreakGlassLimited,
   isFileWriteTool,
   providerConfigWriteDenial,
 } from "../permissions/provider-config-paths.js";
+import { isActorBreakGlassLimitedContext } from "../permissions/source/hold.js";
 import {
   commandLineRunsSkillRemediation,
   extractRequestedSkillsFromCommandLine,
@@ -1006,7 +1006,7 @@ async function authorizeRuntimeToolUse(
   }
 
   const writeTargets = fileWriteToolTargets(request.toolName, request.input);
-  const restrictToWorkspace = isActorBreakGlassLimited(options.context);
+  const restrictToWorkspace = isActorBreakGlassLimitedContext(options.context);
   // A file-change approval that names no path (e.g. a Codex change known only
   // by item id) cannot be checked against the workspace: refuse it for a
   // limited person instead of approving an unchecked write.

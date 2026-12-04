@@ -6,7 +6,7 @@
 
 import { canWithCapabilities } from "../capability-snapshot.js";
 import { isActorBreakGlassDeny } from "../actor-break-glass.js";
-import { isRelayHeldBelowAgent } from "../actor-limit.js";
+import { isRelayHeldBelowAgent } from "./hold.js";
 import {
   resolveContactChatOverlay,
   USER_OVERLAY_AUTHORIZATION_MODE,

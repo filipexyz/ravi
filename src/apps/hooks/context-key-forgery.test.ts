@@ -9,9 +9,8 @@ import { runWithContext } from "../../cli/context.js";
 import { createContact } from "../../contacts.js";
 import { dbCreateCronJob } from "../../cron/cron-db.js";
 import { dbCreateHook } from "../../hooks-runtime/db.js";
-import { isTurnHeldBelowAgent } from "../../permissions/actor-limit.js";
+import { isActorBreakGlassLimitedContext, isTurnHeldBelowAgent } from "../../permissions/source/hold.js";
 import { dbEnsureContactChatGrant } from "../../permissions/contact-chat-grants.js";
-import { isActorBreakGlassLimited } from "../../permissions/provider-config-paths.js";
 import { automationHoldCause } from "../../permissions/user-overlay-automation.js";
 import { dbCreateAgent, dbUpdateAgent, type ContextCapability, type ContextRecord } from "../../router/router-db.js";
 import { getOrCreateSession } from "../../router/sessions.js";
@@ -151,7 +150,7 @@ function expectHeldLikeTheTurn(turn: ContextRecord, key: ContextRecord): void {
   expect(automationHoldCause(key)).toBe(automationHoldCause(turn));
   expect(automationHoldCause(key)).not.toBeNull();
   expect(isTurnHeldBelowAgent(key)).toBe(isTurnHeldBelowAgent(turn));
-  expect(isActorBreakGlassLimited(key)).toBe(isActorBreakGlassLimited(turn));
+  expect(isActorBreakGlassLimitedContext(key)).toBe(isActorBreakGlassLimitedContext(turn));
   for (const [name, run] of FORGERIES) {
     const withTurn = outcome(turn, run);
     expect(outcome(key, run), name).toBe(withTurn);

@@ -600,6 +600,22 @@ describe("verified Git Data API publication", () => {
     expect(failure.message).toContain("turn limited below the agent's authority");
   });
 
+  it("forwards only a cause of the automation guard that the source names, so a remote caller never reads an invented one", async () => {
+    f = publicationFixture();
+    f.options.publication.verifyFollow = async () => {
+      throw new CliExpectedError(
+        "trigger cannot be written in a turn limited below the agent's authority.",
+        "PERMISSION_DENIED",
+        1,
+        "Ask the operator to set it up.",
+        { automationHold: "not-a-cause-the-source-knows" },
+      );
+    };
+    const failure = await publish().catch((error) => error);
+    expect(failure).toMatchObject({ code: "PERMISSION_DENIED", details: { retryable: false } });
+    expect(failure.details.automationHold).toBeUndefined();
+  });
+
   it("refuses an advanced ref and never uses force", async () => {
     f = publicationFixture();
     const prepared = await preparePublication(f.input(), f.request);
