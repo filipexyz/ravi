@@ -1,5 +1,6 @@
 import { agentCan, canWithCapabilityContext, localOperatorCan } from "../permissions/provider-runtime.js";
 import { getScopeContext, type ScopeContext } from "../permissions/scope.js";
+import { askResourceSource } from "../permissions/source/resource-ask.js";
 import type { MailMailbox } from "./types.js";
 
 export type MailboxPermission = "read" | "search" | "send" | "manage";
@@ -38,6 +39,19 @@ export function canUseMailProvider(
 }
 
 function scopeCan(ctx: MailScopeContext, permission: string, objectType: string, objectId: string): boolean {
+  // With `permissions.source.gateway` at `legacy` (the default) this returns null and the code below decides, untouched.
+  const viaSource = askResourceSource(
+    "gateway",
+    !ctx.agentId
+      ? { kind: "local-operator" }
+      : ctx.context
+        ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
+        : { kind: "agent", agentId: ctx.agentId },
+    permission,
+    objectType,
+    objectId,
+  );
+  if (viaSource !== null) return viaSource;
   if (!ctx.agentId) return localOperatorCan(permission, objectType, objectId);
   if (ctx.context) {
     return canWithCapabilityContext(

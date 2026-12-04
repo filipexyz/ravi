@@ -23,3 +23,5 @@
 - A snapshot question the source cannot answer MUST be a NO and MUST be logged; a non-permission error MUST be raised (`snapshot-ask.test.ts`; answering `true` on failure fails it).
 - A `snapshot-any` question with no candidates or an incomplete one MUST raise `ACCESS_QUERY_INVALID`; a source with no person-turn calculation MUST fail a person-turn question with `AUTHORITY_UNAVAILABLE`.
 - `bun test src/permissions/source` MUST pass.
+- With `permissions.source.gateway` at `legacy` (default, or any value but the exact `source`) the mailbox checks MUST NOT ask the source; with `source` they MUST answer exactly what the old code answers for the operator, an agent and an issued context (`mailbox/access.test.ts`; removing the seam or making it answer yes fails it).
+- A `resource-access` question to a source with no calculation, or whose calculation throws, MUST raise `AUTHORITY_UNAVAILABLE` and count a failure; a malformed one MUST raise `ACCESS_QUERY_INVALID` (`local.test.ts`).

@@ -11,6 +11,8 @@ import {
   type SnapshotAnyDecision,
   type SnapshotAnyQuery,
   type PermissionSourceFailure,
+  type ResourceAccessDecision,
+  type ResourceAccessQuery,
   type PermissionSourceStatus,
 } from "./types.js";
 
@@ -28,6 +30,11 @@ export interface LocalPermissionSourceDeps {
     today: ContextCapability[];
     ceiling: ContextCapability[];
   };
+  /**
+   * The resource-access calculation: what the mailbox and calendar checks ask the permission provider chain today.
+   * Absent in a source that does not answer it: the question fails with `AUTHORITY_UNAVAILABLE`, never with a yes.
+   */
+  resourceAccess?(query: ResourceAccessQuery): boolean;
   /** The contacts that hold the owner tag, with their status. Not wired: `ownerPresence()` says so instead of guessing. */
   ownerContacts?(): ReadonlyArray<{ readonly id: string; readonly status?: string | null }>;
   now?: () => number;
@@ -121,11 +128,45 @@ export function createLocalPermissionSource(deps: LocalPermissionSourceDeps): Pe
     }
   }
 
-  const decide = ((query: AccessQuery): AccessDecision | SnapshotAnyDecision => {
+  function decideResourceAccess(query: ResourceAccessQuery): ResourceAccessDecision {
+    if (!deps.resourceAccess) {
+      return fail(
+        "AUTHORITY_UNAVAILABLE",
+        "This permission source has no resource-access calculation wired. Nothing was decided.",
+      );
+    }
+    let allowed: boolean;
+    try {
+      allowed = deps.resourceAccess(query);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return fail(
+        "AUTHORITY_UNAVAILABLE",
+        `The resource-access read failed (${detail}). A failed read is neither "allowed" nor "denied": nothing was decided. Retry; if it keeps failing, run \`ravi doctor\`.`,
+        error,
+      );
+    }
+    const decidedAt = now();
+    reads += 1;
+    lastReadAt = decidedAt;
+    return { kind: "local", query, allowed: allowed === true, decidedAt };
+  }
+
+  function decide(query: PersonTurnQuery): AccessDecision;
+  function decide(query: SnapshotAnyQuery): SnapshotAnyDecision;
+  function decide(query: ResourceAccessQuery): ResourceAccessDecision;
+  function decide(query: AccessQuery): AccessDecision | SnapshotAnyDecision | ResourceAccessDecision {
     const invalid = invalidQueryReason(query);
     if (invalid) fail("ACCESS_QUERY_INVALID", `Invalid access query: ${invalid}. Nothing was decided.`);
-    return query.kind === "snapshot-any" ? decideSnapshotAny(query) : decidePersonTurn(query);
-  }) as PermissionSource["decide"];
+    switch (query.kind) {
+      case "snapshot-any":
+        return decideSnapshotAny(query);
+      case "resource-access":
+        return decideResourceAccess(query);
+      default:
+        return decidePersonTurn(query);
+    }
+  }
 
   return {
     kind: "local",
@@ -187,6 +228,20 @@ function invalidQueryReason(query: AccessQuery): string | null {
       }
     }
     return null;
+  }
+  if (query.kind === "resource-access") {
+    for (const field of ["permission", "objectType", "objectId"] as const) {
+      const value = query[field];
+      if (typeof value !== "string" || value.length === 0) return `${field} is empty`;
+    }
+    const subject = query.subject;
+    if (!subject || typeof subject !== "object") return "subject is missing";
+    if (subject.kind === "local-operator") return null;
+    if (subject.kind === "agent")
+      return typeof subject.agentId === "string" && subject.agentId ? null : "agentId is empty";
+    if (subject.kind === "context")
+      return subject.context && typeof subject.context === "object" ? null : "context is missing";
+    return "unknown subject kind";
   }
   if (query.kind !== "person-turn") return "unknown query kind";
   for (const field of ["agentId", "contactId", "chatId"] as const) {
