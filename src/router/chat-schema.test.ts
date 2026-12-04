@@ -88,6 +88,7 @@ describe("identity chat schema", () => {
     ).map((column) => column.name);
     expect(columns).toContain("informed_state");
     expect(columns).toContain("state_checked_at");
+    expect(columns).toContain("reinforms");
   });
 
   it("adds the thread workspace columns to slack_thread_lifecycle", () => {

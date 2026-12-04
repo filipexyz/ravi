@@ -103336,6 +103336,9 @@ export const PermissionsDiffReturnSchema = {
       },
       "type": "array"
     },
+    "readyToMove": {
+      "type": "boolean"
+    },
     "recordingStartedAt": {
       "anyOf": [
         {
@@ -103441,6 +103444,7 @@ export const PermissionsDiffReturnSchema = {
     "missingDecision",
     "recordingStartedAt",
     "excludedTaskSelf",
+    "readyToMove",
     "coveredDays",
     "windowCovered",
     "truncated"

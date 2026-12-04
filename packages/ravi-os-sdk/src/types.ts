@@ -19536,6 +19536,7 @@ export type PermissionsDiffReturn = {
     startedAt: number;
     turnId: string;
   }>;
+  readyToMove: boolean;
   recordingStartedAt: number | null;
   same: number;
   sinceMs: number;

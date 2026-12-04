@@ -125,38 +125,15 @@ import {
   THREAD_STALL_NUDGE_EVENT_PREFIX,
 } from "./thread-stall.js";
 import {
-  buildThreadWaitConflictPrompt,
-  buildThreadWaitRecheckPrompt,
-  ciWaitPendingNote,
-  ciWaitSettlement,
-  claimThreadWaitCard,
-  claimThreadWaitInform,
-  claimThreadWaitRecheck,
-  claimThreadWaitStateCheck,
-  decideThreadWait,
-  describePrWaitState,
   forgetThreadWaitCard,
-  getThreadWaitWatch,
-  readThreadWait,
-  restoreThreadWaitWatch,
   summarizeThreadWait,
   THREAD_WAIT_LABELS,
   THREAD_WAIT_RECHECK_EVENT_PREFIX,
-  type ThreadWait,
   type ThreadWaitSummary,
-  type ThreadWaitTurn,
-  type ThreadWaitWatch,
-  threadWaitDeadlineMs,
   threadWaitKey,
-  threadWaitMaxRechecks,
-  threadProgressedSince,
-  threadWaitWakesThread,
-  prCiStateSignature,
   THREAD_WAIT_CONFLICT_EVENT_PREFIX,
-  THREAD_WAIT_PR_REPROBE_MS,
-  threadWaitPrRef,
-  threadWaitReinformMs,
-} from "./thread-wait.js";
+} from "../../threads/wait.js";
+import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
 import {
   claimThreadTurnNotice,
   hasRecentThreadNoticeForCause,
@@ -894,8 +871,9 @@ async function reconcileThreadStall(
 }
 
 /**
- * Waiting thread rule (thread-wait.ts): the wait is the thread's visible state, has a deadline per
- * kind, and a thread past it is woken to recheck; rechecks with no progress end in one parent notice.
+ * Waiting thread rule: the core rule (src/threads/wait-reconcile.ts) through this channel's ports. Slack is
+ * only the adapter here: the card shows the wait, a wake is a prompt in the thread, a notice is a prompt to
+ * the parent; the rule itself names no channel.
  */
 async function reconcileThreadWait(
   record: SlackThreadLifecycleRecord,
@@ -907,374 +885,114 @@ async function reconcileThreadWait(
   if (isChildRunSurfaceRef(record.requestId)) return;
   const childSessionKey = record.childSessionKey;
   const providerThreadId = record.providerThreadId;
-  const threadOpen = record.status === "open";
-  const wait = threadOpen
-    ? readThreadWait({
-        requestId: record.requestId,
-        childSessionKey,
-        childSessionName: record.childSessionName,
-        now,
-      })
-    : null;
-  let watch = getThreadWaitWatch(record.requestId);
-
-  // Visible state: the card follows the wait without telling the parent.
-  const cardWaitKey = wait ? threadWaitKey(wait) : null;
-  if (threadOpen && (watch?.cardWaitKey ?? null) !== cardWaitKey) {
-    const beforeCard = watch;
-    if (claimThreadWaitCard(record.requestId, watch, cardWaitKey, now)) {
-      const shown = await updateSlackThreadCard(
-        record,
-        wait
-          ? { status: "waiting", waitingOn: THREAD_WAIT_LABELS[wait.kind], ...(wait.ref ? { note: wait.ref } : {}) }
-          : { status: "open" },
-        dependencies,
-      );
-      // Not shown: forget the claim so the next tick edits the card again.
-      if (!shown) restoreThreadWaitWatch(record.requestId, beforeCard);
-    }
-    watch = getThreadWaitWatch(record.requestId);
-  }
-  if (!wait) return;
-
-  const turn = getLatestSessionTurn(childSessionKey);
-  const deadlineMs = threadWaitDeadlineMs(wait.kind);
-  const maxRechecks = threadWaitMaxRechecks();
-  const turnOrigin = turn ? readThreadTurnOrigin(turn.turnId) : null;
-  const prRef = dependencies.probeCiWait ? threadWaitPrRef(wait) : null;
-  const action = decideThreadWait({
-    now,
-    threadOpen,
-    wait,
-    turn,
-    turnOrigin,
-    namesPr: prRef !== null,
-    reprobeMs: THREAD_WAIT_PR_REPROBE_MS,
-    queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
-    watch,
-    deadlineMs,
-    maxRechecks,
-    progressSince: (since) =>
-      threadProgressedSince({
-        childSessionKey,
-        since,
-        wokeThread: threadWaitWakesThread(wait.kind),
-        returnWatch: getThreadReturnWatch(record.requestId),
-      }),
-    progressSinceInform: (since) =>
-      threadProgressedSince({ childSessionKey, since, wokeThread: false, returnWatch: null }),
-  });
-  if (action.kind === "none") return;
-
-  // A wait on a PR past its deadline: read the PR from GitHub (one read per deadline, never before it).
-  // A CI wait whose PR was merged or closed, went into conflict, or whose head's runs all ended (or never
-  // started) is over: the parent is told with the real state and the thread's model is not woken to look
-  // again. Any wait on a PR in conflict tells the parent at once (no CI runs on it, so nothing would end
-  // it). A run still in progress, or a state that could not be read, keeps the recheck below.
-  let ciState: PrCiState | null = null;
-  if (prRef && dependencies.probeCiWait) {
-    try {
-      ciState = await dependencies.probeCiWait(prRef);
-    } catch {
-      // no-cause: An unread PR state keeps the thread's recheck, the behaviour before the probe existed.
-      ciState = null;
-    }
-  }
-  const signature = ciState ? prCiStateSignature(ciState) : null;
-  const what = `${THREAD_WAIT_LABELS[wait.kind]}${wait.ref ? ` (${wait.ref})` : ""}`;
-
-  const parent = getSession(record.parentSessionKey);
-  if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
-  const personTurn = turnOrigin === "human" || turnOrigin === "unknown";
-
-  if (action.kind === "reprobe") {
-    // Told before, nothing moved in the thread since. Tell again only when the PR changed, or after the
-    // long re-inform interval while it is still open: never a loop, never silence forever.
-    if (!turn || !watch) return;
-    if (!ciState || !signature) {
-      claimThreadWaitStateCheck(record.requestId, watch, now);
-      return;
-    }
-    const changed = signature !== (watch.informedState ?? null);
-    const stillOpenAndStale = ciState.pr === "open" && now - (watch.informedAt ?? now) >= threadWaitReinformMs();
-    if (!changed && !stillOpenAndStale) {
-      claimThreadWaitStateCheck(record.requestId, watch, now);
-      return;
-    }
-    const hours = Math.max(1, Math.round((now - (watch.informedAt ?? now)) / 3_600_000));
-    const headline = changed
-      ? `está aguardando ${what}, já avisada antes, e a PR mudou: ${describePrWaitState(ciState)}`
-      : `está aguardando ${what} e segue parada ${hours} h depois do último aviso: ${describePrWaitState(ciState)}`;
-    const informed = await informThreadWait(
-      record,
-      parent,
-      childSessionKey,
-      providerThreadId,
-      wait,
-      watch,
-      turn,
-      { waitKey: action.waitKey, rechecks: action.rechecks },
-      now,
-      { headline, eventType: "thread.wait_changed", dependencies, informedState: signature },
-    );
-    if (
-      informed &&
-      ciState.conflict === true &&
-      ciState.pr === "open" &&
-      threadWaitWakesThread(wait.kind) &&
-      !personTurn
-    )
-      await wakeThreadForConflict(
-        record,
-        parent,
-        childSessionKey,
-        providerThreadId,
-        wait,
-        ciState,
-        dependencies,
-        budget,
-      );
-    return;
-  }
-
-  const settlement =
-    wait.kind === "ci"
-      ? ciWaitSettlement(ciState)
-      : ciState && ciState.pr === "open" && ciState.conflict === true
-        ? { settled: true as const, headline: `está aguardando ${what}, mas ${describePrWaitState(ciState)}` }
-        : { settled: false as const };
-
-  if (settlement.settled) {
-    if (!turn) return;
-    const informAction = {
-      kind: "inform" as const,
-      waitKey: action.waitKey,
-      rechecks: action.kind === "recheck" ? action.attempt - 1 : action.rechecks,
-    };
-    const informed = await informThreadWait(
-      record,
-      parent,
-      childSessionKey,
-      providerThreadId,
-      wait,
-      watch,
-      turn,
-      informAction,
-      now,
-      { headline: settlement.headline, eventType: "thread.wait_resolved", dependencies, informedState: signature },
-    );
-    // A conflict is something the thread itself can fix (integrate the base): it is woken with the cause too,
-    // unless a person is talking in it.
-    if (
-      informed &&
-      ciState?.conflict === true &&
-      ciState.pr === "open" &&
-      threadWaitWakesThread(wait.kind) &&
-      !personTurn
-    )
-      await wakeThreadForConflict(
-        record,
-        parent,
-        childSessionKey,
-        providerThreadId,
-        wait,
-        ciState,
-        dependencies,
-        budget,
-      );
-    return;
-  }
-
-  if (action.kind === "recheck" && !action.wakeThread) {
-    // The parent's or owner's wait: nothing for the thread's model to look at. Count the deadline only.
-    claimThreadWaitRecheck(record.requestId, watch, action, now);
-    return;
-  }
-
-  if (action.kind === "recheck") {
-    if (budget.nudges <= 0 || !record.threadCanonicalChatId) return;
-    const child = getSession(childSessionKey);
-    if (!child) return;
-    if (!claimThreadWaitRecheck(record.requestId, watch, action, now)) return;
-    budget.nudges--;
-    const eventId = `${THREAD_WAIT_RECHECK_EVENT_PREFIX}${record.requestId}:${action.waitKey}:${now}`;
-    try {
-      await dependencies.publishPrompt(
-        child.name ?? child.sessionKey,
-        {
-          prompt: buildThreadWaitRecheckPrompt({
-            parentSessionName: parent.name ?? parent.sessionKey,
-            wait,
-            deadlineMinutes: Math.round(deadlineMs / 60_000),
-            attempt: action.attempt,
-            maxRechecks,
-          }),
-          source: buildSlackThreadChildSource(record, record.threadCanonicalChatId, child.agentId),
-          context: buildSlackThreadMessageContext(record, record.threadCanonicalChatId, child.agentId),
-          deliveryBarrier: "after_response",
-          deliveryBarrierSource: "default",
-          _slackThreadLifecycle: {
-            eventId,
-            eventType: "thread.wait_recheck",
-            requestId: record.requestId,
-            parentSessionKey: record.parentSessionKey,
-            childSessionKey,
-            childSessionName: child.name ?? child.sessionKey,
-            providerThreadId,
-            waitKind: wait.kind,
-            waitRef: wait.ref,
-            attempt: action.attempt,
-          },
-          // Same authority as the parent's own `thread-send`, which started the waiting work.
-          _turnOrigin: buildSessionRelayTurnOrigin("execute", {
-            agentId: parent.agentId,
-            sessionKey: parent.sessionKey,
-            sessionName: parent.name,
-          }),
-        },
-        { messageId: eventId },
-      );
-    } catch (error) {
-      restoreThreadWaitWatch(record.requestId, watch);
-      throw error;
-    }
-    return;
-  }
-
-  // inform: one notice per wait; needs the thread's latest turn as the authority of the notice.
-  if (!turn) return;
-  const minutes = Math.max(1, Math.round((now - wait.since) / 60_000));
-  const pendingNote = wait.kind === "ci" ? ciWaitPendingNote(ciState) : ciState ? describePrWaitState(ciState) : null;
-  const headline =
-    (threadWaitWakesThread(wait.kind) && !personTurn
-      ? `está aguardando ${what} há ${minutes} min e foi rechecada ${action.rechecks} vezes sem progresso.`
-      : `está aguardando ${what} há ${minutes} min, sem mudança em ${action.rechecks} prazos seguidos.`) +
-    (pendingNote ? ` ${pendingNote}` : "");
-  await informThreadWait(record, parent, childSessionKey, providerThreadId, wait, watch, turn, action, now, {
-    headline,
-    eventType: "thread.wait_stalled",
-    dependencies,
-    informedState: signature,
-  });
-}
-
-/**
- * A wait on a PR that went into conflict with its base: no CI runs on it, so it never ends by itself. The thread
- * can fix it (integrate the base and publish again), so it is told the cause and the next step. Shares the
- * per-tick follow-up budget; with none left the parent's notice (already sent) still carries the cause.
- */
-async function wakeThreadForConflict(
-  record: SlackThreadLifecycleRecord,
-  parent: NonNullable<ReturnType<typeof getSession>>,
-  childSessionKey: string,
-  providerThreadId: string,
-  wait: ThreadWait,
-  state: PrCiState,
-  dependencies: SlackThreadLifecycleDependencies,
-  budget: { nudges: number },
-): Promise<void> {
-  if (budget.nudges <= 0 || !record.threadCanonicalChatId) return;
-  const child = getSession(childSessionKey);
-  if (!child) return;
-  budget.nudges--;
-  const eventId = `${THREAD_WAIT_CONFLICT_EVENT_PREFIX}${record.requestId}:${threadWaitKey(wait)}:${state.headSha ?? "-"}`;
-  await dependencies.publishPrompt(
-    child.name ?? child.sessionKey,
+  const turn = record.status === "open" ? getLatestSessionTurn(childSessionKey) : null;
+  const parent = () => {
+    const found = getSession(record.parentSessionKey);
+    if (!found) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
+    return found;
+  };
+  const returnWatch = getThreadReturnWatch(record.requestId);
+  await reconcileThreadWaitRule(
     {
-      prompt: buildThreadWaitConflictPrompt({ parentSessionName: parent.name ?? parent.sessionKey, wait, state }),
-      source: buildSlackThreadChildSource(record, record.threadCanonicalChatId, child.agentId),
-      context: buildSlackThreadMessageContext(record, record.threadCanonicalChatId, child.agentId),
-      deliveryBarrier: "after_response",
-      deliveryBarrierSource: "default",
-      _slackThreadLifecycle: {
-        eventId,
-        eventType: "thread.wait_conflict",
-        requestId: record.requestId,
-        parentSessionKey: record.parentSessionKey,
-        childSessionKey,
-        childSessionName: child.name ?? child.sessionKey,
-        providerThreadId,
-        waitKind: wait.kind,
-        waitRef: wait.ref,
-      },
-      // Same authority as the parent's own `thread-send`, which started the waiting work.
-      _turnOrigin: buildSessionRelayTurnOrigin("execute", {
-        agentId: parent.agentId,
-        sessionKey: parent.sessionKey,
-        sessionName: parent.name,
-      }),
+      requestId: record.requestId,
+      open: record.status === "open",
+      childSessionKey,
+      childSessionName: record.childSessionName,
+      turn,
+      turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
+      queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
+      returnFollowup: returnWatch ? { turnId: returnWatch.turnId, nudgedAt: returnWatch.nudgedAt } : null,
+      parentSessionName: () => parent().name ?? parent().sessionKey,
     },
-    // One wake per conflicted head: a repeat tick or a restart does not wake it twice for the same head.
-    { messageId: eventId },
-  );
-}
-
-/** The single parent notice of a wait: claimed first, restored when it could not be published. */
-async function informThreadWait(
-  record: SlackThreadLifecycleRecord,
-  parent: NonNullable<ReturnType<typeof getSession>>,
-  childSessionKey: string,
-  providerThreadId: string,
-  wait: ThreadWait,
-  watch: ThreadWaitWatch | null,
-  turn: ThreadWaitTurn,
-  action: { waitKey: string; rechecks: number },
-  now: number,
-  options: {
-    headline: string;
-    eventType: "thread.wait_stalled" | "thread.wait_resolved" | "thread.wait_changed";
-    dependencies: SlackThreadLifecycleDependencies;
-    /** The PR fingerprint this notice tells (null when no PR was read). */
-    informedState?: string | null;
-  },
-): Promise<boolean> {
-  if (!claimThreadWaitInform(record.requestId, watch, action, now, options.informedState ?? null)) return false;
-  try {
-    const lastMessage = readThreadTurnReplyPreview(turn.turnId) ?? "(nenhum texto de resposta registrado)";
-    const prefix =
-      options.eventType === "thread.wait_resolved"
-        ? "slack-thread-wait-resolved"
-        : options.eventType === "thread.wait_changed"
-          ? "slack-thread-wait-changed"
-          : "slack-thread-wait-stalled";
-    // A re-told wait (the PR changed, or stayed stuck) is a new notice: its id carries the time it was sent.
-    const eventId = `${prefix}:${record.requestId}:${action.waitKey}:${
-      options.eventType === "thread.wait_changed" ? now : (watch?.lastRecheckAt ?? now)
-    }`;
-    await publishChannelSessionPrompt(
-      {
-        sessionName: parent.name ?? parent.sessionKey,
-        action: "session.return",
-        principal: resolveChannelLifecyclePrincipal("session.return", childSessionKey),
-        callerContextId: observedTurnCallerContextId(childSessionKey, turn.turnId),
-        payload: {
-          prompt: buildSlackThreadParentNotice(record, options.headline, "Última mensagem da thread", lastMessage),
-          source: buildSlackThreadParentSource(record, providerThreadId),
-          deliveryBarrier: "after_response",
-          deliveryBarrierSource: "default",
-          _slackThreadLifecycle: {
-            eventId,
-            eventType: options.eventType,
-            requestId: record.requestId,
-            parentSessionKey: record.parentSessionKey,
-            childSessionKey,
-            childSessionName: record.childSessionName,
-            providerThreadId,
-            turnId: turn.turnId,
-            waitKind: wait.kind,
-            waitRef: wait.ref,
-            rechecks: action.rechecks,
+    {
+      now,
+      ...(dependencies.probeCiWait ? { probePr: dependencies.probeCiWait } : {}),
+      canWakeThread: Boolean(record.threadCanonicalChatId),
+      showWait: (wait) =>
+        updateSlackThreadCard(
+          record,
+          wait
+            ? { status: "waiting", waitingOn: THREAD_WAIT_LABELS[wait.kind], ...(wait.ref ? { note: wait.ref } : {}) }
+            : { status: "open" },
+          dependencies,
+        ),
+      wakeThread: async ({ kind, stamp, prompt, wait, attempt }) => {
+        const child = getSession(childSessionKey);
+        if (!child || !record.threadCanonicalChatId) return;
+        const from = parent();
+        const eventId =
+          kind === "recheck"
+            ? `${THREAD_WAIT_RECHECK_EVENT_PREFIX}${record.requestId}:${stamp}`
+            : `${THREAD_WAIT_CONFLICT_EVENT_PREFIX}${record.requestId}:${stamp}`;
+        await dependencies.publishPrompt(
+          child.name ?? child.sessionKey,
+          {
+            prompt,
+            source: buildSlackThreadChildSource(record, record.threadCanonicalChatId, child.agentId),
+            context: buildSlackThreadMessageContext(record, record.threadCanonicalChatId, child.agentId),
+            deliveryBarrier: "after_response",
+            deliveryBarrierSource: "default",
+            _slackThreadLifecycle: {
+              eventId,
+              eventType: kind === "recheck" ? "thread.wait_recheck" : "thread.wait_conflict",
+              requestId: record.requestId,
+              parentSessionKey: record.parentSessionKey,
+              childSessionKey,
+              childSessionName: child.name ?? child.sessionKey,
+              providerThreadId,
+              waitKind: wait.kind,
+              waitRef: wait.ref,
+              ...(attempt !== undefined ? { attempt } : {}),
+            },
+            // The runtime acts in the parent's name, with the authority of the parent's own `thread-send`
+            // that started the waiting work (spec sessions/handoffs).
+            _turnOrigin: buildSessionRelayTurnOrigin("execute", {
+              agentId: from.agentId,
+              sessionKey: from.sessionKey,
+              sessionName: from.name,
+            }),
           },
-        },
-        options: { messageId: eventId },
+          // One delivery per stamp: a repeat tick or a restart does not wake it twice.
+          { messageId: eventId },
+        );
       },
-      options.dependencies.publishPrompt,
-    );
-  } catch (error) {
-    restoreThreadWaitWatch(record.requestId, watch);
-    throw error;
-  }
-  return true;
+      informParent: async ({ kind, stamp, headline, wait, turn: noticeTurn, rechecks }) => {
+        const to = parent();
+        const lastMessage = readThreadTurnReplyPreview(noticeTurn.turnId) ?? "(nenhum texto de resposta registrado)";
+        const eventId = `slack-thread-wait-${kind}:${record.requestId}:${threadWaitKey(wait)}:${stamp}`;
+        await publishChannelSessionPrompt(
+          {
+            sessionName: to.name ?? to.sessionKey,
+            action: "session.return",
+            principal: resolveChannelLifecyclePrincipal("session.return", childSessionKey),
+            callerContextId: observedTurnCallerContextId(childSessionKey, noticeTurn.turnId),
+            payload: {
+              prompt: buildSlackThreadParentNotice(record, headline, "Última mensagem da thread", lastMessage),
+              source: buildSlackThreadParentSource(record, providerThreadId),
+              deliveryBarrier: "after_response",
+              deliveryBarrierSource: "default",
+              _slackThreadLifecycle: {
+                eventId,
+                eventType: `thread.wait_${kind}`,
+                requestId: record.requestId,
+                parentSessionKey: record.parentSessionKey,
+                childSessionKey,
+                childSessionName: record.childSessionName,
+                providerThreadId,
+                turnId: noticeTurn.turnId,
+                waitKind: wait.kind,
+                waitRef: wait.ref,
+                rechecks,
+              },
+            },
+            options: { messageId: eventId },
+          },
+          dependencies.publishPrompt,
+        );
+      },
+    },
+    budget,
+  );
 }
 
 /**

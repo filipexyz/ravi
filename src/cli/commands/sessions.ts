@@ -200,7 +200,7 @@ import {
   splitSlackThreadPlatformChatId,
   summarizeSlackThread,
 } from "../../channels/slack/thread-lifecycle.js";
-import { THREAD_WAIT_KINDS } from "../../channels/slack/thread-wait.js";
+import { THREAD_WAIT_KINDS } from "../../threads/wait.js";
 import { resolveSlackThreadRequester } from "../../channels/slack/thread-requester.js";
 import {
   closeChildRun,
