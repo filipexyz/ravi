@@ -597,11 +597,13 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           ? describeFailedTurn(requestId, health.turnId, record.childSessionKey, record.childSessionName)
           : null;
       // One notice per thread and cause: a provider that keeps failing makes a new turn each time, and the parent
-      // already knows. The turn is still marked noticed so it is not retried.
+      // already knows. The turn is still marked noticed so it is not retried. The thread is told anyway: this
+      // dedupe is for the parent only, and the person looking at the thread must see every turn that died.
       if (
         failed?.cause &&
         hasRecentThreadNoticeForCause(requestId, health.turnId, failed.cause, now - THREAD_NOTICE_CAUSE_DEDUPE_MS)
       ) {
+        await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
         finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
         continue;
       }
@@ -642,10 +644,12 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           await dependencies.publishPrompt(sessionName, frozen, options);
         },
       );
-      finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
       // The people looking at the thread see the outcome too: the parent notice above only reaches the parent.
-      // Same claim, same cause dedupe: one message per outcome, never one per reconciler pass.
-      if (!(await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies))) failures++;
+      // Before the claim is finished, so a failed hand-off fails the claim and the next pass retries both: the
+      // parent notice is frozen under its message id and the thread job is keyed by the turn, so a retry sends
+      // neither twice.
+      await publishThreadOutcome(record, health.turnId, health.reason!, failed, dependencies);
+      finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
     } catch (error) {
       failures++;
       if (claimId) finishThreadTurnNotice(requestId, claimId, false, dependencies.now?.() ?? Date.now());
@@ -658,8 +662,9 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
 /**
  * The outcome message in the thread itself (src/threads/outcome.ts builds the text; this adapter only delivers).
  * `no_signal` is left out: 15 minutes without a sign does not prove the turn died, and a long tool would read as a
- * false failure. Delivered through the durable outbound job keyed by the turn, so a repeated pass sends nothing new.
- * Returns false when the message could not be handed off; the parent notice already went out either way.
+ * false failure. One message per turn (never deduped by cause: that dedupe is for the parent), delivered through the
+ * durable outbound job keyed by the turn, so a repeated pass sends nothing new. Throws when the message could not be
+ * handed off, so the caller fails the claim and the next pass retries.
  */
 async function publishThreadOutcome(
   record: SlackThreadLifecycleRecord,
@@ -667,10 +672,10 @@ async function publishThreadOutcome(
   reason: string,
   failed: { cause: string | null; restartAttempts?: number | null; mayHaveRun: boolean } | null,
   dependencies: SlackThreadLifecycleDependencies,
-): Promise<boolean> {
+): Promise<void> {
   const publish = dependencies.publishOutbound;
-  if (!publish || !record.providerThreadId) return true;
-  if (reason !== "failed" && reason !== "owner_lost" && reason !== "no_reply") return true;
+  if (!publish || !record.providerThreadId) return;
+  if (reason !== "failed" && reason !== "owner_lost" && reason !== "no_reply") return;
   const outcome: ThreadTurnOutcome =
     reason === "failed"
       ? {
@@ -681,7 +686,7 @@ async function publishThreadOutcome(
         }
       : { reason, cause: null, mayHaveRun: turnStartedTools(turnId) };
   const key = `slack-thread-outcome:${record.requestId}:${turnId}`;
-  try {
+  {
     const job = buildChannelTextOutboundJob({
       requestId: key,
       emitId: key,
@@ -701,15 +706,7 @@ async function publishThreadOutcome(
     });
     const result = await publish(job);
     if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false)
-      throw new Error("OUTBOUND_PENDING");
-    return true;
-  } catch (error) {
-    log.warn("Failed to post the turn outcome in the Slack thread", {
-      requestId: record.requestId,
-      turnId,
-      error: errorMessage(error),
-    });
-    return false;
+      throw new Error(`Slack thread outcome message not handed off (turn ${turnId}): OUTBOUND_PENDING`);
   }
 }
 
@@ -736,11 +733,11 @@ function describeFailedTurn(
         : `A recuperação automática reiniciou o runtime ${exhausted.restartAttempts} vez(es) e desistiu`;
     const mayHaveRun = turnStartedTools(turnId);
     return {
-      cause: exhausted.reason,
+      cause: safeAbortReasonForNotice(exhausted.reason),
       restartAttempts: exhausted.restartAttempts,
       mayHaveRun,
       text:
-        `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${exhausted.reason}` +
+        `O turno foi interrompido pelo provider sem produzir nenhuma resposta (causa registrada: ${safeAbortReasonForNotice(exhausted.reason)}` +
         `${turn.abortReason ? `; aborto: ${safeAbortReasonForNotice(turn.abortReason)}` : ""}). ${tried}; mande uma nova mensagem para tentar de novo (retryable: sim). ` +
         `${mayHaveRun ? "O turno chegou a iniciar ferramentas (mayHaveRun: sim). " : "Nenhuma ferramenta foi iniciada (mayHaveRun: não). "}` +
         `requestId: ${requestId}. Evidência: ravi sessions trace ${childSessionName ?? childSessionKey} --explain.`,

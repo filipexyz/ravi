@@ -189,7 +189,7 @@ describe("a failed thread turn shows up in the thread itself", () => {
     const text = (job.request.content as { text: string }).text;
     expect(text).toContain("Esta thread parou: o processo do modelo fechou antes de responder.");
     expect(text).toContain("tentou de novo 2 vez(es) e desistiu");
-    expect(text).toContain("Nada foi executado.");
+    expect(text).toContain("Nenhuma ferramenta chegou a iniciar.");
     expect(text).toContain("responda nesta thread");
     expect(text).toContain("(código: runtime_event_loop_closed)");
     // What stays with the parent: request ids, trace commands, internal wording.
@@ -204,7 +204,7 @@ describe("a failed thread turn shows up in the thread itself", () => {
     expect(posts[0]).toMatchObject({ channel: "C_TEST", threadTs: providerThreadId });
   });
 
-  it("says once per cause: the same failure on the next turn and a later pass post nothing new", async () => {
+  it("posts once per turn: a later pass sends nothing new, every new dead turn is told even with the same cause", async () => {
     turn("t1", startedAt + 1_000, "interrupted");
     runtimeGivesUp("runtime_event_loop_closed", startedAt + 2_000);
     await tick();
@@ -214,19 +214,58 @@ describe("a failed thread turn shows up in the thread itself", () => {
     await tick();
     expect(jobs).toHaveLength(1);
 
+    // The same cause on the next turn: the parent is not told again (its dedupe), the thread is.
     now += 60_000;
     turn("t5", startedAt + 5_000, "interrupted");
     runtimeGivesUp("runtime_event_loop_closed", startedAt + 6_000);
     await tick();
-    expect(jobs).toHaveLength(1);
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1]!.request.idempotencyKey).toBe(`slack-thread-outcome:${requestId}:t5`);
+    now += 30_000;
+    await tick();
+    expect(jobs).toHaveLength(2);
+    const parentNotices = new Set(
+      publishPrompt.mock.calls.map(
+        (call) => (call[1] as { _slackThreadLifecycle?: { turnId?: string } })._slackThreadLifecycle?.turnId,
+      ),
+    );
+    expect([...parentNotices]).toEqual(["t1"]);
 
-    // A different cause is news, for the thread as for the parent.
+    // A different cause: both hear it.
     now += 60_000;
     turn("t8", startedAt + 8_000, "interrupted", "provider_transport_failure");
     runtimeGivesUp("provider_transport_failure", startedAt + 9_000);
     await tick();
-    expect(jobs).toHaveLength(2);
-    expect((jobs[1]!.request.content as { text: string }).text).toContain("a conexão com o provedor do modelo caiu");
+    expect(jobs).toHaveLength(3);
+    expect((jobs[2]!.request.content as { text: string }).text).toContain("a conexão com o provedor do modelo caiu");
+  });
+
+  it("does not lose the thread message when its hand-off fails: the claim fails and a later pass sends it", async () => {
+    turn("t1", startedAt + 1_000, "interrupted");
+    runtimeGivesUp("runtime_event_loop_closed", startedAt + 2_000);
+    let down = true;
+    const failing = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      publishOutbound: async (job) => {
+        if (down) throw new Error("outbox unavailable");
+        return publishChannelOutboundJobDurably(job, { publisher: async (p) => void jobs.push(p) });
+      },
+      now: () => now,
+    });
+    expect(failing.failures).toBe(1);
+    expect(jobs).toHaveLength(0);
+    // After the five-minute retry delay of a failed attention claim the next pass hands it off.
+    down = false;
+    now += 6 * 60_000;
+    await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      publishOutbound: (job) => publishChannelOutboundJobDurably(job, { publisher: async (p) => void jobs.push(p) }),
+      now: () => now,
+    });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.request.idempotencyKey).toBe(`slack-thread-outcome:${requestId}:t1`);
   });
 
   it("warns that part of the work may have run when the failed turn started a tool", async () => {
@@ -235,7 +274,7 @@ describe("a failed thread turn shows up in the thread itself", () => {
     await tick();
     const text = (jobs[0]!.request.content as { text: string }).text;
     expect(text).toContain("Parte do trabalho pode ter rodado");
-    expect(text).not.toContain("Nada foi executado.");
+    expect(text).not.toContain("Nenhuma ferramenta chegou a iniciar.");
   });
 
   it("posts that a turn ended without an answer", async () => {

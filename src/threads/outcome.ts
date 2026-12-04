@@ -22,7 +22,10 @@ export interface ThreadTurnOutcome {
   cause: string | null;
   /** Restarts the runtime tried before giving up; null when it gave up without counting, undefined when it never tried. */
   restartAttempts?: number | null;
-  /** Whether the turn started any tool (`tool.start`): part of the work may have run. */
+  /**
+   * Whether the turn started any tool (`tool.start`): part of the work may have run. False means no tool started, not
+   * that nothing ran, and the text says exactly that.
+   */
   mayHaveRun: boolean;
 }
 
@@ -67,7 +70,7 @@ export function describeThreadOutcomeForPeople(outcome: ThreadTurnOutcome): stri
   lines.push(
     outcome.mayHaveRun
       ? "Parte do trabalho pode ter rodado (ferramentas chegaram a iniciar): confira o estado antes de repetir."
-      : "Nada foi executado.",
+      : "Nenhuma ferramenta chegou a iniciar.",
   );
   lines.push("Para tentar de novo, responda nesta thread. O responsável já foi avisado.");
   if (outcome.cause && SAFE_CAUSE.test(outcome.cause)) lines.push(`(código: ${outcome.cause})`);

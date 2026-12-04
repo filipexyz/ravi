@@ -12,7 +12,7 @@ describe("the failed thread turn, told to people", () => {
     expect(text.split("\n")).toEqual([
       "⚠️ Esta thread parou: o processo do modelo fechou antes de responder.",
       "A recuperação automática tentou de novo 2 vez(es) e desistiu.",
-      "Nada foi executado.",
+      "Nenhuma ferramenta chegou a iniciar.",
       "Para tentar de novo, responda nesta thread. O responsável já foi avisado.",
       "(código: runtime_event_loop_closed)",
     ]);
@@ -44,7 +44,7 @@ describe("the failed thread turn, told to people", () => {
   it("warns that part of the work may have run when a tool started", () => {
     const text = describeThreadOutcomeForPeople({ reason: "failed", cause: null, mayHaveRun: true });
     expect(text).toContain("Parte do trabalho pode ter rodado");
-    expect(text).not.toContain("Nada foi executado.");
+    expect(text).not.toContain("Nenhuma ferramenta chegou a iniciar.");
     expect(text).not.toContain("código");
   });
 
