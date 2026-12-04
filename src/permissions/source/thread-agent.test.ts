@@ -49,6 +49,10 @@ describe("threadAgentWithinCaller", () => {
     expect(
       threadAgentWithinCaller(caller, "reviewer", [...wildcard, cap("deny_execute", "executable", "git")]).within,
     ).toBe(true);
+    // A caller deny overridden by the caller's own exact grant takes nothing away: the caller can run `git`.
+    expect(threadAgentWithinCaller([...caller, cap("execute", "executable", "git")], "reviewer", wildcard).within).toBe(
+      true,
+    );
     // A deny of something else does not reach the grant.
     expect(threadAgentWithinCaller(caller, "reviewer", [cap("execute", "executable", "rg")]).within).toBe(true);
   });
@@ -58,9 +62,18 @@ describe("threadAgentBeyondSnapshot", () => {
   it("lists the agent's grants added after the request's snapshot, and nothing for the same or fewer", () => {
     const before = [cap("execute", "group", "sessions"), cap("deny_execute", "executable", "*")];
     const snapshot = threadAgentCeilingSnapshot("reviewer", before);
-    expect(snapshot.map((c) => `${c.permission}:${c.objectType}:${c.objectId}`)).toEqual(["execute:group:sessions"]);
+    expect(snapshot.map((c) => `${c.permission}:${c.objectType}:${c.objectId}`)).toEqual([
+      "execute:group:sessions",
+      "deny_execute:executable:*",
+    ]);
     expect(threadAgentBeyondSnapshot(snapshot, "reviewer", before)).toEqual([]);
-    expect(threadAgentBeyondSnapshot(snapshot, "reviewer", [])).toEqual([]);
+    // Losing a grant is fine; losing the deny is not: the child would run what the request was checked without.
+    expect(threadAgentBeyondSnapshot(snapshot, "reviewer", [cap("deny_execute", "executable", "*")])).toEqual([]);
+    expect(
+      threadAgentBeyondSnapshot(snapshot, "reviewer", [cap("execute", "group", "sessions")]).map(
+        (c) => `${c.permission}:${c.objectType}:${c.objectId}`,
+      ),
+    ).toEqual(["deny_execute:executable:*"]);
     const after = [...before, cap("admin", "system", "*")];
     expect(threadAgentBeyondSnapshot(snapshot, "reviewer", after).map((c) => c.objectType)).toEqual(["system"]);
     // An unreadable (empty) snapshot fails closed: every grant is beyond it.

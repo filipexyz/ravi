@@ -2241,7 +2241,7 @@ function assertChildAgentWithinRequestCeiling(
     .map((capability) => `${capability.permission} ${capability.objectType}:${capability.objectId}`)
     .join(", ");
   throw new Error(
-    `The agent this thread runs as gained grants after the request was checked (${shown}): ${record.childAgentId} (request ${record.requestId}). Open the thread again.`,
+    `The agent this thread runs as changed its grants after the request was checked (${shown}): ${record.childAgentId} (request ${record.requestId}). Open the thread again.`,
   );
 }
 

@@ -1,6 +1,6 @@
 import type { ContextCapability } from "../../router/router-db.js";
 import { capabilityDeniedInPart, capabilitySetCovers } from "../delegation.js";
-import { materializeSubjectCapabilities } from "../provider-runtime.js";
+import { canWithCapabilities, materializeSubjectCapabilities } from "../provider-runtime.js";
 
 /**
  * May a caller holding `callerCapabilities` open a thread that runs as `agentId` (`create-thread --agent`)?
@@ -40,6 +40,8 @@ function callerDenyReaches(
     .some(
       (deny) =>
         capabilityDeniedInPart([deny], capability) &&
+        // A deny the caller's own grants override (an exact grant of the denied object) takes nothing away.
+        !canWithCapabilities(caller, deny.permission.slice("deny_".length), deny.objectType, deny.objectId) &&
         !agentDenies.some(
           (own) =>
             own.permission === deny.permission &&
@@ -49,28 +51,45 @@ function callerDenyReaches(
     );
 }
 
-/** The agent's grants approved at request time: what a delayed child may hold, at most. */
+/**
+ * The agent's grants and denies approved at request time: a delayed child may hold no grant beyond them and must
+ * still carry every deny among them.
+ */
 export function threadAgentCeilingSnapshot(
   agentId: string,
   agentCapabilities: readonly ContextCapability[] = materializeSubjectCapabilities("agent", agentId),
 ): ContextCapability[] {
-  return agentCapabilities
-    .filter((capability) => !capability.permission.startsWith("deny_"))
-    .map(({ permission, objectType, objectId }) => ({
-      permission,
-      objectType,
-      objectId,
-      source: "thread-agent-ceiling",
-    }));
+  return agentCapabilities.map(({ permission, objectType, objectId }) => ({
+    permission,
+    objectType,
+    objectId,
+    source: "thread-agent-ceiling",
+  }));
 }
 
-/** The agent's grants that the snapshot approved at request time does not cover (granted to it since). */
+/**
+ * What changed in the agent since the request's snapshot that gives the child more: a grant the snapshot does not
+ * cover (granted since) or a deny of the snapshot the agent no longer carries (removed since).
+ */
 export function threadAgentBeyondSnapshot(
   snapshot: readonly ContextCapability[],
   agentId: string,
   agentCapabilities: readonly ContextCapability[] = materializeSubjectCapabilities("agent", agentId),
 ): ContextCapability[] {
-  return threadAgentCeilingSnapshot(agentId, agentCapabilities).filter(
-    (capability) => !capabilitySetCovers([...snapshot], [capability]),
-  );
+  const isDeny = (capability: ContextCapability) => capability.permission.startsWith("deny_");
+  const snapshotGrants = snapshot.filter((capability) => !isDeny(capability));
+  const current = threadAgentCeilingSnapshot(agentId, agentCapabilities);
+  const addedGrants = current
+    .filter((capability) => !isDeny(capability))
+    .filter((capability) => !capabilitySetCovers([...snapshotGrants], [capability]));
+  const removedDenies = snapshot
+    .filter(isDeny)
+    .filter(
+      (deny) =>
+        !current.some(
+          (own) =>
+            own.permission === deny.permission && own.objectType === deny.objectType && own.objectId === deny.objectId,
+        ),
+    );
+  return [...addedGrants, ...removedDenies];
 }

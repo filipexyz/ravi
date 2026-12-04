@@ -15,7 +15,7 @@ normative: false
 - See what a thread runs as: `ravi self whoami --json` inside it (`session.data.agentId`, `agentCwd`, `workspaceInstructions`, `skills`) or `ravi sessions trace <thread>` (the adapter request carries `cwd` and `workspace_instructions`; the stored system prompt shows which AGENTS.md was loaded).
 - Choose the reviewer agent of the automatic review dispatch: `ravi settings set handoffs.review.agent <agent>`. Set it to `off` to start reviewers with a clean context instead.
 - `THREAD_AGENT_NOT_FOUND`: the agent does not exist. Pick another with `ravi agents list` and create the thread again.
-- "The agent this thread runs as gained grants after the request was checked": the agent was granted more while the thread was being created. Open the thread again (the request is checked again).
+- "The agent this thread runs as changed its grants after the request was checked": the agent gained a grant or lost a deny while the thread was being created. Open the thread again (the request is checked again).
 - `THREAD_AGENT_NOT_ALLOWED`: the session cannot see the agent, cannot change it, or the turn is a person held below its agent. Ask for `view agent:<id>` and `modify agent:<id>`, or ask the operator to open the thread.
 - `THREAD_AGENT_EXCEEDS_CALLER`: the agent holds capabilities the caller does not (the error lists up to five). Open it from a session that holds them, or narrow the agent (`ravi agents permissions <id> ...`). There is no switch around this: a thread never runs with more power than the one that opens it.
 - `THREAD_AGENT_OPTIONS_CONFLICT`: `--agent` and `--clean-context` together; pick one.

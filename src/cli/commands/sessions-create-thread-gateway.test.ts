@@ -452,8 +452,34 @@ describe("create-thread --agent", () => {
       publishEvent: async () => {},
       publishOutbound: async () => {},
     });
-    await expect(finalized).rejects.toThrow("gained grants after the request was checked (execute group:agents)");
+    await expect(finalized).rejects.toThrow("changed its grants after the request was checked (execute group:agents)");
     expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000300")).toBeNull();
+  });
+
+  it("refuses to materialize a child whose agent lost a deny after the request was checked", async () => {
+    createReviewerAgents();
+    const reviewerWith = (capabilities: Array<{ permission: string; objectType: string; objectId: string }>) =>
+      dbUpdateAgent("reviewer", {
+        defaults: { runtimePermissions: { profile: "explicit-only", capabilities } },
+      });
+    reviewerWith([
+      { permission: "execute", objectType: "group", objectId: "sessions" },
+      { permission: "deny_execute", objectType: "executable", objectId: "git" },
+    ]);
+    const created = await createThread({ message: "Review the PR, no git", agent: "reviewer" });
+    expect(created.status).toBe(200);
+    const requestId = created.body.requestId as string;
+    // The deny is removed while the creation is pending: the child would run what the request was checked without.
+    reviewerWith([{ permission: "execute", objectType: "group", objectId: "sessions" }]);
+    markSlackThreadRootDelivered({ requestId, providerThreadId: "1713000000.000500" });
+    await expect(
+      finalizeSlackThreadCreation(requestId, {
+        publishPrompt: async () => {},
+        publishEvent: async () => {},
+        publishOutbound: async () => {},
+      }),
+    ).rejects.toThrow("changed its grants after the request was checked (deny_execute executable:git)");
+    expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000500")).toBeNull();
   });
 
   it("reopens a review fallback as the agent the replaced review ran as, never one chosen again", async () => {
@@ -549,7 +575,7 @@ describe("create-thread --agent", () => {
         publishEvent: async () => {},
         publishOutbound: async () => {},
       }),
-    ).rejects.toThrow("gained grants after the request was checked (execute group:agents)");
+    ).rejects.toThrow("changed its grants after the request was checked (execute group:agents)");
     expect(getSession("agent:ravi:slack:ravi-slack:D1:thread:1713000000.000400")).toBeNull();
   });
 
