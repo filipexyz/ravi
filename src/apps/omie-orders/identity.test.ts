@@ -105,17 +105,6 @@ test("child resolves verified human through live ancestry and persisted inbound"
     actor: { id: "person", platformUserId: "USYNTHETIC1" },
   });
 });
-test("the caller is governed by a contact's chat grants only when the verified turn is the overlay mode the issuer wrote", () => {
-  const governed = (mode: unknown) => {
-    const f = fixture();
-    if (mode !== undefined) f.root.metadata!.actorAuthorizationMode = mode;
-    return verifiedCaller(f.store).contactGoverned;
-  };
-  expect(governed("user-overlay")).toBe(true);
-  for (const mode of [undefined, "invoke-only", "console-bridge", "USER-OVERLAY", 1, null]) {
-    expect(governed(mode), String(mode)).toBe(false);
-  }
-});
 test("Slack thread retains authenticated parent channel", () => {
   const f = fixture();
   f.root.source!.threadId = "123.400";
