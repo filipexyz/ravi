@@ -55,12 +55,8 @@ const SHELL_SAFE_URL_MAX = 500;
 /** True only for an https URL on a `*.ravi.page` host made only of `SHELL_SAFE_URL` characters. */
 export function isShellSafePageUrl(url: string): boolean {
   if (url.length > SHELL_SAFE_URL_MAX || !SHELL_SAFE_URL.test(url)) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
+  if (!URL.canParse(url)) return false;
+  const parsed = new URL(url);
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return false;
   const host = parsed.hostname.toLowerCase();
   return host.endsWith(PAGES_HOST_SUFFIX) && host.length > PAGES_HOST_SUFFIX.length;
