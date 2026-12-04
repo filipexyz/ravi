@@ -1,6 +1,15 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { closeRouterDb, getDb } from "../router/router-db.js";
-import { refreshPlannerStats, startPlannerStatsRefresh } from "./planner-stats.js";
+import {
+  PLANNER_ANALYSIS_LIMIT,
+  PLANNER_STATS_REFRESH_MS,
+  plannerAnalysisLimit,
+  refreshPlannerStats,
+  startPlannerStatsRefresh,
+} from "./planner-stats.js";
 
 // The hot lookups measured in production on 04/12 (thread-lifecycle, thread-parent-return, thread-turn-health).
 const BY_SESSION = `SELECT MAX(timestamp) AS last FROM session_events WHERE session_key = 'agent:main:s1'
@@ -46,8 +55,21 @@ function seedProductionState(): void {
   db.exec("ANALYZE sqlite_schema");
 }
 
+// This file seeds and analyzes session_events: its own state directory, so no other test file inherits that database.
+const previousStateDir = process.env.RAVI_STATE_DIR;
+let stateDir = "";
+
+beforeAll(() => {
+  closeRouterDb();
+  stateDir = mkdtempSync(join(tmpdir(), "ravi-planner-stats-"));
+  process.env.RAVI_STATE_DIR = stateDir;
+});
+
 afterAll(() => {
   closeRouterDb();
+  if (previousStateDir === undefined) delete process.env.RAVI_STATE_DIR;
+  else process.env.RAVI_STATE_DIR = previousStateDir;
+  rmSync(stateDir, { recursive: true, force: true });
 });
 
 describe("refreshPlannerStats", () => {
@@ -68,6 +90,22 @@ describe("refreshPlannerStats", () => {
     expect(plan(BY_SESSION)).toMatch(/idx_session_events_key_/);
     expect(plan(BY_TURN)).not.toContain(REPLAY_INDEX);
     expect(plan(BY_TURN)).toContain("idx_session_events_turn_seq");
+    // Sampled, never a full ANALYZE: the limit stays on the connection.
+    expect(getDb().query("PRAGMA analysis_limit").get()).toEqual({ analysis_limit: PLANNER_ANALYSIS_LIMIT });
+  });
+
+  it("issues exactly the sampled analysis and the all-tables optimize", () => {
+    const issued: string[] = [];
+    refreshPlannerStats({ exec: (sql: string) => void issued.push(sql) } as never);
+    expect(issued).toEqual([`PRAGMA analysis_limit = ${PLANNER_ANALYSIS_LIMIT}`, "PRAGMA optimize = 0x10002"]);
+  });
+
+  it("never turns a bad limit into an unlimited ANALYZE", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 0, -5, 0.5]) {
+      expect(plannerAnalysisLimit(bad)).toBe(PLANNER_ANALYSIS_LIMIT);
+    }
+    expect(plannerAnalysisLimit(undefined)).toBe(PLANNER_ANALYSIS_LIMIT);
+    expect(plannerAnalysisLimit(250.7)).toBe(250);
   });
 });
 
@@ -75,19 +113,29 @@ describe("startPlannerStatsRefresh", () => {
   it("refreshes at once and on every tick, and stops", () => {
     const refreshed: number[] = [];
     let tick: (() => void) | null = null;
+    let everyMs = 0;
+    let unrefed = false;
     let cleared = false;
     const stop = startPlannerStatsRefresh({
       getDb,
       onRefreshed: (refresh) => refreshed.push(refresh.ms),
-      setTimer: (fn) => {
+      setTimer: (fn, ms) => {
         tick = fn;
-        return {};
+        everyMs = ms;
+        return {
+          unref: () => {
+            unrefed = true;
+          },
+        };
       },
       clearTimer: () => {
         cleared = true;
       },
     });
     expect(refreshed).toHaveLength(1);
+    expect(everyMs).toBe(PLANNER_STATS_REFRESH_MS);
+    // Never keeps the daemon process alive by itself.
+    expect(unrefed).toBe(true);
     (tick as unknown as () => void)();
     expect(refreshed).toHaveLength(2);
     stop();
@@ -110,5 +158,28 @@ describe("startPlannerStatsRefresh", () => {
     (tick as unknown as () => void)();
     expect(failures).toHaveLength(2);
     expect((failures[0] as Error).message).toBe("database is locked");
+  });
+});
+
+describe("the daemon", () => {
+  const daemonSource = readFileSync(new URL("../daemon.ts", import.meta.url), "utf8");
+  const startDaemonAt = daemonSource.indexOf("export async function startDaemon()");
+  const shutdownAt = daemonSource.indexOf("async function shutdown(");
+
+  it("starts the refresh once at boot, after the runtime state is ready and before it connects to NATS", () => {
+    const body = daemonSource.slice(startDaemonAt);
+    const callAt = body.indexOf("stopPlannerStatsRefresh = startPlannerStatsRefresh({");
+    expect(startDaemonAt).toBeGreaterThan(-1);
+    expect(callAt).toBeGreaterThan(-1);
+    expect(daemonSource.split("startPlannerStatsRefresh({").length - 1).toBe(1);
+    expect(body.indexOf("initializeRuntimeState()")).toBeGreaterThan(-1);
+    expect(body.indexOf("initializeRuntimeState()")).toBeLessThan(callAt);
+    expect(body.indexOf("await connectNats(")).toBeGreaterThan(callAt);
+  });
+
+  it("stops the refresh on shutdown", () => {
+    expect(shutdownAt).toBeGreaterThan(-1);
+    const shutdown = daemonSource.slice(shutdownAt, daemonSource.indexOf("\n}\n", shutdownAt));
+    expect(shutdown).toContain("stopPlannerStatsRefresh?.();");
   });
 });

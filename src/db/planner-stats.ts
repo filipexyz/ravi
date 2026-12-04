@@ -19,16 +19,31 @@ import type { Database } from "bun:sqlite";
 export const PLANNER_ANALYSIS_LIMIT = 1_000;
 /** How often the daemon refreshes the statistics while it runs. */
 export const PLANNER_STATS_REFRESH_MS = 6 * 60 * 60 * 1000;
-/** `0x10002`: analyze every table that needs it, including ones the connection has not used yet. */
+/**
+ * `0x10002`: run ANALYZE where it is needed (`0x02`), checking every table and not only the ones this connection has
+ * used (`0x10000`, per the SQLite documentation of `PRAGMA optimize`). The boot refresh runs before most tables are
+ * touched.
+ */
 const OPTIMIZE_ALL_TABLES = "0x10002";
 
 export interface PlannerStatsRefresh {
   ms: number;
 }
 
-/** Refreshes the planner statistics of `db` that are missing or stale. */
-export function refreshPlannerStats(db: Database, analysisLimit = PLANNER_ANALYSIS_LIMIT): PlannerStatsRefresh {
-  const limit = Math.max(1, Math.floor(analysisLimit));
+/**
+ * The sample size to use. Anything that is not a finite number of at least 1 falls back to the default: SQLite reads
+ * `analysis_limit = 0` as "no limit", the full-table ANALYZE this module exists to avoid.
+ */
+export function plannerAnalysisLimit(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : PLANNER_ANALYSIS_LIMIT;
+}
+
+/**
+ * Refreshes the planner statistics of `db` that are missing or stale. The limit stays set on the connection, so any
+ * later ANALYZE on it is sampled too; nothing else in the code runs ANALYZE.
+ */
+export function refreshPlannerStats(db: Pick<Database, "exec">, analysisLimit?: number): PlannerStatsRefresh {
+  const limit = plannerAnalysisLimit(analysisLimit);
   const startedAt = performance.now();
   db.exec(`PRAGMA analysis_limit = ${limit}`);
   db.exec(`PRAGMA optimize = ${OPTIMIZE_ALL_TABLES}`);
