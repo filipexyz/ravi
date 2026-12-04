@@ -19,6 +19,8 @@
 - Closing the DM of an installation with no owner is OFF by default. To turn it on (the owner or the operator at the
   host terminal): `ravi settings set permissions.no_owner.close_dm on`; to turn it off, `ravi settings delete
   permissions.no_owner.close_dm`. With it on and the grace period over, a DM to the operator's agent session is held for
-  review (`NO_OWNER`) and `ravi doctor` fails with `permissions.owner_presence`. The way back is always a code:
-  `ravi owner claim --execute` at the host terminal, sent to the bot in a DM.
+  review (`NO_OWNER` in the guard result and the log, `dm_no_owner_closed` in `route.rejected`) and `ravi doctor` fails with
+  `permissions.owner_presence`. The way back is a code: `ravi owner claim --execute` at the host terminal issues it (a
+  chat cannot), and sending it to the bot in a DM claims ownership. Senders held meanwhile stay pending with nobody to
+  review them until a claim; they get no reply.
 

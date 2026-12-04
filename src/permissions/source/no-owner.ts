@@ -59,6 +59,14 @@ export function readOwnerPresence(deps: OwnerPresenceDeps = {}): OwnerReading {
 }
 
 export interface NoOwnerClockDeps extends OwnerPresenceDeps {
+  /** An owner reading the caller already made: used as is, so the owner set is read once per decision. */
+  readonly presence?: OwnerReading;
+  /**
+   * Read the clock without touching it: never start it, never clear it. For a caller on the message path (the DM
+   * guard), where a write per message is not acceptable; the clock is started at boot and by `ravi doctor`. With no
+   * recorded clock a read-only reading counts the grace period as just started, so it never closes anything.
+   */
+  readonly readOnly?: boolean;
   readonly now?: () => number;
   readonly getSetting?: (key: string) => string | null;
   readonly setSetting?: (key: string, value: string) => void;
@@ -103,8 +111,9 @@ export function observeNoOwner(deps: NoOwnerClockDeps = {}): NoOwnerState {
   const now = (deps.now ?? Date.now)();
   const getSetting = deps.getSetting ?? dbGetSetting;
   const setSetting = deps.setSetting ?? dbSetSetting;
-  const presence = readOwnerPresence(deps);
+  const presence = deps.presence ?? readOwnerPresence(deps);
   if (presence.kind === "unreadable") return { kind: "unknown", cause: presence.cause };
+  const readOnly = deps.readOnly === true;
 
   let recorded: number | null = null;
   try {
@@ -117,7 +126,7 @@ export function observeNoOwner(deps: NoOwnerClockDeps = {}): NoOwnerState {
   }
 
   if (presence.kind === "owner") {
-    if (recorded !== null) {
+    if (recorded !== null && !readOnly) {
       try {
         setSetting(NO_OWNER_SINCE_SETTING, "");
       } catch (error) {
@@ -130,10 +139,12 @@ export function observeNoOwner(deps: NoOwnerClockDeps = {}): NoOwnerState {
   let since = recorded;
   if (since === null) {
     since = now;
-    try {
-      setSetting(NO_OWNER_SINCE_SETTING, String(now));
-    } catch (error) {
-      log.warn("The no-owner clock could not be started", { error: errorDiagnostic(error) });
+    if (!readOnly) {
+      try {
+        setSetting(NO_OWNER_SINCE_SETTING, String(now));
+      } catch (error) {
+        log.warn("The no-owner clock could not be started", { error: errorDiagnostic(error) });
+      }
     }
   }
   const graceDays = readGraceDays(getSetting);
@@ -168,7 +179,8 @@ export function noOwnerNotice(state: Extract<NoOwnerState, { kind: "no_owner" }>
  * Closing the DM of an installation with no owner after the grace period (spec permissions/owner-claim, PR 2b-2b).
  * Switched on only by `permissions.no_owner.close_dm` = `on` (a `permissions.` setting: only the installation owner may
  * change it, see `settings.ts`); anything else, an unreadable value included, keeps today's behaviour. The owner claim
- * is read at the channel's first point (PR 2b-2a), so the operator can always come back with a code, no terminal.
+ * is read at the channel's first point (PR 2b-2a), so the operator can always come back with a code sent in a DM (the code
+ * itself is issued at the host terminal).
  */
 export const NO_OWNER_CLOSE_DM_SETTING = "permissions.no_owner.close_dm";
 
@@ -196,7 +208,8 @@ export function decideNoOwnerDm(
 ): NoOwnerDmDecision {
   const enabled = deps.closeEnabled ? deps.closeEnabled() : noOwnerCloseEnabled(deps.getSetting);
   if (!enabled) return { closed: false, why: "switch_off" };
-  const state = observeNoOwner(deps);
+  // On the message path: one owner reading (the caller's, when it made one) and no write to the clock.
+  const state = observeNoOwner({ ...deps, readOnly: true });
   if (state.kind === "owner") return { closed: false, why: "has_owner" };
   if (state.kind === "unknown") return { closed: false, why: "unknown" };
   if (!state.graceExpired) return { closed: false, why: "in_grace" };

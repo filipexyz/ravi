@@ -225,4 +225,26 @@ describe("calendar access gate", () => {
     expect(getLocalPermissionSource().status().reads).toBe(before);
     resetLocalPermissionSourceForTests();
   });
+
+  it("a context issued without an agent is not the operator: it gets only what it was issued, on both paths", () => {
+    // The shape of a voice device key: a root context with no agent and a few capabilities.
+    const issued = ctxWith([cap("read", "calendar", "cal-1")]);
+    const noAgent: ScopeContext = {
+      ...issued,
+      agentId: undefined,
+      context: { ...issued.context!, agentId: undefined },
+    };
+    for (const flag of ["legacy", "source"]) {
+      dbSetSetting("permissions.source.gateway", flag);
+      expect(canUseCalendar(noAgent, "read", calendar())).toBe(true);
+      // Before, no agent meant the operator and every one of these was true.
+      expect(canUseCalendar(noAgent, "write", calendar())).toBe(false);
+      expect(canUseCalendar(noAgent, "manage", calendar())).toBe(false);
+      expect(canUseAnyCalendar(noAgent, "manage")).toBe(false);
+      expect(canUseCalendarProvider(noAgent, "sync", "google")).toBe(false);
+      // And the real operator (no context, no agent) is still the operator.
+      expect(canUseCalendar({}, "write", calendar())).toBe(true);
+      expect(canUseAnyCalendar({}, "manage")).toBe(true);
+    }
+  });
 });

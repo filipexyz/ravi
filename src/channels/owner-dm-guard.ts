@@ -25,13 +25,8 @@
 // (fail-open) until the installation's grace period is over and the operator
 // switched `permissions.no_owner.close_dm` on; then the DM is closed (NO_OWNER).
 
-import { findContactsByTag } from "../contacts.js";
-import { decideNoOwnerDm } from "../permissions/source/no-owner.js";
-import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
+import { decideNoOwnerDm, type OwnerReading, readOwnerPresence } from "../permissions/source/no-owner.js";
 import { parseSessionKey } from "../router/session-key.js";
-import { logger } from "../utils/logger.js";
-
-const log = logger.child("channels:owner-dm-guard");
 
 export interface OwnerDmGuardInput {
   /** Peer kind of the inbound conversation. Only direct messages are guarded. */
@@ -43,10 +38,12 @@ export interface OwnerDmGuardInput {
 }
 
 export interface OwnerDmGuardDeps {
-  /** Contacts tagged `permission-owner`. */
+  /** The owner question, answered by the permission source (default: the local one). The one definition of "owner". */
+  ownerPresence?: () => OwnerReading;
+  /** The owner ids, when the caller has only those (non-blocked owners): read as an owner presence. */
   ownerContactIds?: () => string[];
   /** Whether the DM of an installation with no owner is closed (default: the switch and the grace period). */
-  noOwnerClosed?: () => boolean;
+  noOwnerClosed?: (presence: OwnerReading) => boolean;
 }
 
 export type OwnerDmGuardResult =
@@ -64,39 +61,47 @@ export function evaluateOwnerDmGuard(input: OwnerDmGuardInput, deps: OwnerDmGuar
   if (input.peerKind !== "dm") return { blocked: false, reason: "not_dm" };
   if (!isSharedOwnerSessionKey(input.sessionKey)) return { blocked: false, reason: "not_owner_session" };
 
-  const owners = readOwnerContactIds(deps);
-  if (owners === null) {
+  const presence = readPresence(deps);
+  if (presence.kind === "unreadable") {
     // The owner set could not be read: fail closed.
     return { blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: 0 };
   }
-  if (owners.size === 0) {
+  if (presence.kind === "no_owner") {
+    if (presence.blockedOwnerCount > 0) {
+      // Every owner contact is blocked: that is a decision, not a fresh installation, so the DM stays held (as it
+      // always was) whatever the switch and the grace period say.
+      return { blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: 0 };
+    }
     // No owner tagged yet (a fresh installation before its operator is
     // known). Until the operator claims ownership the legacy behaviour stays:
     // fail-open. It is reported at boot and in `ravi doctor`, and once the grace
     // period is over, with `permissions.no_owner.close_dm` = `on`, the DM is closed
     // (error code NO_OWNER); the owner claim is read at the channel before this
     // guard, so the operator can always come back with a code.
-    const closed = deps.noOwnerClosed ? deps.noOwnerClosed() : decideNoOwnerDm().closed;
+    const closed = deps.noOwnerClosed ? deps.noOwnerClosed(presence) : decideNoOwnerDm({ presence }).closed;
     if (closed) return { blocked: true, reason: "no_owner_dm_closed", ownerCount: 0, code: "NO_OWNER" };
     return { blocked: false, reason: "no_owner_configured" };
   }
+  const owners = new Set(presence.ownerContactIds.map((id) => id.trim()).filter(Boolean));
   const sender = input.senderContactId?.trim();
   if (sender && owners.has(sender)) return { blocked: false, reason: "owner" };
   return { blocked: true, reason: "non_owner_dm_to_owner_session", ownerCount: owners.size };
 }
 
-function defaultOwnerContactIds(): string[] {
-  return findContactsByTag(OWNER_CONTACT_TAG).map((contact) => contact.id);
-}
-
-function readOwnerContactIds(deps: OwnerDmGuardDeps): Set<string> | null {
-  try {
-    const ids = deps.ownerContactIds ? deps.ownerContactIds() : defaultOwnerContactIds();
-    return new Set(ids.map((id) => id.trim()).filter(Boolean));
-  } catch (error) {
-    log.warn("owner contacts unreadable; non-owner DM to the shared session is held", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
+function readPresence(deps: OwnerDmGuardDeps): OwnerReading {
+  if (deps.ownerPresence) return deps.ownerPresence();
+  if (deps.ownerContactIds) {
+    try {
+      const ids = deps
+        .ownerContactIds()
+        .map((id) => id.trim())
+        .filter(Boolean);
+      return ids.length > 0
+        ? { kind: "owner", ownerContactIds: ids, blockedOwnerCount: 0 }
+        : { kind: "no_owner", blockedOwnerCount: 0 };
+    } catch (error) {
+      return { kind: "unreadable", cause: error instanceof Error ? error.message : String(error) };
+    }
   }
+  return readOwnerPresence();
 }

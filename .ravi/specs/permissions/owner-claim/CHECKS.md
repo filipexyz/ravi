@@ -15,10 +15,16 @@
   an unreadable owner set is unknown and neither starts nor clears the clock; the clock starts once, ends at the
   configured day, is cleared when an owner exists; a bad grace value is the default (0, negative, text, fraction,
   over 365); a clock in the future is restarted; a failed write never throws.
+- `src/channels/owner-dm-guard.test.ts`: one definition of owner (a blocked-only set is held with the switch off; a
+  blocked owner's own DM is held; a pending owner is an owner), the guard asks the owner question once and never
+  writes the clock (mutant: write in the read-only path). `src/channels/whatsapp/semantics/inbound-route.test.ts`
+  ("owner DM close"): with the switch on and the grace over, a stranger's DM is held with `dm_no_owner_closed` and a
+  `route.rejected` that carries `NO_OWNER`; with the switch off the same DM is delivered; an owner delivers.
 - `src/cli/commands/doctor.test.ts` ("installation owner presence"): ok with an owner; `warn` with the way to claim
   during the grace period; `error` after it; unknown is a warning that says why.
 - `src/cli/commands/settings.test.ts` ("keeps the no-owner grace period for the installation owner"): an admin agent
-  (scope not enforced) cannot set or delete `permissions.no_owner.*`, the operator terminal can.
+  (scope not enforced) cannot set or delete `permissions.no_owner.*` (`since`, `grace_days` and `close_dm`), the operator
+  terminal can.
 - `src/permissions/source/no-owner.test.ts` ("the owner question goes through the permission source"): a source with
   no owner contacts wired is unknown; only-blocked owners give the "no usable owner" notice; a pending owner next to
   blocked ones is an owner.

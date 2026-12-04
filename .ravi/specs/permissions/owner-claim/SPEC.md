@@ -108,12 +108,24 @@ every access request reaches that person in the chat.
   them stays open: the values are a day count and a timestamp.
   The DM close below is the one thing that acts on that clock.
 - **MUST** close the DM of an installation with no owner only when ALL of these hold: no contact holds the owner tag
-  that is not blocked (a blocked-only owner set counts as no usable owner), the grace period is over, and the
-  operator switched `permissions.no_owner.close_dm` to exactly `on` (anything else, an unreadable value included, is
-  off). The shared-session owner guard (`channels/owner-dm-guard`) then holds a DM to the operator's agent session
-  for review, as it does for a colleague, and reports `NO_OWNER`. An unreadable owner set never closes by this rule
-  (the guard already fails closed on it by itself). The owner claim is read at the channel BEFORE that guard, so the
-  operator comes back with a code and no terminal. With the switch off nothing is read and no clock is touched.
+  that is not blocked, the grace period is over, and the operator switched `permissions.no_owner.close_dm` to
+  exactly `on` (anything else, an unreadable value included, is off). The shared-session owner guard
+  (`channels/owner-dm-guard`) then holds a DM to the operator's agent session for review, as it does for a colleague,
+  and records the cause: `NO_OWNER` in the guard result and the log, `dm_no_owner_closed` in `route.rejected`. The
+  sender gets no reply, like any other held DM (a reply to strangers is a product decision, not made here).
+- **MUST** use ONE definition of "owner" in the guard and in the presence report: the permission source's
+  `ownerPresence` (a contact that holds the tag and is not blocked; `pending` counts). The guard reads it once per
+  message and passes it on. A blocked-only owner set is not a fresh installation but a decision: the guard holds the DM
+  whatever the switch and the grace period say, and the notice says there is no usable owner.
+- **MUST** keep the message path free of writes: the guard reads the clock but never starts or clears it (the daemon
+  boot and `ravi doctor` do). With no clock recorded the reading counts the grace period as just started, so a missing
+  clock never closes anything.
+- **MUST** be honest about the terminal: the code is ISSUED at the host terminal (`ravi owner claim --execute`); only
+  sending it back is done in a DM, at the channel's first point, under any `dmPolicy`. An operator with no terminal
+  cannot issue a code (issuing one from a chat is a decision for the owner, not made here). With the switch off nothing
+  is read and no clock is touched. While the DM is closed, a held sender waits as a pending contact with nobody to
+  review: only a claim reopens the installation; the count of held senders in `ravi doctor` and a summary for the new
+  owner are follow-ups.
 - **MUST** keep `permissions.no_owner.close_dm` with the grace period: the installation owner changes it, not an agent
   that merely holds `admin:system:*`. `ravi doctor` is an `error` only when the DM is actually closed.
 - **MUST NOT** depend on any channel: Slack, WhatsApp and the rest only deliver

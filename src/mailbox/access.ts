@@ -16,7 +16,7 @@ export function canUseMailMailbox(
   permission: MailboxPermission,
   mailbox: Pick<MailMailbox, "id" | "address" | "normalizedAddress">,
 ): boolean {
-  if (!ctx.agentId) return scopeCan(ctx, permission, "mailbox", mailbox.id);
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "mailbox", mailbox.id);
   return (
     scopeCan(ctx, permission, "mailbox", mailbox.id) ||
     scopeCan(ctx, permission, "mailbox", mailbox.normalizedAddress) ||
@@ -25,7 +25,7 @@ export function canUseMailMailbox(
 }
 
 export function canUseAnyMailbox(ctx: MailScopeContext, permission: MailboxPermission): boolean {
-  if (!ctx.agentId) return scopeCan(ctx, permission, "mailbox", "*");
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "mailbox", "*");
   return scopeCan(ctx, permission, "mailbox", "*");
 }
 
@@ -34,25 +34,34 @@ export function canUseMailProvider(
   permission: MailProviderPermission,
   provider: string,
 ): boolean {
-  if (!ctx.agentId) return scopeCan(ctx, permission, "mail-provider", provider);
+  if (isLocalOperator(ctx)) return scopeCan(ctx, permission, "mail-provider", provider);
   return scopeCan(ctx, permission, "mail-provider", provider) || scopeCan(ctx, permission, "mail-provider", "*");
+}
+
+/**
+ * The local operator is a scope with no issued context and no agent (the terminal of the person who runs Ravi). A
+ * context issued without an agent (a voice device key, for one) is NOT the operator: it carries what it was issued, as
+ * in `permissions/scope.ts`. Before, `!ctx.agentId` alone made it the operator, and the operator provider always allows.
+ */
+function isLocalOperator(ctx: { agentId?: string; context?: unknown }): boolean {
+  return !ctx.agentId && !ctx.context;
 }
 
 function scopeCan(ctx: MailScopeContext, permission: string, objectType: string, objectId: string): boolean {
   // With `permissions.source.gateway` at `legacy` (the default) this returns null and the code below decides, untouched.
   const viaSource = askResourceSource(
     "gateway",
-    !ctx.agentId
-      ? { kind: "local-operator" }
-      : ctx.context
-        ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
+    ctx.context
+      ? { kind: "context", context: { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId } }
+      : !ctx.agentId
+        ? { kind: "local-operator" }
         : { kind: "agent", agentId: ctx.agentId },
     permission,
     objectType,
     objectId,
   );
   if (viaSource !== null) return viaSource;
-  if (!ctx.agentId) return localOperatorCan(permission, objectType, objectId);
+  if (isLocalOperator(ctx)) return localOperatorCan(permission, objectType, objectId);
   if (ctx.context) {
     return canWithCapabilityContext(
       { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
