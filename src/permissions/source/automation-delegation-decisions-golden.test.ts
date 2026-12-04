@@ -169,7 +169,15 @@ const DECLARED_COVERS_CHANGES: ReadonlyArray<string> = [
 function check(rows: Record<string, unknown>) {
   const next = sorted(rows);
   if (process.env.UPDATE_GOLDEN === "1") {
-    writeFileSync(GOLDEN_PATH, `${JSON.stringify(next, null, 2)}\n`);
+    // The declared rows are the answers of the code BEFORE the move: a refresh must keep what the fixture already
+    // stores for them, or the normal check ("before" is true / throws:?:) could never pass again.
+    if (existsSync(GOLDEN_PATH)) {
+      const stored = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as Record<string, unknown>;
+      for (const key of [...DECLARED_CHANGES, ...DECLARED_COVERS_CHANGES]) {
+        if (key in stored) next[key] = stored[key];
+      }
+    }
+    writeFileSync(GOLDEN_PATH, `${JSON.stringify(sorted(next), null, 2)}\n`);
     return;
   }
   expect(existsSync(GOLDEN_PATH)).toBe(true);
