@@ -61,6 +61,22 @@ and stopped (#1205, #1209, and the duplicated reviews of 03/12).
   and the trace records why (`workspace_instructions_reason`).
 - A thread with another workspace is another request: the repeat window and an `--idempotency-key` match
   only the same workspace agent.
+- The prompt says where the instructions came from and that the working directory did not move: "Workspace
+  instructions loaded from <path>: the workspace of agent `<id>`, chosen when this thread was opened", relative
+  references inside them resolve from the agent's directory, and "Your working directory stays <session cwd>".
+  A chosen workspace with no AGENTS.md or CLAUDE.md gets a section that says so (never an empty prompt with no
+  explanation). Both this section and the `Clean Context` one add that a model runtime's notice that
+  AGENTS.md / CLAUDE.md / MEMORY.md are "not present" is about its own discovery, which Ravi turns off, not about
+  the session's instructions. Origin (04/12): a reviewer child that had the reviewer's AGENTS.md in its prompt
+  read Claude's "no longer present" notice and its own `pwd` (the parent's) and reported that `--workspace-from`
+  was ignored.
+- `--clean-context` and `--workspace-from` together are refused with `THREAD_WORKSPACE_OPTIONS_CONFLICT` and
+  nothing is created (before, both were stored and the runtime silently used the agent's instructions). The CLI
+  help of both flags states exactly this contract: the child keeps the parent's agent, permissions and working
+  directory, and `--clean-context` keeps the agent's own appended instructions.
+- `ravi self whoami` shows the session's instruction source in `session.data.workspaceInstructions`
+  (`mode` `load`|`skip`|`agent`, `agentId`, `cwd` of the instructions, `reason`), next to `agentCwd`, the working
+  directory.
 - The automatic review dispatch runs every review thread it opens (the single review, each lens of a
   high-risk review, the fallback) with the instructions of the agent named by `handoffs.review.workspaceAgent`
   (default `reviewer`, whose AGENTS.md says "you are an independent reviewer; follow the brief"), when it

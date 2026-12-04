@@ -8273,13 +8273,13 @@ export class SessionCommands {
     @Option({
       flags: "--clean-context",
       description:
-        "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+        "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --workspace-from",
     })
     cleanContext?: boolean,
     @Option({
       flags: "--workspace-from <agent>",
       description:
-        "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+        "Load this agent's workspace instructions (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) instead of the parent's. The child stays the parent's agent, with the parent's permissions and working directory; you need modify agent:<agent>, and a turn held below its agent cannot use it. Not with --clean-context",
     })
     workspaceFrom?: string,
   ) {
@@ -8420,6 +8420,15 @@ export class SessionCommands {
     const inheritedProvider = creationTarget.parentSession.runtimeProviderOverride?.trim() || undefined;
     const resolvedProvider = normalizedProvider ?? inheritedProvider;
     const requestedBy = requestedByOverride ?? resolveSlackThreadRequester();
+    if (cleanContext && workspaceFrom?.trim()) {
+      // The two say opposite things about the child's instructions: none (`--clean-context`) or another agent's
+      // (`--workspace-from`). Before, the request kept both and the runtime silently picked the agent's.
+      throw slackThreadError(
+        "THREAD_WORKSPACE_OPTIONS_CONFLICT",
+        "--clean-context and --workspace-from cannot be used together: one starts the child without workspace instructions, the other loads another agent's",
+        "Pick one: --workspace-from <agent> to load that agent's instructions, or --clean-context for none",
+      );
+    }
     const workspaceAgentId = resolveThreadWorkspaceAgent(workspaceFrom, scopeCtx);
 
     // A call whose outcome the caller lost (a timeout, an interrupted turn, a retry after an error) repeats

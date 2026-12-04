@@ -130508,7 +130508,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "cleanContext": {
-                    "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) or the agent's own instructions: only the first message and the runtime's minimal contract. For reviewers and executors that must not inherit the parent's role",
+                    "description": "Start the child without the workspace's instruction files (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules): it gets the first message, the runtime's sections and the agent's own configured instructions. For reviewers and executors that must not inherit the parent's role. Not with --workspace-from",
                     "type": "boolean"
                   },
                   "effort": {
@@ -130544,7 +130544,7 @@
                     "type": "string"
                   },
                   "workspaceFrom": {
-                    "description": "Run the child in this agent's workspace: its working directory, AGENTS.md, CLAUDE.md and .ravi/rules load instead of the parent's. The child stays the parent's agent, with the parent's permissions; you must be able to see the agent",
+                    "description": "Load this agent's workspace instructions (AGENTS.md, CLAUDE.md, MEMORY.md, .ravi/rules) instead of the parent's. The child stays the parent's agent, with the parent's permissions and working directory; you need modify agent:<agent>, and a turn held below its agent cannot use it. Not with --clean-context",
                     "type": "string"
                   }
                 },

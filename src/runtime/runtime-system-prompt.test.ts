@@ -673,3 +673,87 @@ describe("buildRuntimeSystemPrompt decisions in force", () => {
     }
   });
 });
+
+describe("buildRuntimeSystemPrompt chosen workspace (--workspace-from)", () => {
+  it("loads the chosen agent's instructions and says the working directory is still the session's", async () => {
+    const sessionCwd = mkdtempSync(join(tmpdir(), "ravi-wsf-session-"));
+    const reviewerCwd = mkdtempSync(join(tmpdir(), "ravi-wsf-reviewer-"));
+    try {
+      writeFileSync(join(sessionCwd, "AGENTS.md"), "# Orchestrator\n\nOpen threads, never do the work.\n");
+      writeFileSync(join(reviewerCwd, "AGENTS.md"), "# Revisor independente\n\nReview the PR yourself.\n");
+
+      const prompt = await buildRuntimeSystemPrompt({
+        cwd: sessionCwd,
+        sessionName: "main-t-1",
+        agent: { id: "main", cwd: sessionCwd },
+        workspaceSource: { mode: "agent", agentId: "reviewer", cwd: reviewerCwd },
+      });
+
+      expect(prompt.text).toContain("Review the PR yourself.");
+      expect(prompt.text).not.toContain("Open threads, never do the work.");
+      expect(prompt.text).toContain(
+        `Workspace instructions loaded from ${join(reviewerCwd, "AGENTS.md")}: the workspace of agent \`reviewer\``,
+      );
+      expect(prompt.text).toContain(`Relative file references inside these instructions resolve from ${reviewerCwd}/.`);
+      expect(prompt.text).toContain(`Your working directory stays ${sessionCwd}`);
+      expect(prompt.text).toContain("refers to its own file discovery, which Ravi turns off for this session");
+    } finally {
+      rmSync(sessionCwd, { recursive: true, force: true });
+      rmSync(reviewerCwd, { recursive: true, force: true });
+    }
+  });
+
+  it("explains a chosen workspace with no instruction file instead of saying nothing", async () => {
+    const sessionCwd = mkdtempSync(join(tmpdir(), "ravi-wsf-session-"));
+    const emptyCwd = mkdtempSync(join(tmpdir(), "ravi-wsf-empty-"));
+    try {
+      writeFileSync(join(sessionCwd, "AGENTS.md"), "# Orchestrator\n\nOpen threads, never do the work.\n");
+
+      const prompt = await buildRuntimeSystemPrompt({
+        cwd: sessionCwd,
+        sessionName: "main-t-2",
+        agent: { id: "main", cwd: sessionCwd },
+        workspaceSource: { mode: "agent", agentId: "reviewer", cwd: emptyCwd },
+      });
+
+      expect(prompt.sections.map((section) => section.id)).toContain("workspace.instructions");
+      expect(prompt.text).toContain(
+        `This thread was opened in the workspace of agent \`reviewer\` (${emptyCwd}), which has no AGENTS.md or CLAUDE.md`,
+      );
+      expect(prompt.text).not.toContain("Open threads, never do the work.");
+    } finally {
+      rmSync(sessionCwd, { recursive: true, force: true });
+      rmSync(emptyCwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the session's own instructions unchanged when no workspace was chosen", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-wsf-own-"));
+    try {
+      writeFileSync(join(cwd, "AGENTS.md"), "# Own\n\nOwn rules.\n");
+      const prompt = await buildRuntimeSystemPrompt({ cwd, sessionName: "s", agent: { id: "main", cwd } });
+      expect(prompt.text).toContain(`Resolve relative file references from ${cwd}/.`);
+      expect(prompt.text).not.toContain("Your working directory stays");
+      expect(prompt.text).not.toContain("refers to its own file discovery");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("tells a clean-context session that the runtime's missing-file notice is not about its instructions", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-wsf-clean-"));
+    try {
+      writeFileSync(join(cwd, "AGENTS.md"), "# Own\n\nOwn rules.\n");
+      const prompt = await buildRuntimeSystemPrompt({
+        cwd,
+        sessionName: "s",
+        agent: { id: "main", cwd },
+        workspaceSource: { mode: "skip" },
+      });
+      expect(prompt.text).not.toContain("Own rules.");
+      expect(prompt.text).toContain("refers to its own file discovery, which Ravi turns off for this session");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});

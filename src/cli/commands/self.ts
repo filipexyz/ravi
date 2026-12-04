@@ -2,6 +2,7 @@
  * Self Commands - read-only orientation for the current agent/session context.
  */
 
+import { resolveSessionWorkspaceInstructions } from "../../runtime/workspace-instructions-mode.js";
 import "reflect-metadata";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
 import { fail, getContext } from "../context.js";
@@ -79,6 +80,17 @@ interface SelfSessionSummary {
   name: string | null;
   agentId: string;
   agentCwd: string;
+  /**
+   * Where this session's workspace instructions come from. `agent`: another agent's workspace, chosen with
+   * `create-thread --workspace-from` (the working directory is still `agentCwd`); `skip`: none
+   * (`--clean-context`); `load`: the session's own working directory.
+   */
+  workspaceInstructions: {
+    mode: "load" | "skip" | "agent";
+    agentId: string | null;
+    cwd: string;
+    reason: string | null;
+  };
   runtimeProvider: string | null;
   runtimeSessionDisplayId: string | null;
   modelOverride: string | null;
@@ -705,12 +717,23 @@ function serializeContext(context: ContextRecord): SelfContextSummary {
   };
 }
 
+function serializeWorkspaceInstructions(session: SessionEntry): SelfSessionSummary["workspaceInstructions"] {
+  const source = resolveSessionWorkspaceInstructions(session.sessionKey);
+  return {
+    mode: source.mode,
+    agentId: source.mode === "agent" ? source.agentId : null,
+    cwd: source.mode === "agent" ? source.cwd : session.agentCwd,
+    reason: source.mode === "skip" ? (source.reason ?? null) : null,
+  };
+}
+
 function serializeSession(session: SessionEntry): SelfSessionSummary {
   return {
     sessionKey: session.sessionKey,
     name: session.name ?? null,
     agentId: session.agentId,
     agentCwd: session.agentCwd,
+    workspaceInstructions: serializeWorkspaceInstructions(session),
     runtimeProvider: session.runtimeProvider ?? null,
     runtimeSessionDisplayId: session.runtimeSessionDisplayId ?? null,
     modelOverride: session.modelOverride ?? null,

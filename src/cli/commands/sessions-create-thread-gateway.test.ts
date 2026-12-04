@@ -357,4 +357,15 @@ describe("create-thread --workspace-from", () => {
     expect(limited.body.error.message).toContain("held below its agent");
     expect(count("slack_thread_lifecycle")).toBe(0);
   });
+  it("refuses --clean-context together with --workspace-from instead of silently loading the agent's instructions", async () => {
+    dbCreateAgent({ id: "reviewer", cwd: "/tmp/reviewer-workspace" });
+    const both = await createThread({ message: "Review the PR", workspaceFrom: "reviewer", cleanContext: true });
+    expect(both.body).toMatchObject({ success: false, error: { code: "THREAD_WORKSPACE_OPTIONS_CONFLICT" } });
+    expect(both.body.error.message).toContain("--clean-context and --workspace-from cannot be used together");
+    expect(count("slack_thread_lifecycle")).toBe(0);
+    // Each one alone still works.
+    const clean = await createThread({ message: "Review the PR", cleanContext: true });
+    expect(clean.status).toBe(200);
+    expect(clean.body.child).toMatchObject({ cleanContext: true, workspaceAgentId: null });
+  });
 });

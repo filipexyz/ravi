@@ -4,6 +4,7 @@ const actualCliContextModule = await import("../context.js");
 const actualRuntimeContextRegistryModule = await import("../../runtime/context-registry.js");
 const actualRouterDbModule = await import("../../router/router-db.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
+const actualWorkspaceInstructionsModule = await import("../../runtime/workspace-instructions-mode.js");
 
 type FakeContext = {
   contextId: string;
@@ -51,6 +52,15 @@ mock.module("../../runtime/context-registry.js", () => ({
     if (!resolvedContext) throw new Error("Context not found");
     return resolvedContext;
   },
+}));
+
+let workspaceSource: ReturnType<typeof actualWorkspaceInstructionsModule.resolveSessionWorkspaceInstructions> | null =
+  null;
+
+mock.module("../../runtime/workspace-instructions-mode.js", () => ({
+  ...actualWorkspaceInstructionsModule,
+  resolveSessionWorkspaceInstructions: (sessionKey: string) =>
+    workspaceSource ?? actualWorkspaceInstructionsModule.resolveSessionWorkspaceInstructions(sessionKey),
 }));
 
 mock.module("../../router/sessions.js", () => ({
@@ -293,6 +303,38 @@ describe("SelfCommands", () => {
     expect(payload.identity.contextId).toBe("ctx_env_123");
     expect(resolvedContextOptions).toEqual({ touch: false, readOnly: true });
     expect(JSON.stringify(payload)).not.toContain("rctx_env_secret");
+  });
+
+  it("shows where the session's workspace instructions come from next to its working directory", () => {
+    workspaceSource = null;
+    const own = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+    expect(own.session.data.workspaceInstructions).toEqual({
+      mode: "load",
+      agentId: null,
+      cwd: "/Users/luis/ravi/main",
+      reason: null,
+    });
+
+    workspaceSource = { mode: "agent", agentId: "reviewer", cwd: "/Users/luis/ravi/reviewer" };
+    try {
+      const chosen = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+      expect(chosen.session.data.agentCwd).toBe("/Users/luis/ravi/main");
+      expect(chosen.session.data.workspaceInstructions).toEqual({
+        mode: "agent",
+        agentId: "reviewer",
+        cwd: "/Users/luis/ravi/reviewer",
+        reason: null,
+      });
+      workspaceSource = { mode: "skip", reason: "workspace agent not found: reviewer" };
+      const skipped = JSON.parse(captureConsole(() => new SelfCommands().whoami(true)).output);
+      expect(skipped.session.data.workspaceInstructions).toMatchObject({
+        mode: "skip",
+        agentId: null,
+        reason: "workspace agent not found: reviewer",
+      });
+    } finally {
+      workspaceSource = null;
+    }
   });
 
   it("keeps recent message lookup bounded by --limit", () => {
