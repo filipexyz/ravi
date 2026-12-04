@@ -7,7 +7,7 @@ import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
 import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
-import { askResourceSourceOrRefuse } from "../permissions/source/resource-ask.js";
+import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { discoverAppManifests, getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
@@ -177,7 +177,10 @@ function callable(record: RaviAppManifestRecord, context: ContextRecord, options
     record.manifest?.sandbox?.callableFromRestrictedTurns === true &&
     isAppTrusted(record, options.env) &&
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
-    askResourceSourceOrRefuse({ kind: "context", context }, "use", "app", [id])
+    // Declared debt of area 1c (permission source): this still asks the capability function directly. Asking the source
+    // makes this module import its default wiring, which reaches `contacts.ts` and the runtime at load time and breaks
+    // the partial module mocks of other suites (channels-json.test.ts). It moves when that wiring is lazy.
+    canWithCapabilityContext(context, "use", "app", id)
   );
 }
 
