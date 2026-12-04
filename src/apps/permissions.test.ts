@@ -100,6 +100,23 @@ describe("app permission gate", () => {
     });
   });
 
+  it("a context issued with no agent (the voice device key) gets the apps it carries, not every app", () => {
+    const noAgent = contextWith([appCapability("use", "alpha")]);
+    runWithContext({ context: noAgent.context } as ToolContext, () => {
+      expect(canUseApp("alpha")).toBe(true);
+      expect(canUseApp("beta")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+      expect(filterVisibleAppManifests([{ id: "alpha" }, { id: "beta" }] as never).map((record) => record.id)).toEqual([
+        "alpha",
+      ]);
+    });
+    // And with nothing in it, it gets none: before, it was read as the local operator and got them all.
+    runWithContext({ context: contextWith([]).context } as ToolContext, () => {
+      expect(canUseApp("alpha")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+    });
+  });
+
   it("denies an agent with no app grant (fail closed)", () => {
     runWithContext(AGENT_CONTEXT, () => {
       expect(canUseApp("apps")).toBe(false);

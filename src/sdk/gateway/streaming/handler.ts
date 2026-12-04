@@ -2,7 +2,7 @@ import { emitCliAuditEvent } from "../../../cli/audit.js";
 import { currentConsoleInvocation } from "../console-context.js";
 import { buildAuditContextProvenance } from "../../../permissions/audit-provenance.js";
 import { flushPermissionAuditEvents, recordAndEmitPermissionDenial } from "../../../permissions/denials.js";
-import { canWithCapabilityContext } from "../../../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../../../permissions/source/resource-ask.js";
 import { publish } from "../../../nats.js";
 import type { ContextRecord } from "../../../router/router-db.js";
 import { errorResponse, methodNotAllowed, notFound, permissionDenied, unauthorized } from "../errors.js";
@@ -59,11 +59,11 @@ export async function handleStreamingRequest(
     return notFound(url.pathname);
   }
 
-  const allowed = canWithCapabilityContext(
-    resolved.contextRecord,
+  const allowed = askResourceSourceOrRefuse(
+    { kind: "context", context: resolved.contextRecord },
     matched.match.scope.permission,
     matched.match.scope.objectType,
-    matched.match.scope.objectId,
+    [matched.match.scope.objectId],
   );
   if (!allowed) {
     const audit = buildAuditEvent(
@@ -104,11 +104,11 @@ export async function handleStreamingRequest(
     } else if (live.expiresAt && live.expiresAt <= now) {
       authLoss = "expired";
     } else if (
-      !canWithCapabilityContext(
-        live,
+      !askResourceSourceOrRefuse(
+        { kind: "context", context: live },
         matched.match.scope.permission,
         matched.match.scope.objectType,
-        matched.match.scope.objectId,
+        [matched.match.scope.objectId],
       )
     ) {
       authLoss = "permission_revoked";

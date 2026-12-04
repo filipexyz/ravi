@@ -113,7 +113,8 @@ import { isOperatorOwnTurn } from "../../library/turn.js";
 import { carriesRaviRuntimeEnvMarker } from "../../runtime/turn-origin.js";
 import { HOST_MCP_IMPORT_FS } from "../../mcp/native-startup-warning.js";
 import { resolveOperatorTurn } from "../../link/connector-turn.js";
-import { canWithCapabilities, materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
+import { materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
+import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import { enforceScopeCheck } from "../../permissions/scope.js";
 import { resolveRuntimeDefaults } from "../../runtime/runtime-defaults.js";
 import { getAgentRuntimePermissionsConfigFromDefaults } from "../../permissions/agent-default-capabilities-provider.js";
@@ -791,7 +792,7 @@ function refuseRemoteUploads(op: string, server: { name: string }, agentId: stri
  * process without a runtime context cannot make.
  */
 export function agentCeilingAllows(agentId: string, permission: string, objectType: string, objectId: string): boolean {
-  return canWithCapabilities(materializeSubjectCapabilities("agent", agentId), permission, objectType, objectId);
+  return askSnapshotSource(materializeSubjectCapabilities("agent", agentId), [{ permission, objectType, objectId }]);
 }
 
 /**

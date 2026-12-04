@@ -7,7 +7,7 @@ import { parse as parseShell } from "shell-quote";
 import { checkExecutablePath } from "../bash/executable-path.js";
 import { parseBashCommand } from "../bash/parser.js";
 import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
-import { canWithCapabilityContext } from "../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../permissions/source/resource-ask.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { discoverAppManifests, getAppManifest } from "./service.js";
 import { storeExposureFor } from "./store/gate.js";
@@ -177,7 +177,7 @@ function callable(record: RaviAppManifestRecord, context: ContextRecord, options
     record.manifest?.sandbox?.callableFromRestrictedTurns === true &&
     isAppTrusted(record, options.env) &&
     storeExposureFor(id, context.agentId ?? "", options.env) !== "hidden" &&
-    canWithCapabilityContext(context, "use", "app", id)
+    askResourceSourceOrRefuse({ kind: "context", context }, "use", "app", [id])
   );
 }
 
