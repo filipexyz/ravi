@@ -102,17 +102,28 @@ export async function processChannelPresenceRequest(
   request: ChannelPresenceRequest,
   options: ChannelPresenceConsumerOptions,
 ): Promise<void> {
+  const state = options.presenceState;
+  const currentTarget = state?.activeTargetsBySession.get(request.sessionName);
   const adapter = options.deliveries.find((candidate) => candidate.supports(request.target));
   if (!adapter) {
     log.debug("No native presence adapter registered for channel", {
       channelId: request.channelId,
       sessionName: request.sessionName,
     });
+    // The session moved to a target no adapter serves (another installation that failed to start, a
+    // channel without presence). The indicator it left on is still cleared by its own adapter: a missing
+    // adapter for the new target must never keep the old one lit.
+    if (state && currentTarget && !presenceTargetsMatch(currentTarget, request.target)) {
+      await sendPresenceUpdate(adapterFor(options, currentTarget), {
+        sessionName: request.sessionName,
+        target: currentTarget,
+        active: false,
+        reason: appendPresenceReason(request.reason, "current-anchor"),
+      });
+      state.activeTargetsBySession.delete(request.sessionName);
+    }
     return;
   }
-
-  const state = options.presenceState;
-  const currentTarget = state?.activeTargetsBySession.get(request.sessionName);
 
   // An active request the channel cannot show (no message or thread to anchor it to), on the same chat as
   // the indicator already shown, must not replace it: clearing the shown anchor and then skipping the new

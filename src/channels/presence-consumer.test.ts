@@ -403,6 +403,35 @@ describe("channel presence consumer", () => {
     expect(presenceState.activeTargetsBySession.has("clone")).toBe(false);
   });
 
+  it("clears the shown indicator on its own adapter when the next target has no adapter", async () => {
+    const calls: Array<{ active: boolean; anchor?: string }> = [];
+    const adapter: NativePresenceDelivery = {
+      channelId: "slack",
+      supports: (target) => target.channel === "slack" && target.accountId === "first",
+      canShow: (target) => Boolean(target.sourceMessageId),
+      sendPresence: async (request) => {
+        calls.push({ active: request.active, anchor: request.target.sourceMessageId });
+        return { provider: "slack", status: request.active ? ("active" as const) : ("inactive" as const) };
+      },
+    };
+    const presenceState = { activeTargetsBySession: new Map() };
+    const first = { channel: "slack", accountId: "first", chatId: "C1", sourceMessageId: "m1" };
+    const unserved = { channel: "slack", accountId: "second", chatId: "C2", sourceMessageId: "m2" };
+    await processChannelPresenceRequest(
+      { channelId: "slack", sessionName: "s", active: true, timestamp: 1, target: first },
+      { deliveries: [adapter], presenceState },
+    );
+    await processChannelPresenceRequest(
+      { channelId: "slack", sessionName: "s", active: false, timestamp: 2, target: unserved },
+      { deliveries: [adapter], presenceState },
+    );
+    expect(calls).toEqual([
+      { active: true, anchor: "m1" },
+      { active: false, anchor: "m1" },
+    ]);
+    expect(presenceState.activeTargetsBySession.has("s")).toBe(false);
+  });
+
   it("keeps the old replace-anchor order for adapters that do not declare canShow", async () => {
     const calls: Array<{ active: boolean; anchor?: string }> = [];
     const adapter: NativePresenceDelivery = {

@@ -30,6 +30,13 @@ const SLACK_2 = { channel: "slack", accountId: "other-slack", instanceId: "other
 const L: MessageTarget = { ...SLACK_1, chatId: "C0CPBU86RAB", sourceMessageId: "1796474133.371679" };
 const L_ANCHORLESS: MessageTarget = { ...SLACK_1, chatId: "C0CPBU86RAB" };
 const C: MessageTarget = { ...SLACK_2, chatId: "DB", sourceMessageId: "100.002" };
+const D3: MessageTarget = {
+  channel: "slack",
+  accountId: "third-slack",
+  instanceId: "third-slack",
+  chatId: "DC",
+  sourceMessageId: "100.003",
+};
 const W: MessageTarget = { channel: "whatsapp", accountId: "hana", chatId: "15550000001@s.whatsapp.net" };
 
 const on = (target: MessageTarget, reason: string) => ({ target, active: true, reason });
@@ -86,6 +93,27 @@ const SCENARIOS: Scenario[] = [
     expected: [
       ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "set"],
       ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+    ],
+  },
+  {
+    name: "missing adapter, stop: the next turn is on an installation with no presence adapter",
+    requests: [on(L, "runtime-prompt.received"), on(L_ANCHORLESS, "fallback-renew"), off(D3, "terminal-stop")],
+    expected: [
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "set"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+    ],
+  },
+  {
+    name: "missing adapter, active then stop on that installation",
+    requests: [
+      on(L, "runtime-prompt.received"),
+      on(L_ANCHORLESS, "fallback-renew"),
+      on(D3, "runtime-prompt.received"),
+      off(D3, "terminal-stop"),
+    ],
+    expected: [
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "set"],
       ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
     ],
   },
