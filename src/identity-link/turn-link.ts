@@ -67,6 +67,8 @@ export function withTurnLinkFlow(error: CloudAuthError, flow: TurnLinkFlow): Clo
     details: { ...(error.details ?? {}), linkFlow: flow },
     ...(error.requestId ? { requestId: error.requestId } : {}),
     exitCode: error.exitCode,
+    ...(error.consoleCode ? { consoleCode: error.consoleCode } : {}),
+    ...(error.consoleNamedReason ? { consoleNamedReason: true } : {}),
     cause: error,
   });
 }

@@ -24,6 +24,7 @@ import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write
 import { isRuntimeContextError } from "../runtime/context-errors.js";
 import { classifyInfrastructureFailure } from "../utils/infrastructure-failure.js";
 import { isAgentTurnTextOutput, isJsonForcedByEnv, renderAgentErrorText } from "./agent-text.js";
+import { CONSOLE_REFUSAL_CODES } from "./console-refusal.js";
 import { getContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
 import {
@@ -115,7 +116,6 @@ const CONTROL_FIELDS = [
   "domainSetup",
   "triggerIds",
   "automationHold",
-  "consoleRefusal",
   "conflict",
   "currentVersion",
   "refusal",
@@ -571,7 +571,13 @@ export class ContractError extends Error {
     this.code =
       /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(code) && redactDiagnosticText(code) === code ? code : "COMMAND_FAILED";
     this.exitCode = canonicalExitCode;
-    this.details = projectFailureDetails(this.op, details);
+    const projected = projectFailureDetails(this.op, details);
+    // The stamp that a Console refusal is, and nothing else: exactly `true`, and only on the six refusal codes. A value
+    // any other path put there (a Console `details` spread into an envelope, say) is not a control and is dropped.
+    this.details =
+      details.consoleRefusal === true && CONSOLE_REFUSAL_CODES.has(this.code)
+        ? { ...projected, consoleRefusal: true }
+        : projected;
   }
 
   envelope(): ContractErrorEnvelope {

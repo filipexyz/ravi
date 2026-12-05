@@ -3068,6 +3068,8 @@ function withImportProgress(error: CloudAuthError, progress: Record<string, unkn
     retryable: error.retryable,
     requestId: error.requestId,
     details: { ...(error.details ?? {}), importProgress: progress },
+    ...(error.consoleCode ? { consoleCode: error.consoleCode } : {}),
+    ...(error.consoleNamedReason ? { consoleNamedReason: true } : {}),
     cause: error,
   });
 }
