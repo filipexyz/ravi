@@ -8,8 +8,8 @@ sqlite3 ~/.ravi/ravi.db "SELECT id, type, channel, message_id, status, permissio
 
 ## Confirm Slack delivery used buttons
 
-Approval cards of this mechanism on Slack (plan, spec and credential broker
-approvals) MUST include `blocks` with
+Approval cards of this mechanism on Slack (plan and spec approvals) MUST
+include `blocks` with
 `ravi.approval.v1.approve` / `ravi.approval.v1.reject` and MUST NOT include
 “Reaja com 👍”. The card of `ravi permissions request` is built elsewhere,
 with its own buttons, and an MCP question (`type` `elicitation` in this table)
@@ -53,11 +53,9 @@ expired or revoked caller, a timeout, a typed rejection) mean what they say.
 If someone without the permission clicks Approve, they get a private
 "you don't have the permission" answer and the row stays `pending` until an
 authorized grantor decides or the request window ends. The default request
-window is five minutes. For a request linked to a caller context (such as a credential
-broker approval), the context's remaining lifetime can shorten the window and
-revoking the context expires the pending request. Plan and spec requests are not
-linked to a context: revoking one does not expire them, and they keep the full
-request window.
+window is five minutes. Plan and spec requests are not linked to a caller
+context (`src/runtime/host-hooks.ts` passes none): revoking the turn's context
+does not expire them, and they keep the full request window.
 
 ## Validation commands
 

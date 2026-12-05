@@ -150,9 +150,9 @@ Agents MUST be guided toward explainable least-privilege requests.
   (`ravi permissions resolve <id>`); an actor that resolves to no contact is
   refused earlier with its own reason (link the identity). The rule reads no
   channel name. A Console bridge turn keeps its own path (`bridge`).
-  Other paths still ask for approval (the credential broker, leaving plan or
-  spec mode, `ravi permissions request`, and a write after a turn read
-  unapproved Knowledge content); they change in later PRs. This change does
+  Other paths still ask for approval (leaving plan or spec mode,
+  `ravi permissions request`, and a write after a turn read unapproved
+  Knowledge content); they change in later PRs. This change does
   not alter any of them.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,

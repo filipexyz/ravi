@@ -78,8 +78,11 @@ and runtime/model provider credential pools.
   Vault/KMS or an equivalent secret manager explicitly.
 - The broker MUST validate both caller identity and capabilities before
   resolving a provider secret.
-- Sensitive provider actions MUST request approval before resolving a provider
-  secret.
+- Sensitive provider actions MUST NOT ask for approval in a chat. From an
+  agent turn they fail as `approval_required` before the provider secret is
+  read; from the operator's terminal (no runtime context) they run. Providers in
+  `PROVIDERS_WITHOUT_APPROVAL` (`src/credentials/broker.ts`) have no
+  sensitive actions.
 - A provider action MUST require both:
   - `use:credential:<provider>:<connection>`
   - `execute:<provider>:<action>`
@@ -97,7 +100,8 @@ The credentials domain MAY depend on:
 
 - Ravi runtime context resolution.
 - Permission provider runtime.
-- Approval service.
+- The approval domain's grantor check (`actorCanGrantRequestedPermission`,
+  used by remote intake).
 - Ravi SQLite DB for metadata and audit.
 - Backend adapters for Keychain, Vault, KMS or equivalent stores.
 

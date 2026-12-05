@@ -859,6 +859,10 @@ function mapConsoleError(status: number, payload: unknown, headers: Headers | un
     reason && /^[a-z][a-z0-9_]{0,63}$/.test(reason) && typeof nestedDetails?.reason !== "string"
       ? { ...(nestedDetails ?? {}), reason }
       : nestedDetails;
+  // Whatever its shape, a reason in any of the three places makes the response a refusal (the CLI decides later which it knows).
+  const consoleNamedReason = [nestedDetails?.reason, nested?.reason, data?.reason].some(
+    (value) => typeof value === "string" && value.trim() !== "",
+  );
   const requestId = stringValue(nested?.requestId) ?? stringValue(data?.requestId) ?? undefined;
   // Keep a Console code the CLI does not know (it maps to the fallback) so callers can act on it.
   // Lowercase codes (`cloud_credential_missing`) are kept in their uppercase form.
@@ -870,6 +874,7 @@ function mapConsoleError(status: number, payload: unknown, headers: Headers | un
     ...(details ? { details } : {}),
     ...(requestId ? { requestId } : {}),
     ...(consoleCode ? { consoleCode } : {}),
+    ...(consoleNamedReason ? { consoleNamedReason } : {}),
   });
 }
 

@@ -7,11 +7,17 @@ export type CredentialBrokerErrorCode =
   | "caller_invalid"
   | "authorization_denied"
   | "approval_required"
-  | "approval_denied"
   | "connection_not_found"
   | "connection_disabled"
   | "backend_unavailable"
   | "secret_unavailable";
+
+/**
+ * Why an `approval_required` refusal happened: a write refused in an agent
+ * turn (the operator can run it from their own terminal), or an approval held
+ * open by an external permission provider (decided there, never in a chat).
+ */
+export type CredentialApprovalCause = "refused_in_turn" | "pending_external";
 
 export class CredentialBrokerError extends Error {
   /**
@@ -20,15 +26,18 @@ export class CredentialBrokerError extends Error {
    * output, so it may be shown to the caller.
    */
   readonly detail?: string;
+  /** Set on `approval_required` only: which kind of approval stopped the call. */
+  readonly approval?: CredentialApprovalCause;
 
   constructor(
     readonly code: CredentialBrokerErrorCode,
     message: string,
-    options?: { cause?: unknown; detail?: string },
+    options?: { cause?: unknown; detail?: string; approval?: CredentialApprovalCause },
   ) {
     super(message, options);
     this.name = "CredentialBrokerError";
     this.detail = options?.detail;
+    this.approval = options?.approval;
   }
 }
 

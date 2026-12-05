@@ -209,6 +209,7 @@ export async function tickSignals(deps: SignalTickDependencies = {}): Promise<Ti
       // out-of-band delivery passes below still run.
       try {
         clearDiskOwnerAlertOnRecovery({
+          now,
           execute,
           ...(deps.probe ? { probe: (probeId: string) => deps.probe!(probeId) } : {}),
         });

@@ -357,7 +357,7 @@ async function fixture(
         drainPendingStarts: () => {},
         crashRecovery: recovery,
         restartStashedSession: async (input) => {
-          restarts.push(input);
+          restarts.push({ sessionName: input.sessionName, reason: input.reason });
         },
       }),
   };

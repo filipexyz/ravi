@@ -304,6 +304,21 @@ export function readThreadTurnOrigin(turnId: string): TurnOrigin | null {
   return typeof row?.origin === "string" ? (row.origin as TurnOrigin) : null;
 }
 
+/**
+ * Whether the turn emitted anything to a chat while it ran: a `response.emitted` record (a comment or media
+ * included) or any delivery record of the turn (`delivery.*`). A final silence (`output_state = silent`) does not
+ * undo it. Either record alone is enough, because the gateway keeps delivering when one of them fails to be
+ * written: the absence of both is the only positive evidence of silence.
+ */
+export function readThreadTurnEmittedOutput(turnId: string): boolean {
+  const row = getDb()
+    .prepare(
+      "SELECT 1 AS found FROM session_events WHERE turn_id = ? AND (event_type = 'response.emitted' OR event_type LIKE 'delivery.%') LIMIT 1",
+    )
+    .get(turnId) as { found: number } | null | undefined;
+  return row !== null && row !== undefined;
+}
+
 /** Preview of the last reply text the turn emitted, preferring the final answer. */
 export function readThreadTurnReplyPreview(turnId: string): string | null {
   const row = getDb()

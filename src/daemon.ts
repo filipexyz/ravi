@@ -45,6 +45,7 @@ import {
 } from "./router/router-db.js";
 import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
+import { markDaemonProcess } from "./daemon-profile/process-role.js";
 import { startPlannerStatsRefresh } from "./db/planner-stats.js";
 import { daemonEventLoopLagOptions } from "./utils/event-loop-lag-log.js";
 import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js";
@@ -71,6 +72,7 @@ import { registerDefaultHandoffOwnerPort, registerDefaultHandoffPullRequestReade
 import { startHandoffPullRequestListener } from "./handoffs/pr-events.js";
 import { createSlackThreadHandoffParentNotifier } from "./channels/slack/thread-lifecycle.js";
 import { registerOmieProviderReads } from "./apps/omie-orders/provider-reads.js";
+import { registerYouTubeProviderReads } from "./apps/youtube/provider-reads.js";
 import {
   startWhatsAppGrantRequestRunner,
   stopWhatsAppGrantRequestRunner,
@@ -564,6 +566,7 @@ function startNoOwnerClockTick(): void {
 }
 
 export async function startDaemon() {
+  markDaemonProcess();
   assertRuntimeMaintenanceInactive();
   acquireDaemonSchemaOwnership();
   maybeNeuterDaemonStdin();
@@ -777,6 +780,7 @@ export async function startDaemon() {
   handoffPullRequestListener = startHandoffPullRequestListener();
   // The broker must know the executor's reads before any query has loaded the executor (spec credentials/broker).
   registerOmieProviderReads();
+  registerYouTubeProviderReads();
 
   await startSyncRunner();
   log.info("Sync runner started");

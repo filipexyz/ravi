@@ -318,7 +318,6 @@ function resolveSlackOpsTarget(channelName: string | undefined, contract: SlackC
 
 /** Broker codes that mean "this caller was refused", not "something broke". */
 const SLACK_CREDENTIAL_REFUSAL_CODES: ReadonlySet<CredentialBrokerErrorCode> = new Set([
-  "approval_denied",
   "authorization_denied",
   "caller_invalid",
 ]);

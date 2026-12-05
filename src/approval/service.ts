@@ -342,9 +342,7 @@ function parseApprovalDeliveries(
 
 /**
  * Fixed refusal texts this service returns. Every refusal site uses these
- * constants, and `isFixedApprovalRefusalReason` accepts exactly them (plus
- * the no-grantor text built for the same request), so a new site cannot
- * drift from the allowlist.
+ * constants, so a new site cannot drift from them.
  */
 export const APPROVAL_REFUSAL_REASON = {
   sendFailed:
@@ -354,22 +352,6 @@ export const APPROVAL_REFUSAL_REASON = {
   noSource: "Não há chat de origem para pedir aprovação.",
   callerInvalid: APPROVAL_CALLER_INVALID_REASON,
 } as const;
-
-/**
- * Refusal reasons this service writes from fixed text. Any other reason may
- * carry an exception message or the text a human typed when rejecting, so a
- * caller that shows the reason outside the approval flow keeps only these.
- */
-const FIXED_APPROVAL_REFUSAL_REASONS: ReadonlySet<string> = new Set(Object.values(APPROVAL_REFUSAL_REASON));
-
-/** True when `reason` is fixed text this service wrote for this request. */
-export function isFixedApprovalRefusalReason(
-  reason: string,
-  type: ApprovalCardRequestType,
-  options?: RequestApprovalOptions,
-): boolean {
-  return FIXED_APPROVAL_REFUSAL_REASONS.has(reason) || reason === buildNoSlackGrantorReason(type, options);
-}
 
 function buildNoSlackGrantorReason(type: ApprovalCardRequestType, options: RequestApprovalOptions | undefined): string {
   const asked =
