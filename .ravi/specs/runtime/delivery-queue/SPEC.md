@@ -94,20 +94,32 @@ next tool and the provider showed the model a user refusal that no person made.
 When the runtime itself cuts a running turn, to deliver the next prompt
 (`recoverable_interrupt_failure`) or by restarting a stuck session
 (`idle_gap_stuck`, `stuck_session_reclaim`, `provider_turn_inactive`), the
-restarted turn MUST tell the model that the runtime cut the previous tool or
-background task, why, that nobody refused it, and that it may have run in
-part or in full. The provider renders the cut as a user refusal ("the user
-doesn't want to proceed ... STOP and wait for the user", "[Request
-interrupted by user for tool use]"); without the notice the agent stops and
-asks a person who decided nothing.
+first turn the restarted session actually delivers MUST tell the model that
+the runtime cut the previous tool or background task, in plain words (never
+the internal reason name), and that it may have run in part or in full. The
+provider renders the cut as a user refusal ("The user doesn't want to take
+this action right now", "The user doesn't want to proceed with this tool
+use", "[Request interrupted by user for tool use]"); without the notice the
+agent stops and asks a person who decided nothing.
 
-The notice MUST travel inside the stashed message the restart re-injects,
-not only in the restart's launch prompt: a resumed start feeds the model the
-stash (`_resumeStashedMessages`), so a launch-prompt-only notice never
-reaches it. On 04/12 that is exactly what happened: the notice from #967
-lived in `prompt.prompt`, and the main session and several threads read
-dozens of runtime interrupts as the operator refusing commits, reads and
-mutants. Restarts that cut nothing (a model change) carry no notice.
+The notice MUST name only those provider cut results as the cut and MUST say
+that every other denial stands: an approval card someone denied, "Plano
+rejeitado pelo usuário", `approval_denied` and `PERMISSION_DENIED` are a
+person's or the policy's decision. The notice never undoes a real denial.
+
+The notice MUST reach the model on the first delivered turn, whatever the
+priority order delivers first (a human message overtakes an older background
+one), exactly once: the restart marks every re-injected message, the
+generator appends the notice at delivery and clears the mark from everything
+still queued. It MUST NOT depend on text a person controls: the marker inside
+delivered message text is neutralized on every turn, so a person can neither
+forge the notice nor suppress the real one. Restarts that cut nothing (a
+model change) carry no notice.
+
+On 04/12 the notice from #967 lived only in the restart's launch prompt,
+which a resumed start never feeds to the model, and the main session and
+several threads read dozens of runtime cuts as the operator refusing
+commits, reads and mutants.
 
 ## Followup, Steer, and Immediate
 
