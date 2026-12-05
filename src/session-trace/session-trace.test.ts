@@ -12,6 +12,7 @@ import {
 } from "./runtime-trace.js";
 import {
   getLatestSessionTurn,
+  listLatestSessionTurns,
   getSessionTraceBlob,
   getSessionTurn,
   listRecentSessionEventsByType,
@@ -289,6 +290,35 @@ describe("session trace query", () => {
     expect(getLatestSessionTurn(sessionKey)?.turnId).toBe("turn-new");
     expect(getLatestSessionTurn(sessionKey, 3000)).toMatchObject({ turnId: "turn-new", completedAt: 3500 });
     expect(getLatestSessionTurn(sessionKey, 3001)).toBeNull();
+  });
+
+  it("lists a session's latest turns newest first, up to the limit, without other sessions' turns", () => {
+    const sessionKey = "agent:main:latest-turns";
+    for (const [turnId, startedAt] of [
+      ["a", 1000],
+      ["b", 2000],
+      ["c", 3000],
+    ] as const) {
+      upsertSessionTurn({
+        turnId,
+        sessionKey,
+        status: "complete",
+        startedAt,
+        completedAt: startedAt + 10,
+        updatedAt: startedAt,
+      });
+    }
+    upsertSessionTurn({
+      turnId: "z",
+      sessionKey: "agent:main:other-turns",
+      status: "complete",
+      startedAt: 9000,
+      updatedAt: 9000,
+    });
+
+    expect(listLatestSessionTurns(sessionKey, 2).map((turn) => turn.turnId)).toEqual(["c", "b"]);
+    expect(listLatestSessionTurns(sessionKey, 10).map((turn) => turn.turnId)).toEqual(["c", "b", "a"]);
+    expect(listLatestSessionTurns("agent:main:none", 3)).toEqual([]);
   });
 
   it("upgrades existing turns while preserving measured usage and unknown new usage", () => {
