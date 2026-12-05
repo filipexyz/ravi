@@ -2,7 +2,7 @@
  * Owner operations Home (spec channels/slack/block-kit, "App Home do dono").
  *
  * The App Home is visible to anyone in the workspace who opens the tab, so the operations panel is published only to
- * the installation owner (a Slack user whose platform identity is the contact tagged `permission-owner`). Everyone
+ * the installation owner (a Slack user whose platform identity is the owner contact of the installation). Everyone
  * else keeps the default Home. The panel renders a channel-neutral `OpsHealthSnapshot` plus the owner's open threads;
  * it is rebuilt every time the owner opens the tab or taps "Atualizar", so it is never a blank, loading screen: a
  * section that could not be measured says so.

@@ -1720,7 +1720,7 @@ export class SlackSocketModeService {
 
   /**
    * Whether this Slack user is the installation owner: the platform identity of this instance resolves to the contact
-   * tagged `permission-owner` and allowed. Fails closed: no identity, an ambiguous alias or any error is not the owner.
+   * that is the installation owner (`isInstallationOwnerContact`). Fails closed: no identity, an ambiguous alias or any error is not the owner.
    */
   private slackUserIsInstallationOwner(userId: string): boolean {
     try {
