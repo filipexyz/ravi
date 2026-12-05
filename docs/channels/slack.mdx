@@ -306,14 +306,7 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them. Where a card is still sent, it carries **Approve** and **Reject** buttons.
-
-- Only clicks count; reactions and text replies are ignored.
-- Every click gets a private answer: your card shows the decision, and a click on a card that someone else already decided, that expired, or that you lack the permission for says so.
-- No click within 5 minutes means not approved.
-- Buttons need **Interactivity** on. The daemon sends the cards, so it must read the tokens too (Keychain, or the Vault variables in `~/.ravi/.env`).
-
-At `full-access` few requests need approval. See [Permissions](/guides/permissions).
+Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them. See [Permissions](/guides/permissions).
 
 ## Control Ravi from Slack
 
