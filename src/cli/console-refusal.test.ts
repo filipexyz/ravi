@@ -464,6 +464,7 @@ describe("an unknown reason is a refusal wherever and however the Console writes
     ).envelope().error;
     expect(envelope.message).not.toContain("Console refused");
     expect(envelope.message).not.toBe(UNKNOWN_REASON_TITLE);
+    expect(String(envelope.cause)).not.toContain(MARK);
   });
 
   it("a local error (no status) with a safe message and an unknown reason keeps its message and its issue, unmarked", () => {
