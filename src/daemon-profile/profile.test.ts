@@ -4,8 +4,16 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueryTimeWindow } from "../db/query-time-window.js";
-import { resetFrameResolverForTests, resolveFrame } from "./frames.js";
-import { ProfileBusyError, TAIL_FRAMES, clampProfileSeconds, runDaemonProfile, summarizeTraces } from "./run.js";
+import { QUERY_PACKAGE_ROOT } from "../db/query-time-window.js";
+import { packageSourcePath, resolveFrames, scanSourceMapPositions } from "./frames.js";
+import {
+  LATE_TICK_MS,
+  OTHER_FRAMES,
+  ProfileBusyError,
+  clampProfileSeconds,
+  runDaemonProfile,
+  summarizeTraces,
+} from "./run.js";
 import { createJsSampler, type JscSamplingApi, type JscTrace } from "./sampler.js";
 
 const NATIVE = 0xffffffff;
@@ -13,7 +21,6 @@ const dirs: string[] = [];
 
 afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-  resetFrameResolverForTests();
 });
 
 function fakeApi(batches: JscTrace[][]): JscSamplingApi & { started: number } {
@@ -23,7 +30,10 @@ function fakeApi(batches: JscTrace[][]): JscSamplingApi & { started: number } {
       this.started += 1;
     },
     samplingProfilerStackTraces() {
-      return { traces: batches.shift() ?? [], sources: [{ sourceID: 2, url: "/opt/ravi/src/threads/wait.ts" }] };
+      return {
+        traces: batches.shift() ?? [],
+        sources: [{ sourceID: 2, url: `${QUERY_PACKAGE_ROOT}/src/threads/wait.ts` }],
+      };
     },
   };
 }
@@ -56,7 +66,7 @@ describe("js sampler", () => {
 });
 
 describe("summarizeTraces", () => {
-  it("counts the native call on top and the innermost JavaScript frame of every sample", () => {
+  it("counts the native call on top and the innermost JavaScript frame of every sample", async () => {
     const js = { sourceID: 2, name: "tick", line: 12, column: 3, category: "Baseline" };
     const open = { sourceID: NATIVE, name: "openSync", line: NATIVE, column: NATIVE, category: "Unknown Executable" };
     const traces: JscTrace[] = [
@@ -71,7 +81,7 @@ describe("summarizeTraces", () => {
         ],
       },
     ];
-    const summary = summarizeTraces(traces, new Map([[2, "/opt/ravi/src/threads/wait.ts"]]));
+    const summary = await summarizeTraces(traces, new Map([[2, `${QUERY_PACKAGE_ROOT}/src/threads/wait.ts`]]));
     expect(summary.samples).toBe(4);
     expect(summary.native).toEqual([
       { name: "openSync", samples: 2, share: 0.5 },
@@ -198,7 +208,7 @@ describe("a real minified bundle, sampled by the real sampler", () => {
     const top = report.js.frames[0]!;
     expect(top.resolved).toBe(true);
     expect(top.at).toMatch(/^src\/daemon-profile\/fixtures\/hot-opener\.ts:\d+$/);
-    expect(resolveFrame({ name: "", line: 3, column: 1 }, bundle).resolved).toBe(false);
+    expect((await resolveFrames([{ name: "", line: 0, column: 1 }], bundle))[0]?.resolved).toBe(false);
   });
 });
 
@@ -328,7 +338,7 @@ describe("the daemon marks its own process (correctness review of 3ba2442d, B3)"
 });
 
 describe("resolution cost (correctness review of 3ba2442d, N3)", () => {
-  it("resolves only the most sampled raw frames, whatever the number of distinct ones", () => {
+  it("resolves only the most sampled raw frames, whatever the number of distinct ones", async () => {
     const traces: JscTrace[] = [];
     for (let i = 0; i < 500; i += 1)
       for (let n = 0; n < (i === 7 ? 50 : 1); n += 1)
@@ -337,12 +347,278 @@ describe("resolution cost (correctness review of 3ba2442d, N3)", () => {
           frames: [{ sourceID: 2, name: `f${i}`, line: i + 1, column: 1, category: "JIT" }],
         });
     let resolved = 0;
-    const js = summarizeTraces(traces, new Map([[2, "/opt/ravi/dist/bundle/index.js"]]), (frame) => {
-      resolved += 1;
-      return { at: `src/x.ts:${frame.line}`, resolved: true };
+    const js = await summarizeTraces(traces, new Map([[2, "/opt/ravi/dist/bundle/index.js"]]), async (frames) => {
+      resolved += frames.length;
+      return frames.map((frame) => ({ at: `src/x.ts:${frame.line}`, resolved: true }));
     });
     expect(resolved).toBeLessThanOrEqual(30);
     expect(js.frames[0]).toMatchObject({ at: "src/x.ts:8", samples: 50 });
-    expect(js.frames.at(-1)).toMatchObject({ at: TAIL_FRAMES, resolved: false, samples: 470 });
+    expect(js.frames.at(-1)).toMatchObject({ at: OTHER_FRAMES, resolved: false, samples: 549 - 50 - 9 });
+  });
+});
+
+/** Builds `entry` minified with an external source map, the way production ships, and returns the bundle path. */
+async function bundleOf(entry: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "ravi-profile-bundle-"));
+  dirs.push(dir);
+  const built = await build({
+    entrypoints: [join(import.meta.dir, entry)],
+    outdir: dir,
+    target: "bun",
+    minify: true,
+    sourcemap: "external",
+  });
+  expect(built.success).toBe(true);
+  return built.outputs.find((output) => output.path.endsWith(".js"))!.path;
+}
+
+function jsShare(frames: Array<{ at: string; samples: number }>, prefix: string): number {
+  const total = frames.reduce((sum, entry) => sum + entry.samples, 0);
+  const there = frames.filter((entry) => entry.at.startsWith(prefix)).reduce((sum, entry) => sum + entry.samples, 0);
+  return total > 0 ? there / total : 0;
+}
+
+describe("a known hot method, a same-named function elsewhere (Codex review of 4de2b2dc, B1)", () => {
+  it("puts more than 90% of the JavaScript samples in the file that ran, none in the one that did not", async () => {
+    const bundle = await bundleOf("fixtures/methods.ts");
+    const { work } = (await import(bundle)) as { work: (path: string, rounds: number) => number };
+    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
+    const report = await runDaemonProfile(500, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      sleep: async (ms) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) work(bundle, 200);
+      },
+    });
+    expect(report.js.frames.length).toBeGreaterThan(0);
+    expect(jsShare(report.js.frames, "src/daemon-profile/fixtures/method-worker.ts:")).toBeGreaterThan(0.9);
+    expect(report.js.frames.some((entry) => entry.at.includes("method-sibling"))).toBe(false);
+    expect(JSON.stringify(report.js.frames)).not.toContain(QUERY_PACKAGE_ROOT);
+  });
+
+  it("the hot-opener fixture: more than 90% of the JavaScript samples in its file", async () => {
+    const bundle = await bundleOf("fixtures/hot-opener.ts");
+    const { hotOpenerForProfileTest } = (await import(bundle)) as {
+      hotOpenerForProfileTest: (path: string, rounds: number) => number;
+    };
+    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
+    const report = await runDaemonProfile(400, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      sleep: async (ms) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) hotOpenerForProfileTest(bundle, 200);
+      },
+    });
+    expect(jsShare(report.js.frames, "src/daemon-profile/fixtures/hot-opener.ts:")).toBeGreaterThan(0.9);
+  });
+});
+
+describe("which files count as this package's (Sonnet N1 and Codex N2 of 4de2b2dc)", () => {
+  it("never names a dependency's src/ or a host path", async () => {
+    const root = "/opt/ravi";
+    expect(packageSourcePath("/opt/ravi/src/threads/wait.ts", root)).toBe("src/threads/wait.ts");
+    expect(packageSourcePath("/opt/ravi/node_modules/pkg/src/index.ts", root)).toBeNull();
+    expect(packageSourcePath("/opt/ravi/src/node_modules/pkg/x.ts", root)).toBeNull();
+    expect(packageSourcePath("/private/tmp/x/src/gateway.ts", root)).toBeNull();
+    const outside = await resolveFrames([{ name: "f", line: 30, column: 2 }], "/private/tmp/x/gateway.ts", { root });
+    expect(outside[0]).toEqual({ at: "(outside the package) gateway.ts:30", resolved: false });
+    const dependency = await resolveFrames([{ name: "f", line: 4, column: 3 }], "/opt/ravi/dist/bundle/index.js", {
+      root,
+      mapExists: async () => true,
+      scan: async () => ({ sources: ["../../node_modules/somepkg/src/index.ts"], matches: [[0]] }),
+    });
+    expect(dependency[0]?.resolved).toBe(false);
+    expect(dependency[0]?.at).not.toContain("/opt/ravi");
+    expect(dependency[0]?.candidates).toEqual(["(outside the package) index.ts"]);
+  });
+
+  it("resolves a bundle frame only when its position is in exactly one file of the package", async () => {
+    const options = (matches: number[]) => ({
+      root: "/opt/ravi",
+      mapExists: async () => true,
+      scan: async () => ({ sources: ["../../src/a.ts", "../../src/b.ts"], matches: [matches] }),
+    });
+    const url = "/opt/ravi/dist/bundle/index.js";
+    const frame = { name: "r", line: 6, column: 17 };
+    expect((await resolveFrames([frame], url, options([1])))[0]).toEqual({ at: "src/b.ts:6", resolved: true });
+    const both = (await resolveFrames([frame], url, options([0, 1])))[0];
+    expect(both).toMatchObject({ resolved: false, candidates: ["src/a.ts", "src/b.ts"] });
+    expect((await resolveFrames([frame], url, options([])))[0]?.resolved).toBe(false);
+    const many = {
+      root: "/opt/ravi",
+      mapExists: async () => true,
+      scan: async () => ({
+        sources: Array.from({ length: 8 }, (_, i) => `../../src/f${i}.ts`),
+        matches: [[0, 1, 2, 3, 4, 5, 6, 7]],
+      }),
+    };
+    expect((await resolveFrames([frame], url, many))[0]).toMatchObject({ resolved: false, candidateCount: 8 });
+  });
+
+  it("scans a VLQ source map for exact original positions", () => {
+    // Two segments: [0,0,0,0] -> file 0 line 0 col 0; next line [4,+1,+5,+16] -> file 1 line 5 col 16.
+    const mappings = "AAAA;ICKgB";
+    expect(
+      scanSourceMapPositions(mappings, [
+        [0, 0],
+        [5, 16],
+        [5, 15],
+      ]),
+    ).toEqual([[0], [1], []]);
+  });
+});
+
+describe("a known stall at the end of the window (Codex review of 4de2b2dc, B2)", () => {
+  const run = (order: "end-first" | "probe-first") => {
+    let clock = 0;
+    let probe: (() => void) | null = null;
+    const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+    return runDaemonProfile(1_000, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      now: () => clock,
+      setProbe: (fn) => {
+        probe = fn;
+        return 1;
+      },
+      clearProbe: () => {},
+      sleep: async () => {
+        for (let i = 0; i < 9; i += 1) {
+          clock += 100;
+          (probe as unknown as () => void)();
+        }
+        clock += 65;
+        clock += 730; // the stall, across the end of the window
+        if (order === "probe-first") (probe as unknown as () => void)();
+      },
+    });
+  };
+
+  it("is measured whether the end of the window or the overdue probe runs first, and counted once", async () => {
+    for (const order of ["end-first", "probe-first"] as const) {
+      const report = await run(order);
+      expect(report.loop.maxLagMs).toBeGreaterThanOrEqual(0.9 * 730);
+      expect(report.loop.lateTicks).toBe(1);
+    }
+  });
+
+  it("is measured with real timers: a 730 ms block near the end reads as at least 657 ms", async () => {
+    const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+    const report = await runDaemonProfile(1_000, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      sleep: async (ms) => {
+        await new Promise((done) => setTimeout(done, ms - 35));
+        const until = Date.now() + 730;
+        while (Date.now() < until) {
+          // the main thread is busy: no timer can fire
+        }
+      },
+    });
+    expect(report.loop.maxLagMs).toBeGreaterThanOrEqual(657);
+    expect(report.loop.lateTicks).toBeGreaterThanOrEqual(1);
+  }, 10_000);
+
+  it("counts a probe exactly LATE_TICK_MS late, not one a millisecond less", async () => {
+    for (const [late, ticks] of [
+      [LATE_TICK_MS - 1, 0],
+      [LATE_TICK_MS, 1],
+    ] as const) {
+      let clock = 0;
+      let probe: (() => void) | null = null;
+      const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+      const report = await runDaemonProfile(1_000, {
+        sampler,
+        queryTime: createQueryTimeWindow(),
+        now: () => clock,
+        setProbe: (fn) => {
+          probe = fn;
+          return 1;
+        },
+        clearProbe: () => {},
+        sleep: async () => {
+          clock += 100 + late;
+          (probe as unknown as () => void)();
+        },
+      });
+      expect(report.loop.lateTicks).toBe(ticks);
+    }
+  });
+});
+
+describe("every JavaScript sample is accounted for (Codex review of 4de2b2dc, B3)", () => {
+  for (const distinct of [15, 30, 45]) {
+    it(`with ${distinct} distinct locations, the frame entries add up to the JavaScript samples`, async () => {
+      const traces: JscTrace[] = [];
+      for (let i = 0; i < distinct; i += 1)
+        for (let n = 0; n <= i % 4; n += 1)
+          traces.push({
+            timestamp: i,
+            frames: [{ sourceID: 2, name: `f${i}`, line: i + 1, column: 1, category: "JIT" }],
+          });
+      traces.push({
+        timestamp: 999,
+        frames: [{ sourceID: NATIVE, name: "openSync", line: NATIVE, column: NATIVE, category: "x" }],
+      });
+      const js = await summarizeTraces(traces, new Map([[2, "/x/index.js"]]), async (frames) =>
+        frames.map((frame) => ({ at: `src/f${frame.line}.ts:${frame.line}`, resolved: true })),
+      );
+      expect(js.frames.reduce((sum, entry) => sum + entry.samples, 0)).toBe(traces.length - 1);
+    });
+  }
+});
+
+describe("the rest of the measurements (Sonnet N2 of 4de2b2dc)", () => {
+  it("cpuShare counts user and system time", async () => {
+    let clock = 0;
+    let cpu = { user: 0, system: 0 };
+    const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+    const report = await runDaemonProfile(1_000, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      now: () => clock,
+      cpuUsage: () => cpu,
+      setProbe: () => 1,
+      clearProbe: () => {},
+      sleep: async () => {
+        clock += 1_000;
+        cpu = { user: 300_000, system: 200_000 };
+      },
+    });
+    expect(report.cpuShare).toBe(0.5);
+  });
+
+  it("the idle drain timer does not keep the process alive, and a failed start can be retried", async () => {
+    let unrefs = 0;
+    let attempts = 0;
+    const sampler = createJsSampler({
+      load: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("bun:jsc unavailable");
+        return fakeApi([]);
+      },
+      setTimer: () => ({
+        unref: () => {
+          unrefs += 1;
+        },
+      }),
+    });
+    await expect(sampler.ensureStarted()).rejects.toThrow("bun:jsc unavailable");
+    await sampler.ensureStarted();
+    expect([attempts, unrefs]).toEqual([2, 1]);
+  });
+
+  it("a frame is native by any one of its markers", async () => {
+    const js = { sourceID: 2, name: "tick", line: 12, column: 3, category: "JIT" };
+    for (const marker of [{ sourceID: NATIVE }, { sourceID: -1 }, { line: NATIVE }]) {
+      const summary = await summarizeTraces(
+        [{ timestamp: 1, frames: [{ ...js, ...marker, name: "nativeCall" }, js] }],
+        new Map([[2, `${QUERY_PACKAGE_ROOT}/src/threads/wait.ts`]]),
+      );
+      expect(summary.native.map((entry) => entry.name)).toEqual(["nativeCall"]);
+      expect(summary.frames[0]?.at).toBe("src/threads/wait.ts:12");
+    }
   });
 });

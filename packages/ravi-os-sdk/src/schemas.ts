@@ -71688,6 +71688,9 @@ export const DaemonProfileReturnSchema = {
               "at": {
                 "type": "string"
               },
+              "candidateCount": {
+                "type": "number"
+              },
               "candidates": {
                 "items": {
                   "type": "string"
@@ -71737,6 +71740,9 @@ export const DaemonProfileReturnSchema = {
           },
           "type": "array"
         },
+        "note": {
+          "type": "string"
+        },
         "samplerActiveSince": {
           "anyOf": [
             {
@@ -71754,6 +71760,7 @@ export const DaemonProfileReturnSchema = {
       "required": [
         "samples",
         "samplerActiveSince",
+        "note",
         "native",
         "frames"
       ],

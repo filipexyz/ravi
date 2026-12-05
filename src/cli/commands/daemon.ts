@@ -896,6 +896,19 @@ export class DaemonCommands {
       });
     }
     const requested = forSeconds === undefined ? undefined : Number(forSeconds);
+    // A value that is not a number is refused, not replaced by the default in silence (Sonnet N3 of 4de2b2dc).
+    if (requested !== undefined && (forSeconds!.trim() === "" || !Number.isFinite(requested))) {
+      const message = `--for must be a number of seconds (1 to ${PROFILE_MAX_SECONDS}); got "${forSeconds}".`;
+      contractFail(op, "VALIDATION_ERROR", message, {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: {
+          argument: "--for",
+          suggestedAction: `Pass --for <seconds>, for example --for ${PROFILE_DEFAULT_SECONDS}.`,
+        },
+        diagnostic: errorDiagnostic(message, { operation: op }),
+      });
+    }
     const seconds = clampProfileSeconds(requested);
     let report: DaemonProfileReport;
     try {
@@ -915,8 +928,7 @@ export class DaemonCommands {
         diagnostic: errorDiagnostic(error, { operation: op }),
       });
     }
-    if (requested !== undefined && Number.isFinite(requested) && requested !== seconds)
-      report = { ...report, requestedSeconds: requested };
+    if (requested !== undefined && requested !== seconds) report = { ...report, requestedSeconds: requested };
     // The result is the report: through the gateway (the only way to reach the daemon) it is returned as JSON.
     if (asJson) printJson(report);
     return report;

@@ -79764,6 +79764,9 @@
                               "at": {
                                 "type": "string"
                               },
+                              "candidateCount": {
+                                "type": "number"
+                              },
                               "candidates": {
                                 "items": {
                                   "type": "string"
@@ -79813,6 +79816,9 @@
                           },
                           "type": "array"
                         },
+                        "note": {
+                          "type": "string"
+                        },
                         "samplerActiveSince": {
                           "anyOf": [
                             {
@@ -79830,6 +79836,7 @@
                       "required": [
                         "samples",
                         "samplerActiveSince",
+                        "note",
                         "native",
                         "frames"
                       ],

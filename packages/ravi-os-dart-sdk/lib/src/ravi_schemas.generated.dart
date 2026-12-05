@@ -72378,6 +72378,9 @@ class RaviSchemas {
               "at": {
                 "type": "string"
               },
+              "candidateCount": {
+                "type": "number"
+              },
               "candidates": {
                 "items": {
                   "type": "string"
@@ -72427,6 +72430,9 @@ class RaviSchemas {
           },
           "type": "array"
         },
+        "note": {
+          "type": "string"
+        },
         "samplerActiveSince": {
           "anyOf": [
             {
@@ -72444,6 +72450,7 @@ class RaviSchemas {
       "required": [
         "samples",
         "samplerActiveSince",
+        "note",
         "native",
         "frames"
       ],

@@ -40,4 +40,11 @@ describe("ravi daemon profile", () => {
     expect(profile?.remoteTimeoutMs).toBeGreaterThanOrEqual((PROFILE_MAX_SECONDS + 30) * 1000);
     expect(getCommandAccessMetadata(DaemonCommands).get("profile")?.kind).toBe("mutate");
   });
+
+  it("refuses a --for that is not a number of seconds, before sampling", async () => {
+    resetDaemonProcessForTests(true);
+    for (const value of ["abc", "Infinity", "", " "]) {
+      await expect(new DaemonCommands().profile(value, true)).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    }
+  });
 });

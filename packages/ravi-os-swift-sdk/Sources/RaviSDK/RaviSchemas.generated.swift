@@ -72378,6 +72378,9 @@ public enum RaviSchemas {
                 "at": {
                   "type": "string"
                 },
+                "candidateCount": {
+                  "type": "number"
+                },
                 "candidates": {
                   "items": {
                     "type": "string"
@@ -72427,6 +72430,9 @@ public enum RaviSchemas {
             },
             "type": "array"
           },
+          "note": {
+            "type": "string"
+          },
           "samplerActiveSince": {
             "anyOf": [
               {
@@ -72444,6 +72450,7 @@ public enum RaviSchemas {
         "required": [
           "samples",
           "samplerActiveSince",
+          "note",
           "native",
           "frames"
         ],

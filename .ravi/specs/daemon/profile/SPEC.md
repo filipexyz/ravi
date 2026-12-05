@@ -42,10 +42,17 @@ native call and JavaScript function were running. It answers in seconds what too
   longer than the longest window.
 - The database view covers the run only: its window never rotates during the run and `sql.windowMs` is the run's length.
   When the router does not time statements, `sql.recording` is false.
-- A JavaScript frame from the bundle MUST name its source file only when every declaration of its minified name that
-  could hold the sampled line is in one file. Otherwise it MUST stay `resolved: false`, listing the files it could be in
-  (`candidates`). A name declared more than 64 times stays unresolved. Only the 30 most sampled raw frames are
-  resolved; the rest are summed in one last entry, so the shares still add up.
+- A JavaScript frame from the bundle MUST name its source file only when its original position (the line and column
+  Bun maps back through the source map) exists in exactly one file of this package's `src/` (never a dependency's
+  `node_modules/x/src/`). Otherwise it MUST stay `resolved: false`, listing the files it could be in (`candidates`, at
+  most 5, and `candidateCount` past that). Names are never used to pick a file. The frame view is reported as
+  experimental (`js.note`). The source map is read and scanned in a worker, never on the daemon's main thread.
+- No host path in a frame: a file outside the package is labelled by its base name.
+- Only the 30 most sampled raw frames are resolved; every JavaScript sample not in the entries shown is summed in one
+  last entry (`(other frames)`), so the frame samples always add up to the JavaScript samples.
+- The loop view MUST include a stall that runs past the window's end: the overdue probe time is read when the window
+  ends, once.
+- `--for` that is not a number is refused with `VALIDATION_ERROR` before sampling.
 - The report carries no value, payload or secret: statements are normalized (`db/query-time-window.ts`), frames are
   code locations.
 

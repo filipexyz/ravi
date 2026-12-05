@@ -4002,6 +4002,7 @@ const profileFrameEntrySchema = z
     at: z.string(),
     resolved: z.boolean(),
     candidates: z.array(z.string()).optional(),
+    candidateCount: z.number().optional(),
     samples: z.number(),
     share: z.number(),
   })
@@ -4034,6 +4035,7 @@ export const daemonProfileReturnSchema = z
       .object({
         samples: z.number(),
         samplerActiveSince: z.number().nullable(),
+        note: z.string(),
         native: z.array(profileShareEntrySchema),
         frames: z.array(profileFrameEntrySchema),
       })

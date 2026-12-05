@@ -5,6 +5,7 @@ description: |
   - Ver status do daemon
   - Reiniciar o daemon
   - Ver logs
+  - Descobrir por que o daemon está lento ou travado (profile)
   - Instalar/desinstalar serviço do sistema
 ---
 
@@ -46,6 +47,15 @@ ravi daemon logs --path       # Mostrar caminho do arquivo
 As leituras de log executam imediatamente. A limpeza é destrutiva: sem
 `--execute`, `logs --clear` retorna o plano com exit 3 e não chama o gerenciador
 de processos; repita com `--execute` somente depois de revisar o alvo.
+
+### Profile (daemon lento ou travado)
+```bash
+ravi daemon profile --for 15 --json   # 1 a 60 s; roda DENTRO do daemon (turno de agente pelo gateway)
+```
+Diz o que a thread principal fez na janela: atraso do laço (`loop`), tempo de banco por statement e chamador (`sql`),
+chamada nativa no topo (`js.native`) e função JS (`js.frames`; `resolved: false` com `candidates` = arquivo incerto).
+Pelo terminal do operador responde `NOT_IN_DAEMON` (peça a um agente). `PROFILE_BUSY`: outro profile em curso, repita
+em até 60 s. A primeira execução liga a amostragem de JS até o próximo restart (~7% da thread principal).
 
 ### Modo Dev
 ```bash
