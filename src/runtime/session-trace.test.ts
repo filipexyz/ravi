@@ -1215,7 +1215,7 @@ describe("runtime session trace instrumentation", () => {
     [true, ["user"]],
     [false, ["project"]],
   ] as const) {
-    it(`a runtime that ${reads ? "reads" : "does not read"} project instructions with ${sources.join(",")} settings gets Ravi's copy ${reads && sources.includes("project") ? "left out" : "in"}`, async () => {
+    it(`a runtime that ${reads ? "reads" : "does not read"} project instructions with ${sources.join(",")} settings gets Ravi's copy ${reads && (sources as readonly string[]).includes("project") ? "left out" : "in"}`, async () => {
       const cwd = stateDir ?? "/tmp";
       writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nNative marker 51c9.\n");
       rmSync(join(cwd, "CLAUDE.md"), { force: true });
@@ -1258,7 +1258,7 @@ describe("runtime session trace instrumentation", () => {
         crashRecovery,
       });
 
-      const leftOut = reads && sources.includes("project");
+      const leftOut = reads && (sources as readonly string[]).includes("project");
       expect(runtimeRequest.systemPromptAppend.includes("Native marker 51c9.")).toBe(!leftOut);
       expect(runtimeRequest.systemPromptAppend).toContain("## Workspace Instructions");
       streaming.done = true;
