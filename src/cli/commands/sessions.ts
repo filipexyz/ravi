@@ -1705,7 +1705,9 @@ export function resolveSlackThreadCreationTarget(
     }
     const isOperatorDirectTurn = (deps.isOperatorDirectTurn ?? defaultIsOperatorDirectTurn)();
     const askingDm = resolveSlackThreadOrigin(context?.source);
-    if (!isOperatorDirectTurn || !askingDm) {
+    // The asking chat itself must be the operator's own direct chat (the check personal connectors use), not only a
+    // DM the classifier saw the owner write in.
+    if (!isOperatorDirectTurn || !askingDm || !isOwnersDirectChat(askingDm.chatId, askingDm.channel)) {
       throw slackThreadError(
         "THREAD_HOME_NOT_OPERATOR",
         "Only the operator, in their own direct chat, can open a Slack thread from a chat outside Slack: the thread runs in the operator's Slack.",

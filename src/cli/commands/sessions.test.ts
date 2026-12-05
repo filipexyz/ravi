@@ -803,7 +803,7 @@ mock.module("../../link/connector-turn.js", () => ({
 
 // Whose Slack DM is whose: the DM's contact (knowledge/contacts) and the DMs of the operator's linked contact.
 let slackDmContacts = new Map<string, string>([["D0C8BEV8QUR", "luis"]]);
-let operatorLinkedSlackDms = new Set<string>(["D0C8BEV8QUR"]);
+let operatorLinkedSlackDms = new Set<string>(["D0C8BEV8QUR", "178035101794451@lid"]);
 const actualKnowledgeContactsModule = await import("../../knowledge/contacts.js");
 mock.module("../../knowledge/contacts.js", () => ({
   ...actualKnowledgeContactsModule,
@@ -928,7 +928,7 @@ beforeEach(() => {
   turnKind = "contact";
   ownerReading = { kind: "owner", ownerContactIds: ["luis"], blockedOwnerCount: 0 };
   slackDmContacts = new Map<string, string>([["D0C8BEV8QUR", "luis"]]);
-  operatorLinkedSlackDms = new Set<string>(["D0C8BEV8QUR"]);
+  operatorLinkedSlackDms = new Set<string>(["D0C8BEV8QUR", "178035101794451@lid"]);
   storedSlackThreadRequests.clear();
   blindLifecycleLookups = 0;
   recentSlackThreadRequestQueries.length = 0;
@@ -3188,6 +3188,15 @@ describe("SessionCommands attach hints", () => {
     turnKind = "operator-dm";
 
     await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
+  it("refuses when the asking WhatsApp DM is not the operator's own direct chat (even if the classifier read an owner DM)", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    operatorLinkedSlackDms.delete("178035101794451@lid");
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
     expectNothingCreated();
   });
 
