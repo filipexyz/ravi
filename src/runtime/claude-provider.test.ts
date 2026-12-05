@@ -1310,6 +1310,10 @@ describe("registered-only MCP loading", () => {
     expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
   });
 
+  it("declares that Claude Code expands workspace imports, so Ravi carries them and the files are not read twice", () => {
+    expect(createClaudeRuntimeProvider().getCapabilities().systemPrompt.inlineWorkspaceImports).toBe(true);
+  });
+
   it("tells Claude Code not to load again the instruction files Ravi already carries in the prompt", () => {
     const carried = ["/work/agent/AGENTS.md", "/work/agent/CLAUDE.md", "/work/agent/notes [v2]/MEMORY.md"];
     const options = buildClaudeQueryOptions(

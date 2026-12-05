@@ -84,6 +84,7 @@ The Claude Code provider adapts the current default cloud execution bridge into 
 ## Invariants
 
 - The provider MUST pass Ravi `systemPromptAppend` as additional system instructions.
+- The workspace instructions MUST reach the model once per call. Claude Code reads `CLAUDE.md` on its own and expands its `@path` imports; Ravi also carries the workspace instructions in `systemPromptAppend`. The provider declares `systemPrompt.inlineWorkspaceImports`, so Ravi carries the imports too (each file once, only inside the workspace: `~/`, `../` out of it and symlinks pointing out are not read; code spans and fenced code are not scanned) and passes `carriedInstructionFiles`: the carried file, the bridge or same-content copy that points at it, and every import. The provider MUST put exactly those paths (glob characters escaped) in `claudeMdExcludes`, keeping the caller's own excludes. A `CLAUDE.md` with other content than the carried file, the user's own files and parent directories still load. A clean-context session keeps its own rule (every instruction file excluded, auto-memory off). (05/12: the main agent carried its 68 KB `AGENTS.md` twice per call, 1.47 MB across 397 workspaces.)
 - The provider MUST pass Ravi-owned env into the native query environment.
 - The provider MUST snapshot the current Ravi-owned env immediately before each
   native query. A live provider session MUST observe the newly rotated

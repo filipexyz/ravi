@@ -82,7 +82,7 @@ describe("carried workspace instructions (one copy per call for Claude)", () => 
 
   it("does not treat code, emails, handles or missing files as imports", () => {
     const content = [
-      "Reply with `@@SILENT@@` or @@SILENT@@.",
+      "Reply with `@@SILENT@@` or @@SILENT@@; the example `see @CODE.md` is code.",
       "Mail luis@example.com, ping @someone.",
       "```",
       "@inside-fence.md",
