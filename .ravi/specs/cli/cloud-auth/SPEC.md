@@ -387,7 +387,8 @@ present. The Library conflict is the one adapter that keeps the Console's own wo
 this side has no copy sentence for the reason (`libraryConflictCopy` returns no `message`;
 that is every reason outside `stale_base`, `unchanged`, `slug_taken_in_org`,
 `slug_taken_in_project`, `slug_reserved`, `proposal_closed`, `not_published`,
-`agent_out_of_scope`, `no_installation`, `same_installation` and `not_accepting`, a reason
+`agent_out_of_scope`, `no_installation`, `same_installation`, `not_accepting`,
+`too_many_open`, `not_pending` and `not_open`, a reason
 of the shared catalog such as `slug_unavailable` included) and the sanitized Console message
 is usable, the title is the Console's, and the stamp does not travel with that envelope, so the
 gateway reads it exactly as it always did. When the reason has a copy sentence the title is
