@@ -95,6 +95,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
    * appends it once, to whichever turn it actually delivers first, then clears it everywhere.
    */
   runtimeRestartNotice?: string;
+  /** The surface of the turn the runtime cut; the notice is delivered only on a turn of that surface. */
+  runtimeRestartNoticeSurface?: string;
 }
 
 export function runtimeTurnAttemptTerminalEventType(

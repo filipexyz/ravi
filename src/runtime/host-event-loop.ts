@@ -178,7 +178,12 @@ import type {
 } from "./types.js";
 import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
 import { buildRuntimeToolPresentation } from "./tool-presentation.js";
-import type { ChannelBackendPromptMetadata, ResponseContentPart, ResponseMediaAttachment } from "./message-types.js";
+import type {
+  ChannelBackendPromptMetadata,
+  ResponseContentPart,
+  ResponseMediaAttachment,
+  RuntimeLaunchPrompt,
+} from "./message-types.js";
 import {
   createApprovalWaitLeaseTracker,
   createToolLivenessLease,
@@ -1019,7 +1024,12 @@ export interface RunRuntimeEventLoopOptions {
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
-  restartStashedSession?(input: { sessionName: string; reason: string }): void | Promise<void>;
+  restartStashedSession?(input: {
+    sessionName: string;
+    reason: string;
+    /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
+    cutSource?: RuntimeLaunchPrompt["source"];
+  }): void | Promise<void>;
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /** Injectable scheduling dependencies for deterministic capacity-retry tests. */
   capacityRetryRuntime?: {
@@ -5757,6 +5767,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             await restartStashedSession({
               sessionName,
               reason: restartStashedReason,
+              cutSource: streaming.currentSource,
             });
           }
         } finally {

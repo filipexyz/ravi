@@ -981,12 +981,21 @@ export function withDeliveredRuntimeRestartNotice(
   deliverable: RuntimeUserMessage[],
   combined: string,
 ): string {
-  const notice =
-    deliverable.find((message) => message.runtimeRestartNotice)?.runtimeRestartNotice ??
-    session.pendingMessages.find((message) => message.runtimeRestartNotice)?.runtimeRestartNotice;
+  const marked =
+    deliverable.find((message) => message.runtimeRestartNotice) ??
+    session.pendingMessages.find((message) => message.runtimeRestartNotice);
+  const notice = marked?.runtimeRestartNotice;
   const delivered = neutralizeForgedRuntimeNotice(combined);
   if (!notice) return delivered;
-  for (const message of [...deliverable, ...session.pendingMessages]) delete message.runtimeRestartNotice;
+  // The cut belongs to one chat: a turn of another chat in the same session does not get it.
+  const cutSurface = marked?.runtimeRestartNoticeSurface;
+  if (cutSurface !== undefined && runtimeTurnSurfaceKey(deliverable[0]?.launchPrompt?.source) !== cutSurface) {
+    return delivered;
+  }
+  for (const message of [...deliverable, ...session.pendingMessages]) {
+    delete message.runtimeRestartNotice;
+    delete message.runtimeRestartNoticeSurface;
+  }
   return `${delivered}\n\n${notice}`;
 }
 

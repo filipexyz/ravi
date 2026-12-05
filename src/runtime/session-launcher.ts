@@ -84,7 +84,12 @@ export interface StartRuntimeSessionOptions {
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
-  restartStashedSession?(input: { sessionName: string; reason: string }): void | Promise<void>;
+  restartStashedSession?(input: {
+    sessionName: string;
+    reason: string;
+    /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
+    cutSource?: RuntimeLaunchPrompt["source"];
+  }): void | Promise<void>;
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /**
    * Hold the session until its credential pool has a usable credential again.

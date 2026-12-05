@@ -1382,6 +1382,9 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
       expect(notice).toContain("Qualquer outra recusa continua valendo e você a respeita");
       expect(notice).toContain('"Plano rejeitado pelo usuário"');
       expect(notice).toContain("approval_denied");
+      // Pinned independently of the production function: may have run, check before repeating.
+      expect(notice).toContain("pode ter rodado em parte ou inteira");
+      expect(notice).toContain("confira o estado antes de repetir");
     }
 
     const shapes: Array<[string, () => RuntimeUserMessage[], number]> = [
@@ -1431,6 +1434,57 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     await recovery.restartStashedSession("forged-no-cut", "model_change_restart");
     const [forgedNoCut] = await deliveredTurns("forged-no-cut", 1);
     expect(count(forgedNoCut!)).toBe(0);
+
+    // The cut belongs to one chat: a turn of another chat in the same session does not carry it;
+    // the cut chat's turn does, once.
+    const restartWith = dispatcher as unknown as {
+      restartStashedSession(
+        sessionName: string,
+        reason: string,
+        options?: { cutSource?: { channel: string; accountId: string; chatId: string } },
+      ): Promise<void>;
+    };
+    const chatA = {
+      channel: "slack",
+      accountId: "ravi-slack",
+      chatId: "A-chat",
+      actorType: "contact",
+      contactId: "c-a",
+    };
+    const chatB = {
+      channel: "slack",
+      accountId: "ravi-slack",
+      chatId: "B-chat",
+      actorType: "contact",
+      contactId: "c-b",
+    };
+    const from = (source: typeof chatA, text: string) =>
+      createQueuedRuntimeUserMessage({ prompt: text, _agentId: "main", source });
+    dispatcher.stashedMessages.set("two-chats", [from(chatB, "mensagem do chat B"), from(chatA, "mensagem do chat A")]);
+    await restartWith.restartStashedSession("two-chats", "stuck_session_reclaim", { cutSource: chatA });
+    const [turnB, turnA] = await deliveredTurns("two-chats", 2);
+    expect(turnB).toContain("mensagem do chat B");
+    expect(count(turnB!)).toBe(0);
+    expect(turnA).toContain("mensagem do chat A");
+    expect(count(turnA!)).toBe(1);
+
+    // A restart that is not admitted (limit reached) leaves no notice behind for a later turn.
+    spyOn(nats, "emit").mockImplementation(async () => {});
+    dispatcher.stashedMessages.set("suppressed", [human()]);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await recovery.restartStashedSession("suppressed", "stuck_session_reclaim");
+    }
+    await recovery.restartStashedSession("suppressed", "model_change_restart");
+    expect(count((await deliveredTurns("suppressed", 1))[0]!)).toBe(0);
+
+    // A second admitted restart replaces the first one's reason; it never keeps a stale one.
+    dispatcher.stashedMessages.set("reason-swap", [human()]);
+    await recovery.restartStashedSession("reason-swap", "idle_gap_stuck");
+    await recovery.restartStashedSession("reason-swap", "provider_turn_inactive");
+    const [swapped] = await deliveredTurns("reason-swap", 1);
+    expect(count(swapped!)).toBe(1);
+    expect(swapped).toContain(pinned.provider_turn_inactive!);
+    expect(swapped).not.toContain(pinned.idle_gap_stuck!);
 
     // A restart that cut nothing (a model change) carries no notice; an empty stash stays empty.
     dispatcher.stashedMessages.set("model-change", [human()]);

@@ -126,7 +126,7 @@ import {
   type PendingRuntimeSessionStart,
 } from "./session-launcher.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { isSameRuntimeTurnSurface } from "./turn-surface.js";
+import { isSameRuntimeTurnSurface, runtimeTurnSurfaceKey } from "./turn-surface.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import {
   combineSessionSurfacePromptContents,
@@ -2096,8 +2096,8 @@ export class RuntimeSessionDispatcher {
         stashedMessages: this.stashedMessages,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
-        restartStashedSession: ({ sessionName: stashedSessionName, reason }) =>
-          this.restartStashedSession(stashedSessionName, reason),
+        restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource }) =>
+          this.restartStashedSession(stashedSessionName, reason, { cutSource }),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
         holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
           this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
@@ -2451,14 +2451,15 @@ export class RuntimeSessionDispatcher {
   private async restartStashedSession(
     sessionName: string,
     reason: string,
-    options: { retainReleasedSlot?: boolean } = {},
+    options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"] } = {},
   ): Promise<void> {
     const held = this.stashedMessages.get(sessionName);
     if (!held || held.length === 0) {
       return;
     }
-    // The restart feeds the model these messages, not `prompt.prompt`: the notice goes here.
-    const stashed = withRuntimeRestartNotice(held, reason);
+    // A notice left by an earlier restart that never delivered belongs to no turn: drop it. This
+    // restart marks the stash only once it is admitted, right before the start below.
+    const stashed = withoutRuntimeRestartNotice(held);
     this.stashedMessages.set(sessionName, stashed);
 
     let prompt = buildStashedRestartPrompt(stashed);
@@ -2659,6 +2660,18 @@ export class RuntimeSessionDispatcher {
       },
     });
 
+    // Admitted: the restart feeds the model the stash, not `prompt.prompt`, so the notice rides there.
+    const admitted = this.stashedMessages.get(sessionName) ?? [];
+    if (admitted.length > 0) {
+      this.stashedMessages.set(
+        sessionName,
+        withRuntimeRestartNotice(
+          admitted,
+          reason,
+          options.cutSource !== undefined ? runtimeTurnSurfaceKey(options.cutSource) : undefined,
+        ),
+      );
+    }
     await this.startStreamingSession(sessionName, prompt, {
       retainReleasedSlot: options.retainReleasedSlot ?? true,
     });
@@ -2802,7 +2815,9 @@ export class RuntimeSessionDispatcher {
           // The slot was released without draining so the restart can take it.
           // A suppressed restart (limit reached) or a failed one must still
           // hand the slot to other waiting starts; draining is idempotent.
-          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON)
+          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON, {
+            cutSource: session.currentSource,
+          })
             .catch((error) => {
               log.error("Could not restart a reclaimed session to deliver its queued prompts", {
                 sessionName,
@@ -3245,7 +3260,7 @@ export class RuntimeSessionDispatcher {
     );
     shutdownRuntimeStreamingSession(current, "idle_gap_stuck");
     this.releaseRuntimeSessionSlot(sessionName, { drainPendingStarts: false });
-    await this.restartStashedSession(sessionName, "idle_gap_stuck");
+    await this.restartStashedSession(sessionName, "idle_gap_stuck", { cutSource: current.currentSource });
   }
 
   private async releaseQueuedPromptsAfterTool(sessionName: string): Promise<void> {
@@ -4005,16 +4020,35 @@ export function runtimeRestartNotice(reason: string): string | undefined {
 }
 
 /**
- * The stash a restart re-injects, every message marked with the runtime notice. The
- * notice is not written into any one message: the generator may deliver a human message
- * before an older background one (`prioritizeHumanRuntimeMessages`), so it is appended
- * at delivery, once, to the first turn that actually reaches the model. A no-op for
- * restarts that did not cut a running turn.
+ * The stash a restart re-injects, every message marked with the runtime notice and the surface of
+ * the turn that was cut. The notice is not written into any one message: the generator may deliver a
+ * human message before an older background one (`prioritizeHumanRuntimeMessages`), so it is appended
+ * at delivery, once, to the first delivered turn of that surface. A restart that cut nothing clears
+ * any mark left by an earlier one.
  */
-export function withRuntimeRestartNotice(messages: RuntimeUserMessage[], reason: string): RuntimeUserMessage[] {
+export function withRuntimeRestartNotice(
+  messages: RuntimeUserMessage[],
+  reason: string,
+  cutSurface?: string,
+): RuntimeUserMessage[] {
   const notice = runtimeRestartNotice(reason);
-  if (!notice || messages.length === 0) return messages;
-  return messages.map((message) => ({ ...message, runtimeRestartNotice: notice }));
+  if (!notice) return withoutRuntimeRestartNotice(messages);
+  return messages.map((message) => {
+    const { runtimeRestartNoticeSurface: _previous, ...rest } = message;
+    return {
+      ...rest,
+      runtimeRestartNotice: notice,
+      ...(cutSurface !== undefined ? { runtimeRestartNoticeSurface: cutSurface } : {}),
+    };
+  });
+}
+
+/** The stash with no restart notice: what a restart that has not been admitted yet may carry. */
+export function withoutRuntimeRestartNotice(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
+  if (!messages.some((message) => message.runtimeRestartNotice || message.runtimeRestartNoticeSurface)) {
+    return messages;
+  }
+  return messages.map(({ runtimeRestartNotice: _notice, runtimeRestartNoticeSurface: _surface, ...rest }) => rest);
 }
 
 /** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */
