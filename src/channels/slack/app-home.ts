@@ -31,6 +31,8 @@ export interface SlackAppHomeOpened {
   readonly tab: string;
   /** `private_metadata` of the Home view this user has now, when Slack sent one. */
   readonly currentPrivateMetadata?: string;
+  /** Workspace the event came from, when Slack sent it; compared with the bot's own workspace before a privileged view. */
+  readonly teamId?: string;
 }
 
 export interface SlackDefaultHomeInput {
@@ -56,9 +58,11 @@ export function slackAppHomeOpenedFromEnvelope(envelope: SlackSocketEnvelope): S
   const userId = typeof event.user === "string" ? event.user.trim() : "";
   if (!userId) return null;
   const metadata = asRecord(event.view)?.private_metadata;
+  const teamId = asRecord(envelope.payload)?.team_id;
   return {
     userId,
     tab: typeof event.tab === "string" ? event.tab : "",
+    ...(typeof teamId === "string" && teamId ? { teamId } : {}),
     ...(typeof metadata === "string" && metadata ? { currentPrivateMetadata: metadata } : {}),
   };
 }

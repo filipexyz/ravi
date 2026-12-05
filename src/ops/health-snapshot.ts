@@ -14,7 +14,10 @@
 import { statfsSync } from "node:fs";
 import os from "node:os";
 import { isBridgeSessionRef } from "../bridge/isolation.js";
+import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
+
+const log = logger.child("ops:health");
 
 /** Disk below this is a warning (matches the disk bands of the daemon doctor). */
 export const OPS_DISK_WARN_BYTES = 15 * 1024 ** 3;
@@ -77,6 +80,12 @@ export interface OpsHealthDeps {
   readCredentials?: () => OpsCredentialHealth[];
 }
 
+const SAFE_SECTION_ERROR: Record<"machine" | "queue" | "credentials", string> = {
+  machine: "leitura da máquina falhou (detalhe no log do runner)",
+  queue: "leitura da fila falhou (detalhe no log do runner)",
+  credentials: "leitura das credenciais falhou (detalhe no log do runner)",
+};
+
 export function readOpsHealthSnapshot(deps: OpsHealthDeps = {}): OpsHealthSnapshot {
   const now = deps.now ?? Date.now;
   const takenAt = now();
@@ -106,7 +115,9 @@ export function opsHealthAlerts(input: {
   const alerts: string[] = [];
   const { machine, queue, credentials } = input;
   if (machine) {
-    if (machine.diskFreeBytes !== null) {
+    if (machine.diskFreeBytes === null) {
+      alerts.push("Disco não medido: diretório de estado indisponível");
+    } else {
       if (machine.diskFreeBytes < OPS_DISK_CRITICAL_BYTES) {
         alerts.push(`Disco crítico: ${formatBytes(machine.diskFreeBytes)} livres`);
       } else if (machine.diskFreeBytes < OPS_DISK_WARN_BYTES) {
@@ -153,7 +164,10 @@ export function readMachineHealth(): OpsMachineHealth {
     diskTotalBytes = Number(stat.blocks) * Number(stat.bsize);
   } catch (error) {
     // The disk is reported as unmeasured with its cause, never as zero bytes free.
-    diskError = error instanceof Error ? error.message : String(error);
+    diskError = "state directory unavailable";
+    log.warn("Ops health could not measure the disk", {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
   return {
     load1,
@@ -251,7 +265,12 @@ function attempt<T>(
   try {
     return read();
   } catch (error) {
-    errors.push({ section, message: error instanceof Error ? error.message : String(error) });
+    // The panel shows a fixed reason: an error message can carry a path or a secret. The detail goes to the log.
+    log.warn("Ops health section could not be measured", {
+      section,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    errors.push({ section, message: SAFE_SECTION_ERROR[section] });
     return null;
   }
 }

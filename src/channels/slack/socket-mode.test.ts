@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { configStore } from "../../config-store.js";
 import {
   addContactTag,
+  removeContactTag,
   createContact,
   ensureContactFromInbound,
   findContactsByTag,
@@ -26,6 +27,7 @@ import { dbGetCloudChatApproval, dbRecordCloudChatApproval } from "../../cloud-a
 import { dbSetLibraryAgentDescription, dbSetLibraryAgentListed } from "../../library/agents-db.js";
 import { InstancesPendingCommands } from "../../cli/commands/instances.js";
 import { nats } from "../../nats.js";
+import { matchRoute } from "../../router/resolver.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { storeSlackInteractionResponseUrl } from "./interactions.js";
 import { canWithCapabilities } from "../../permissions/provider-runtime.js";
@@ -7239,6 +7241,163 @@ describe("Slack App Home", () => {
 
     expect(published.map((entry) => entry.userId)).toEqual(["U123"]);
     expect(published[0]!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+  });
+
+  it("gives the default Home to an owner tap that names another workspace", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+    const envelope = homeOpenedEnvelope({ envelopeId: "Ev-ops-team" });
+    (envelope.payload as Record<string, unknown>).team_id = "T999OTHER";
+
+    await service.handleEnvelope(envelope, async () => {});
+
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
+  it("does not count a legacy identity with no instance as the owner of this workspace", async () => {
+    const contact = createContact({ phone: "5511900000097", name: "Dono legado", status: "allowed" });
+    addContactTag(contact.phone, "permission-owner");
+    linkContactIdentity(contact.id, { channel: "slack", platformUserId: "U123", instanceId: "" });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-legacy" }), async () => {});
+
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
+  it("takes the panel back on the next tick from a user who is no longer the owner", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+    await service.refreshOwnerOpsHomes();
+    expect(published.at(-1)!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+
+    removeContactTag("5511900000099", "permission-owner");
+    await expect(service.refreshOwnerOpsHomes()).resolves.toBe(0);
+
+    expect(published).toHaveLength(2);
+    expect(published[1]!.userId).toBe("U123");
+    expect(published[1]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+    await service.refreshOwnerOpsHomes();
+    expect(published).toHaveLength(2);
+  });
+
+  it("collapses a burst of opens and taps from one user to at most two publishes", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { ok: true };
+      },
+    );
+
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        service.handleEnvelope(opsRefreshEnvelope({ envelopeId: `Ev-burst-${index}` }), async () => {}),
+      ),
+    );
+
+    expect(published.length).toBeGreaterThanOrEqual(1);
+    expect(published.length).toBeLessThanOrEqual(2);
+  });
+
+  it("lists the owner's open threads of this app only, with their title", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const config = homeRouterConfig({
+      agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
+      instanceAgent: "hana",
+    });
+    const sessionKey = matchRoute(config, {
+      phone: "U123",
+      channel: "slack",
+      accountId: "slack-main",
+      isGroup: false,
+      peerKind: "dm",
+    })!.sessionKey;
+    const session = getOrCreateSession(sessionKey, "hana", "/tmp/hana");
+    createSlackThreadLifecycle({
+      parentSessionKey: session.sessionKey,
+      parentSessionName: session.name ?? session.sessionKey,
+      accountId: "slack-main",
+      instanceId: "slack-main",
+      platformChatId: "D123",
+      initialPrompt: "Corrigir o indicador do Slack",
+    });
+    createSlackThreadLifecycle({
+      parentSessionKey: session.sessionKey,
+      parentSessionName: session.name ?? session.sessionKey,
+      accountId: "other-account",
+      instanceId: "other-instance",
+      platformChatId: "D999",
+      initialPrompt: "Texto de outra conversa",
+    });
+    const published: PublishedHome[] = [];
+    const service = homeService(config, async (input) => {
+      published.push(input);
+      return { ok: true };
+    });
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-threads" }), async () => {});
+
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    expect(rendered).toContain("Corrigir o indicador do Slack");
+    expect(rendered).not.toContain("Texto de outra conversa");
+    expect(rendered).toContain("Threads abertas* (1");
+  });
+
+  it("says the DM session does not exist yet instead of 'no threads'", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-nosession" }), async () => {});
+
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    expect(rendered).toContain("a sessão da sua DM ainda não existe");
+    expect(rendered).not.toContain("Nenhuma thread aberta");
+  });
+
+  it("stops the refresh timer when the runner drains", async () => {
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async () => ({ ok: true }),
+    );
+    (service as unknown as { running: boolean }).running = true;
+    (service as unknown as { opsHomeRefresher: { start(): boolean } }).opsHomeRefresher.start();
+    expect(service.opsHomeRefreshActive).toBe(true);
+
+    await service.requestDrain(50);
+
+    expect(service.opsHomeRefreshActive).toBe(false);
   });
 
   it("answers a refresh tap from a non-owner with the default Home, not the panel", async () => {

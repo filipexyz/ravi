@@ -77,12 +77,15 @@ import {
 import { buildSlackDefaultHomeView, slackAppHomeOpenedFromEnvelope, type SlackAppHomeOpened } from "./app-home.js";
 import {
   buildSlackOpsHomeView,
+  addOpsHomeRecipient,
   opsHomeThreadsFromSummaries,
+  readOpsHomeRecipients,
+  removeOpsHomeRecipient,
   slackOpsHomeRefreshFromEnvelope,
   type SlackOpsHomeThread,
 } from "./ops-home.js";
-import { readOpsHealthSnapshot } from "../../ops/health-snapshot.js";
-import { isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
+import { readOpsHealthSnapshot, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
+import { installationOwnerContactIds, isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
 import { SlackApiError, SlackWebApiClient } from "./client.js";
 import { resolveSlackCredentialConfigFromEnv, type SlackCredentialResolver } from "./credentials.js";
 import { slackClientMessageId } from "./client-message-id.js";
@@ -140,7 +143,13 @@ import {
   SLACK_INBOUND_ENVELOPE_RETENTION_MS,
   type SlackInboundEnvelopeRecord,
 } from "./inbound-inbox.js";
-import { listSlackThreadsForSession, registerSlackThreadInboundLifecycle } from "./thread-lifecycle.js";
+import {
+  registerSlackThreadInboundLifecycle,
+  slackThreadParentSessionKey,
+  summarizeSlackThread,
+} from "./thread-lifecycle.js";
+import { listSlackThreadLifecyclesByParent } from "./thread-lifecycle-store.js";
+import { OpsHomeRefresher } from "./ops-home-refresher.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import {
@@ -187,6 +196,8 @@ const DEFAULT_SLACK_INBOUND_RECONCILE_INTERVAL_MS = 5_000;
 /** The owner's operations Home is measured and published again at most this often. */
 export const DEFAULT_SLACK_OPS_HOME_REFRESH_INTERVAL_MS = 60_000;
 const MIN_SLACK_OPS_HOME_REFRESH_INTERVAL_MS = 10_000;
+/** A health reading is reused this long, so a burst of opens and taps reads it once. */
+const OPS_HOME_SNAPSHOT_REUSE_MS = 5_000;
 const DEFAULT_SLACK_INBOUND_PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
 const SLACK_FILE_INFO_RETRY_DELAYS_MS = [0, 250, 750, 1_500] as const;
 const SLACK_MAX_RESOLVED_MENTIONS = 20;
@@ -830,8 +841,11 @@ export class SlackSocketModeService {
   private lastPongAt: number | undefined;
   private reconnectCount = 0;
   private inboundReconcileTimer: ReturnType<typeof setInterval> | null = null;
-  private opsHomeTimer: ReturnType<typeof setInterval> | null = null;
-  private refreshingOpsHome = false;
+  private readonly opsHomeRefresher: OpsHomeRefresher;
+  /** One publish chain per Slack user: bursts collapse to the one in flight plus one pending. */
+  private readonly homePublishInFlight = new Map<string, Promise<void>>();
+  private readonly homePublishPending = new Map<string, Promise<void>>();
+  private opsSnapshotCache: { at: number; snapshot: OpsHealthSnapshot } | null = null;
   private reconcilingInbound = false;
   private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
   private lastInboundPruneAt = 0;
@@ -879,6 +893,16 @@ export class SlackSocketModeService {
       options.appHomePublishTimeoutMs,
       DEFAULT_SLACK_APP_HOME_PUBLISH_TIMEOUT_MS,
     );
+    this.opsHomeRefresher = new OpsHomeRefresher({
+      intervalMs: options.opsHomeRefreshIntervalMs ?? DEFAULT_SLACK_OPS_HOME_REFRESH_INTERVAL_MS,
+      minIntervalMs: MIN_SLACK_OPS_HOME_REFRESH_INTERVAL_MS,
+      run: () => this.refreshOwnerOpsHomes(),
+      onError: (error) =>
+        log.warn("Slack owner Home refresh failed", {
+          accountId: this.options.accountId,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    });
     this.now = options.now ?? Date.now;
   }
 
@@ -891,7 +915,7 @@ export class SlackSocketModeService {
     this.setLifecycle("connecting", "opening_socket");
     this.warmLocalBotIdentity();
     this.startInboundReconciler();
-    this.startOpsHomeRefresher();
+    if (this.running) this.opsHomeRefresher.start();
     this.loopPromise = this.runLoop();
   }
 
@@ -906,10 +930,7 @@ export class SlackSocketModeService {
       clearInterval(this.inboundReconcileTimer);
       this.inboundReconcileTimer = null;
     }
-    if (this.opsHomeTimer) {
-      clearInterval(this.opsHomeTimer);
-      this.opsHomeTimer = null;
-    }
+    this.opsHomeRefresher.stop();
     this.interruptConnectionOpen?.();
     this.interruptReconnectDelay?.();
     // Keep the socket usable until already admitted envelopes finish their ACK.
@@ -923,10 +944,7 @@ export class SlackSocketModeService {
       clearInterval(this.inboundReconcileTimer);
       this.inboundReconcileTimer = null;
     }
-    if (this.opsHomeTimer) {
-      clearInterval(this.opsHomeTimer);
-      this.opsHomeTimer = null;
-    }
+    this.opsHomeRefresher.stop();
     this.interruptConnectionOpen?.();
     this.interruptConnectionOpen = null;
     this.interruptReconnectDelay?.();
@@ -1040,14 +1058,18 @@ export class SlackSocketModeService {
     const homeOpened = slackAppHomeOpenedFromEnvelope(envelope);
     if (homeOpened) {
       if (homeOpened.tab !== "home") return "ignored";
-      await this.publishDefaultAppHome(homeOpened);
+      await this.queueAppHomePublish(homeOpened);
       return "processed";
     }
 
     // The owner's "Atualizar" on the operations Home: measured and published again, never forwarded to an agent.
     const homeRefresh = slackOpsHomeRefreshFromEnvelope(envelope);
     if (homeRefresh) {
-      await this.publishDefaultAppHome({ userId: homeRefresh.userId, tab: "home" });
+      await this.queueAppHomePublish({
+        userId: homeRefresh.userId,
+        tab: "home",
+        ...(homeRefresh.teamId ? { teamId: homeRefresh.teamId } : {}),
+      });
       return "processed";
     }
 
@@ -1315,52 +1337,58 @@ export class SlackSocketModeService {
     return this.options.instanceId ?? this.options.accountId;
   }
 
-  /**
-   * Publishes the owner's operations Home on a light timer (one reading per tick, at most once a minute), so the Home
-   * tab is current and never blank even when Slack does not deliver `app_home_opened`: `views.publish` does not need
-   * the event, only the Home Tab turned on. Each tick finds this instance's Slack users that are the installation
-   * owner and republishes for each one; the owner check runs again inside the publish. Ticks never overlap.
-   */
-  private startOpsHomeRefresher(): void {
-    if (this.opsHomeTimer) return;
-    const intervalMs = this.options.opsHomeRefreshIntervalMs ?? DEFAULT_SLACK_OPS_HOME_REFRESH_INTERVAL_MS;
-    if (!(intervalMs > 0)) return;
-    const tick = () => {
-      if (!this.running || this.refreshingOpsHome) return;
-      this.refreshingOpsHome = true;
-      void this.refreshOwnerOpsHomes()
-        .catch((error) => {
-          log.warn("Slack owner Home refresh failed", {
-            accountId: this.options.accountId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        })
-        .finally(() => {
-          this.refreshingOpsHome = false;
-        });
-    };
-    tick();
-    this.opsHomeTimer = setInterval(tick, Math.max(intervalMs, MIN_SLACK_OPS_HOME_REFRESH_INTERVAL_MS));
-    this.opsHomeTimer.unref?.();
+  /** Whether the owner Home refresh timer is armed (tests and diagnostics). */
+  get opsHomeRefreshActive(): boolean {
+    return this.opsHomeRefresher.active;
   }
 
-  /** Republishes the operations Home of every Slack user of this instance that is the installation owner now. */
+  /**
+   * One tick of the owner Home refresh (spec "App Home do Dono"): republishes the operations Home of every Slack user
+   * of this instance that is the installation owner now, and reconciles revocation: a user who got the panel before
+   * and is no longer the owner gets the public default Home. The owner set is read once per tick. `views.publish`
+   * does not need `app_home_opened`, so the owner's tab is current and never blank even without the event.
+   */
   async refreshOwnerOpsHomes(): Promise<number> {
     const aliases = resolveSlackInstanceAliases(
       this.getRouterConfig(),
       this.options.instanceId ?? this.options.accountId,
     );
+    const owners = installationOwnerContactIds();
     const ownerUserIds = [
       ...new Set(
         listOwnedPlatformIdentities({ channel: "slack", instanceIds: aliases.scopedAliases })
-          .filter((identity) => identity.ownerType === "contact" && isInstallationOwnerContact(identity.ownerId))
+          .filter((identity) => identity.ownerType === "contact" && identity.ownerId && owners.has(identity.ownerId))
           .map((identity) => identity.platformUserId),
       ),
     ];
-    for (const userId of ownerUserIds) {
-      await this.publishDefaultAppHome({ userId, tab: "home" });
+    const revoked = readOpsHomeRecipients(this.options.accountId).filter((userId) => !ownerUserIds.includes(userId));
+    for (const userId of [...ownerUserIds, ...revoked]) {
+      await this.queueAppHomePublish({ userId, tab: "home" });
     }
     return ownerUserIds.length;
+  }
+
+  /**
+   * Serialises the Home publishes of one user and coalesces bursts: while a publish is in flight, every new request
+   * for the same user shares a single pending publish that runs after it. A stale publish can never land after a
+   * newer one, and twenty taps cost at most two `views.publish`.
+   */
+  private queueAppHomePublish(opened: SlackAppHomeOpened): Promise<void> {
+    const pending = this.homePublishPending.get(opened.userId);
+    if (pending) return pending;
+    const previous = this.homePublishInFlight.get(opened.userId) ?? Promise.resolve();
+    const next = previous
+      .catch(() => {})
+      .then(() => {
+        this.homePublishPending.delete(opened.userId);
+        return this.publishDefaultAppHome(opened);
+      });
+    this.homePublishPending.set(opened.userId, next);
+    const tracked = next.finally(() => {
+      if (this.homePublishInFlight.get(opened.userId) === tracked) this.homePublishInFlight.delete(opened.userId);
+    });
+    this.homePublishInFlight.set(opened.userId, tracked);
+    return next;
   }
 
   private startInboundReconciler(): void {
@@ -1746,8 +1774,13 @@ export class SlackSocketModeService {
     const library = agent ? readLibraryAgentState(agent.id) : null;
     const identity = await this.resolveLocalBotIdentity();
     // The installation owner gets the operations panel; anyone else, the public default Home. Any doubt about who
-    // opened the tab (no identity, an ambiguous alias, a lookup error) is "not the owner".
-    const owner = this.slackUserIsInstallationOwner(opened.userId);
+    // opened the tab is "not the owner": the bot's own workspace unknown (auth.test failed), an event from another
+    // workspace, no identity on this instance (a legacy identity with no instance does not count), an ambiguous
+    // alias or a lookup error.
+    const owner =
+      identity !== null &&
+      (!opened.teamId || opened.teamId === identity.teamId) &&
+      this.slackUserIsInstallationOwner(opened.userId);
     const view = owner
       ? this.buildOwnerOpsHome(opened.userId, agent)
       : buildSlackDefaultHomeView({
@@ -1765,6 +1798,16 @@ export class SlackSocketModeService {
         this.appHomePublishTimeoutMs,
         "Slack views.publish timed out",
       );
+      // Who holds the panel is kept so a later tick can take it back (revocation); a failure here only delays that.
+      try {
+        if (owner) addOpsHomeRecipient(this.options.accountId, opened.userId);
+        else removeOpsHomeRecipient(this.options.accountId, opened.userId);
+      } catch (error) {
+        log.warn("Slack owner Home recipients could not be saved", {
+          accountId: this.options.accountId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       log.info("Slack App Home published", {
         accountId: this.options.accountId,
         userId: opened.userId,
@@ -1802,6 +1845,8 @@ export class SlackSocketModeService {
         (identity) => (identity.ownerType && identity.ownerId ? `${identity.ownerType}:${identity.ownerId}` : null),
       );
       if (scoped.reason === SLACK_AMBIGUOUS_INSTANCE_ALIAS_REASON) return false;
+      // Only an identity bound to this instance: the legacy fallback (no instance) is not scoped to a workspace.
+      if (!scoped.matchedInstance) return false;
       const identity = scoped.identity;
       return identity?.ownerType === "contact" && isInstallationOwnerContact(identity.ownerId);
     } catch (error) {
@@ -1813,14 +1858,24 @@ export class SlackSocketModeService {
     }
   }
 
-  /** The owner's operations Home: a fresh health reading plus the open threads of the owner's DM session. */
+  /**
+   * The owner's operations Home: a health reading (reused for a few seconds, so a burst does not read it again) plus
+   * the open threads of the owner's DM session on this account and instance. A failure shows a fixed reason; the raw
+   * error goes only to the log.
+   */
   private buildOwnerOpsHome(userId: string, agent: AgentConfig | undefined) {
-    const snapshot = readOpsHealthSnapshot();
+    const now = this.now();
+    if (!this.opsSnapshotCache || now - this.opsSnapshotCache.at >= OPS_HOME_SNAPSHOT_REUSE_MS) {
+      this.opsSnapshotCache = { at: now, snapshot: readOpsHealthSnapshot() };
+    }
+    const snapshot = this.opsSnapshotCache.snapshot;
     let threads: SlackOpsHomeThread[] | null = null;
     let threadsError: string | null = null;
     try {
+      const routerConfig = this.getRouterConfig();
       const routeAccountId = this.options.routeAccountId ?? this.options.accountId;
-      const sessionKey = matchRoute(this.getRouterConfig(), {
+      const aliases = resolveSlackInstanceAliases(routerConfig, this.options.instanceId ?? this.options.accountId);
+      const sessionKey = matchRoute(routerConfig, {
         phone: userId,
         channel: "slack",
         accountId: routeAccountId,
@@ -1828,9 +1883,21 @@ export class SlackSocketModeService {
         peerKind: "dm",
       })?.sessionKey;
       const session = sessionKey ? getSession(sessionKey) : null;
-      threads = session ? opsHomeThreadsFromSummaries(listSlackThreadsForSession(session).threads) : [];
+      if (!session) {
+        threadsError = "a sessão da sua DM ainda não existe (ela nasce na primeira mensagem)";
+      } else {
+        // The parent session may hold threads of other accounts or instances: only this app's own are shown.
+        const records = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey)).filter(
+          (record) => record.accountId === this.options.accountId && aliases.scopedAliases.includes(record.instanceId),
+        );
+        threads = opsHomeThreadsFromSummaries(records.map(summarizeSlackThread));
+      }
     } catch (error) {
-      threadsError = error instanceof Error ? error.message : String(error);
+      threadsError = "a leitura das threads falhou (detalhe no log do runner)";
+      log.warn("Slack owner Home could not read the threads", {
+        accountId: this.options.accountId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
     return buildSlackOpsHomeView({
       snapshot,

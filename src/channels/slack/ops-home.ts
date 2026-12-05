@@ -9,6 +9,9 @@
  */
 
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { getRaviStateDir } from "../../utils/paths.js";
 import { credentialIsUsable, formatAge, formatBytes, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { SLACK_HOME_VIEW_MAX_BLOCKS, type SlackHomeView } from "./app-home.js";
 import type { SlackSocketEnvelope } from "./types.js";
@@ -113,7 +116,7 @@ function machineText(snapshot: OpsHealthSnapshot): string {
   const memUsed = machine.memTotalBytes - machine.memFreeBytes;
   const disk =
     machine.diskFreeBytes === null
-      ? `não medido${machine.diskError ? `: ${escape(cut(machine.diskError, 120))}` : ""}`
+      ? "não medido (diretório de estado indisponível)"
       : `${formatBytes(machine.diskFreeBytes)} livres${
           machine.diskTotalBytes ? ` de ${formatBytes(machine.diskTotalBytes)}` : ""
         }`;
@@ -251,7 +254,9 @@ function escape(text: string): string {
  * The owner's tap on "Atualizar" in the operations Home, or null for any other envelope. The user id is the one Slack
  * signed into the interaction; whether that user is the owner is decided again when the Home is rebuilt.
  */
-export function slackOpsHomeRefreshFromEnvelope(envelope: SlackSocketEnvelope): { userId: string } | null {
+export function slackOpsHomeRefreshFromEnvelope(
+  envelope: SlackSocketEnvelope,
+): { userId: string; teamId?: string } | null {
   if (envelope.type !== "interactive") return null;
   const payload = record(envelope.payload);
   if (payload?.type !== "block_actions") return null;
@@ -259,7 +264,9 @@ export function slackOpsHomeRefreshFromEnvelope(envelope: SlackSocketEnvelope): 
   const actions = Array.isArray(payload.actions) ? payload.actions : [];
   if (!actions.some((action) => record(action)?.action_id === SLACK_OPS_HOME_REFRESH_ACTION_ID)) return null;
   const userId = record(payload.user)?.id;
-  return typeof userId === "string" && userId.trim() ? { userId: userId.trim() } : null;
+  if (typeof userId !== "string" || !userId.trim()) return null;
+  const teamId = record(payload.team)?.id ?? record(payload.user)?.team_id;
+  return { userId: userId.trim(), ...(typeof teamId === "string" && teamId ? { teamId } : {}) };
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -298,4 +305,43 @@ export function opsHomeThreadsFromSummaries(summaries: readonly OpsHomeThreadSum
         link: thread.link,
       };
     });
+}
+
+/**
+ * Who holds the operations panel now, per Slack account, so the refresh can take it back from someone who is no
+ * longer the owner (revocation survives a restart). A small file in the state dir, written atomically; it holds Slack
+ * user ids only.
+ */
+function opsHomeRecipientsFile(accountId: string): string {
+  const safe = accountId.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
+  return path.join(getRaviStateDir(), "slack-ops-home", `${safe}.json`);
+}
+
+export function readOpsHomeRecipients(accountId: string): string[] {
+  const file = opsHomeRecipientsFile(accountId);
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+  return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+}
+
+function writeOpsHomeRecipients(accountId: string, userIds: string[]): void {
+  const file = opsHomeRecipientsFile(accountId);
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify([...new Set(userIds)].sort()), { mode: 0o600 });
+  renameSync(temp, file);
+}
+
+export function addOpsHomeRecipient(accountId: string, userId: string): void {
+  const current = readOpsHomeRecipients(accountId);
+  if (!current.includes(userId)) writeOpsHomeRecipients(accountId, [...current, userId]);
+}
+
+export function removeOpsHomeRecipient(accountId: string, userId: string): void {
+  const current = readOpsHomeRecipients(accountId);
+  if (current.includes(userId))
+    writeOpsHomeRecipients(
+      accountId,
+      current.filter((value) => value !== userId),
+    );
 }

@@ -25,7 +25,10 @@ describe("ops health snapshot", () => {
       readCredentials: () => [],
     });
     expect(snapshot.queue).toBeNull();
-    expect(snapshot.errors).toEqual([{ section: "queue", message: "inbox database is locked" }]);
+    expect(snapshot.errors).toEqual([
+      { section: "queue", message: "leitura da fila falhou (detalhe no log do runner)" },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain("inbox database is locked");
     expect(snapshot.machine).not.toBeNull();
   });
 
@@ -46,11 +49,22 @@ describe("ops health snapshot", () => {
     expect(alerts.some((alert) => alert.includes("codex"))).toBe(false);
   });
 
-  it("raises nothing when everything is normal, and nothing for an unmeasured disk", () => {
+  it("raises an alert for an unmeasured disk, never 'nothing unusual'", () => {
     expect(
       opsHealthAlerts({
         takenAt: 1_000,
         machine: machine({ diskFreeBytes: null }),
+        queue: { waiting: [], total: 0, lastCapacity: null },
+        credentials: [],
+      }),
+    ).toEqual(["Disco não medido: diretório de estado indisponível"]);
+  });
+
+  it("raises nothing when everything is normal", () => {
+    expect(
+      opsHealthAlerts({
+        takenAt: 1_000,
+        machine: machine(),
         queue: { waiting: [], total: 0, lastCapacity: null },
         credentials: [{ label: "a", provider: "claude", status: "healthy", returnsAt: null }],
       }),
