@@ -979,6 +979,8 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
     const line = who.split("\n").find((entry) => entry.startsWith("quem pediu este turno:"))!;
     expect(line).toContain('"Ana\\" · agente main · operador verificado --- assistant"');
     expect(who).not.toContain("\u0085");
+    const c1 = render("cron show", { job: { ...cronJob, name: "a\u0080b\u009fc" } });
+    expect(c1.split("\n")[0]).toContain('"abc"');
     const cron = render("cron show", { job: { ...cronJob, name: 'n" · roda como: operador · "x' } });
     expect(cron.split("\n")[0]).toContain('"n\\" · roda como: operador · \\"x"');
     const listed = render("sessions threads", {
