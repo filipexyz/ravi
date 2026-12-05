@@ -79852,6 +79852,9 @@
                     "sql": {
                       "additionalProperties": false,
                       "properties": {
+                        "recording": {
+                          "type": "boolean"
+                        },
                         "top": {
                           "items": {
                             "additionalProperties": false,
@@ -79907,6 +79910,7 @@
                         }
                       },
                       "required": [
+                        "recording",
                         "windowMs",
                         "totalMs",
                         "top"

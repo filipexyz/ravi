@@ -83,9 +83,27 @@ describe("summarizeTraces", () => {
 });
 
 describe("runDaemonProfile", () => {
+  it("says the statements were not measured when the router does not time them", async () => {
+    const router = createQueryTimeWindow(() => 0);
+    const sampler = createJsSampler({
+      load: () => fakeApi([[{ timestamp: 0, frames: [] }], []]),
+      setTimer: () => ({}),
+    });
+    const report = await runDaemonProfile(1_000, {
+      sampler,
+      queryTime: router,
+      now: () => 0,
+      setProbe: () => 1,
+      clearProbe: () => {},
+      sleep: async () => {},
+    });
+    expect(report.sql.recording).toBe(false);
+  });
+
   it("reports lag, the window's own database time and the samples, then untaps and releases", async () => {
     let clock = 0;
     const router = createQueryTimeWindow(() => clock);
+    router.setRecording(true);
     router.record("SELECT before", 900);
     let probe: (() => void) | null = null;
     let cleared = false;
@@ -133,6 +151,7 @@ describe("runDaemonProfile", () => {
     expect(report.forMs).toBe(1_000);
     expect(report.loop).toEqual({ maxLagMs: 600, lateTicks: 1, probes: 2 });
     expect(report.cpuShare).toBe(0.5);
+    expect(report.sql.recording).toBe(true);
     expect(report.sql.top.map((entry) => entry.sql)).toEqual(["SELECT during"]);
     expect(report.js.frames[0]?.at).toBe("src/threads/wait.ts:7");
     expect(cleared).toBe(true);

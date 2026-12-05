@@ -114,6 +114,9 @@ export async function runDaemonProfile(forMs: number, deps: DaemonProfileDepende
   await deps.sampler.ensureStarted();
   const release = deps.sampler.hold();
   const window = createQueryTimeWindow(now);
+  // The run's window records only what the router times: when the router does not time statements, its report says
+  // "not measured" instead of an empty list that reads as "no database time".
+  window.setRecording(deps.queryTime.report(0).recording);
   const untap = deps.queryTime.tap(window);
   let maxLagMs = 0;
   let lateTicks = 0;

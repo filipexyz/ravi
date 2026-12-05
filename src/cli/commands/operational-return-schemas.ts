@@ -4015,7 +4015,14 @@ export const daemonProfileReturnSchema = z
     forMs: z.number(),
     loop: z.object({ maxLagMs: z.number(), lateTicks: z.number(), probes: z.number() }).strict(),
     cpuShare: z.number().nullable(),
-    sql: z.object({ windowMs: z.number(), totalMs: z.number(), top: z.array(profileStatementSchema) }).strict(),
+    sql: z
+      .object({
+        recording: z.boolean(),
+        windowMs: z.number(),
+        totalMs: z.number(),
+        top: z.array(profileStatementSchema),
+      })
+      .strict(),
     js: z
       .object({
         samples: z.number(),

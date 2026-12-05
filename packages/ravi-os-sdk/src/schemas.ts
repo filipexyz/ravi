@@ -71776,6 +71776,9 @@ export const DaemonProfileReturnSchema = {
     "sql": {
       "additionalProperties": false,
       "properties": {
+        "recording": {
+          "type": "boolean"
+        },
         "top": {
           "items": {
             "additionalProperties": false,
@@ -71831,6 +71834,7 @@ export const DaemonProfileReturnSchema = {
         }
       },
       "required": [
+        "recording",
         "windowMs",
         "totalMs",
         "top"

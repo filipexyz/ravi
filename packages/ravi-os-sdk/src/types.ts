@@ -13622,6 +13622,7 @@ export type DaemonProfileReturn = {
     probes: number;
   };
   sql: {
+    recording: boolean;
     top: Array<{
       callers: Array<{
         at: string;

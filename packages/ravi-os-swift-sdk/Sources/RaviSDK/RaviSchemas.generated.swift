@@ -72466,6 +72466,9 @@ public enum RaviSchemas {
       "sql": {
         "additionalProperties": false,
         "properties": {
+          "recording": {
+            "type": "boolean"
+          },
           "top": {
             "items": {
               "additionalProperties": false,
@@ -72521,6 +72524,7 @@ public enum RaviSchemas {
           }
         },
         "required": [
+          "recording",
           "windowMs",
           "totalMs",
           "top"
