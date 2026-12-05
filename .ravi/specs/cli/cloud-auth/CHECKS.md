@@ -29,14 +29,18 @@
   and the gateway for the six refusal codes x 3 places x 8 reason shapes (a hyphen,
   camelCase, 64 and 65 characters, 129 letters outside the BMP, 300 characters, a
   catalog reason) x with/without a message x with/without a structured issue x 3
-  client methods (about 1,500 responses): the title is the same before and after
+  client methods (1,728 responses, the authority document 404 included): the title is the same before and after
   the gateway, the structured issue sits beside it and never replaces it, the
   marker is present and nothing of the message or the reason is echoed. A phrase
   of the catalog quoted in a message with no stamp, a stamped envelope whose text
   carries a key, a dump or several lines, and a local error (no status) keep their
   own behavior. Mutants that die: stamp not set, stamp ignored by the reader,
   reader without the text guards, sign of a named reason read in one place only,
-  a length cap on the reason. Surviving by design: none known.
+  a length cap on the reason, the stamp read or relayed on a code outside the six,
+  the stamp kept as a control field or on a non-`true` value, the wrappers
+  (`withTurnLinkFlow`, `withImportProgress`) dropping `consoleNamedReason` or
+  `consoleCode`, the Bases and Library adapters putting the HTTP message back as
+  title, and a `details` of a Console response carrying the stamp. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

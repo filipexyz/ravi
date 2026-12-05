@@ -736,3 +736,27 @@ describe("the stamp of the local envelope is exactly true on a refusal code, wha
     expect(wrapped.consoleCode).toBe("SOMETHING_NEW");
   });
 });
+
+describe("only the CLI stamps: a Console `details` never carries the stamp", () => {
+  it("CloudAuthError drops it, so no path that spreads error.details can forge it on a refusal code", () => {
+    const error = new CloudAuthError("PAYLOAD_INVALID", "x", {
+      status: 400,
+      details: { reason: "slug_unavailable", consoleRefusal: true },
+    });
+    expect(error.details).toEqual({ reason: "slug_unavailable" });
+    const forged = new ContractError("pages read", "PAYLOAD_INVALID", "x", CONTRACT_EXIT_ERROR, {
+      cause: "x",
+      context: { operation: "pages read" },
+      ...(error.details ?? {}),
+    });
+    expect(forged.envelope().error.consoleRefusal).toBeUndefined();
+  });
+
+  it("the producer's own stamp still reaches the envelope", () => {
+    const envelope = cloudErrorToContractError(
+      "pages domains",
+      new CloudAuthError("PAYLOAD_INVALID", "x", { status: 400, details: { reason: "slug_unavailable" } }),
+    ).envelope().error;
+    expect(envelope.consoleRefusal).toBe(true);
+  });
+});

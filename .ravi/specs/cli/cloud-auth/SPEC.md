@@ -378,7 +378,13 @@ gateway reader keeps the title the CLI wrote, for every refusal code, whatever
 structured issues come with it (an issue names the field, it never replaces the
 refusal). The text of a stamped title still passes the reader's guards (one line,
 bounded, no key, no provider dump). A phrase of the catalog quoted in a message that
-carries no stamp changes nothing. The message of the HTTP
+carries no stamp changes nothing. The stamp is written only by the CLI: it is read on the
+six refusal codes alone (one list shared by the producer and the reader), it is exactly the
+boolean `true` on the local envelope (it is not a control field copied from `details`), a
+`details` object that came from a Console response never carries it (`CloudAuthError`
+drops it), and the adapters that rewrite a refusal's title (Bases, the Library conflict)
+keep the shared projection's title when it is present. The wrappers that rebuild a
+`CloudAuthError` keep `consoleNamedReason` and `consoleCode`. The message of the HTTP
 response decides nothing for a projected refusal: it is neither the title, nor a
 source of issues, nor a reason to omit the marker (a response message can start
 with any prefix the local sanitizer trusts, "Console request failed." included).

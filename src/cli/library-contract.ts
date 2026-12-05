@@ -297,7 +297,11 @@ export async function withLibraryContract<T>(
       const reason = typeof error.details?.reason === "string" ? error.details.reason : undefined;
       const copy = error.code === "CONFLICT" && reason ? libraryConflictCopy(op, reason, profile) : null;
       // A Library conflict this side has no copy for keeps the Console's own words.
-      const consoleMessage = error.code === "CONFLICT" ? sanitizePublicContractMessage(error.message) : undefined;
+      // A conflict the Console named a reason for (the stamp) reads as the shared projection's title, never as the HTTP message.
+      const consoleMessage =
+        error.code === "CONFLICT" && base.details.consoleRefusal !== true
+          ? sanitizePublicContractMessage(error.message)
+          : undefined;
       const target = conflictTarget(error.details);
       const taken =
         reason?.startsWith("slug_taken") && target.ref
