@@ -125,16 +125,18 @@ function lastToldAt(band: DiskNoticeBand, last: DiskOwnerNoticeState): number | 
 }
 
 /** A recorded time this far ahead of the sample is a clock error, not a notice told in the future. */
-export const DISK_OWNER_FUTURE_TOLERANCE_MS = 3_600_000;
+export const DISK_OWNER_FUTURE_TOLERANCE_MS = 10 * 60_000;
 
 /**
  * Drops the recorded times that lie in the future of the sample by more than the tolerance (a clock
  * that jumped ahead once and was fixed). A stamp from the future says nothing about when the owner
  * was really told, and it stays in the database across restarts, so any reading of it as "told at
  * the sample" would restart the 24 h on every reboot and push the reminder further each time. A band
- * left without a record counts as never told: it speaks now, at most once more than it already did,
- * and is stamped with the real time. A clock that merely went back a few minutes (inside the
- * tolerance) is kept as it is.
+ * left without a record counts as never told: it speaks now and is stamped with the real time. If the
+ * database keeps refusing the save, each daemon restart can speak once more (the base spoke on every
+ * cycle). A clock that merely went back a few minutes (inside the tolerance, 10 min) is kept as it is;
+ * a stamp that crosses into the tolerance only after a restart with a refused save can still hold a
+ * band for up to that tolerance plus the part of the 24 h it was ahead (known residual).
  */
 export function dropFutureStamps(last: DiskOwnerNoticeState | null, sampleNow: number): DiskOwnerNoticeState | null {
   if (!last) return null;
@@ -393,8 +395,15 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   let last = dropFutureStamps(loaded.last, sampleNow);
   let dbRev = loaded.dbRev;
   const now = trustedNow(sampleNow, last);
-  if (last && loaded.unsaved && input.execute) {
-    // The write the last sweep could not do: try again, and build on what was saved.
+  // A dropped stamp is only worth anything once it is saved: left in the database it would come back
+  // to life when the real clock got within the tolerance of it, and hold the band quiet for 24 h from a
+  // date nobody was told on. So a sweep that dropped one saves at once, whatever the band and even when
+  // nothing else changed (disk back above the warn line, exactly at the recovery edge).
+  const stamps = (state: DiskOwnerNoticeState | null) => JSON.stringify([state?.notified, state?.seenAt]);
+  const dropped = stamps(last) !== stamps(loaded.last);
+  if (last && (loaded.unsaved || dropped) && input.execute) {
+    // The write the last sweep could not do, or the drop of a stamp from the future: save it now and
+    // build on what was saved.
     ({ state: last, dbRev } = saveNoticeState(last, dbRev, now));
   }
   if (band === "ok") {

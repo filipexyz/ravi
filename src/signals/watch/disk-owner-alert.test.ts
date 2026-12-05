@@ -454,9 +454,9 @@ describe("disk owner alert with signals off", () => {
     // A silent sweep that only moves the minimum saves the clock it saw.
     await tick(start + 3_600_000, 12);
     expect(marker().seenAt).toBe(start + 3_600_000);
-    // 30 minutes after the notice the clock reads half an hour before the last save: still trusted at 10:00.
+    // Five minutes before the last save (inside the tolerance): the sample is read as that save, 10:00.
     resetDiskOwnerAlertProcessState();
-    await tick(start + 1_800_000, 3);
+    await tick(start + 3_600_000 - 5 * 60_000, 3);
     expect(marker().notified.critical).toBe(start + 3_600_000);
     expect(marker().notified.warn).toBe(start);
   });
@@ -821,7 +821,7 @@ describe("disk owner alert with signals off", () => {
     expect(sent).toEqual([20 * min, day + 20 * min]);
   });
 
-  it("a clock ahead for two sweeps with the disk standing still: the clamp is saved and the reminders resume (review B1, round 6)", async () => {
+  it("a clock ahead for two sweeps with the disk standing still: the drop is saved and the reminders resume (review B1, round 6)", async () => {
     const sent: number[] = [];
     const day = 86_400_000;
     const min = 60_000;
@@ -844,7 +844,7 @@ describe("disk owner alert with signals off", () => {
     await tick(start + 30 * day);
     await tick(start + 30 * day + 10 * min);
     expect(sent).toHaveLength(2);
-    // The clock is right again and the disk does not move: no new minimum to save, only the clamp.
+    // The clock is right again and the disk does not move: no new minimum to save, only the drop.
     for (let at = start + 20 * min; at <= start + 3 * day; at += 10 * min) await tick(at);
     expect(sent.slice(2).map((at) => at - start)).toEqual([20 * min, day + 20 * min, 2 * day + 20 * min]);
     expect(marker().notified.critical).toBeLessThanOrEqual(start + 3 * day);
@@ -888,6 +888,86 @@ describe("disk owner alert with signals off", () => {
     await tick(start + day + 20 * min, 14);
     await tick(start + day + 30 * min, 14);
     expect(sent).toHaveLength(2);
+  });
+
+  it("the drop of a stamp from the future is saved even when the disk is back above the warn line (review B1/B7, round 7)", async () => {
+    const sent: number[] = [];
+    const hour = 3_600_000;
+    const day = 86_400_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const ahead = 30 * day;
+    const tick = (at: number, gib: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(gib) as never,
+        notifyOwner: async () => {
+          sent.push(at);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    const marker = () =>
+      JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+        notified: { critical?: number };
+        below?: boolean;
+      };
+    // Critical told by a clock 30 days ahead, and the disk recovers with the clock still ahead.
+    await tick(start + ahead, 3);
+    await tick(start + ahead + hour, 60);
+    expect(marker().below).toBe(false);
+    // The clock is fixed and the disk stays fine: nothing else writes, but the stamp from the future goes.
+    await tick(start + 2 * hour, 60);
+    expect(marker().notified.critical).toBeUndefined();
+    // Exactly at the recovery edge (20 GiB) the same holds: the episode stays open and the stamp still goes.
+    await tick(start + ahead - hour, 3);
+    await tick(start + ahead - hour + 10 * 60_000, 20);
+    expect(marker().notified.critical).toBe(start + ahead - hour);
+    // The real clock gets close to the old stamp: a critical fall is told at once, not 24 h after a date
+    // nobody was told on.
+    sent.length = 0;
+    await tick(start + ahead - 30 * 60_000, 60);
+    await tick(start + ahead - 20 * 60_000, 3);
+    expect(sent).toEqual([]);
+    await tick(start + ahead - hour + 24 * hour, 3);
+    expect(sent).toEqual([start + ahead - hour + 24 * hour]);
+  });
+
+  it("a stamp 25 h ahead that is only 40 minutes ahead at the restart is dropped too (review B6, 25 h variant)", async () => {
+    const sent: number[] = [];
+    const hour = 3_600_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 23, 30, 0);
+    const tick = (at: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    await tick(start);
+    // The clock jumps 25 h ahead for two sweeps: the stamp of the second one reaches the database.
+    await tick(start + 25 * hour);
+    await tick(start + 25 * hour + 10 * min);
+    sent.length = 0;
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_CONSTRAINT_TRIGGER: refused");
+    });
+    const fixed = start + 20 * min;
+    try {
+      for (let at = fixed; at < fixed + 24 * hour; at += 10 * min) await tick(at);
+      expect(sent).toEqual([fixed]);
+    } finally {
+      spy.mockRestore();
+    }
+    // The restart lands at the due time, when the stamp from the jump is only 40 minutes ahead.
+    resetDiskOwnerAlertProcessState();
+    await tick(fixed + 24 * hour);
+    expect(sent).toEqual([fixed, fixed + 24 * hour]);
   });
 
   it("still warns the owner when the marker cannot be written", async () => {
