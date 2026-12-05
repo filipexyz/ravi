@@ -126,7 +126,7 @@ function message(input: {
     actorType: input.actorType,
     contactId: input.contactId ?? null,
     agentId: input.agentId ?? null,
-    content: { text: input.text ?? "ok" },
+    content: { text: input.text ?? "ok, pode seguir" },
   }).message;
 }
 
@@ -214,7 +214,9 @@ describe("answer provenance comes from a person's stored message", () => {
     const answered = await runWithContext(caller(PARENT), () =>
       answerDecision(decision.id, "Sim", "luis", "1795720122.922989"),
     );
-    expect(answered.answeredBy).toBe(`${PARENT} (for luis [source contact:${OWNER} message:${msg.id}])`);
+    expect(answered.answeredBy).toBe(
+      `${PARENT} [answerer:parent] (for luis [source contact:${OWNER} message:${msg.id}])`,
+    );
     const sourceRow = getDb()
       .query("SELECT snapshot_json AS s FROM decision_history WHERE decision_id=? AND type='answer-source'")
       .get(decision.id) as { s: string };
@@ -348,7 +350,7 @@ describe("the source is tied to the question's time and chat", () => {
       contactId: OWNER,
       chatId: origin.chatId!,
     });
-    expect(resolveDecisionAnswerSource(decision, inThread.id, "ok").messageId).toBe(inThread.id);
+    expect(resolveDecisionAnswerSource(decision, inThread.id, "pode seguir").messageId).toBe(inThread.id);
     const owners = message({ providerMessageId: "shared-ts", actorType: "contact", contactId: OWNER });
     const group = dbUpsertChat({
       channel: "slack",
@@ -357,7 +359,7 @@ describe("the source is tied to the question's time and chat", () => {
       chatType: "group",
     });
     message({ providerMessageId: "shared-ts", actorType: "contact", contactId: "someone", chatId: group.id });
-    expect(resolveDecisionAnswerSource(decision, "shared-ts", "ok").messageId).toBe(owners.id);
+    expect(resolveDecisionAnswerSource(decision, "shared-ts", "pode seguir").messageId).toBe(owners.id);
   });
 
   it("accepts the owner's answer written in a thread of their DM, by Ravi id and by the Slack id (27/11 case)", async () => {

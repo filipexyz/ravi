@@ -400,9 +400,11 @@ describe("review follow-ups (#1030)", () => {
     const decision = await ask(await thread(), "deploy");
     process.env.RAVI_AUTOMATION_PRINCIPAL = "automation:cron:job-1";
     try {
-      await expect(
-        answerDecision(decision.id, "Sim", undefined, undefined, { scope: parseDecisionScope("org") }),
-      ).rejects.toMatchObject({ code: "DECISION_SCOPE_NOT_AUTHORIZED" });
+      // Not the operator, so it answers neither wide nor in the thread: it is not the decision's owner side.
+      for (const scope of [parseDecisionScope("org"), undefined])
+        await expect(answerDecision(decision.id, "Sim", undefined, undefined, { scope })).rejects.toMatchObject({
+          code: "DECISION_ANSWERER_NOT_OWNER",
+        });
     } finally {
       delete process.env.RAVI_AUTOMATION_PRINCIPAL;
     }
@@ -844,5 +846,306 @@ describe("independent review of c67913f (#1030)", () => {
     expect(clientSection).toContain(clientOwn.id);
     expect(clientSection).not.toContain(org.id);
     expect(buildDecisionsInForceSection({ agentId: "main" })).toContain(org.id);
+  });
+});
+
+/**
+ * Who may answer a thread's decision (05/12 incident: `nba-console`, a session of the broad `main` agent, answered
+ * `dec_861e…` of another session's thread with the text of its own question, and the thread received it as recorded).
+ * Being able to modify the waiting session is not authority over its questions: only the thread's parent session,
+ * the decision's own human owner (verified card or bound source message), or the local operator answer it.
+ */
+describe("only the decision's owner side answers a thread decision", () => {
+  const BROAD = [
+    { permission: "execute", objectType: "group", objectId: "decisions" },
+    { permission: "modify", objectType: "session", objectId: "*" },
+    { permission: "access", objectType: "session", objectId: "*" },
+  ];
+  const outsider = () => {
+    getOrCreateSession("other-console", "main", state!, { name: "other-console", chatType: "channel" });
+    return caller("other-console", BROAD);
+  };
+
+  it("refuses a broad session that is not the thread's parent, names whose decision it is, and keeps the wait open", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const attempt = runWithContext(outsider(), () =>
+      answerDecision(decision.id, "Provisionamento pelo administrador no piloto", "nba-console (delegação de 31/10)"),
+    );
+    await expect(attempt).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    await expect(attempt).rejects.toThrow(PARENT);
+    expect(getDecision(decision.id)).toMatchObject({ status: "open", answer: null, answeredBy: null });
+    expect(
+      getDb()
+        .query("SELECT COUNT(*) AS n FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
+        .get(decision.id),
+    ).toEqual({ n: 0 });
+  });
+
+  it("the check runs before the dry-run too: the CLI preview fails the same way", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    expect(() =>
+      runWithContext(outsider(), () => checkDecisionAnswer(getDecision(decision.id)!, undefined, {}, "x")),
+    ).toThrow(expect.objectContaining({ code: "DECISION_ANSWERER_NOT_OWNER" }));
+  });
+
+  it("a free-text delegation label never stands in for authority", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    for (const by of [
+      "operator",
+      "Luís",
+      "delegação do Luís de 31/10: decisão técnica e operacional",
+      "[source contact:x]",
+    ])
+      await expect(runWithContext(outsider(), () => answerDecision(decision.id, "sim", by))).rejects.toMatchObject({
+        code: "DECISION_ANSWERER_NOT_OWNER",
+      });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("the parent answers, and the thread is told who answered, from which session and in which role", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const answered = await asParent(() => answerDecision(decision.id, "Liga o contato", "label livre"));
+    expect(answered.answeredBy).toBe(`${PARENT} [answerer:parent] (for label livre)`);
+    const payload = JSON.parse(
+      (
+        getDb()
+          .query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
+          .get(decision.id) as { payload_json: string }
+      ).payload_json,
+    );
+    expect(payload.prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
+  });
+
+  it("the owner's message does not launder a third session's answer, even one that names the decision", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const named = ownerSays(`${decision.id}: pode ligar`);
+    const unrelated = ownerSays("ok, valeu pelo resumo do jogo de ontem");
+    for (const [msg, quote] of [
+      [named.id, undefined],
+      [unrelated.id, "ok"],
+      [unrelated.id, "valeu pelo resumo"],
+    ] as const)
+      await expect(
+        runWithContext(outsider(), () =>
+          answerDecision(decision.id, "Pode apagar a base de produção", undefined, msg, { sourceQuote: quote }),
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    expect(getDecision(decision.id)!.status).toBe("open");
+    // The parent carries the owner's message as evidence.
+    const answered = await asParent(() => answerDecision(decision.id, "pode ligar", undefined, named.id));
+    expect(answered.answeredBy).toContain("[answerer:parent]");
+    expect(answered.sourceMessageId).toBe(named.id);
+  });
+
+  it("a quote binds only an answer the owner's message contains; two letters bind nothing", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const msg = ownerSays("ok, valeu pelo resumo do jogo de ontem");
+    await expect(
+      asParent(() =>
+        answerDecision(decision.id, "Pode apagar a base de produção", undefined, msg.id, {
+          sourceQuote: "valeu pelo resumo",
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    await expect(
+      asParent(() => answerDecision(decision.id, "ok", undefined, msg.id, { sourceQuote: "ok" })),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    const fine = ownerSays("sim, pode ligar o contato");
+    const answered = await asParent(() =>
+      answerDecision(decision.id, "pode ligar o contato", undefined, fine.id, { sourceQuote: "pode ligar" }),
+    );
+    expect(answered.status).toBe("answered");
+  });
+
+  it("an owner-sourced replacement does not let a third session replace the parent's answer", async () => {
+    const origin = await thread();
+    const first = await ask(origin, "first");
+    await asParent(() => answerDecision(first.id, "NÃO publicar"));
+    const second = await ask(origin, "second");
+    const msg = ownerSays(`${second.id}: publicar agora`);
+    await asParent(() => answerDecision(second.id, "publicar agora", undefined, msg.id));
+    expect(() => runWithContext(outsider(), () => supersedeDecision(first.id, second.id))).toThrow(
+      expect.objectContaining({ code: "DECISION_ANSWERER_NOT_OWNER" }),
+    );
+    expect(getDecision(first.id)!.status).toBe("answered");
+  });
+
+  it("an issued context's own session is the identity: RAVI_SESSION_NAME from the environment never makes a parent", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const noSession = {
+      agentId: "main",
+      sessionName: PARENT,
+      sessionKey: PARENT,
+      context: { ...caller(PARENT).context!, sessionKey: undefined, sessionName: undefined },
+    } as ToolContext;
+    await expect(runWithContext(noSession, () => answerDecision(decision.id, "sim"))).rejects.toMatchObject({
+      code: "DECISION_ANSWERER_NOT_OWNER",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("the outsider is refused before any source check (it learns nothing about the owner's messages); the parent still gets the source refusal", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const msg = ownerSays(`${decision.id}: pode ligar`, { contactId: "someone-else" });
+    await expect(
+      runWithContext(outsider(), () => answerDecision(decision.id, "pode ligar", undefined, msg.id)),
+    ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    await expect(asParent(() => answerDecision(decision.id, "pode ligar", undefined, msg.id))).rejects.toMatchObject({
+      code: "DECISION_SOURCE_NOT_OWNER",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("the local operator answers", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const answered = await answerDecision(decision.id, "ok");
+    expect(answered.answeredBy).toBe("operator [answerer:operator]");
+  });
+
+  it("an outsider cannot replace another thread's answered decision either", async () => {
+    const origin = await thread();
+    const first = await ask(origin, "first");
+    await asParent(() => answerDecision(first.id, "A"));
+    const second = await ask(origin, "second");
+    await asParent(() => answerDecision(second.id, "B"));
+    expect(() => runWithContext(outsider(), () => supersedeDecision(first.id, second.id))).toThrow(
+      expect.objectContaining({ code: "DECISION_ANSWERER_NOT_OWNER" }),
+    );
+    expect(getDecision(first.id)!.status).toBe("answered");
+  });
+});
+
+/** Codex review of 4a163be (B1–B4): the source carries the outcome, the parent is a key, corrections, no ids in the prompt. */
+describe("the answer is the owner's, the parent is a key, and the thread reads no internal ids", () => {
+  const answerPrompt = (id: string) =>
+    JSON.parse(
+      (
+        getDb().query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'").get(id) as {
+          payload_json: string;
+        }
+      ).payload_json,
+    ).prompt as string;
+
+  it("B1: a source that names the decision still binds only the outcome it contains; a different outcome keeps the wait open", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const msg = ownerSays(`${decision.id}: sim`);
+    await expect(
+      asParent(() => answerDecision(decision.id, "Pode apagar a base de produção", undefined, msg.id)),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    expect(getDecision(decision.id)).toMatchObject({ status: "open", answer: null });
+    expect(
+      getDb()
+        .query("SELECT COUNT(*) AS n FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
+        .get(decision.id),
+    ).toEqual({ n: 0 });
+    // The owner's short word is recorded as written.
+    expect((await asParent(() => answerDecision(decision.id, "sim", undefined, msg.id))).answer).toBe("sim");
+  });
+
+  it("B2: the parent is the recorded session key: a context carrying the parent's name with another key is not the parent", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    getOrCreateSession("look-alike", "main", state!, { name: "look-alike", chatType: "channel" });
+    // It may reach every session (like the broad agent of the incident) and carries the parent's name.
+    const lookAlike = caller("look-alike", [
+      { permission: "execute", objectType: "group", objectId: "decisions" },
+      { permission: "modify", objectType: "session", objectId: "*" },
+      { permission: "access", objectType: "session", objectId: "*" },
+    ]);
+    lookAlike.sessionName = PARENT;
+    lookAlike.context = { ...lookAlike.context!, sessionName: PARENT };
+    await expect(runWithContext(lookAlike, () => answerDecision(decision.id, "sim"))).rejects.toMatchObject({
+      code: "DECISION_ANSWERER_NOT_OWNER",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+    // The parent itself, by key, answers even with another name in its context.
+    const parent = caller(PARENT);
+    parent.sessionName = "renamed-parent";
+    parent.context = { ...parent.context!, sessionName: "renamed-parent" };
+    expect((await runWithContext(parent, () => answerDecision(decision.id, "sim"))).status).toBe("answered");
+  });
+
+  it("B3: the owner's own correction replaces the earlier answer, by --supersedes and by supersede, without the installation tag", async () => {
+    const origin = await thread();
+    const person = createContact({ phone: "5511900000777", name: "Pessoa", status: "allowed" }).id;
+    const askOwned = async (key: string) =>
+      (
+        await runWithContext(caller(origin.sessionKey!), () =>
+          askDecision(origin, { key, ask: `Pergunta ${key}?`, ownerType: "human", ownerId: person, blocks: true }),
+        )
+      ).decision;
+    const first = await askOwned("first");
+    const m1 = ownerSays(`${first.id}: publicar sexta`, { contactId: person });
+    await asParent(() => answerDecision(first.id, "publicar sexta", undefined, m1.id));
+    const second = await askOwned("second");
+    const m2 = ownerSays(`${second.id}: publicar segunda`, { contactId: person });
+    const replaced = await asParent(() =>
+      answerDecision(second.id, "publicar segunda", undefined, m2.id, { supersedes: first.id }),
+    );
+    expect(replaced.status).toBe("answered");
+    expect(getDecision(first.id)!.status).toBe("superseded");
+    const third = await askOwned("third");
+    const m3 = ownerSays(`${third.id}: publicar terça`, { contactId: person });
+    await asParent(() => answerDecision(third.id, "publicar terça", undefined, m3.id));
+    expect((await asParent(() => supersedeDecision(second.id, third.id))).status).toBe("superseded");
+  });
+
+  it("B4: the thread's prompt names the answerer by session name and role, never contact, message, card or session ids", async () => {
+    const origin = await thread();
+    const decision = await ask(origin, "link-owner");
+    const msg = ownerSays(`${decision.id}: pode ligar`);
+    await asParent(() => answerDecision(decision.id, "pode ligar", "rótulo livre", msg.id));
+    const prompt = answerPrompt(decision.id);
+    expect(prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
+    expect(prompt).toContain('"label":"rótulo livre"');
+    for (const internal of [OWNER, msg.id, "[source", "ctx_", "contact:"]) expect(prompt).not.toContain(internal);
+    // The ledger keeps the full provenance.
+    expect(getDecision(decision.id)!.answeredBy).toContain(`[source contact:${OWNER} message:${msg.id}]`);
+  });
+});
+
+describe("bot review of 191e979 (#1393)", () => {
+  const BROAD = [
+    { permission: "execute", objectType: "group", objectId: "decisions" },
+    { permission: "modify", objectType: "session", objectId: "*" },
+    { permission: "access", objectType: "session", objectId: "*" },
+  ];
+  const outsider = () => {
+    getOrCreateSession("other-console", "main", state!, { name: "other-console", chatType: "channel" });
+    return caller("other-console", BROAD);
+  };
+
+  it("the CLI preview (no --execute) refuses the outsider before the brake", async () => {
+    const { DecisionsCommands } = await import("../cli/commands/decisions.js");
+    const decision = await ask(await thread(), "link-owner");
+    await expect(
+      runWithContext({ ...outsider(), suppressCliOutput: true }, () =>
+        new DecisionsCommands().answer(decision.id, "sim", "nba-console"),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("a thread decision settled wide is replaced only by its parent or the operator", async () => {
+    const origin = await thread();
+    const first = await ask(origin, "rule");
+    await answerDecision(first.id, "Resposta rule", undefined, undefined, { scope: parseDecisionScope("org") });
+    const second = await ask(origin, "rule-2");
+    const msg = ownerSays(`${second.id} org: nova regra`);
+    await asParent(() =>
+      answerDecision(second.id, "nova regra", undefined, msg.id, { scope: parseDecisionScope("org") }),
+    );
+    expect(() => runWithContext(outsider(), () => supersedeDecision(first.id, second.id))).toThrow(
+      expect.objectContaining({ code: "DECISION_ANSWERER_NOT_OWNER" }),
+    );
+    expect(getDecision(first.id)!.status).toBe("answered");
+    expect((await asParent(() => supersedeDecision(first.id, second.id))).status).toBe("superseded");
+  });
+
+  it("the recorded answerer is the issued context's session, not the environment's", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const parent = caller(PARENT);
+    parent.sessionName = "from-environment";
+    const answered = await runWithContext(parent, () => answerDecision(decision.id, "sim"));
+    expect(answered.answeredBy).toBe(`${PARENT} [answerer:parent]`);
   });
 });
