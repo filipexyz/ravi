@@ -916,23 +916,83 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(payload.prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
   });
 
-  it("the owner's bound source message authorizes any session that can reach the thread", async () => {
+  it("the owner's message does not launder a third session's answer, even one that names the decision", async () => {
     const decision = await ask(await thread(), "link-owner");
-    const msg = ownerSays(`${decision.id}: pode ligar`);
-    const answered = await runWithContext(outsider(), () =>
-      answerDecision(decision.id, "pode ligar", undefined, msg.id),
-    );
-    expect(answered.status).toBe("answered");
-    expect(answered.answeredBy).toContain("[answerer:owner_source]");
-    expect(answered.sourceMessageId).toBe(msg.id);
+    const named = ownerSays(`${decision.id}: pode ligar`);
+    const unrelated = ownerSays("ok, valeu pelo resumo do jogo de ontem");
+    for (const [msg, quote] of [
+      [named.id, undefined],
+      [unrelated.id, "ok"],
+      [unrelated.id, "valeu pelo resumo"],
+    ] as const)
+      await expect(
+        runWithContext(outsider(), () =>
+          answerDecision(decision.id, "Pode apagar a base de produção", undefined, msg, { sourceQuote: quote }),
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    expect(getDecision(decision.id)!.status).toBe("open");
+    // The parent carries the owner's message as evidence.
+    const answered = await asParent(() => answerDecision(decision.id, "pode ligar", undefined, named.id));
+    expect(answered.answeredBy).toContain("[answerer:parent]");
+    expect(answered.sourceMessageId).toBe(named.id);
   });
 
-  it("someone else's message is no source, so it does not authorize the outsider either", async () => {
+  it("a quote binds only an answer the owner's message contains; two letters bind nothing", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const msg = ownerSays("ok, valeu pelo resumo do jogo de ontem");
+    await expect(
+      asParent(() =>
+        answerDecision(decision.id, "Pode apagar a base de produção", undefined, msg.id, {
+          sourceQuote: "valeu pelo resumo",
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    await expect(
+      asParent(() => answerDecision(decision.id, "ok", undefined, msg.id, { sourceQuote: "ok" })),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    const fine = ownerSays("sim, pode ligar o contato");
+    const answered = await asParent(() =>
+      answerDecision(decision.id, "pode ligar o contato", undefined, fine.id, { sourceQuote: "pode ligar" }),
+    );
+    expect(answered.status).toBe("answered");
+  });
+
+  it("an owner-sourced replacement does not let a third session replace the parent's answer", async () => {
+    const origin = await thread();
+    const first = await ask(origin, "first");
+    await asParent(() => answerDecision(first.id, "NÃO publicar"));
+    const second = await ask(origin, "second");
+    const msg = ownerSays(`${second.id}: publicar agora`);
+    await asParent(() => answerDecision(second.id, "publicar agora", undefined, msg.id));
+    expect(() => runWithContext(outsider(), () => supersedeDecision(first.id, second.id))).toThrow(
+      expect.objectContaining({ code: "DECISION_ANSWERER_NOT_OWNER" }),
+    );
+    expect(getDecision(first.id)!.status).toBe("answered");
+  });
+
+  it("an issued context's own session is the identity: RAVI_SESSION_NAME from the environment never makes a parent", async () => {
+    const decision = await ask(await thread(), "link-owner");
+    const noSession = {
+      agentId: "main",
+      sessionName: PARENT,
+      sessionKey: PARENT,
+      context: { ...caller(PARENT).context!, sessionKey: undefined, sessionName: undefined },
+    } as ToolContext;
+    await expect(runWithContext(noSession, () => answerDecision(decision.id, "sim"))).rejects.toMatchObject({
+      code: "DECISION_ANSWERER_NOT_OWNER",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("the outsider is refused before any source check (it learns nothing about the owner's messages); the parent still gets the source refusal", async () => {
     const decision = await ask(await thread(), "link-owner");
     const msg = ownerSays(`${decision.id}: pode ligar`, { contactId: "someone-else" });
     await expect(
       runWithContext(outsider(), () => answerDecision(decision.id, "pode ligar", undefined, msg.id)),
-    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NOT_OWNER" });
+    ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    await expect(asParent(() => answerDecision(decision.id, "pode ligar", undefined, msg.id))).rejects.toMatchObject({
+      code: "DECISION_SOURCE_NOT_OWNER",
+    });
     expect(getDecision(decision.id)!.status).toBe("open");
   });
 

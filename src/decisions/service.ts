@@ -185,19 +185,24 @@ function assertNotWaitingWorker(origin: DecisionOrigin): void {
 
 /**
  * In which role the caller answers a decision. Reaching the waiting session (a broad agent may modify every session)
- * is not authority over its questions: a thread's decision is answered by its parent session, by its own human owner
- * (verified card or a bound source message), or by the local operator. A free-text `--by` label is provenance only.
+ * is not authority over its questions: a thread's decision is answered by its parent session (which may cite the
+ * owner's message as source), by its own human owner on the card, or by the local operator. The owner's message is
+ * evidence the authorized side carries, never a pass for a third session (a broad session can read and quote any DM
+ * of the owner). A free-text `--by` label is provenance only.
  * A task's decision keeps the task's own authorization.
  */
-export type DecisionAnswererRole = "parent" | "owner_card" | "owner_source" | "operator" | "task";
+export type DecisionAnswererRole = "parent" | "owner_card" | "operator" | "task";
 
 function callerIsThreadParent(decision: Decision): boolean {
   const record = getSlackThreadLifecycle(decision.origin.id);
   if (!record?.parentSessionKey) return false;
   const ctx = getScopeContext();
+  // With an issued context, its own session is the identity; the environment's RAVI_SESSION_* never stands in for it.
+  const sessionKey = ctx?.context ? ctx.context.sessionKey : ctx?.sessionKey;
+  const sessionName = ctx?.context ? ctx.context.sessionName : ctx?.sessionName;
   const parent = resolveSession(record.parentSessionKey);
   return [record.parentSessionKey, parent?.sessionKey, parent?.name].some(
-    (ref) => ref && (ref === ctx?.sessionKey || ref === ctx?.sessionName),
+    (ref) => ref && (ref === sessionKey || ref === sessionName),
   );
 }
 
@@ -211,17 +216,17 @@ function notDecisionAnswerer(decision: Decision): never {
   const owner = decision.ownerType === "human" && decision.ownerId ? `contact ${decision.ownerId}` : decision.ownerType;
   throw new DecisionError(
     "DECISION_ANSWERER_NOT_OWNER",
-    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). Only that parent session, the owner's own message (--source-message) or card, or the local operator answers it; reaching the session is not enough, and a --by label is not authority.`,
+    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). Only that parent session (which may cite the owner's message with --source-message), the owner on the decision's card, or the local operator answers it; reaching the session, quoting the owner's message from another session, or a --by label is not authority.`,
     {
       exitCode: 2,
-      suggestedAction: `Answer from session ${parentName}, or pass the owner's message as --source-message, or run it from the operator terminal.`,
+      suggestedAction: `Ask session ${parentName}, or the owner on the decision's card, to answer it; do not answer another session's decision.`,
     },
   );
 }
 
 export function decisionAnswererRole(
   decision: Decision,
-  input: { source?: DecisionAnswerSource | null; verifiedOwner?: VerifiedOwnerAnswer } = {},
+  input: { verifiedOwner?: VerifiedOwnerAnswer } = {},
 ): DecisionAnswererRole {
   if (decision.origin.type === "task") return "task";
   if (input.verifiedOwner) return "owner_card";
@@ -229,8 +234,6 @@ export function decisionAnswererRole(
   assertNotWaitingWorker(decision.origin);
   if (isLocalOperatorCaller()) return "operator";
   if (callerIsThreadParent(decision)) return "parent";
-  if (input.source && decision.ownerType === "human" && decision.ownerId && input.source.contactId === decision.ownerId)
-    return "owner_source";
   return notDecisionAnswerer(decision);
 }
 
@@ -267,7 +270,7 @@ export function chatMessageTime(message: Pick<ChatMessageRecord, "providerTimest
 }
 
 const SOURCE_EXCERPT_MAX = 500;
-const SOURCE_QUOTE_MIN = 2;
+const SOURCE_QUOTE_MIN = 3;
 
 function normalizeForQuote(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -507,7 +510,7 @@ export function assertSupersedeAuthority(
     assertDecisionOriginAuthorized(old.origin, "answer", old);
     assertNotWaitingWorker(old.origin);
     // Replacing an answer takes the same authority as giving it: the parent, the operator, or the owner's word.
-    if (old.origin.type === "thread" && !replacement.ownerSourced) decisionAnswererRole(old);
+    if (old.origin.type === "thread") decisionAnswererRole(old);
     return;
   }
   if (isLocalOperatorCaller()) return;
@@ -566,11 +569,28 @@ export function checkDecisionAnswer(
   role: DecisionAnswererRole;
 } {
   if (options.verifiedOwner) return checkVerifiedOwnerAnswer(decision, sourceMessage, options, text);
+  // Who answers is checked first, so the preview fails the same way and an outsider learns nothing about the
+  // owner's messages from the source checks below.
+  const role = decisionAnswererRole(decision);
   // A supplied source must resolve, even when blank: absence is valid, an unusable source is not.
   const source =
     sourceMessage !== undefined ? resolveDecisionAnswerSource(decision, sourceMessage, options.sourceQuote) : null;
-  // Who answers is checked first, so the preview fails the same way and nothing below is learned by an outsider.
-  const role = decisionAnswererRole(decision, { source });
+  // A message that does not name the decision binds only an answer it contains: a quote alone (any passage of any
+  // DM of the owner) never carries an unrelated answer.
+  if (
+    source &&
+    !source.namesDecision &&
+    text !== undefined &&
+    !normalizeForQuote(source.text).includes(normalizeForQuote(text))
+  )
+    throw new DecisionError(
+      "DECISION_SOURCE_NO_MATCH",
+      "The owner's message neither names the decision id nor contains the recorded answer.",
+      {
+        exitCode: 2,
+        suggestedAction: "Record the answer in the owner's words, or cite a message that names the decision id.",
+      },
+    );
   const scope = options.scope ?? decision.scope;
   assertDecisionScopeAuthority(scope, source, decision.id, text);
   if (scope.type !== "origin" && text !== undefined && text.trim().length > WIDE_DECISION_ANSWER_MAX)
