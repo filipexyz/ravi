@@ -7,7 +7,7 @@ import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
-  RUNTIME_INTERRUPT_NOTICE,
+  RUNTIME_INTERRUPT_NOTICE_MARKER,
   RuntimeSessionDispatcher,
   buildStashedRestartPrompt,
   canReuseLivePiSteerAuthority,
@@ -17,7 +17,8 @@ import {
   runtimeModelBrokerRouteRequiresRestart,
   shouldQueuePromptOnLiveSession,
   stashPromptForStartingSession,
-  withRuntimeInterruptNotice,
+  runtimeRestartNotice,
+  withRuntimeRestartNotice,
 } from "./session-dispatcher.js";
 import {
   createQueuedRuntimeUserMessage,
@@ -1296,7 +1297,7 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     recoveryState = undefined;
   });
 
-  it("tells the model the runtime, not a person, interrupted the previous tool", async () => {
+  it("delivers to the model, through the real re-injection, that the runtime and not a person cut the previous tool", async () => {
     const dispatcher = new RuntimeSessionDispatcher({
       instanceId: "test",
       maxConcurrentSessions: 10,
@@ -1306,29 +1307,79 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
       getConfigModel: () => "test-model",
       crashRecovery: crashRecoveryStub,
     });
-    const launched: string[] = [];
-    dispatcher.startStreamingSession = mock(async (_name: string, prompt: { prompt: string }) => {
-      launched.push(prompt.prompt);
-    }) as unknown as typeof dispatcher.startStreamingSession;
+    dispatcher.startStreamingSession = mock(async () => {}) as unknown as typeof dispatcher.startStreamingSession;
     const recovery = dispatcher as unknown as {
       restartStashedSession(sessionName: string, reason: string): Promise<void>;
     };
+    const surfaced =
+      "[session surface] This turn came from a Slack chat. A normal reply returns there.\nluis: atualizar*";
     const stash = (name: string) =>
       dispatcher.stashedMessages.set(name, [
-        createQueuedRuntimeUserMessage({ prompt: "[System] Inform: thread concluída", _agentId: "main" }),
+        createQueuedRuntimeUserMessage({ prompt: surfaced, _agentId: "main" }),
+        createQueuedRuntimeUserMessage({ prompt: "segunda mensagem", _agentId: "main" }),
       ]);
+    // What the model actually reads: the generator re-injects the stash the restart left behind.
+    const firstDelivered = async (name: string): Promise<string> => {
+      const session = {
+        sessionKey: `agent:main:${name}`,
+        agentId: "main",
+        queryHandle: { provider: "claude", events: (async function* () {})(), interrupt: async () => {} },
+        starting: false,
+        abortController: new AbortController(),
+        pushMessage: null,
+        pendingWake: false,
+        pendingMessages: [],
+        toolRunning: false,
+        lastActivity: Date.now(),
+        done: false,
+        interrupted: false,
+        turnActive: false,
+        compacting: false,
+        onTurnComplete: null,
+        currentToolSafety: null,
+        pendingAbort: false,
+      } as unknown as RuntimeHostStreamingSession;
+      const generator = createRuntimeMessageGenerator({
+        sessionName: name,
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+      });
+      const next = await generator.next();
+      session.done = true;
+      const content = next.value?.message.content;
+      return typeof content === "string" ? content : "";
+    };
 
-    stash("interrupted");
-    await recovery.restartStashedSession("interrupted", "recoverable_interrupt_failure");
-    stash("other-recovery");
-    await recovery.restartStashedSession("other-recovery", "model_change_restart");
+    for (const reason of [
+      "recoverable_interrupt_failure",
+      "idle_gap_stuck",
+      "stuck_session_reclaim",
+      "provider_turn_inactive",
+    ]) {
+      const name = `cut-${reason}`;
+      stash(name);
+      await recovery.restartStashedSession(name, reason);
+      const delivered = await firstDelivered(name);
+      expect(delivered).toContain(RUNTIME_INTERRUPT_NOTICE_MARKER);
+      expect(delivered).toContain(runtimeRestartNotice(reason)!);
+      expect(delivered).toContain("luis: atualizar*");
+      // The surface line still opens the turn; the notice never displaces it.
+      expect(delivered.startsWith("[session surface]")).toBe(true);
+      expect(delivered.split(RUNTIME_INTERRUPT_NOTICE_MARKER).length - 1).toBe(1);
+    }
 
-    expect(launched[0]?.startsWith(RUNTIME_INTERRUPT_NOTICE)).toBe(true);
-    expect(launched[0]).toContain("[System] Inform: thread concluída");
-    expect(launched[1]).toBe("[System] Inform: thread concluída");
-    expect(withRuntimeInterruptNotice(withRuntimeInterruptNotice({ prompt: "x" })).prompt).toBe(
-      `${RUNTIME_INTERRUPT_NOTICE}\n\nx`,
+    // A restart that cut nothing (a model change) carries no notice.
+    stash("model-change");
+    await recovery.restartStashedSession("model-change", "model_change_restart");
+    expect(await firstDelivered("model-change")).not.toContain(RUNTIME_INTERRUPT_NOTICE_MARKER);
+
+    // Idempotent across repeated restarts of the same stash.
+    const twice = withRuntimeRestartNotice(
+      withRuntimeRestartNotice([createQueuedRuntimeUserMessage({ prompt: "x", _agentId: "main" })], "idle_gap_stuck"),
+      "idle_gap_stuck",
     );
+    expect(twice[0]?.message.content).toBe(`x\n\n${runtimeRestartNotice("idle_gap_stuck")}`);
+    expect(runtimeRestartNotice("model_change_restart")).toBeUndefined();
   });
 
   it("sends only a generic notice to the channel and alerts the operator after repeated event-loop closures", async () => {

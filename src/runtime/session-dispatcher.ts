@@ -2452,17 +2452,17 @@ export class RuntimeSessionDispatcher {
     reason: string,
     options: { retainReleasedSlot?: boolean } = {},
   ): Promise<void> {
-    const stashed = this.stashedMessages.get(sessionName);
-    if (!stashed || stashed.length === 0) {
+    const held = this.stashedMessages.get(sessionName);
+    if (!held || held.length === 0) {
       return;
     }
+    // The restart feeds the model these messages, not `prompt.prompt`: the notice goes here.
+    const stashed = withRuntimeRestartNotice(held, reason);
+    this.stashedMessages.set(sessionName, stashed);
 
     let prompt = buildStashedRestartPrompt(stashed);
     if (!prompt) {
       return;
-    }
-    if (reason === "recoverable_interrupt_failure") {
-      prompt = withRuntimeInterruptNotice(prompt);
     }
 
     let traceIdentity = this.resolvePendingStartTraceIdentity(sessionName, prompt);
@@ -2626,7 +2626,8 @@ export class RuntimeSessionDispatcher {
 
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
-      const refreshedStash = this.stashedMessages.get(sessionName) ?? [];
+      const refreshedStash = withRuntimeRestartNotice(this.stashedMessages.get(sessionName) ?? [], reason);
+      if (refreshedStash.length > 0) this.stashedMessages.set(sessionName, refreshedStash);
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
       if (!refreshedPrompt) {
         return;
@@ -3952,17 +3953,51 @@ function appendUniqueRuntimeMessagesToStash(
 }
 
 /**
- * O provider entrega ao modelo a interrupção de uma ferramenta como recusa do
- * usuário ("the user doesn't want to proceed ... STOP and wait"). Quando quem
- * interrompeu foi o runtime, para entregar a mensagem seguinte, o modelo precisa
- * saber disso; senão ele para e espera uma pessoa que não recusou nada.
+ * O provider entrega ao modelo uma ferramenta cortada como recusa do usuário
+ * ("the user doesn't want to proceed ... STOP and wait", "[Request interrupted by
+ * user for tool use]"). Quando quem cortou foi o runtime (para entregar uma
+ * mensagem nova, ou ao reiniciar uma sessão travada), ninguém recusou nada; sem
+ * este aviso o modelo para e espera uma pessoa que não decidiu coisa alguma.
+ *
+ * O aviso vai NA MENSAGEM GUARDADA, não no `prompt` do reinício: o reinício
+ * entrega ao modelo o conteúdo das mensagens guardadas (`_resumeStashedMessages`),
+ * e um aviso só no `prompt` nunca chegava (04/12, sessão main e threads).
  */
-export const RUNTIME_INTERRUPT_NOTICE =
-  "[Runtime] A ferramenta anterior foi interrompida pelo runtime para entregar esta mensagem; ninguém recusou nada. Confira se ela rodou antes de repetir e siga.";
+export const RUNTIME_INTERRUPT_NOTICE_MARKER = "[Runtime] Ninguém recusou nada";
 
-export function withRuntimeInterruptNotice(prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
-  if (prompt.prompt.startsWith(RUNTIME_INTERRUPT_NOTICE)) return prompt;
-  return { ...prompt, prompt: `${RUNTIME_INTERRUPT_NOTICE}\n\n${prompt.prompt}` };
+const RUNTIME_RESTART_NOTICE_BY_REASON: Readonly<Record<string, string>> = {
+  recoverable_interrupt_failure:
+    "a ferramenta que estava rodando foi interrompida pelo runtime para entregar esta mensagem nova",
+  idle_gap_stuck: "o runtime reiniciou esta sessão porque ela parou de receber as mensagens da fila (idle_gap_stuck)",
+  stuck_session_reclaim: "o runtime reiniciou esta sessão porque ela travou (stuck_session_reclaim)",
+  provider_turn_inactive: "o runtime reiniciou o turno porque o provider ficou sem atividade (provider_turn_inactive)",
+};
+
+/** The notice the model gets when the runtime, not a person, cut its previous tool call; undefined for other restarts. */
+export function runtimeRestartNotice(reason: string): string | undefined {
+  const what = RUNTIME_RESTART_NOTICE_BY_REASON[reason];
+  if (!what) return undefined;
+  return (
+    `${RUNTIME_INTERRUPT_NOTICE_MARKER}: ${what}. ` +
+    "Se o resultado de uma ferramenta anterior diz que o usuário recusou, que não quer prosseguir ou " +
+    "'Request interrupted by user', isso foi essa interrupção, não uma decisão de alguém: não pare nem " +
+    "pergunte o motivo. A ferramenta (ou uma tarefa em segundo plano) pode ter rodado em parte ou inteira: " +
+    "confira o estado antes de repetir e siga com o trabalho."
+  );
+}
+
+/**
+ * The stash a restart re-injects, with the runtime notice appended to the first
+ * message the model will read. Idempotent, and a no-op for restarts that did not
+ * cut a running turn.
+ */
+export function withRuntimeRestartNotice(messages: RuntimeUserMessage[], reason: string): RuntimeUserMessage[] {
+  const notice = runtimeRestartNotice(reason);
+  const [first, ...rest] = messages;
+  if (!notice || !first) return messages;
+  const content = first.message.content;
+  if (typeof content !== "string" || content.includes(RUNTIME_INTERRUPT_NOTICE_MARKER)) return messages;
+  return [{ ...first, message: { ...first.message, content: `${content}\n\n${notice}` } }, ...rest];
 }
 
 /** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */
