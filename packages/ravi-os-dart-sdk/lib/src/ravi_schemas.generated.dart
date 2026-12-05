@@ -117953,6 +117953,400 @@ class RaviSchemas {
 }
 ''';
 
+  static const sessionsQueueInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "session": {
+      "description": "Show only this session. Without it: the whole queue, with the current session (the one this command runs in) highlighted",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const sessionsQueueReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "focus": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "activity": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "starting",
+                    "turn",
+                    "tool",
+                    "compacting",
+                    "resuming"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ahead": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "heldMessages": {
+              "type": "number"
+            },
+            "liveKnown": {
+              "type": "boolean"
+            },
+            "position": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "no_slot",
+                    "no_credential",
+                    "behind_own_turn",
+                    "ci",
+                    "review",
+                    "decision",
+                    "parent",
+                    "task"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "enum": [
+                "explicit",
+                "current"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "running",
+                "queued",
+                "waiting",
+                "idle"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "toolName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waitKind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waitRef": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionName",
+            "state",
+            "reason",
+            "since",
+            "activity",
+            "toolName",
+            "heldMessages",
+            "position",
+            "ahead",
+            "waitKind",
+            "waitRef",
+            "liveKnown",
+            "text",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hiddenSessions": {
+      "type": "number"
+    },
+    "live": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "known": {
+          "type": "boolean"
+        },
+        "pool": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "active": {
+                  "type": "number"
+                },
+                "backgroundLimit": {
+                  "type": "number"
+                },
+                "interactiveReserved": {
+                  "type": "number"
+                },
+                "limit": {
+                  "type": "number"
+                },
+                "pendingStarts": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "active",
+                "limit",
+                "backgroundLimit",
+                "interactiveReserved",
+                "pendingStarts"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "known",
+        "error",
+        "pool"
+      ],
+      "type": "object"
+    },
+    "readAt": {
+      "type": "number"
+    },
+    "retainedWaiting": {
+      "type": "number"
+    },
+    "sessions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "starting",
+                  "turn",
+                  "tool",
+                  "compacting",
+                  "resuming"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ahead": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "heldMessages": {
+            "type": "number"
+          },
+          "liveKnown": {
+            "type": "boolean"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_slot",
+                  "no_credential",
+                  "behind_own_turn",
+                  "ci",
+                  "review",
+                  "decision",
+                  "parent",
+                  "task"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionName": {
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "running",
+              "queued",
+              "waiting",
+              "idle"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "toolName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waitKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waitRef": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sessionName",
+          "state",
+          "reason",
+          "since",
+          "activity",
+          "toolName",
+          "heldMessages",
+          "position",
+          "ahead",
+          "waitKind",
+          "waitRef",
+          "liveKnown",
+          "text"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "readAt",
+    "live",
+    "retainedWaiting",
+    "focus",
+    "sessions",
+    "hiddenSessions"
+  ],
+  "type": "object"
+}
+''';
+
   static const sessionsReadInputSchema = r'''
 {
   "additionalProperties": false,
@@ -121999,6 +122393,145 @@ class RaviSchemas {
         "pendingAnswerCount": {
           "type": "number"
         },
+        "queue": {
+          "additionalProperties": false,
+          "properties": {
+            "activity": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "starting",
+                    "turn",
+                    "tool",
+                    "compacting",
+                    "resuming"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ahead": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "heldMessages": {
+              "type": "number"
+            },
+            "liveKnown": {
+              "type": "boolean"
+            },
+            "position": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "no_slot",
+                    "no_credential",
+                    "behind_own_turn",
+                    "ci",
+                    "review",
+                    "decision",
+                    "parent",
+                    "task"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "enum": [
+                "running",
+                "queued",
+                "waiting",
+                "idle"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "toolName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waitKind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waitRef": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionName",
+            "state",
+            "reason",
+            "since",
+            "activity",
+            "toolName",
+            "heldMessages",
+            "position",
+            "ahead",
+            "waitKind",
+            "waitRef",
+            "liveKnown",
+            "text"
+          ],
+          "type": "object"
+        },
         "requestId": {
           "type": "string"
         },
@@ -122566,6 +123099,145 @@ class RaviSchemas {
         "pendingAnswerCount": {
           "type": "number"
         },
+        "queue": {
+          "additionalProperties": false,
+          "properties": {
+            "activity": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "starting",
+                    "turn",
+                    "tool",
+                    "compacting",
+                    "resuming"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ahead": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "heldMessages": {
+              "type": "number"
+            },
+            "liveKnown": {
+              "type": "boolean"
+            },
+            "position": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "no_slot",
+                    "no_credential",
+                    "behind_own_turn",
+                    "ci",
+                    "review",
+                    "decision",
+                    "parent",
+                    "task"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "enum": [
+                "running",
+                "queued",
+                "waiting",
+                "idle"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "toolName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waitKind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waitRef": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionName",
+            "state",
+            "reason",
+            "since",
+            "activity",
+            "toolName",
+            "heldMessages",
+            "position",
+            "ahead",
+            "waitKind",
+            "waitRef",
+            "liveKnown",
+            "text"
+          ],
+          "type": "object"
+        },
         "requestId": {
           "type": "string"
         },
@@ -123008,6 +123680,145 @@ class RaviSchemas {
           },
           "pendingAnswerCount": {
             "type": "number"
+          },
+          "queue": {
+            "additionalProperties": false,
+            "properties": {
+              "activity": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "starting",
+                      "turn",
+                      "tool",
+                      "compacting",
+                      "resuming"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ahead": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "heldMessages": {
+                "type": "number"
+              },
+              "liveKnown": {
+                "type": "boolean"
+              },
+              "position": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "no_slot",
+                      "no_credential",
+                      "behind_own_turn",
+                      "ci",
+                      "review",
+                      "decision",
+                      "parent",
+                      "task"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sessionName": {
+                "type": "string"
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "running",
+                  "queued",
+                  "waiting",
+                  "idle"
+                ],
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "toolName": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "waitKind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "waitRef": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sessionName",
+              "state",
+              "reason",
+              "since",
+              "activity",
+              "toolName",
+              "heldMessages",
+              "position",
+              "ahead",
+              "waitKind",
+              "waitRef",
+              "liveKnown",
+              "text"
+            ],
+            "type": "object"
           },
           "requestId": {
             "type": "string"

@@ -839,6 +839,7 @@ const {
   sessionReportReturnSchema,
   sessionThreadSendReturnSchema,
   sessionThreadsReturnSchema,
+  sessionQueueReturnSchema,
 } = await import("./sessions.js");
 const {
   buildCurrentSessionActionsCommand,
@@ -4781,7 +4782,7 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
-  it.each([0, 1, 2])("renders %i pending answers in human and JSON thread listings", (count) => {
+  it.each([0, 1, 2])("renders %i pending answers in human and JSON thread listings", async (count) => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
@@ -4789,7 +4790,7 @@ describe("SessionCommands attach hints", () => {
     fakeSlackThreadSummary.pendingAnswerCount = count;
     fakeSlackThreadSummary.uncertainAnswerCount = count;
     const commands = new SessionCommands();
-    const human = captureLogs(() => commands.threads());
+    const human = await captureLogsAsync(() => commands.threads());
     expect(human).toContain("(1 decisions pending)");
     if (count) {
       expect(human).toContain(`(${count} ${count === 1 ? "resposta" : "respostas"} aguardando admissão)`);
@@ -4798,7 +4799,7 @@ describe("SessionCommands attach hints", () => {
       expect(human).not.toContain("aguardando admissão");
       expect(human).not.toContain("incerta");
     }
-    const json = JSON.parse(captureLogs(() => commands.threads(undefined, undefined, true)));
+    const json = JSON.parse(await captureLogsAsync(() => commands.threads(undefined, undefined, true)));
     expect(json.threads[0]).toMatchObject({
       openDecisionCount: 1,
       pendingAnswerCount: count,
@@ -4806,11 +4807,170 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
-  it("shows admission wait without an uncertainty cue while delivery is not uncertain", () => {
+  it("sessions queue asks the runtime host for the live state and lists only non-idle sessions", async () => {
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 13, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [
+          {
+            sessionName: "busy-thread",
+            sessionKey: "k1",
+            agentId: "main",
+            busy: true,
+            activity: "tool",
+            toolName: "Bash",
+            toolSince: now - 30_000,
+            heldMessages: 0,
+            heldSince: null,
+            lastActivity: now,
+          },
+          {
+            sessionName: "quiet",
+            sessionKey: "k2",
+            agentId: "main",
+            busy: false,
+            activity: null,
+            toolName: null,
+            toolSince: null,
+            heldMessages: 0,
+            heldSince: null,
+            lastActivity: now - 120_000,
+          },
+        ],
+        pendingStarts: [{ sessionName: "waiting-slot", lane: "background", since: now - 60_000 }],
+        credentialHolds: [{ sessionName: "no-cred", since: now - 300_000, provider: "claude", model: "opus" }],
+      },
+    };
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    const call = providerRequestCalls.find((entry) => entry.topic === "ravi.session.queue.snapshot");
+    expect(call?.timeoutMs).toBe(3_000);
+    expect(payload.live).toEqual({
+      known: true,
+      error: null,
+      pool: { active: 13, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+    });
+    const byName = Object.fromEntries((payload.sessions as any[]).map((entry) => [entry.sessionName, entry]));
+    expect(byName["busy-thread"]).toMatchObject({ state: "running", activity: "tool", toolName: "Bash" });
+    expect(byName["waiting-slot"]).toMatchObject({ state: "queued", reason: "no_slot" });
+    expect(byName["no-cred"]).toMatchObject({ state: "queued", reason: "no_credential" });
+    // Idle sessions are not listed.
+    expect(byName.quiet).toBeUndefined();
+    expectReturnShape(sessionQueueReturnSchema, payload);
+
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).toContain("pool: 13/16 runtimes");
+    expect(human).toMatch(/waiting-slot: queued for \d+[sm]/);
+    expect(human).toContain("(no_credential)");
+  });
+
+  it("sessions queue says the live state is unknown when the runtime host does not answer, never everyone idle", async () => {
+    providerRequestResponse = { success: true };
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(payload.live.known).toBe(false);
+    expect(payload.live.error).toBe("runtime host answered without a snapshot");
+    expect(payload.live.pool).toBeNull();
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).toContain("live state unknown: runtime host answered without a snapshot");
+  });
+
+  it("sessions queue shows a scoped caller only the sessions it may read, and counts the rest", async () => {
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 1, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+        sessions: [],
+        pendingStarts: [{ sessionName: "someone-else", lane: "background", since: now }],
+        credentialHolds: [],
+      },
+    };
+    scopeEnforced = true;
+    canAccess = false;
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(payload.sessions).toEqual([]);
+    // At least the pending start; thread waits left in the shared test database by earlier tests count too.
+    expect(payload.hiddenSessions).toBeGreaterThanOrEqual(1);
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).not.toContain("someone-else");
+    expect(human).toMatch(/\(\d+ more not visible to this context\)/);
+  });
+
+  it("sessions queue without a session highlights the current one; with a session shows only that one", async () => {
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 2, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [],
+        pendingStarts: [
+          { sessionName: "dev-slack", lane: "background", since: now - 60_000 },
+          { sessionName: "other-thread", lane: "background", since: now - 30_000 },
+        ],
+        credentialHolds: [],
+      },
+    };
+    resolvedSession = { sessionKey: "agent:dev:slack:C123", name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: "agent:dev:slack:C123", sessionName: "dev-slack" };
+
+    const current = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(current.focus).toMatchObject({
+      source: "current",
+      sessionName: "dev-slack",
+      state: "queued",
+      reason: "no_slot",
+    });
+    // Thread waits left in the shared test database by earlier tests may also be listed.
+    expect((current.sessions as any[]).map((entry) => entry.sessionName)).toEqual(
+      expect.arrayContaining(["dev-slack", "other-thread"]),
+    );
+    expectReturnShape(sessionQueueReturnSchema, current);
+    const human = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(human).toContain("this session (dev-slack): queued");
+    expect(human).toMatch(/^\* dev-slack: queued/m);
+    expect(human).toMatch(/^ {2}other-thread: queued/m);
+
+    // An explicit session that is NOT the current one: the focus follows the argument, not the context.
+    resolvedSessionsByRef = {
+      "other-thread": { sessionKey: "agent:dev:other", name: "other-thread", agentId: "dev", agentCwd: "/tmp/dev" },
+    };
+    const explicit = (await new SessionCommands().queue("other-thread", true)) as Record<string, any>;
+    expect(explicit.focus).toMatchObject({ source: "explicit", sessionName: "other-thread", state: "queued" });
+    expect(explicit.sessions).toEqual([]);
+    expect(explicit.hiddenSessions).toBe(0);
+    expectReturnShape(sessionQueueReturnSchema, explicit);
+  });
+
+  it("sessions queue with no current session shows the whole queue and no focus, never an error", async () => {
+    providerRequestResponse = { success: true };
+    resolvedSession = null;
+    toolContext = undefined;
+    const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+    expect(payload.focus).toBeNull();
+  });
+
+  it("sessions queue for an idle session says idle instead of omitting it", async () => {
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: Date.now(),
+        pool: { active: 0, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+        sessions: [],
+        pendingStarts: [],
+        credentialHolds: [],
+      },
+    };
+    resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = undefined;
+    const payload = (await new SessionCommands().queue("quiet", true)) as Record<string, any>;
+    expect(payload.focus).toMatchObject({ source: "explicit", sessionName: "quiet", state: "idle", liveKnown: true });
+  });
+
+  it("shows admission wait without an uncertainty cue while delivery is not uncertain", async () => {
     resolvedSession = { sessionKey: "parent", name: "parent", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: "parent", sessionName: "parent" };
     fakeSlackThreadSummary.pendingAnswerCount = 1;
-    const human = captureLogs(() => new SessionCommands().threads());
+    const human = await captureLogsAsync(() => new SessionCommands().threads());
     expect(human).toContain("(1 resposta aguardando admissão)");
     expect(human).not.toContain("decisions pending");
     expect(human).not.toContain("incerta");
@@ -4825,8 +4985,20 @@ describe("SessionCommands attach hints", () => {
     expect(listed).toEqual({
       parentSession: { sessionKey: rootKey, sessionName: "dev-slack" },
       includeClosed: false,
-      threads: [fakeSlackThreadSummary],
+      // The open thread carries its queue state; the runtime double gives no live snapshot, so it is not idle-for-sure.
+      threads: [
+        {
+          ...fakeSlackThreadSummary,
+          queue: expect.objectContaining({
+            state: "idle",
+            liveKnown: false,
+            text: "idle or unknown (runtime did not answer)",
+          }),
+        },
+      ],
     });
+    // The listed summary is a copy: the store's record is not mutated with the queue state.
+    expect((fakeSlackThreadSummary as Record<string, unknown>).queue).toBeUndefined();
     // Old snapshots still parse; the additive observation survives strict serialization.
     expectReturnShape(sessionThreadsReturnSchema, listed);
     const turnHealth = {

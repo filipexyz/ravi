@@ -14,6 +14,8 @@ import {
 import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import type { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { isTaskRuntimeSessionName } from "../tasks/session-retention.js";
+import { SESSION_QUEUE_SNAPSHOT_TOPIC } from "./session-queue-state.js";
+import { buildSessionQueueLiveSnapshot } from "./session-queue-snapshot.js";
 
 const log = logger.child("runtime:host-subscriptions");
 
@@ -47,6 +49,7 @@ export class RuntimeHostSubscriptions {
     void this.subscribeToSessionAborts();
     void this.subscribeToSessionModelChanges();
     void this.subscribeToRuntimeControls();
+    void this.subscribeToSessionQueueSnapshots();
     void this.subscribeToTaskEvents();
   }
 
@@ -244,6 +247,40 @@ export class RuntimeHostSubscriptions {
       } catch (err) {
         if (!this.options.isRunning()) break;
         log.warn("Runtime control subscription error, reconnecting in 2s", { error: err });
+        await delay(2000);
+      }
+    }
+  }
+
+  /**
+   * Read-only: answers `ravi sessions queue` with the live part of the queue state (pool, starts waiting
+   * for a slot, credential holds, messages held behind a turn). Plain values only; the CLI filters names
+   * by what the caller may see.
+   */
+  answerSessionQueueSnapshot(replyTopic: unknown): Promise<void> {
+    if (typeof replyTopic !== "string" || !replyTopic.startsWith("ravi._reply.")) return Promise.resolve();
+    const dispatcher = this.options.dispatcher;
+    const snapshot = buildSessionQueueLiveSnapshot({
+      streamingSessions: dispatcher.streamingSessions,
+      pendingStarts: dispatcher.pendingStarts,
+      credentialHolds: () => dispatcher.credentialWaiter.snapshot(),
+      pool: () => dispatcher.getRuntimeSessionPoolSnapshot(),
+    });
+    return Promise.resolve(this.options.safeEmit(replyTopic, { snapshot })).catch((error) => {
+      log.warn("Failed to answer session queue snapshot", { error });
+    });
+  }
+
+  private async subscribeToSessionQueueSnapshots(): Promise<void> {
+    while (this.options.isRunning()) {
+      try {
+        for await (const event of nats.subscribe(SESSION_QUEUE_SNAPSHOT_TOPIC)) {
+          if (!this.options.isRunning()) break;
+          void this.answerSessionQueueSnapshot((event.data as { replyTopic?: unknown } | undefined)?.replyTopic);
+        }
+      } catch (err) {
+        if (!this.options.isRunning()) break;
+        log.warn("Session queue snapshot subscription error, reconnecting in 2s", { error: err });
         await delay(2000);
       }
     }

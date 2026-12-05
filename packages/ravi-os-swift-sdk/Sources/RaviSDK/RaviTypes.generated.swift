@@ -31636,6 +31636,33 @@ public struct SessionsPruneOptions: Codable, Sendable {
 
 public typealias SessionsPruneReturn = [String: RaviJSON]
 
+public struct SessionsQueueReturn: Codable, Sendable {
+  public var focus: RaviJSON
+  public var hiddenSessions: Double
+  public var live: RaviJSON
+  public var readAt: Double
+  public var retainedWaiting: Double
+  public var sessions: [RaviJSON]
+
+  public init(focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, readAt: Double, retainedWaiting: Double, sessions: [RaviJSON]) {
+    self.focus = focus
+    self.hiddenSessions = hiddenSessions
+    self.live = live
+    self.readAt = readAt
+    self.retainedWaiting = retainedWaiting
+    self.sessions = sessions
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case focus = "focus"
+    case hiddenSessions = "hiddenSessions"
+    case live = "live"
+    case readAt = "readAt"
+    case retainedWaiting = "retainedWaiting"
+    case sessions = "sessions"
+  }
+}
+
 public struct SessionsReadOptions: Codable, Sendable {
   public var count: String?
   public var messageId: String?

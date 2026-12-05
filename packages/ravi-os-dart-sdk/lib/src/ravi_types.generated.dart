@@ -27007,6 +27007,34 @@ typedef SessionsPruneReturn = Map<String, RaviJson>;
 
 SessionsPruneReturn sessionsPruneReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
+class SessionsQueueReturn {
+  const SessionsQueueReturn({required this.focus, required this.hiddenSessions, required this.live, required this.readAt, required this.retainedWaiting, required this.sessions});
+
+  final RaviJson focus;
+  final double hiddenSessions;
+  final RaviJson live;
+  final double readAt;
+  final double retainedWaiting;
+  final List<RaviJson> sessions;
+
+  factory SessionsQueueReturn.fromJson(Map<String, Object?> json) {
+    return SessionsQueueReturn(
+      focus: RaviJson.from(json["focus"]),
+      hiddenSessions: raviJsonAsDouble(json["hiddenSessions"]),
+      live: RaviJson.from(json["live"]),
+      readAt: raviJsonAsDouble(json["readAt"]),
+      retainedWaiting: raviJsonAsDouble(json["retainedWaiting"]),
+      sessions: raviJsonAsList(json["sessions"], RaviJson.from),
+    );
+  }
+
+  static SessionsQueueReturn fromJsonValue(Object? json) {
+    return SessionsQueueReturn.fromJson(raviJsonObject(json, "SessionsQueueReturn"));
+  }
+}
+
+SessionsQueueReturn sessionsQueueReturnFromJson(Object? json) => SessionsQueueReturn.fromJsonValue(json);
+
 class SessionsReadOptions {
   const SessionsReadOptions({this.count, this.messageId, this.visibility, this.workspace});
 

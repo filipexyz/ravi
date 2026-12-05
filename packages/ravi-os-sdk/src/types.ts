@@ -22642,6 +22642,60 @@ export type SessionsPruneInput = {
 /** Return shape for `sessions.prune`. */
 export type SessionsPruneReturn = Record<string, unknown>;
 
+/** Input shape for `sessions.queue`. */
+export type SessionsQueueInput = {
+  session?: string;
+};
+
+/** Return shape for `sessions.queue`. */
+export type SessionsQueueReturn = {
+  focus: ({
+    activity: ("starting" | "turn" | "tool" | "compacting" | "resuming") | null;
+    ahead: number | null;
+    heldMessages: number;
+    liveKnown: boolean;
+    position: number | null;
+    reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+    sessionName: string;
+    since: number | null;
+    source: "explicit" | "current";
+    state: "running" | "queued" | "waiting" | "idle";
+    text: string;
+    toolName: string | null;
+    waitKind: string | null;
+    waitRef: string | null;
+  }) | null;
+  hiddenSessions: number;
+  live: {
+    error: string | null;
+    known: boolean;
+    pool: ({
+      active: number;
+      backgroundLimit: number;
+      interactiveReserved: number;
+      limit: number;
+      pendingStarts: number;
+    }) | null;
+  };
+  readAt: number;
+  retainedWaiting: number;
+  sessions: Array<{
+    activity: ("starting" | "turn" | "tool" | "compacting" | "resuming") | null;
+    ahead: number | null;
+    heldMessages: number;
+    liveKnown: boolean;
+    position: number | null;
+    reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+    sessionName: string;
+    since: number | null;
+    state: "running" | "queued" | "waiting" | "idle";
+    text: string;
+    toolName: string | null;
+    waitKind: string | null;
+    waitRef: string | null;
+  }>;
+};
+
 /** Input shape for `sessions.read`. */
 export type SessionsReadInput = {
   count?: string;
@@ -23438,6 +23492,21 @@ export type SessionsThreadConfigureReturn = {
       requested: boolean;
     };
     pendingAnswerCount: number;
+    queue?: {
+      activity: ("starting" | "turn" | "tool" | "compacting" | "resuming") | null;
+      ahead: number | null;
+      heldMessages: number;
+      liveKnown: boolean;
+      position: number | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle";
+      text: string;
+      toolName: string | null;
+      waitKind: string | null;
+      waitRef: string | null;
+    };
     requestId: string;
     runtime: {
       effort: string;
@@ -23529,6 +23598,21 @@ export type SessionsThreadSendReturn = {
       requested: boolean;
     };
     pendingAnswerCount: number;
+    queue?: {
+      activity: ("starting" | "turn" | "tool" | "compacting" | "resuming") | null;
+      ahead: number | null;
+      heldMessages: number;
+      liveKnown: boolean;
+      position: number | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle";
+      text: string;
+      toolName: string | null;
+      waitKind: string | null;
+      waitRef: string | null;
+    };
     requestId: string;
     runtime: {
       effort: string;
@@ -23597,6 +23681,21 @@ export type SessionsThreadsReturn = {
       requested: boolean;
     };
     pendingAnswerCount: number;
+    queue?: {
+      activity: ("starting" | "turn" | "tool" | "compacting" | "resuming") | null;
+      ahead: number | null;
+      heldMessages: number;
+      liveKnown: boolean;
+      position: number | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle";
+      text: string;
+      toolName: string | null;
+      waitKind: string | null;
+      waitRef: string | null;
+    };
     requestId: string;
     runtime: {
       effort: string;
