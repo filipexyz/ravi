@@ -300,7 +300,7 @@ function noEligibleGrantorError(plan: GrantRequestPlan): GrantRequestError {
       : isAppGrantPlan(plan)
         ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
         : isContactChatGrantPlan(plan)
-          ? "Giving a contact access is for the installation owner (a contact tagged permission-owner that holds admin), and no owner other than the contact who would get the access can be reached on any channel. No other admin is asked, so nobody was asked. Link the owner's Slack user or WhatsApp direct chat to their contact (ravi contacts check <owner>) and ask again."
+          ? "Giving a contact access is for the installation owner, and no owner other than the contact who would get the access can be reached on any channel. No other admin is asked, so nobody was asked. Link the owner's Slack user or WhatsApp direct chat to their contact (ravi contacts check <owner>) and ask again."
           : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
   );
 }
