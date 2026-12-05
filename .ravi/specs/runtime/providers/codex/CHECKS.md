@@ -22,6 +22,7 @@
 
 - Generated `hooks.json` command contains `codex-bash-hook` and does not contain `codex-tool-hook`.
 - `ravi context codex-tool-hook` is a registered alias of `codex-bash-hook`.
+- `context-hook-gateway.test.ts` runs every hook case against the full CLI and against `src/cli/codex-hook-entry.ts` with the same expected answer, and the entry refuses unexpected arguments; `codex-hooks.test.ts` proves the installed bundle's hook points at `codex-hook.js` (guarded, passes inspection) and falls back to `index.js`.
 - Doctor fails on a stale `codex-tool-hook` command and on a matcher other than `^(Bash|shell)$`.
 - Rematerialize replaces a legacy wide-matcher `codex-tool-hook` group instead of leaving it in place.
 - A Codex session whose `hooks/list` lacks the Ravi gate, or shows it changed, disabled, async or untrusted after the trust write, fails before `thread/start`; a confirmed gate is checked before `thread/start` and the turn runs.
