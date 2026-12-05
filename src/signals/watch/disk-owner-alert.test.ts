@@ -201,6 +201,9 @@ describe("disk owner alert with signals off", () => {
     // 17 GiB is above the warn line but under the recovery edge (20 GiB): still the same episode.
     await tick(start + 7 * 3_600_000, 17);
     await tick(start + 8 * 3_600_000, 14);
+    // A second rise and fall inside the zone: still no recovery, so no dip is counted.
+    await tick(start + 9 * 3_600_000, 17);
+    await tick(start + 10 * 3_600_000, 14);
     // 7 h on and the disk is short again, but the episode never ended: it waits for the new day.
     expect(sent).toHaveLength(1);
     await tick(start + day, 14);
