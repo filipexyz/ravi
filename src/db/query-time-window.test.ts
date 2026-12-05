@@ -7,6 +7,8 @@ import {
   normalizeSql,
   UNSHOWN_SQL,
   SQL_INPUT_LIMIT,
+  normalizeSqlCounted,
+  sqlPastInputLimit,
 } from "./query-time-window.js";
 
 describe("normalizeSql", () => {
@@ -275,25 +277,57 @@ describe("call sites under any valid directory name (Codex review of f68d5857, B
   });
 });
 
-describe("normalizeSql always ends (a 77-minute hung test run on 05/12 was asked about)", () => {
-  it("reads every unclosed, lone or repeated token in linear time, and withholds text past the input limit", () => {
-    const n = SQL_INPUT_LIMIT - 16;
-    const inputs = [
-      "'".repeat(n),
-      '"'.repeat(n),
-      "`".repeat(n),
-      "[".repeat(n),
-      "$".repeat(n),
-      "$a$".repeat(Math.floor(n / 3)),
-      "-".repeat(n),
-      "/*".repeat(Math.floor(n / 2)),
-      "'x".repeat(Math.floor(n / 2)),
-      "SELECT 'a''".repeat(Math.floor(n / 11)),
-      "1.".repeat(Math.floor(n / 2)),
+describe("normalizeSql always ends (Codex review of be47bc32, B4: counted work, not a clock)", () => {
+  it("takes at most one turn per unit plus one per token, and gives the expected text, for every hostile shape", () => {
+    const n = 20_000;
+    const cases: Array<[string, string]> = [
+      ["'".repeat(n + 1), UNSHOWN_SQL],
+      ["'".repeat(n), "?"],
+      ["''".repeat(n / 2), "?"],
+      ['"'.repeat(n + 1), UNSHOWN_SQL],
+      ["`".repeat(n + 1), UNSHOWN_SQL],
+      ["[".repeat(n), UNSHOWN_SQL],
+      ["$".repeat(n), `${"$".repeat(160)}…`],
+      ["-".repeat(n), ""],
+      ["/*".repeat(n / 2), UNSHOWN_SQL],
+      ["/**/".repeat(n / 4), ""],
+      ["'x".repeat(n / 2), `${"?x".repeat(80)}…`],
+      [`'x${"'x".repeat(n / 2)}`, UNSHOWN_SQL],
+      [
+        `SELECT ${"'a''b',".repeat(Math.floor(n / 7))} 1`,
+        `${`SELECT ${"?,".repeat(Math.floor(n / 7))}`.slice(0, 160)}…`,
+      ],
+      [`SELECT 1 ${"-- c\n".repeat(n / 5)}`, "SELECT ?"],
     ];
-    const started = performance.now();
-    for (const sql of inputs) expect(typeof normalizeSql(sql)).toBe("string");
-    expect(performance.now() - started).toBeLessThan(2_000);
-    expect(normalizeSql(`SELECT ${"a".repeat(SQL_INPUT_LIMIT)}`)).toBe(UNSHOWN_SQL);
-  }, 5_000);
+    for (const [sql, expected] of cases) {
+      const { sql: out, steps } = normalizeSqlCounted(sql);
+      expect(out).toBe(expected);
+      expect(steps).toBeLessThanOrEqual(sql.length + 1);
+    }
+    // A plain statement takes one turn per unit outside its literals.
+    expect(normalizeSqlCounted("SELECT 'abc' FROM t").steps).toBe("SELECT ' FROM t".length + "abc'".length);
+  });
+});
+
+describe("the input limit is in UTF-8 bytes (Codex review of be47bc32, B1)", () => {
+  // `SELECT 1 /*<pad>*/`: the comment is dropped, so a statement the tokenizer reads prints as `SELECT ?`.
+  const statement = (bytes: number, unit: string) => {
+    const fixed = "SELECT 1 /**/";
+    const unitBytes = Buffer.byteLength(unit, "utf8");
+    const padBytes = bytes - fixed.length;
+    const pad = unit.repeat(Math.floor(padBytes / unitBytes)) + "a".repeat(padBytes % unitBytes);
+    const sql = `SELECT 1 /*${pad}*/`;
+    expect(Buffer.byteLength(sql, "utf8")).toBe(bytes);
+    return sql;
+  };
+
+  for (const unit of ["a", "é", "€", "😀"]) {
+    it(`reads ${SQL_INPUT_LIMIT} bytes and withholds ${SQL_INPUT_LIMIT + 1}, padded with ${unit}`, () => {
+      expect(SQL_INPUT_LIMIT).toBe(65_536);
+      expect(sqlPastInputLimit(statement(65_536, unit))).toBe(false);
+      expect(normalizeSql(statement(65_536, unit))).toBe("SELECT ?");
+      expect(sqlPastInputLimit(statement(65_537, unit))).toBe(true);
+      expect(normalizeSql(statement(65_537, unit))).toBe(UNSHOWN_SQL);
+    });
+  }
 });

@@ -68,10 +68,11 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   const method = safeDiagnosticField(source, "method");
   if (typeof method === "string" && /^(run|get|all|values|iterate|exec)$/.test(method)) result.method = method;
   const at = safeDiagnosticField(source, "at");
-  // A call site is `src/<path>.ts:<line>` inside the package (no `..`, no control character): letters of any script,
-  // digits, spaces and parentheses are allowed, length is not limited by the check. A very long one keeps its tail
-  // (file and line) with a declared cut, the same at every level.
-  if (typeof at === "string" && /^(?:src\/|…)(?!.*\.\.)[\p{L}\p{N}_./ ()+@-]+\.[cm]?[jt]s:\d{1,6}$/u.test(at))
+  // A call site is `src/<path>.ts:<line>` inside the package, checked by structure: no `..` or `.` segment, no
+  // control or invisible format character; any other character a file name may hold (letters of any script with their
+  // combining marks, spaces, parentheses, `..` inside a name) is kept. A very long one keeps its tail (file and line)
+  // with a declared cut, the same at every level.
+  if (isLogCallSite(at))
     // Redacted like every other printed value: a credential-shaped run inside a path never leaves at any level.
     result.at = redactDiagnosticText(callSiteForLog(at));
   // The lag line's numbers stay; its statements (`topSql`, `topSql1`..) carry SQL text, which this level never prints,
@@ -82,6 +83,14 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   }
   if (typeof safeDiagnosticField(source, "topSql") === "string") result.topSql = TOP_SQL_OMITTED_AT_ERROR;
   return result;
+}
+
+/** Whether `at` has the shape `callSiteFromStack` and `callSiteForLog` produce: `src/…/file.ts:line` or its `…` cut form. */
+export function isLogCallSite(at: unknown): at is string {
+  if (typeof at !== "string") return false;
+  if (!/^(?:src\/|…)[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+\.[cm]?[jt]s:\d{1,6}$/u.test(at)) return false;
+  const path = at.slice(0, at.lastIndexOf(":"));
+  return !path.split("/").some((segment) => segment === ".." || segment === ".");
 }
 
 /** What an error-level line prints in place of the statements of a lag report. */

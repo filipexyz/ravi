@@ -95,10 +95,13 @@ Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `
   printed whole up to 1,800 characters and past that cut with the marker `…(cut at 1800 chars)` (the diagnostic
   redactor drops any value over 2,048). The daemon has no other log: PM2 writes that terminal line to its out file,
   and the JSON file log is never enabled; a nested object there would be cut at 80 characters. Every slow-query line
-  names its `src/file.ts:line` call site (spaces allowed; past 600 characters, `…` plus the tail) and time, at
+  names its `src/file.ts:line` call site (checked by structure: no `..` or `.` segment, no control or format
+  character; spaces, combining marks and `..` inside a name are kept; past 600 characters, `…` plus the tail) and time, at
   warning and at error level; the SQL text itself is printed only below error level, normalized by a one-pass
   tokenizer that replaces every literal and quoted name and withholds the statement when a token never closes (`$` is
-  code: SQLite has no dollar-quoting, `$a$` is a parameter). The call site passes the diagnostic redactor at every
+  code: SQLite has no dollar-quoting, `$a$` is a parameter). The tokenizer reads at most 65,536 UTF-8 bytes (a
+  longer statement prints as `(statement not shown)`) and at most one loop turn per unit plus one per token; a turn
+  that does not move forward, or a pass past its turns, withholds the statement. The call site passes the diagnostic redactor at every
   level, like any printed value. At
   error level the lag line keeps its numbers (`maxLagMs`, `lateTicks`, `inFlightCount`) and prints `topSql=omitted at
   error level ...` instead of the statements, so it never reads as "no slow statement".

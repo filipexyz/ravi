@@ -20,7 +20,7 @@ export const QUERY_CALLER_MIN_MS = 50;
 const MAX_STATEMENTS = 300;
 const MAX_CALLERS = 5;
 const SQL_LENGTH = 160;
-/** Longest statement text the tokenizer reads; a longer one prints as `UNSHOWN_SQL`. */
+/** Longest statement the tokenizer reads, in UTF-8 bytes (what SQLite receives); a longer one prints as `UNSHOWN_SQL`. */
 export const SQL_INPUT_LIMIT = 65_536;
 const OVERFLOW_KEY = "(other statements)";
 
@@ -58,10 +58,34 @@ export interface QueryTimeReport {
 /** What a statement prints as when its text cannot be shown without risking a literal value. */
 export const UNSHOWN_SQL = "(statement not shown)";
 
-/** Where a quoted token that starts at `start` with `quote` ends (index after its closing quote), or -1 if it never closes. */
-function closingQuote(sql: string, start: number, quote: string): number {
+/** True when `sql` is longer than `SQL_INPUT_LIMIT` UTF-8 bytes; the UTF-16 length bounds the count first, so a long text is refused before it is read. */
+export function sqlPastInputLimit(sql: string): boolean {
+  if (sql.length > SQL_INPUT_LIMIT) return true;
+  // A UTF-16 unit is at most 3 UTF-8 bytes (a surrogate pair is 4 bytes for 2 units).
+  return sql.length * 3 > SQL_INPUT_LIMIT && Buffer.byteLength(sql, "utf8") > SQL_INPUT_LIMIT;
+}
+
+/**
+ * The work allowance of one normalization, counted in loop turns of this module: each turn reads at least one unit,
+ * so a pass needs at most one turn per unit plus one per token. Running out withholds the statement instead of
+ * spinning, whatever a future branch does.
+ */
+interface WorkBudget {
+  left: number;
+  used: number;
+}
+
+function spend(budget: WorkBudget): boolean {
+  budget.used += 1;
+  budget.left -= 1;
+  return budget.left >= 0;
+}
+
+/** Where a quoted token that starts at `start` with `quote` ends (index after its closing quote), or -1 if it never closes or the budget ran out. */
+function closingQuote(sql: string, start: number, quote: string, budget: WorkBudget): number {
   let i = start + 1;
   while (i < sql.length) {
+    if (!spend(budget)) return -1;
     if (sql[i] === quote) {
       // A doubled quote is an escaped quote inside the token.
       if (sql[i + 1] === quote) {
@@ -88,17 +112,28 @@ function closingQuote(sql: string, start: number, quote: string): number {
  * string, name or block comment that never closes, or any quote left over, withholds the whole statement.
  */
 export function normalizeSql(sql: string): string {
-  // A ceiling on the work: every branch below moves `i` forward, so one pass is linear, and a text past this size is
-  // withheld before any scan (the result is cut to `SQL_LENGTH` anyway).
-  if (sql.length > SQL_INPUT_LIMIT) return UNSHOWN_SQL;
+  return normalizeSqlCounted(sql).sql;
+}
+
+/**
+ * `normalizeSql` with the loop turns it took (`steps`), for tests that prove the pass is linear by counting work, not
+ * by a clock. Two ceilings bound it: a text past `SQL_INPUT_LIMIT` bytes is withheld before any scan, and a pass that
+ * needs more than two turns per unit, or a turn that does not move forward, withholds the statement.
+ */
+export function normalizeSqlCounted(sql: string): { sql: string; steps: number } {
+  if (sqlPastInputLimit(sql)) return { sql: UNSHOWN_SQL, steps: 0 };
+  const budget: WorkBudget = { left: 2 * sql.length + 2, used: 0 };
+  const withheld = () => ({ sql: UNSHOWN_SQL, steps: budget.used });
   let code = "";
   let i = 0;
   while (i < sql.length) {
+    if (!spend(budget)) return withheld();
+    const before = i;
     const char = sql[i]!;
     const next = sql[i + 1];
     if (char === "'" || char === '"') {
-      const end = closingQuote(sql, i, char);
-      if (end < 0) return UNSHOWN_SQL;
+      const end = closingQuote(sql, i, char, budget);
+      if (end < 0) return withheld();
       code += "?";
       i = end;
     } else if (char === "-" && next === "-") {
@@ -107,12 +142,12 @@ export function normalizeSql(sql: string): string {
       i = lineEnd < 0 ? sql.length : lineEnd;
     } else if (char === "/" && next === "*") {
       const end = sql.indexOf("*/", i + 2);
-      if (end < 0) return UNSHOWN_SQL;
+      if (end < 0) return withheld();
       code += " ";
       i = end + 2;
     } else if (char === "[" || char === "`") {
-      const end = char === "[" ? sql.indexOf("]", i + 1) : closingQuote(sql, i, "`") - 1;
-      if (end < 0) return UNSHOWN_SQL;
+      const end = char === "[" ? sql.indexOf("]", i + 1) : closingQuote(sql, i, "`", budget) - 1;
+      if (end < 0) return withheld();
       // A quoted name may be an alias that carries data (Codex review of a9135ca9): never print it.
       code += "?";
       i = end + 1;
@@ -120,6 +155,8 @@ export function normalizeSql(sql: string): string {
       code += char;
       i += 1;
     }
+    // Every turn moves forward; one that does not would spin, so it withholds instead.
+    if (i <= before) return withheld();
   }
   const normalized = code
     // Every numeric literal form of SQLite (hex, decimal, leading dot, exponent, digit separators), but not digits
@@ -128,8 +165,11 @@ export function normalizeSql(sql: string): string {
     .replace(/\s+/g, " ")
     .trim();
   // Every quoted token is replaced above; a quote left here means the text was not understood: never print it.
-  if (/['"]/.test(normalized)) return UNSHOWN_SQL;
-  return normalized.length > SQL_LENGTH ? `${normalized.slice(0, SQL_LENGTH)}…` : normalized;
+  if (/['"]/.test(normalized)) return withheld();
+  return {
+    sql: normalized.length > SQL_LENGTH ? `${normalized.slice(0, SQL_LENGTH)}…` : normalized,
+    steps: budget.used,
+  };
 }
 
 /** The first frame of `stack` that is application code and not the database layer, as `src/path.ts:line`. */
