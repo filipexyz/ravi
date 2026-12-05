@@ -1829,110 +1829,366 @@ describe("RaviBot runtime guards", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
-  it("suppresses recoverable abort failures and retries the successor after prompt interruption", async () => {
-    const sessionKey = "agent:main:interrupted-abort-no-outbound";
-    let releaseAfterTool: (() => void) | undefined;
-    const afterTool = new Promise<void>((resolve) => {
-      releaseAfterTool = resolve;
-    });
-    let releaseInterrupted: (() => void) | undefined;
-    const interrupted = new Promise<void>((resolve) => {
-      releaseInterrupted = resolve;
-    });
-    let releaseFirstFailure: (() => void) | undefined;
-    const firstFailureSeen = new Promise<void>((resolve) => {
-      releaseFirstFailure = resolve;
-    });
-    let releaseRetryPrompt: (() => void) | undefined;
-    const retryPromptSeen = new Promise<void>((resolve) => {
-      releaseRetryPrompt = resolve;
-    });
-    const interrupt = mock(async () => {
-      releaseInterrupted?.();
-    });
+  // The same chat named both ways the channel can name it: by its canonical id, and by its transport address
+  // only (channel, account, instance, platform id). Both must reach the cut chat's notice.
+  for (const naming of ["canonical", "transport"] as const)
+    it(`suppresses recoverable abort failures and retries the successor after prompt interruption (${naming})`, async () => {
+      const sessionKey = `agent:main:interrupted-abort-no-outbound-${naming}`;
+      let releaseAfterTool: (() => void) | undefined;
+      const afterTool = new Promise<void>((resolve) => {
+        releaseAfterTool = resolve;
+      });
+      let releaseInterrupted: (() => void) | undefined;
+      const interrupted = new Promise<void>((resolve) => {
+        releaseInterrupted = resolve;
+      });
+      let releaseFirstFailure: (() => void) | undefined;
+      const firstFailureSeen = new Promise<void>((resolve) => {
+        releaseFirstFailure = resolve;
+      });
+      let releaseRetryPrompt: (() => void) | undefined;
+      const retryPromptSeen = new Promise<void>((resolve) => {
+        releaseRetryPrompt = resolve;
+      });
+      const interrupt = mock(async () => {
+        releaseInterrupted?.();
+      });
 
-    runtimeStartImpl = (providerId, request) => {
-      if (runtimeStartCalls.length === 1) {
+      runtimeStartImpl = (providerId, request) => {
+        if (runtimeStartCalls.length === 1) {
+          return {
+            provider: providerId,
+            events: (async function* () {
+              const first = await request.prompt.next();
+              expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+              yield {
+                type: "tool.started",
+                toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
+              };
+              yield {
+                type: "tool.completed",
+                toolUseId: "tool-read",
+                content: "ok",
+                isError: false,
+              };
+              releaseAfterTool?.();
+              await interrupted;
+              releaseFirstFailure?.();
+              yield {
+                type: "turn.failed",
+                error: "[ede_diagnostic] stop_reason=tool_use; Error: Request was aborted.",
+                recoverable: true,
+                rawEvent: {
+                  type: "result",
+                  subtype: "error_during_execution",
+                  errors: ["[ede_diagnostic] stop_reason=tool_use", "Error: Request was aborted."],
+                },
+              };
+            })(),
+            interrupt,
+          };
+        }
+
         return {
           provider: providerId,
           events: (async function* () {
-            const first = await request.prompt.next();
-            expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+            const retry = await request.prompt.next();
+            // The runtime cut the first turn to deliver "second": the model is told nobody refused it.
+            const retried = String(retry.value?.message.content ?? "");
+            expect(retried.startsWith(`${withWhatsAppSurfaceHint("second")}\n\n`)).toBe(true);
+            expect(retried).toContain("[Runtime] Ninguém recusou nada");
+            expect(retried).toContain("a ferramenta que estava rodando foi interrompida pelo runtime");
+            releaseRetryPrompt?.();
             yield {
-              type: "tool.started",
-              toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
+              type: "assistant.message",
+              text: "handled retry",
             };
             yield {
-              type: "tool.completed",
-              toolUseId: "tool-read",
-              content: "ok",
-              isError: false,
-            };
-            releaseAfterTool?.();
-            await interrupted;
-            releaseFirstFailure?.();
-            yield {
-              type: "turn.failed",
-              error: "[ede_diagnostic] stop_reason=tool_use; Error: Request was aborted.",
-              recoverable: true,
-              rawEvent: {
-                type: "result",
-                subtype: "error_during_execution",
-                errors: ["[ede_diagnostic] stop_reason=tool_use", "Error: Request was aborted."],
-              },
+              type: "turn.complete",
+              providerSessionId: `${providerId}-session`,
+              usage: { inputTokens: 1, outputTokens: 1 },
             };
           })(),
-          interrupt,
+          interrupt: async () => {},
         };
-      }
+      };
 
+      const bot = createBot();
+      const attached = attachOutputForSession(sessionKey);
+      const { canonicalChatId: _canonical, ...transportOnly } = attached;
+      const source = naming === "canonical" ? attached : transportOnly;
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("first", source));
+      await afterTool;
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("second", source));
+      await firstFailureSeen;
+      await waitFor(() =>
+        emittedEvents.some(
+          (entry) => entry.topic === `ravi.session.${sessionKey}.runtime` && entry.data?.type === "turn.interrupted",
+        ),
+      );
+      await retryPromptSeen;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(runtimeStartCalls).toHaveLength(2);
+      const responses = emittedEvents
+        .filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`)
+        .map((entry) => String(entry.data?.response ?? ""));
+      expect(responses).toContain("handled retry");
+      expect(responses.some((response) => response.includes("Request was aborted"))).toBe(false);
+      expect(responses.some((response) => response.startsWith("Error: [ede_diagnostic]"))).toBe(false);
+      expect(responses.some((response) => response.includes("stop_reason=null"))).toBe(false);
+
+      const runtimeEvents = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.runtime`);
+      expect(runtimeEvents.some((entry) => entry.data?.type === "turn.failed")).toBe(false);
+      expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
+    });
+
+  it("drops a waiting restart notice when the session resets itself because its context overflowed", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const sessionKey = "agent:main:restart-notice-auto-reset";
+    const chatA = attachOutputForSession(sessionKey);
+    const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-b" };
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      interrupt: async () => {},
+      events: (async function* () {
+        const { value } = await request.prompt.next();
+        prompts.push(String(value?.message.content ?? ""));
+        yield { type: "assistant.message", text: prompts.length === 1 ? "Prompt is too long" : "ok" };
+        yield { type: "turn.complete", providerSessionId: "auto-reset", usage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    });
+    // Chat A was cut; chat B's turn runs first and overflows the context, so the session resets itself.
+    host.stashedMessages.set(sessionKey, [
+      createQueuedRuntimeUserMessage({ ...makePrompt("B antes do reset", chatB), _agentId: "main" }),
+    ]);
+    await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+    await waitFor(() => emittedEvents.some((entry) => String(entry.data?.text ?? "").includes("Sessão resetada")));
+    await waitFor(() => !host.streamingSessions.has(sessionKey));
+    expect(prompts[0]).toContain("B antes do reset");
+    expect(prompts[0]).not.toContain("[Runtime] Ninguém recusou nada");
+    expect(host.restartNotices.has(sessionKey)).toBe(false);
+    // The first prompt of the new history does not describe a cut of the history that was erased.
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A depois do reset", chatA));
+    await waitFor(() => prompts.length === 2);
+    expect(prompts[1]).toContain("A depois do reset");
+    expect(prompts[1]).not.toContain("[Runtime] Ninguém recusou nada");
+  });
+
+  it("keeps a restart notice for its chat through other chats' turns and a provider that fails before taking the turn", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const sessionKey = "agent:main:restart-notice-host";
+    const chatA = attachOutputForSession(sessionKey);
+    const other = (index: number) => ({
+      ...chatA,
+      canonicalChatId: undefined,
+      chatId: `restart-notice-other-${index}`,
+    });
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    let failBeforeTaking = 0;
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      interrupt: async () => {},
+      events: (async function* () {
+        const { value } = await request.prompt.next();
+        prompts.push(String(value?.message.content ?? ""));
+        if (failBeforeTaking > 0) {
+          // What an adapter does when the provider does not take the prompt: the Grok adapter reports the turn
+          // started locally before its prompt RPC, then the RPC is rejected; nothing ran.
+          failBeforeTaking--;
+          yield { type: "turn.started", turn: { id: "local", status: "running" } };
+          yield { type: "turn.failed", error: "transport offline", recoverable: false, failureKind: "transport" };
+          return;
+        }
+        yield { type: "assistant.message", text: "ok" };
+        yield { type: "turn.complete", providerSessionId: "host", usage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    });
+    const settled = async (count: number) => {
+      await waitFor(() => prompts.length === count && !host.streamingSessions.has(sessionKey));
+    };
+    // Nine chats are cut in turn, A first; each restart delivers another chat's waiting message.
+    for (let index = 0; index < 9; index++) {
+      host.stashedMessages.set(sessionKey, [
+        createQueuedRuntimeUserMessage({ ...makePrompt(`outro chat ${index}`, other(index + 100)), _agentId: "main" }),
+      ]);
+      await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", {
+        cutSource: index === 0 ? chatA : other(index),
+      });
+      await settled(index + 1);
+      expect(prompts[index]).not.toContain("[Runtime] Ninguém recusou nada");
+    }
+    // A comes back; its provider fails before taking the turn: the notice was written but not consumed.
+    failBeforeTaking = 1;
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A voltou", chatA));
+    await settled(10);
+    expect(prompts[9]).toContain("[Runtime] Ninguém recusou nada");
+    // The next turn the provider takes carries it, once; the one after does not.
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A de novo", chatA));
+    await settled(11);
+    expect(prompts[10]).toContain("A de novo");
+    expect(prompts[10].split("[Runtime] Ninguém recusou nada").length - 1).toBe(1);
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A outra vez", chatA));
+    await settled(12);
+    expect(prompts[11]).not.toContain("[Runtime] Ninguém recusou nada");
+  });
+
+  // B10: the TUI's /reset and the CLI's reset drop the waiting notice, so the first turn of the new history gets
+  // no notice of a cut in the old one (the automatic reset has its own test); a plain runtime-side abort keeps it.
+  for (const mode of [
+    "tui reset",
+    "tui reset by key",
+    "cli reset",
+    "tui stop",
+    "cli delete",
+    "message edit",
+    "plain abort",
+  ] as const)
+    it(`restart notice after a waiting cut and a ${mode}`, async () => {
+      const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+      const sessionKey = `agent:main:restart-notice-${mode.replace(" ", "-")}`;
+      const chatA = attachOutputForSession(sessionKey);
+      const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-reset-b" };
+      const bot = createBot();
+      const host = (bot as any).sessionDispatcher;
+      const prompts: string[] = [];
+      runtimeStartImpl = (providerId, request) => ({
+        provider: providerId,
+        interrupt: async () => {},
+        events: (async function* () {
+          const { value } = await request.prompt.next();
+          prompts.push(String(value?.message.content ?? ""));
+          yield { type: "assistant.message", text: "ok" };
+          yield { type: "turn.complete", providerSessionId: "history-1", usage: { inputTokens: 1, outputTokens: 1 } };
+        })(),
+      });
+      host.stashedMessages.set(sessionKey, [
+        createQueuedRuntimeUserMessage({ ...makePrompt("B espera", chatB), _agentId: "main" }),
+      ]);
+      await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+      await waitFor(() => prompts.length === 1 && !host.streamingSessions.has(sessionKey));
+      expect(host.restartNotices.has(sessionKey)).toBe(true);
+      const resetHistory = () => {
+        // What resetSession does to the session row: the provider history is gone.
+        const session = sessions.get(sessionKey)!;
+        session.providerSessionId = undefined;
+        session.sdkSessionId = undefined;
+        session.runtimeSessionParams = undefined;
+        session.runtimeSessionDisplayId = undefined;
+      };
+      if (mode === "tui reset") {
+        bot.abortSession(sessionKey, { source: "tui", action: "reset", reason: "tui_reset" });
+        resetHistory();
+      } else if (mode === "cli reset") {
+        bot.abortSession(sessionKey, { source: "cli", action: "reset", reason: "cli_session_reset" });
+        resetHistory();
+      } else if (mode === "tui stop") {
+        // The operator's stop from the TUI: the provider writes the same cut results a runtime cut does.
+        bot.abortSession(sessionKey, { source: "tui", action: "abort", reason: "tui_abort", actor: "operator" });
+      } else if (mode === "tui reset by key") {
+        // An abort on the bus that names only the session key, after the runtime is gone.
+        host.abortSession({ sessionKey }, { source: "tui", action: "reset", reason: "tui_reset" });
+        resetHistory();
+      } else if (mode === "message edit") {
+        // A contact edits a message: the channel aborts the session and resets it (inbound-dispatch.ts).
+        bot.abortSession(sessionKey, { source: "omni", action: "message.edited", reason: "message_edited_restart" });
+        resetHistory();
+      } else if (mode === "cli delete") {
+        bot.abortSession(sessionKey, { source: "cli", action: "delete", reason: "cli_session_delete" });
+        resetHistory();
+      } else {
+        bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });
+      }
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A volta", chatA));
+      await waitFor(() => prompts.length === 2);
+      expect(prompts[1]).toContain("A volta");
+      expect(prompts[1].split("[Runtime] Ninguém recusou nada").length - 1).toBe(mode === "plain abort" ? 1 : 0);
+    });
+
+  // B8: the Pi adapter reports a status while it prepares the send, then the prompt is rejected. The provider
+  // never took the turn, so the notice waits for the next turn of the cut chat.
+  it("keeps a restart notice when the Pi adapter reports status and then has the prompt rejected", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const { createPiRuntimeProvider } = await import("./runtime/pi-provider.js");
+    const { createPiPermissionHooksReadyEvent } = await import("./runtime/pi-tool-permissions.js");
+    const sessionKey = "agent:main:restart-notice-pi-preflight";
+    const chatA = attachOutputForSession(sessionKey);
+    const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-pi-b" };
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    const rpc: string[] = [];
+    const waitingAtPromptRpc: boolean[] = [];
+    let usePi = false;
+    runtimeStartImpl = (providerId, request) => {
+      if (usePi) {
+        usePi = false;
+        return createPiRuntimeProvider({
+          transport: {
+            async start() {},
+            async close() {},
+            async writeMessage() {},
+            events: (async function* () {
+              yield createPiPermissionHooksReadyEvent();
+            })(),
+            async send(command: { type: string }) {
+              rpc.push(command.type);
+              if (command.type === "prompt") {
+                waitingAtPromptRpc.push(host.restartNotices.has(sessionKey));
+                return { type: "response", command: command.type, success: false, error: "rejected before acceptance" };
+              }
+              return {
+                type: "response",
+                command: command.type,
+                success: true,
+                // 87% of the context: the adapter reports a status before it sends the prompt.
+                data:
+                  command.type === "get_session_stats"
+                    ? { contextUsage: { tokens: 870000, contextWindow: 1000000, percent: 87 } }
+                    : {},
+              };
+            },
+          },
+        } as any).startSession(request as any) as any;
+      }
       return {
         provider: providerId,
+        interrupt: async () => {},
         events: (async function* () {
-          const retry = await request.prompt.next();
-          expect(retry.value?.message.content).toBe(withWhatsAppSurfaceHint("second"));
-          releaseRetryPrompt?.();
-          yield {
-            type: "assistant.message",
-            text: "handled retry",
-          };
+          const { value } = await request.prompt.next();
+          prompts.push(String(value?.message.content ?? ""));
+          yield { type: "assistant.message", text: "ok" };
           yield {
             type: "turn.complete",
-            providerSessionId: `${providerId}-session`,
+            providerSessionId: "pi-preflight",
             usage: { inputTokens: 1, outputTokens: 1 },
           };
         })(),
-        interrupt: async () => {},
       };
     };
-
-    const bot = createBot();
-    const source = attachOutputForSession(sessionKey);
-    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("first", source));
-    await afterTool;
-    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("second", source));
-    await firstFailureSeen;
-    await waitFor(() =>
-      emittedEvents.some(
-        (entry) => entry.topic === `ravi.session.${sessionKey}.runtime` && entry.data?.type === "turn.interrupted",
-      ),
-    );
-    await retryPromptSeen;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(interrupt).toHaveBeenCalledTimes(1);
-    expect(runtimeStartCalls).toHaveLength(2);
-    const responses = emittedEvents
-      .filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`)
-      .map((entry) => String(entry.data?.response ?? ""));
-    expect(responses).toContain("handled retry");
-    expect(responses.some((response) => response.includes("Request was aborted"))).toBe(false);
-    expect(responses.some((response) => response.startsWith("Error: [ede_diagnostic]"))).toBe(false);
-    expect(responses.some((response) => response.includes("stop_reason=null"))).toBe(false);
-
-    const runtimeEvents = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.runtime`);
-    expect(runtimeEvents.some((entry) => entry.data?.type === "turn.failed")).toBe(false);
-    expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
+    host.stashedMessages.set(sessionKey, [
+      createQueuedRuntimeUserMessage({ ...makePrompt("B espera", chatB), _agentId: "main" }),
+    ]);
+    await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+    await waitFor(() => prompts.length === 1 && !host.streamingSessions.has(sessionKey));
+    usePi = true;
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A para o Pi", chatA));
+    await waitFor(() => rpc.includes("prompt"));
+    expect(waitingAtPromptRpc).toEqual([true]);
+    bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });
+    await waitFor(() => !host.streamingSessions.has(sessionKey));
+    expect(host.restartNotices.has(sessionKey)).toBe(true);
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A depois do Pi", chatA));
+    await waitFor(() => prompts.length === 2 && !host.streamingSessions.has(sessionKey));
+    expect(prompts[1]).toContain("A depois do Pi");
+    expect(prompts[1].split("[Runtime] Ninguém recusou nada").length - 1).toBe(1);
+    expect(host.restartNotices.has(sessionKey)).toBe(false);
   });
 
   it("suppresses recoverable abort failures from explicit internal aborts", async () => {

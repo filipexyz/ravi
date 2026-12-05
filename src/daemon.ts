@@ -45,6 +45,7 @@ import {
 } from "./router/router-db.js";
 import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
+import { markDaemonProcess } from "./daemon-profile/process-role.js";
 import { startPlannerStatsRefresh } from "./db/planner-stats.js";
 import { daemonEventLoopLagOptions } from "./utils/event-loop-lag-log.js";
 import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js";
@@ -565,6 +566,7 @@ function startNoOwnerClockTick(): void {
 }
 
 export async function startDaemon() {
+  markDaemonProcess();
   assertRuntimeMaintenanceInactive();
   acquireDaemonSchemaOwnership();
   maybeNeuterDaemonStdin();

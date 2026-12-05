@@ -172,6 +172,11 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
     const kind = prompt._backgroundTask.kind === "native_task_lost" ? "native_task_lost" : "native_task_finished";
     return result("background", "prompt._backgroundTask", `background-task:${kind}`);
   }
+  // The jobs runner's wake about a detached job of the session: the same kind of runtime wake, and no person.
+  if (prompt?._jobOutcome && typeof prompt._jobOutcome === "object") {
+    const jobId = cleanString(prompt._jobOutcome.jobId);
+    return result("background", "prompt._jobOutcome", jobId ? `job:${jobId}` : "job-outcome");
+  }
   const taskId = cleanString(prompt?.taskBarrierTaskId);
   if (taskId) return result("task", "prompt.taskBarrierTaskId", `task:${taskId}`);
   if (prompt?._daemonRestartResume) {

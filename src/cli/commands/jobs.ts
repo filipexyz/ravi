@@ -133,6 +133,7 @@ function resolveSessionName(explicit?: string): string | null {
   try {
     return getContext()?.sessionName ?? null;
   } catch {
+    // no-cause: Without a readable context only an explicit name can name the session; the job is written without one.
     return null;
   }
 }

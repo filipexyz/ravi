@@ -208,6 +208,8 @@ export interface QueryTimeWindow {
   record(sql: string, ms: number, captureStack?: () => string | undefined): void;
   report(limit: number): QueryTimeReport;
   reset(): void;
+  /** Also records into `window` until the returned function is called (e.g. one `daemon profile` run). */
+  tap(window: QueryTimeWindow): () => void;
   /** Marks whether statements are being timed; the router turns it on when it installs its timing. */
   setRecording(recording: boolean): void;
 }
@@ -220,6 +222,7 @@ function periodStart(at: number): number {
 export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWindow {
   let current: Window = { startedAt: periodStart(now()), statements: new Map() };
   let previous: Window | null = null;
+  const taps = new Set<QueryTimeWindow>();
   let recording = false;
 
   const rotateIfOld = (at: number) => {
@@ -231,6 +234,7 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
 
   return {
     record(sql, ms, captureStack) {
+      for (const tap of taps) tap.record(sql, ms, captureStack);
       rotateIfOld(now());
       const normalized = normalizeSql(sql);
       let entry = current.statements.get(normalized);
@@ -295,6 +299,12 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
         windowMs: at - startedAt,
         totalMs: Math.round(all.reduce((sum, entry) => sum + entry.totalMs, 0)),
         top,
+      };
+    },
+    tap(window) {
+      taps.add(window);
+      return () => {
+        taps.delete(window);
       };
     },
     reset() {

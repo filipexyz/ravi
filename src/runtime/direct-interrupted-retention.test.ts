@@ -432,7 +432,7 @@ async function fixture(
           if (data.type === "turn.interrupted") await emissionHook?.();
         },
         restartStashedSession: async (restart) => {
-          restarts.push(restart);
+          restarts.push({ sessionName: restart.sessionName, reason: restart.reason });
         },
         drainPendingStarts() {},
       });

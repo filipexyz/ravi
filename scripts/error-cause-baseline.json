@@ -1081,13 +1081,6 @@
       "count": 1
     },
     {
-      "id": "src/cli/commands/jobs.ts:fb034d271632712a039f206c",
-      "file": "src/cli/commands/jobs.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/meetings.ts:3886f15a9a291adc16ff9b18",
       "file": "src/cli/commands/meetings.ts",
       "boundary": "cli",
@@ -5679,7 +5672,7 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 140,
+      "src/cli/commands": 139,
       "src/cloud-agents": 30,
       "src/cloud-auth": 11,
       "src/console-scope": 5,
