@@ -41,6 +41,8 @@ export interface SlackApprovalFinalMessageInput {
   readonly reason?: string;
   /** Slack user id of who decided, shown as a mention. */
   readonly decidedBy?: string;
+  /** What actually happened, appended to the approved headline (e.g. what an approved `ravi permissions request` granted). */
+  readonly detail?: string;
 }
 
 /** Why a click did not decide anything, told privately to whoever clicked. */
@@ -341,7 +343,7 @@ export function buildSlackApprovalRequestMessage(input: SlackApprovalMessageInpu
 
 export function buildSlackApprovalFinalMessage(input: SlackApprovalFinalMessageInput): SlackBlockKitMessagePayload {
   const title = TITLE_BY_TYPE[input.type];
-  const status = compactApprovalStatus(input.outcome, input.reason, input.decidedBy);
+  const status = compactApprovalStatus(input.outcome, input.reason, input.decidedBy, input.detail);
   const payload = {
     text: `${title}: ${status}`,
     blocks: [
@@ -385,9 +387,14 @@ function compactApprovalStatus(
   outcome: ApprovalDecisionValue | "expired",
   reason?: string,
   decidedBy?: string,
+  detail?: string,
 ): string {
   const by = slackMention(decidedBy);
-  if (outcome === "approved") return by ? `Approved by ${by}` : "Approved";
+  const extra = detail?.trim();
+  if (outcome === "approved") {
+    const approved = by ? `Approved by ${by}` : "Approved";
+    return extra ? `${approved}: ${extra}` : approved;
+  }
   if (outcome === "expired") return "Expired — no decision in 5 minutes.";
   const reasonText = reason?.trim();
   const rejected = by ? `Rejected by ${by}` : "Rejected";
