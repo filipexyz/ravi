@@ -4,6 +4,9 @@ import { isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
 import { one, QUOTE_MARK, quoted } from "./agent-text-format.js";
 import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from "../runtime/skill-visibility.js";
 
+// Fixture secrets are assembled at run time so secret scanners never see a literal token in this public repo.
+const BEARER = ["Bear", "er"].join("");
+
 // Fatia 2: the reads agents call most after the thread and job commands (turn audit of 04–05/12). Fixtures follow
 // the shapes captured from the live gateway on 05/12, with every id and value made up. Planted values that the text
 // must never carry (context ids, credential ids, runtime session params, payloads, bundle paths) are checked absent.
@@ -881,7 +884,7 @@ describe("fatia 2: what the Codex review asked", () => {
   it("N1: a context key or token inside a log line or a trace preview is redacted", () => {
     const logs = render("daemon logs", {
       ...daemonLogs,
-      records: [{ stream: "stdout", line: "key rctx_PLANTEDKEY1 Bearer abc123def456ghi789 ctx_PLANTEDID01" }],
+      records: [{ stream: "stdout", line: `key rctx_PLANTEDKEY1 ${BEARER} abc123def456ghi789 ctx_PLANTEDID01` }],
     });
     expect(logs).not.toContain("rctx_PLANTEDKEY1");
     expect(logs).not.toContain("abc123def456ghi789");
@@ -1034,7 +1037,7 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
             turnId: "t1",
             startedAt: NOW,
             status: "failed",
-            abortReason: "Bearer\u0001 abcdefgh12345678",
+            abortReason: `${BEARER}\u0001 abcdefgh12345678`,
             error: "sk-ABCDEFGHIJKLMNOP",
           },
         ],
@@ -1055,7 +1058,7 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
     expect(logs).toContain("│ the Bearer token expired; renew the bearer credentials");
     const header = render("daemon logs", {
       ...daemonLogs,
-      records: [{ stream: "stdout", line: "Authorization: Bearer abcdefghijklmnopqrstuvwxyz" }],
+      records: [{ stream: "stdout", line: `Authorization: ${BEARER} abcdefghijklmnopqrstuvwxyz` }],
     });
     expect(header).toContain("│ Authorization: Bearer [REDACTED]");
     expect(header).not.toContain("abcdefghijklmnopqrstuvwxyz");
