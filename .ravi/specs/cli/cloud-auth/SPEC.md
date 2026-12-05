@@ -353,17 +353,23 @@ setup, and the Console refusal below). Discarded opaque text MUST be marked as
 [redacted:provider.body], without echoing body content, PII or arbitrary remote
 details.
 
-A Console refusal that names its rule is the exception, because the Console is
-our own server and the agent cannot correct itself without it. For
-PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED, PUBLISH_NOT_ALLOWED,
-CONFLICT and NOT_FOUND, `error.details` MAY carry `reason` (stable, lower
-snake_case), `field`, `rule` (one short sentence of prose), `example` (a value
-that passes) and `requiredRole`. Only those five fields cross, each shape-checked
-by `src/cli/console-refusal.ts`; a provider dump, a URL, a token or text over 200
-characters is dropped and the rest of the fields stay. The message then reads the
-headline plus the sentence, the issues carry the field, and the next step names
-the example or the role. A Console that sends no `details` (an older one) keeps
-exactly the catalog copy.
+A Console refusal that names its reason is an addition to that, never a
+replacement: the Console response body stays discarded and the cause STILL ends
+with the [redacted:provider.body] marker. For a response that carried an HTTP
+status and is PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED,
+PUBLISH_NOT_ALLOWED, CONFLICT or NOT_FOUND, `error.details` MAY carry four
+fields of a CLOSED shape, each checked by `src/cli/console-refusal.ts`:
+`reason` (lower snake_case, at most 48 characters, never a hex key or a
+provider dump), `field` (an input name), `example` (a short lower-case
+slug-shaped value that is not a key) and `requiredRole` (one of a fixed list).
+A field outside its shape is omitted and the others stay. Prose from the
+Console (a `rule` sentence) NEVER crosses: the sentence the agent reads is
+Ravi's own copy for the reason, and an unknown reason reads as the bare reason.
+The issues carry the field and the next step names the example or the role. An
+error built on this machine (no HTTP status) is never presented as a Console
+refusal. A Console that sends no `details` keeps exactly the catalog copy; a
+Console that already sends `details.reason` (such as `missing_scope`) gets the
+reason added to the message from the first install.
 
 The diagnostic context MUST retain the operation, provider console, the cloud
 code and a valid HTTP status when supplied. A nested ContractError MAY retain

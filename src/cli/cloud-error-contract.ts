@@ -39,6 +39,8 @@ const REFUSAL_CODES: ReadonlySet<string> = new Set([
 
 /** The rule the Console named for this refusal, shape-checked; `undefined` when it named none (an older Console). */
 function consoleRefusalOf(error: CloudAuthError): ConsoleRefusal | undefined {
+  // An error built on this machine (no HTTP status) never reached the Console: it is not "the Console refused it".
+  if (error.status === undefined) return undefined;
   return REFUSAL_CODES.has(error.code) ? projectConsoleRefusal(error.details) : undefined;
 }
 
@@ -54,9 +56,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
     error.code === "PAYLOAD_INVALID" ? payloadInvalidIssues(error.message, error.issues) : error.issues;
   // The refusal's own field joins the issues the error already has; it is never dropped for them.
   const refusalIssue =
-    refusal?.field !== undefined
-      ? { path: [refusal.field], code: refusal.reason, message: refusal.rule ?? refusal.reason }
-      : undefined;
+    refusal?.field !== undefined ? { path: [refusal.field], code: refusal.reason, message: refusal.reason } : undefined;
   const issues =
     refusalIssue &&
     !baseIssues?.some((issue) => issue.code === refusalIssue.code && issue.path.join(".") === refusal?.field)
@@ -126,7 +126,6 @@ function cloudFailureDiagnostic(op: string, error: CloudAuthError, message: stri
     messages.push(projected);
     const projectedSource =
       local !== undefined ||
-      (current === error && consoleRefusalOf(current) !== undefined) ||
       current.code === "DOMAIN_SETUP_REQUIRED" ||
       (current.code === "PAYLOAD_INVALID" && sanitizePayloadInvalidMessage(current.message) !== undefined);
     if (!projectedSource && current.message !== projected) messages.push("[redacted:provider.body]");

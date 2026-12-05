@@ -1,40 +1,65 @@
 /**
  * The reason a Console refusal carries, projected for the agent.
  *
- * The Console is our own server, not a third-party provider: when it refuses a
- * request (validation, authorization) it can say which rule said no. That
- * reason used to be replaced by `[redacted:provider.body]`, so an agent could
- * not correct itself or tell the person what to do (a reserved project slug, a
- * default host name that falls on a reserved prefix, a domain refused by a
- * rule). Only a CLOSED set of short, shape-checked fields crosses this
- * boundary; the free-form body never does.
+ * The Console is our own server, not a third-party provider, and when it
+ * refuses a request it can say which rule said no. That used to be replaced
+ * by `[redacted:provider.body]`, so an agent could not correct itself or tell
+ * the person what to do (a reserved project slug, a role the action needs).
  *
- * Wire shape (the Console's `error.details`, already used by library slugs):
- *   { reason: "slug_reserved", field?: "slug", rule?: "...", example?: "luis-blog", requiredRole?: "admin" }
+ * Nothing the Console writes as prose crosses. Only fields with a CLOSED SHAPE
+ * do, each checked here, and the sentence the agent reads is Ravi's own copy:
+ *
+ *   reason        stable lower snake_case name of the refusal (`slug_unavailable`)
+ *   field         the input that was refused (`slug`)
+ *   example       a short slug-shaped value that would pass (`luis-blog`)
+ *   requiredRole  one of a closed list of roles
+ *
+ * A field outside its shape is omitted and the others stay. A `rule` sentence
+ * from the Console is ignored: free text from a server is where a token, a
+ * path or a person's data would travel, and no filter can promise it did not.
  */
 
-import { redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { looksLikeProviderDump } from "./payload-error-message.js";
 
 export interface ConsoleRefusal {
-  /** Stable machine reason, such as `slug_reserved`. */
+  /** Stable machine reason, such as `slug_unavailable`. */
   readonly reason: string;
   /** The input the rule refused: a flag or field name, such as `slug`. */
   readonly field?: string;
-  /** One short sentence saying which rule refused. */
-  readonly rule?: string;
-  /** A value that would have passed. */
+  /** A short slug-shaped value that would have passed. */
   readonly example?: string;
-  /** The role the Console requires, such as `admin`. */
-  readonly requiredRole?: string;
+  /** The role the action needs. */
+  readonly requiredRole?: ConsoleRefusalRole;
 }
 
-const REASON = /^[a-z][a-z0-9_]{1,63}$/;
-const FIELD = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const EXAMPLE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
-const ROLE = /^[a-z][a-z0-9_-]{1,31}$/;
-/** A rule is prose for a person: letters, digits and light punctuation, never a URL, a path or a body dump. */
-const RULE = /^[\p{L}\p{N} ,.;:'"()/_*-]{1,200}$/u;
+/** Roles a refusal may name. Anything else is omitted. */
+export const CONSOLE_REFUSAL_ROLES = ["owner", "admin", "member", "editor", "viewer", "operator"] as const;
+export type ConsoleRefusalRole = (typeof CONSOLE_REFUSAL_ROLES)[number];
+
+const REASON = /^[a-z][a-z0-9_]{1,47}$/;
+const FIELD = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
+const EXAMPLE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+/** A long hex run or a long unbroken alphanumeric run is a key, not a name. */
+const HEX_KEY = /^[0-9a-f]{24,}$/;
+const LONG_RUN = /^[a-z0-9]{28,}$/;
+
+/**
+ * Ravi's own sentence for the reasons the Console sends today. A reason that
+ * is not here reads as the bare reason; the sentence never comes from the Console.
+ */
+const REASON_COPY: Readonly<Record<string, string>> = {
+  slug_unavailable: "that slug is not available in this organization",
+  pages_host_slug_unavailable: "the default Pages host name for this project is not available",
+  forbidden: "your role does not allow this action",
+  project_forbidden: "you do not have access to this project",
+  project_not_found: "the project was not found in this organization",
+  site_not_found: "the Pages host was not found in this project",
+  missing_scope: "the access this call needs was not granted",
+  public_only: "this link is only readable as a public page",
+  validation_failed: "an input did not pass validation",
+  invalid_request: "the request was not understood",
+  role_required: "the action needs a role you do not have",
+};
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() : undefined;
@@ -45,32 +70,34 @@ export function projectConsoleRefusal(details: unknown): ConsoleRefusal | undefi
   if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
   const source = details as Record<string, unknown>;
   const reason = text(source.reason);
-  if (!reason || !REASON.test(reason)) return undefined;
+  if (!reason || !REASON.test(reason) || HEX_KEY.test(reason) || looksLikeProviderDump(reason)) return undefined;
 
   const field = text(source.field);
-  const rule = text(source.rule);
   const example = text(source.example);
-  const requiredRole = text(source.requiredRole);
-
-  const safeRule =
-    rule && RULE.test(rule) && !looksLikeProviderDump(rule) && !/https?:\/\//i.test(rule)
-      ? redactDiagnosticText(rule)
-      : undefined;
+  const role = text(source.requiredRole);
 
   return {
     reason,
-    ...(field && FIELD.test(field) ? { field } : {}),
-    ...(safeRule ? { rule: safeRule } : {}),
-    ...(example && EXAMPLE.test(example) && !looksLikeProviderDump(example) ? { example } : {}),
-    ...(requiredRole && ROLE.test(requiredRole) ? { requiredRole } : {}),
+    ...(field && FIELD.test(field) && !looksLikeProviderDump(field) ? { field } : {}),
+    ...(example &&
+    EXAMPLE.test(example) &&
+    !HEX_KEY.test(example) &&
+    !LONG_RUN.test(example) &&
+    !looksLikeProviderDump(example)
+      ? { example }
+      : {}),
+    ...(role && (CONSOLE_REFUSAL_ROLES as readonly string[]).includes(role)
+      ? { requiredRole: role as ConsoleRefusalRole }
+      : {}),
   };
 }
 
-/** The sentence the agent reads: which rule refused, on which input, what would pass. */
+/** The sentence the agent reads: which refusal, on which input, what would pass. */
 export function describeConsoleRefusal(refusal: ConsoleRefusal): string {
   const parts = [`Console refused it: ${refusal.reason}`];
   if (refusal.field) parts[0] += ` (input: ${refusal.field})`;
-  if (refusal.rule) parts.push(refusal.rule.replace(/[.\s]+$/, ""));
+  const copy = REASON_COPY[refusal.reason];
+  if (copy) parts.push(copy);
   if (refusal.requiredRole) parts.push(`requires the ${refusal.requiredRole} role`);
   if (refusal.example) parts.push(`a value that passes: ${refusal.example}`);
   return `${parts.join(". ")}.`;
