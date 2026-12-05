@@ -73,7 +73,7 @@ grant fails at once instead of holding the turn.
   Decision of the main (05/12/2026), recorded here: a plan or spec exit from the verified owner's turn in a group or channel is
   asked in the owner's private chat instead of being refused (the owner is verified, nothing goes to the group, nobody else receives
   anything); a call (voice) has no private chat of the owner, so the exit there is refused (`EXIT_NOT_OWNER` for an operator or device call, which does not carry the owner's authority; `EXIT_OWNER_UNREACHABLE` for a turn that does carry it and has no private chat) and the owner
-  leaves the mode from their private chat. Known limits, declared as follow-ups: (1) a turn with no chat of origin passes for any
+  leaves the mode from their private chat. A verified owner with no chat at all (their own terminal or CLI) passes like a job, audited, because there is no one else to ask. Known limits, declared as follow-ups: (1) a turn with no chat of origin passes for any
   request type, not only plan or spec: today `requestCascadingApproval` has no other caller, and a turn with a person who is not the
   owner behind it is refused only for plan/spec; (2) the request does not store which contact it was asked of, so the decision gate
   accepts any installation owner who answers it, not that exact contact.

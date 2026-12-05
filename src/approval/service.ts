@@ -861,9 +861,11 @@ async function waitForPersonAnswer(input: {
  * It is asked of the verified installation owner alone, and only in the owner's own private chat on the instance of
  * the turn (`resolvePersonDirectChatTarget`), never in the chat of the turn: a group, a contact's chat or another
  * admin's DM never sees the plan, and nobody but the owner can answer it (the decision gate and the Slack recipients
- * both hold that line). A turn that is not the owner's, and an owner Ravi cannot reach privately, are refused on the
- * spot with a text that names the cause and the way on. A turn with no source at all (cron, job, automation) has nobody
- * to ask and passes, as it always did; the audit event says so.
+ * both hold that line). A turn that is not the owner's, and an owner who HAS a chat but that Ravi cannot reach privately,
+ * are refused on the spot with a text that names the cause and the way on. A turn with no source at all has nobody to ask
+ * and passes, as it always did, with the audit event saying so: a job, a cron or an automation with no person behind it,
+ * and a verified owner with no chat (the owner at their own terminal or CLI, leaving the mode: there is no one else to
+ * ask, and asking the owner of themselves is useless). Only a person who is not the owner is refused without a chat.
  *
  * Every outcome emits `ravi.approval.exit` with who decided, the session and the sha256 of the text, never the text.
  */
