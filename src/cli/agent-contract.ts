@@ -114,6 +114,7 @@ const CONTROL_FIELDS = [
   "domainSetup",
   "triggerIds",
   "automationHold",
+  "consoleRefusal",
   "conflict",
   "currentVersion",
   "refusal",

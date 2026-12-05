@@ -58,7 +58,6 @@ import {
   runtimeControlCatalogCopy,
 } from "../runtime/runtime-control-errors.js";
 import { turnLinkContract } from "../identity-link/turn-link-copy.js";
-import { isConsoleRefusalMessage } from "./console-refusal.js";
 import { isSafeLocalPayloadMessage, looksLikeProviderDump } from "./payload-error-message.js";
 import { projectPublicIssues, sanitizePublicValue } from "./redaction.js";
 import { AUTOMATION_HOLD_SUGGESTED_ACTION, isAutomationHoldCause } from "../permissions/source/hold.js";
@@ -1336,10 +1335,19 @@ function remoteContractFailureMessage(
   remote?: Record<string, unknown>,
 ): string {
   if (outcome === "denied") return sanitizePublicContractMessage(sourceMessage) ?? "Remote gateway denied the command.";
-  // A Console refusal this CLI wrote keeps its title: a structured issue names the field, it does not replace the refusal.
-  if (code === "PAYLOAD_INVALID" && isConsoleRefusalMessage(sourceMessage)) {
-    const refusalTitle = sanitizePublicContractMessage(sourceMessage);
-    if (refusalTitle) return refusalTitle;
+  // A Console refusal keeps the title the CLI that met it wrote, whatever the code and whatever structured issues come
+  // with it: the decision is the stamp in the envelope, never a phrase in the message. The guards of the other paths still
+  // apply to the text.
+  if (remote?.consoleRefusal === true) {
+    const refusalTitle = boundedRemoteLine(sourceMessage, LIBRARY_REMOTE_MESSAGE_MAX);
+    if (
+      refusalTitle &&
+      typeof sourceMessage === "string" &&
+      !looksLikeProviderDump(sourceMessage) &&
+      !/\bctx_/.test(sourceMessage)
+    ) {
+      return refusalTitle;
+    }
   }
   if (outcome === "usage_error") return remoteValidationFailureMessage(issues, sourceMessage, true);
   if (op === PAGES_DOMAINS_OP && code === "DOMAIN_SETUP_REQUIRED" && sourceMessage) {
@@ -1536,6 +1544,7 @@ function projectRemoteContractDetails(
   };
   if (safeRequestId(remote.diagnosticRequestId))
     details.diagnosticRequestId = safeRequestId(remote.diagnosticRequestId);
+  if (remote.consoleRefusal === true) details.consoleRefusal = true;
   const denial = projectRemoteDenial(body);
   if (denial) Object.assign(details, denial);
   const mediaCatalog = op === "media send" ? localMediaSendCatalogCopy(remote.code) : undefined;

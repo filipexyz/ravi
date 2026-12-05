@@ -112,6 +112,9 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         ...(issues ? { issues } : {}),
         suggestedAction: (refusal && consoleRefusalNextStep(refusal)) ?? suggestedAction(error.code),
         ...(domainSetup ? { domainSetup } : {}),
+        // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
+        // decides on, never a phrase in the message.
+        ...(remoteRefusal ? { consoleRefusal: true } : {}),
         ...(connectorTurn?.details ?? {}),
         ...(turnLink?.details ?? {}),
         ...(turnRefusal?.details ?? {}),

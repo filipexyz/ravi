@@ -368,12 +368,17 @@ is NEVER read from the Console: Ravi writes it per reason. Prose from the
 Console (a `rule` sentence) NEVER crosses, and a missing project, one the caller
 may not see and a hidden one read as one sentence. A response that names a reason Ravi does not know
 (a newer Console) is still a refusal, wherever and however the Console writes the
-reason (`details.reason`, `error.reason` or at the top level, any shape up to 256
-characters; the client carries that fact as `consoleNamedReason`): it reads as the
-catalog copy of its code, or for PAYLOAD_INVALID as the unknown-reason title, with no
-issue made from its message and the marker present. The remote gateway reader keeps
-that title when the envelope also carries structured issues: an issue names the
-field, it never replaces the refusal. The message of the HTTP
+reason: any non-blank string, of any length and any characters, in `details.reason`,
+`error.reason` or at the top level (the client carries that fact as
+`consoleNamedReason`). It reads as the catalog copy of its code, or for
+PAYLOAD_INVALID as the unknown-reason title, with no issue made from its message and
+the marker present. The decision that a response is a Console refusal is a STAMP, not
+a phrase: the contract envelope carries `consoleRefusal: true`, and the remote
+gateway reader keeps the title the CLI wrote, for every refusal code, whatever
+structured issues come with it (an issue names the field, it never replaces the
+refusal). The text of a stamped title still passes the reader's guards (one line,
+bounded, no key, no provider dump). A phrase of the catalog quoted in a message that
+carries no stamp changes nothing. The message of the HTTP
 response decides nothing for a projected refusal: it is neither the title, nor a
 source of issues, nor a reason to omit the marker (a response message can start
 with any prefix the local sanitizer trusts, "Console request failed." included).

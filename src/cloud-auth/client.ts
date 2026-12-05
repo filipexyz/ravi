@@ -861,7 +861,7 @@ function mapConsoleError(status: number, payload: unknown, headers: Headers | un
       : nestedDetails;
   // Whatever its shape, a reason in any of the three places makes the response a refusal (the CLI decides later which it knows).
   const consoleNamedReason = [nestedDetails?.reason, nested?.reason, data?.reason].some(
-    (value) => typeof value === "string" && value.trim() !== "" && value.length <= CONSOLE_NAMED_REASON_MAX,
+    (value) => typeof value === "string" && value.trim() !== "",
   );
   const requestId = stringValue(nested?.requestId) ?? stringValue(data?.requestId) ?? undefined;
   // Keep a Console code the CLI does not know (it maps to the fallback) so callers can act on it.
@@ -877,9 +877,6 @@ function mapConsoleError(status: number, payload: unknown, headers: Headers | un
     ...(consoleNamedReason ? { consoleNamedReason } : {}),
   });
 }
-
-/** A reason longer than this is not a name; it is not taken as one. */
-const CONSOLE_NAMED_REASON_MAX = 256;
 
 function isConsoleAuthPath(path: string): boolean {
   return path === "/api/cli/auth" || path.startsWith("/api/cli/auth/") || path.startsWith("/api/cli/auth?");

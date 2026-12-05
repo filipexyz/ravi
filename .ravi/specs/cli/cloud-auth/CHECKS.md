@@ -25,13 +25,18 @@
   example taken from the Console, the marker lifted for a projected refusal,
   issues inferred from the response message, the response message as title, and
   the project copies split again, and treating an unknown reason as a local
-  validation. An unknown reason is proved
-  through the real client and the gateway for 5 reason shapes x 3 places x 5
-  messages x 3 client methods (225 responses): unknown-reason title, no issue,
-  marker present, nothing of the message or the reason in the envelope; a
-  structured issue does not replace the title after the gateway; a blank
-  reason, a code outside the list and a local error (no status) keep their own
-  copy. Surviving by design: none known.
+  validation. A refusal is proved through the real client
+  and the gateway for the six refusal codes x 3 places x 8 reason shapes (a hyphen,
+  camelCase, 64 and 65 characters, 129 letters outside the BMP, 300 characters, a
+  catalog reason) x with/without a message x with/without a structured issue x 3
+  client methods (about 1,500 responses): the title is the same before and after
+  the gateway, the structured issue sits beside it and never replaces it, the
+  marker is present and nothing of the message or the reason is echoed. A phrase
+  of the catalog quoted in a message with no stamp, a stamped envelope whose text
+  carries a key, a dump or several lines, and a local error (no status) keep their
+  own behavior. Mutants that die: stamp not set, stamp ignored by the reader,
+  reader without the text guards, sign of a named reason read in one place only,
+  a length cap on the reason. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

@@ -136,15 +136,3 @@ export function consoleRefusalNextStep(refusal: ConsoleRefusal): string | undefi
 
 /** The title of a refusal whose reason this CLI does not know (a newer Console). It never repeats the reason. */
 export const UNKNOWN_REASON_TITLE = "Console refused the request for a reason this CLI version does not know.";
-
-/**
- * True when a message was written by `describeConsoleRefusal` for a reason of the catalog, or is the unknown-reason
- * title. A reader of a contract envelope (the remote gateway) uses it to keep that title instead of replacing it with
- * the first structured issue.
- */
-export function isConsoleRefusalMessage(message: unknown): boolean {
-  if (typeof message !== "string") return false;
-  if (message.includes(UNKNOWN_REASON_TITLE)) return true;
-  const match = /Console refused it: ([a-z][a-z0-9_]*)/.exec(message);
-  return match !== null && Object.hasOwn(REASON_COPY, match[1]!);
-}
