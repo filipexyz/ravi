@@ -130,6 +130,16 @@ describe("carried workspace instructions (one copy per call for Claude)", () => 
     expect(findInstructionImports("Intro.\n\n<!-- @OLD.md hidden --> @KEPT.md\n\nEnd.\n")).toEqual(["KEPT.md"]);
   });
 
+  it("carries a same-content copy too (a CLAUDE.md symlinked to AGENTS.md, which Ravi never rewrites)", async () => {
+    const cwd = workspace();
+    writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n");
+    symlinkSync(join(cwd, "AGENTS.md"), join(cwd, "CLAUDE.md"));
+
+    const carried = await loadCarriedWorkspaceInstructions(cwd);
+
+    expect(names(cwd, carried?.carriedPaths)).toContain("CLAUDE.md");
+  });
+
   it("carries nothing when the canonical file is itself a bridge (the runtime resolves the chain)", async () => {
     const cwd = workspace();
     writeFileSync(join(cwd, "AGENTS.md"), "@CLAUDE.md\n");
