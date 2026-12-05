@@ -1,5 +1,12 @@
 # Runbook
 
+## A plan or spec exit that left no `approval_requests` row
+
+A refused exit (`not_owner`, `owner_unreachable`) is decided before anything is created, and a job with no chat passes without
+asking: neither writes a row in `approval_requests`. Look at the event instead: `ravi.approval.exit`, fields `outcome` and `reason`
+(`refused/not_owner`, `refused/owner_unreachable`, `auto_approved/no_source`, `undeliverable/delivery_failed`, `expired/timeout`,
+`rejected/owner_rejected`, `failed/caller_ended` when the turn ended first, `failed/wait_failed` when the wait itself broke). A refusal also ends with a `ravi.approval.response` (`approved: false`, the fixed text with its code) for whoever follows the session; that response carries the fixed reason, not the hash. The audit event `ravi.approval.exit` carries the hash of the text and never the text.
+
 ## Inspect recent approval requests
 
 ```bash

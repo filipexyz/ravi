@@ -13,6 +13,7 @@ import { startHttpFixture } from "../mcp/test-fixtures/servers.js";
 import { setMcpTraceSinksForTests } from "../mcp/trace.js";
 import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
 import { manifestFileSha256 } from "../apps/trust.js";
+import { APPROVAL_REFUSAL_REASON, setApprovalServiceDependenciesForTest } from "../approval/service.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -33,6 +34,7 @@ function createHarness(
     attemptId?: string;
     marker?: (input: { attemptId: string; startedTool?: true; materializedOutput?: true }) => void;
     services?: Partial<RuntimeHostHookApprovalServices>;
+    turnMetadata?: Record<string, unknown>;
   } = {},
 ) {
   const streamingSession: { currentCrashRecoveryAttemptId?: string; currentTurnToolStarted?: boolean } = {
@@ -63,6 +65,9 @@ function createHarness(
       markTurnAttemptSafety,
     } as unknown as Pick<RuntimeCrashRecoveryCoordinator, "markTurnAttemptSafety">,
     approvalServices,
+    ...(options.turnMetadata
+      ? { getTurnContext: () => ({ metadata: options.turnMetadata }) as unknown as ContextRecord }
+      : {}),
   });
 
   const hook = (event: string, matcher?: string) => {
@@ -196,6 +201,91 @@ describe("runtime host hook crash recovery fences", () => {
     expect(result).toEqual({});
     expect(order).toEqual(["marker:output", "external:plan", "marker:started"]);
     expect(harness.streamingSession.currentTurnToolStarted).toBe(true);
+  });
+
+  it("hands the owner of the turn's context to a plan exit and to a spec exit, and nobody when the turn has none", async () => {
+    const asked: Array<{ type: string; turnOwnerContactId?: string }> = [];
+    const services = {
+      requestCascadingApproval: mock(async (request: { type: string; turnOwnerContactId?: string }) => {
+        asked.push({ type: request.type, turnOwnerContactId: request.turnOwnerContactId });
+        return { approved: true, isDelegated: false };
+      }),
+    } as unknown as Partial<RuntimeHostHookApprovalServices>;
+    const owned = createHarness({
+      attemptId: "attempt-owner",
+      services,
+      turnMetadata: { ownerAuthority: "contact:owner_1" },
+    });
+    await owned.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    await owned.hook("PreToolUse", "mcp__spec__exit_spec_mode")({ tool_input: { spec: "the spec" } });
+    const plain = createHarness({ attemptId: "attempt-plain", services, turnMetadata: { ownerAuthority: true } });
+    await plain.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    const noContext = createHarness({ attemptId: "attempt-none", services });
+    await noContext.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+
+    expect(asked).toEqual([
+      { type: "plan", turnOwnerContactId: "owner_1" },
+      { type: "spec", turnOwnerContactId: "owner_1" },
+      { type: "plan", turnOwnerContactId: undefined },
+      { type: "plan", turnOwnerContactId: undefined },
+    ]);
+  });
+
+  it("hands the person behind the turn (actor or relay caller) to a plan and a spec exit, and nobody for a job", async () => {
+    const asked: Array<{ type: string; turnPersonContactId?: string }> = [];
+    const services = {
+      requestCascadingApproval: mock(async (request: { type: string; turnPersonContactId?: string }) => {
+        asked.push({ type: request.type, turnPersonContactId: request.turnPersonContactId });
+        return { approved: true, isDelegated: false };
+      }),
+    } as unknown as Partial<RuntimeHostHookApprovalServices>;
+    const actor = createHarness({
+      attemptId: "attempt-actor",
+      services,
+      turnMetadata: { actorPrincipal: "contact:person_1" },
+    });
+    await actor.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    await actor.hook("PreToolUse", "mcp__spec__exit_spec_mode")({ tool_input: { spec: "the spec" } });
+    const relay = createHarness({
+      attemptId: "attempt-relay",
+      services,
+      turnMetadata: { actorPrincipal: "agent:other", relayCallerContactId: "person_2" },
+    });
+    await relay.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    const job = createHarness({ attemptId: "attempt-job", services, turnMetadata: { actorPrincipal: "system:cron" } });
+    await job.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+
+    expect(asked).toEqual([
+      { type: "plan", turnPersonContactId: "person_1" },
+      { type: "spec", turnPersonContactId: "person_1" },
+      { type: "plan", turnPersonContactId: "person_2" },
+      { type: "plan", turnPersonContactId: undefined },
+    ]);
+  });
+
+  it("gives the agent a refused exit as it is, and a decision somebody made with the rejection prefix", async () => {
+    for (const reason of [APPROVAL_REFUSAL_REASON.exitNotOwner, APPROVAL_REFUSAL_REASON.exitOwnerUnreachable]) {
+      const harness = createHarness({
+        attemptId: "attempt-refused",
+        services: { requestCascadingApproval: mock(async () => ({ approved: false, reason, isDelegated: false })) },
+      });
+      for (const [matcher, input] of [
+        ["ExitPlanMode", { tool_input: { plan: "ship it" } }],
+        ["mcp__spec__exit_spec_mode", { tool_input: { spec: "the spec" } }],
+      ] as const) {
+        const result: any = await harness.hook("PreToolUse", matcher)(input);
+        expect(result.hookSpecificOutput.permissionDecision).toBe("deny");
+        expect(result.hookSpecificOutput.permissionDecisionReason).toBe(reason);
+      }
+    }
+    const decided = createHarness({
+      attemptId: "attempt-decided",
+      services: {
+        requestCascadingApproval: mock(async () => ({ approved: false, reason: "falta o teste", isDelegated: false })),
+      },
+    });
+    const planResult: any = await decided.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    expect(planResult.hookSpecificOutput.permissionDecisionReason).toBe("Plano rejeitado: falta o teste");
   });
 
   it("denies ExitPlan when attempt ownership changes while approval is pending", async () => {
@@ -840,5 +930,62 @@ describe("gateway facades and the session's approval wait", () => {
     } finally {
       await fixture.close();
     }
+  });
+});
+
+describe("the exit hook as the runtime wires it (buildRuntimeHostAttachments)", () => {
+  let stateDir: string | null = null;
+  const audit: Array<Record<string, unknown>> = [];
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-exit-wiring-test-");
+    audit.length = 0;
+    setApprovalServiceDependenciesForTest({
+      nats: {
+        emit: async (topic: string, data: Record<string, unknown>) => {
+          if (topic === "ravi.approval.exit") audit.push(data);
+        },
+        subscribe: (() => (async function* () {})()) as never,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    setApprovalServiceDependenciesForTest();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  async function exitPlan(metadata: Record<string, unknown> | undefined) {
+    const attachments = buildRuntimeHostAttachments({
+      runtimeCapabilities: claudeLike,
+      agent: { id: GATE_AGENT_ID, cwd: `/tmp/${GATE_AGENT_ID}` },
+      sessionName: "wiring-session",
+      sessionCwd: `/tmp/${GATE_AGENT_ID}`,
+      streamingSession: { currentCrashRecoveryAttemptId: "attempt-wiring", currentTurnToolStarted: false },
+      crashRecovery: { markTurnAttemptSafety: () => undefined } as unknown as Pick<
+        RuntimeCrashRecoveryCoordinator,
+        "markTurnAttemptSafety"
+      >,
+      ...(metadata ? { getTurnContext: () => ({ contextId: "ctx", metadata }) as unknown as ContextRecord } : {}),
+    });
+    const entry = attachments.hooks?.PreToolUse?.find((candidate) => candidate.matcher === "ExitPlanMode");
+    const hook = entry?.hooks[0];
+    if (!hook) throw new Error("the session did not register the ExitPlanMode hook");
+    return hook({ hook_event_name: "PreToolUse", tool_name: "ExitPlanMode", tool_input: { plan: "p" } }, null, {
+      signal: new AbortController().signal,
+    });
+  }
+
+  it("reads the person behind the turn from the turn's context: a contact's turn with no chat is refused, a job's passes", async () => {
+    const refused = (await exitPlan({ actorPrincipal: "contact:someone" })) as {
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    expect(refused.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(refused.hookSpecificOutput?.permissionDecisionReason).toBe(APPROVAL_REFUSAL_REASON.exitNotOwner);
+    expect(audit.at(-1)).toMatchObject({ outcome: "refused", reason: "not_owner" });
+
+    expect(await exitPlan({ actorPrincipal: "system:cron" })).toEqual({});
+    expect(audit.at(-1)).toMatchObject({ outcome: "auto_approved", reason: "no_source" });
   });
 });

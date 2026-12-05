@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
+  APPROVAL_REFUSAL_REASON,
   emitApprovalResponseOnce,
   requestCascadingApproval,
   requestPollAnswer,
@@ -15,6 +16,8 @@ import { createPagesLinkGuardHook } from "../hooks/pages-link-guard.js";
 import { createAppToolBeforePreToolUseHook } from "./app-tool-before-hook.js";
 import { nats } from "../nats.js";
 import type { AgentConfig } from "../router/index.js";
+import { ownerContactOfTurn, personContactOfTurn } from "../permissions/source/issued-marks.js";
+import type { ContextRecord } from "../router/router-db.js";
 import { getSpecState, isSpecModeActive } from "../spec/server.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -59,6 +62,11 @@ export interface RuntimeHostHooksOptions {
   streamingSession: RuntimeHostHookAttemptSafety["streamingSession"];
   crashRecovery: RuntimeHostHookAttemptSafety["crashRecovery"];
   approvalServices?: RuntimeHostHookApprovalServices;
+  /**
+   * The turn's own context, read when a plan or spec exit asks: who the turn acts for is a fact of the issued context,
+   * never of the chat or the text. Without it nobody is the owner and a plan or spec exit asked in a chat is refused.
+   */
+  getTurnContext?: () => ContextRecord | null | undefined;
   /** In-process MCP servers this session attaches itself; see `createToolPermissionHook`. */
   hostMcpServers?: readonly string[];
   /**
@@ -85,6 +93,7 @@ export function createRuntimeHostHooks({
   },
   hostMcpServers,
   gatewayMcpServers,
+  getTurnContext,
 }: RuntimeHostHooksOptions): Record<string, RuntimeHookMatcher[]> {
   if (!runtimeCapabilities.supportsHostSessionHooks) {
     return {};
@@ -174,6 +183,7 @@ export function createRuntimeHostHooks({
             approvalSource,
             attemptSafety,
             approvalServices,
+            getTurnContext,
           }),
         ),
       ],
@@ -191,6 +201,7 @@ export function createRuntimeHostHooks({
             approvalSource,
             attemptSafety,
             approvalServices,
+            getTurnContext,
           }),
         ),
       ],
@@ -358,6 +369,16 @@ function createSpecBlockHook(sessionName: string) {
   };
 }
 
+/**
+ * The text a refused exit (not the owner's turn, owner unreachable) carries to the agent, as it is: it already says what
+ * was refused, why and the way on, so it does not wear the "rejected by the user" prefix of a decision someone made.
+ */
+function exitRefusalText(reason: string | undefined): string | undefined {
+  return reason === APPROVAL_REFUSAL_REASON.exitNotOwner || reason === APPROVAL_REFUSAL_REASON.exitOwnerUnreachable
+    ? reason
+    : undefined;
+}
+
 function createExitPlanHook(options: {
   sessionName: string;
   sessionCwd: string;
@@ -366,6 +387,7 @@ function createExitPlanHook(options: {
   approvalSource?: ApprovalTarget;
   attemptSafety: RuntimeHostHookAttemptSafety;
   approvalServices: RuntimeHostHookApprovalServices;
+  getTurnContext?: () => ContextRecord | null | undefined;
 }) {
   return async (input: any) => {
     const fence = createRuntimeHostHookAttemptFence(options.attemptSafety);
@@ -418,6 +440,8 @@ function createExitPlanHook(options: {
       sessionName: options.sessionName,
       agentId: options.agent.id,
       text: planText,
+      turnOwnerContactId: ownerContactOfTurn(options.getTurnContext?.()?.metadata),
+      turnPersonContactId: personContactOfTurn(options.getTurnContext?.()?.metadata),
       beforeExternalApproval: fence.beforeExternalApproval,
     });
 
@@ -428,7 +452,9 @@ function createExitPlanHook(options: {
       return {};
     }
 
-    const reason = result.reason ? `Plano rejeitado: ${result.reason}` : "Plano rejeitado pelo usuário.";
+    const reason =
+      exitRefusalText(result.reason) ??
+      (result.reason ? `Plano rejeitado: ${result.reason}` : "Plano rejeitado pelo usuário.");
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -540,6 +566,7 @@ function createExitSpecHook(options: {
   approvalSource?: ApprovalTarget;
   attemptSafety: RuntimeHostHookAttemptSafety;
   approvalServices: RuntimeHostHookApprovalServices;
+  getTurnContext?: () => ContextRecord | null | undefined;
 }) {
   return async (input: any) => {
     const fence = createRuntimeHostHookAttemptFence(options.attemptSafety);
@@ -559,6 +586,8 @@ function createExitSpecHook(options: {
       sessionName: options.sessionName,
       agentId: options.agent.id,
       text: spec,
+      turnOwnerContactId: ownerContactOfTurn(options.getTurnContext?.()?.metadata),
+      turnPersonContactId: personContactOfTurn(options.getTurnContext?.()?.metadata),
       beforeExternalApproval: fence.beforeExternalApproval,
     });
 
@@ -571,7 +600,9 @@ function createExitSpecHook(options: {
       return {};
     }
 
-    const reason = result.reason ? `Spec rejeitada: ${result.reason}` : "Spec rejeitada pelo usuário.";
+    const reason =
+      exitRefusalText(result.reason) ??
+      (result.reason ? `Spec rejeitada: ${result.reason}` : "Spec rejeitada pelo usuário.");
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",

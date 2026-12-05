@@ -151,10 +151,12 @@ Agents MUST be guided toward explainable least-privilege requests.
   identifiable subject records none); an actor that resolves to no contact is
   refused earlier with its own reason (link the identity). The rule reads no
   channel name. A Console bridge turn keeps its own path (`bridge`).
-  Other paths still ask for approval (leaving plan or spec mode,
-  `ravi permissions request`, and a write after a turn read unapproved
-  Knowledge content); they change in later PRs. This change does
-  not alter any of them.
+  Leaving plan or spec mode is asked of the verified installation owner alone, in the
+  owner's own private chat (on Slack, a card only the owner sees, in their DM or ephemeral in the channel; even when the owner spoke in a group), and every other turn is
+  refused with a code and nothing posted; a job with no chat and no person behind it passes,
+  audited (D-005);
+  `ravi permissions request` and a write after a turn read unapproved Knowledge content
+  still ask for approval and change in later PRs.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,
   the command used for inspection, and whether the fallback is break-glass.

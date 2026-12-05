@@ -20,6 +20,16 @@ describe("trigger topic catalog", () => {
     );
   });
 
+  it("registers the plan and spec exit audit event with its closed outcomes and no text field", () => {
+    const entry = findTriggerTopicCatalogEntry("ravi.approval.exit");
+    expect(entry).toMatchObject({ id: "approval.exit", category: "approval" });
+    const paths = entry?.schema?.fields.map((field) => field.path) ?? [];
+    expect(paths).toEqual(expect.arrayContaining(["type", "outcome", "reason", "textSha256", "decidedBy"]));
+    // The event never carries the plan or spec text itself.
+    expect(paths).not.toContain("text");
+    expect(paths).not.toContain("plan");
+  });
+
   it("registers the canonical inbound reaction subject", () => {
     expect(getTriggerTopicCatalog()).toContainEqual(
       expect.objectContaining({

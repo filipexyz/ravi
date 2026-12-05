@@ -41,7 +41,7 @@ normative: true
 A runtime turn that lacks a capability is refused at once and asks nobody
 (owner decision, 04/12/2026: "essas autorizações não podem mais chegar. ou
 passa, ou falha"; see `permissions/provider-runtime`): it never produces a
-permission card. Other paths still ask for approval (leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); they change in later PRs. The approvals that still use this mechanism MUST resolve
+permission card. Leaving plan or spec mode asks only the verified installation owner, in the owner's own private chat (on Slack, a card only the owner sees: in their DM when Ravi knows it, otherwise an ephemeral message in the channel they spoke in; even when the owner spoke in a group), and refuses every other turn with a code and nothing posted; a job with no chat and no person behind it passes, audited (D-005); `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval, and they change in later PRs. The approvals that still use this mechanism MUST resolve
 through authorized Block Kit Approve/Reject buttons, sent privately to the people
 who can grant the request and to nobody else. WhatsApp/Omni keep
 reaction/reply UX. Every channel MUST enforce the same server-side grantor
@@ -67,7 +67,16 @@ grant fails at once instead of holding the turn.
   (`canWithCapabilities`). Button values, emoji, and client claims MUST NOT
   be treated as authority. Admin contact tags (`permission-admin`,
   `permission-owner`, `permission-superadmin`) keep granting `admin:system:*`.
-  Plan/spec requests without a permission triple MUST require `admin:system:*`.
+  Plan/spec requests without a permission triple MUST require `admin:system:*` AND the installation owner: the private cards of a
+  plan or spec go to the owner's linked Slack user only, and an answer to one is taken only from the installation owner
+  (`evaluateApprovalInboundEvent`), so another admin holding the same capability neither receives nor decides it.
+  Decision of the main (05/12/2026), recorded here: a plan or spec exit from the verified owner's turn in a group or channel is
+  asked in the owner's private chat instead of being refused (the owner is verified, nothing goes to the group, nobody else receives
+  anything); a call (voice) has no private chat of the owner, so the exit there is refused (`EXIT_NOT_OWNER` for an operator or device call, which does not carry the owner's authority; `EXIT_OWNER_UNREACHABLE` for a turn that does carry it and has no private chat) and the owner
+  leaves the mode from their private chat. A verified owner with no chat at all (their own terminal or CLI) passes like a job, audited, because there is no one else to ask. Known limits, declared as follow-ups: (1) a turn with no chat of origin passes for any
+  request type, not only plan or spec: today `requestCascadingApproval` has no other caller, and a turn with a person who is not the
+  owner behind it is refused only for plan/spec; (2) the request does not store which contact it was asked of, so the decision gate
+  accepts any installation owner who answers it, not that exact contact.
 - Unauthorized, stale, expired, wrong-message, wrong-account, or wrong-chat
   events MUST fail closed: no grant, no runtime turn, no first-valid claim.
 - Correlation MUST use request id + message id + account/chat + authorized

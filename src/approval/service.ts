@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
 import { isChatOnlyAgent, isToolOrExecCapability } from "../permissions/agent-default-capabilities-provider.js";
@@ -32,7 +32,8 @@ import {
 } from "./store.js";
 import { DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS } from "./timeouts.js";
 import { resolveVerifiedSenderOwner } from "./grantor.js";
-import { targetIsPersonDirectChat } from "./direct-chat-target.js";
+import { resolvePersonDirectChatTarget, targetIsPersonDirectChat } from "./direct-chat-target.js";
+import { isInstallationOwnerContact } from "../permissions/source/owner-contacts.js";
 import { getContactById } from "../contacts.js";
 
 const log = logger.child("approval:service");
@@ -141,7 +142,17 @@ export interface CascadingApprovalOptions {
   agentId: string;
   text: string;
   timeoutMs?: number;
-  autoApproveWithoutSource?: boolean;
+  /**
+   * The installation owner whose authority the turn carries (`ownerContactOfTurn`), read by the caller from the turn's
+   * context: never from text. A plan or spec exit is asked of the verified owner alone and only in the owner's own
+   * private chat on the instance of the turn, so a turn of anybody else is refused and nothing is posted.
+   */
+  turnOwnerContactId?: string;
+  /**
+   * The contact behind the turn, owner or not (`personContactOfTurn`). With no chat at all, a turn with no person
+   * behind it (a job, an automation) passes; a turn of a person who is not the owner is refused like any other.
+   */
+  turnPersonContactId?: string;
   eventData?: Record<string, unknown>;
   beforeExternalApproval?: () => void;
 }
@@ -174,6 +185,11 @@ export interface RequestApprovalOptions {
   objectType?: string;
   objectId?: string;
   delegated?: boolean;
+  /**
+   * Ask this one contact and nobody else: on Slack the private cards go only to their linked Slack user, and the
+   * decision gate (`evaluateApprovalInboundEvent`) takes a plan or spec answer only from the installation owner.
+   */
+  onlyContactId?: string;
 }
 
 interface ApprovalDeliveryReply {
@@ -181,15 +197,37 @@ interface ApprovalDeliveryReply {
   deliveries?: Array<{ userId?: unknown; kind?: unknown; chatId?: unknown; messageId?: unknown }>;
 }
 
+/**
+ * How a request ended, as a closed set: what the caller audits. `reason` is a human text (a person's own words when they
+ * reject), never the thing to log or publish.
+ */
+export type ApprovalSettlement =
+  | "approved"
+  | "rejected" // a person decided no (persisted decision)
+  | "expired" // nobody answered in time
+  | "undeliverable" // the request never reached anybody
+  | "no_recipient" // nobody on this channel could be asked
+  | "caller_ended" // the turn that asked is gone
+  | "failed"; // the wait itself broke
+
+export interface ApprovalResult {
+  approved: boolean;
+  reason?: string;
+  messageId?: string;
+  settlement?: ApprovalSettlement;
+  /** The platform id of who decided, when a person did. */
+  decidedBy?: string;
+}
+
 export async function requestApproval(
   source: ApprovalTarget,
   text: string,
   options?: RequestApprovalOptions,
-): Promise<{ approved: boolean; reason?: string; messageId?: string }> {
+): Promise<ApprovalResult> {
   const now = approvalServiceDependencies.now();
   const caller = options?.callerContextId ? dbGetContext(options.callerContextId) : undefined;
   if (options?.callerContextId && (!caller || !isRuntimeContextLive(caller))) {
-    return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid };
+    return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid, settlement: "caller_ended" };
   }
   const timeoutMs = Math.min(
     options?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
@@ -208,9 +246,23 @@ export async function requestApproval(
         permission: options?.permission,
         objectType: options?.objectType,
         objectId: options?.objectId,
+        ...(options?.onlyContactId?.trim() ? { onlyContactId: options.onlyContactId.trim() } : {}),
       })
     : [];
-  const recipients = grantors;
+  const onlyContactId = options?.onlyContactId?.trim();
+  // The list above is already limited to this contact before its cap; the verified owner of each Slack user is read
+  // again here so the cards go to no one whose link does not resolve to them now.
+  const recipients = onlyContactId
+    ? grantors.filter(
+        (userId) =>
+          resolveVerifiedSenderOwner({
+            channel: "slack",
+            instanceId: source.instanceId ?? source.accountId,
+            accountId: source.accountId,
+            senderId: userId,
+          })?.ownerId === onlyContactId,
+      )
+    : grantors;
   if (slack && recipients.length === 0) {
     const reason = buildNoSlackGrantorReason(type, options);
     log.warn("No Slack grantor for approval request", {
@@ -221,7 +273,7 @@ export async function requestApproval(
       objectType: options?.objectType,
       objectId: options?.objectId,
     });
-    return { approved: false, reason };
+    return { approved: false, reason, settlement: "no_recipient" };
   }
 
   const slackDelivery = slack
@@ -235,7 +287,8 @@ export async function requestApproval(
       })
     : null;
   const deliveryText =
-    slackDelivery?.text ?? buildReactionApprovalText(type, text, options?.agentId, options?.delegated === true);
+    slackDelivery?.text ??
+    buildReactionApprovalText(type, text, options?.agentId, options?.delegated === true, options?.sessionName);
 
   const created = createApprovalRequest({
     id: requestId,
@@ -255,7 +308,9 @@ export async function requestApproval(
     expiresAt: now + timeoutMs,
   });
 
-  if (created.status === "expired") return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid };
+  if (created.status === "expired") {
+    return { approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid, settlement: "caller_ended" };
+  }
 
   let sendResult: ApprovalDeliveryReply;
   try {
@@ -278,12 +333,11 @@ export async function requestApproval(
     const current = getApprovalRequest(requestId);
     expireApprovalRequest(requestId, approvalServiceDependencies.now());
     log.warn("Failed to send approval request", { error: err });
+    const callerEnded = current?.reason === APPROVAL_REFUSAL_REASON.callerInvalid;
     return {
       approved: false,
-      reason:
-        current?.reason === APPROVAL_REFUSAL_REASON.callerInvalid
-          ? APPROVAL_REFUSAL_REASON.callerInvalid
-          : APPROVAL_REFUSAL_REASON.sendFailed,
+      reason: callerEnded ? APPROVAL_REFUSAL_REASON.callerInvalid : APPROVAL_REFUSAL_REASON.sendFailed,
+      settlement: callerEnded ? "caller_ended" : "undeliverable",
     };
   }
 
@@ -295,13 +349,13 @@ export async function requestApproval(
   if (!messageId) {
     expireApprovalRequest(requestId, approvalServiceDependencies.now());
     log.warn("Approval request returned without messageId");
-    return { approved: false, reason: APPROVAL_REFUSAL_REASON.sendFailed };
+    return { approved: false, reason: APPROVAL_REFUSAL_REASON.sendFailed, settlement: "undeliverable" };
   }
 
   const pending = attachApprovalRequestMessageId(requestId, messageId) ?? getApprovalRequest(requestId);
   if (!pending?.messageId) {
     expireApprovalRequest(requestId, approvalServiceDependencies.now());
-    return { approved: false, reason: APPROVAL_REFUSAL_REASON.correlationFailed };
+    return { approved: false, reason: APPROVAL_REFUSAL_REASON.correlationFailed, settlement: "undeliverable" };
   }
 
   log.info("Waiting for approval response", {
@@ -349,8 +403,21 @@ export const APPROVAL_REFUSAL_REASON = {
     "Não foi possível entregar o pedido de aprovação no canal de origem. Verifique a disponibilidade do canal e do adaptador de aprovação.",
   correlationFailed: "Falha ao correlacionar pedido de aprovação.",
   timeout: "Timeout — nenhuma resposta em 5 minutos.",
-  noSource: "Não há chat de origem para pedir aprovação.",
   callerInvalid: APPROVAL_CALLER_INVALID_REASON,
+  /**
+   * A plan or spec exit asked from a turn that is not the verified installation owner's (a contact, a group member, an
+   * agent relay with no owner behind it). Nothing was posted anywhere: the cause, the way on and that retrying changes
+   * nothing are all in the text, because the agent reads it as the tool's answer.
+   */
+  exitNotOwner:
+    "[EXIT_NOT_OWNER] Saída de plano/spec recusada: só o dono verificado da instalação aprova, e este turno não carrega a autoridade dele (quem falou não é o dono, o turno veio de uma chamada ou de um aparelho pareado, ou o chat tem concessões de contato que limitam o turno). Nada foi postado em nenhum chat. Repetir não muda isso. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato, para o dono decidir na própria conversa dele.",
+  /**
+   * The owner's turn, but Ravi cannot prove a private chat of the owner on this turn's instance (no direct chat seen,
+   * the chat is not the owner's alone, or the owner has no linked address there). The pedido is never posted in the
+   * chat of the turn instead.
+   */
+  exitOwnerUnreachable:
+    "[EXIT_OWNER_UNREACHABLE] Saída de plano/spec recusada: o dono verificado não tem uma conversa privada comprovada nesta instância para receber o pedido, e o pedido nunca é postado no chat do turno. Nada foi postado. Repetir não muda isso até o dono falar uma vez com este agente em privado nesta instância. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato.",
 } as const;
 
 function buildNoSlackGrantorReason(type: ApprovalCardRequestType, options: RequestApprovalOptions | undefined): string {
@@ -788,19 +855,62 @@ async function waitForPersonAnswer(input: {
   });
 }
 
+/**
+ * The exit of a plan or spec: the one question the host asks a person about a turn that is already running.
+ *
+ * It is asked of the verified installation owner alone, and only in the owner's own private chat on the instance of
+ * the turn (`resolvePersonDirectChatTarget`), never in the chat of the turn: a group, a contact's chat or another
+ * admin's DM never sees the plan, and nobody but the owner can answer it (the decision gate and the Slack recipients
+ * both hold that line). A turn that is not the owner's, and an owner who HAS a chat but that Ravi cannot reach privately,
+ * are refused on the spot with a text that names the cause and the way on. A turn with no source at all has nobody to ask
+ * and passes, as it always did, with the audit event saying so: a job, a cron or an automation with no person behind it,
+ * and a verified owner with no chat (the owner at their own terminal or CLI, leaving the mode: there is no one else to
+ * ask, and asking the owner of themselves is useless). Only a person who is not the owner is refused without a chat.
+ *
+ * Every outcome emits `ravi.approval.exit` with who decided, the session and the sha256 of the text, never the text.
+ */
 export async function requestCascadingApproval(
   opts: CascadingApprovalOptions,
 ): Promise<{ approved: boolean; reason?: string; isDelegated: boolean }> {
   const targetSource = opts.resolvedSource ?? opts.approvalSource;
+  const isDelegated = !opts.resolvedSource && !!opts.approvalSource;
+  const exitAsk = opts.type === "plan" || opts.type === "spec";
+  const ownerContactId = opts.turnOwnerContactId?.trim() || undefined;
+  const ownerVerified = ownerContactId !== undefined && isInstallationOwnerContact(ownerContactId);
   if (!targetSource?.channel || !targetSource.chatId) {
-    if (opts.autoApproveWithoutSource !== false) {
-      log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
-      return { approved: true, isDelegated: false };
+    // No chat to ask in. A job or automation has no person behind it and passes; a turn a person who is not the owner
+    // stands behind (a relay of a contact's request, say) does not get the pass the lack of a chat would give.
+    if (exitAsk && !ownerVerified && opts.turnPersonContactId?.trim()) {
+      return refuseExit(opts, "not_owner", isDelegated);
     }
-    return { approved: false, reason: APPROVAL_REFUSAL_REASON.noSource, isDelegated: false };
+    log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
+    if (exitAsk) emitExitApprovalAudit(opts, "auto_approved", { reason: "no_source" });
+    return { approved: true, isDelegated: false };
   }
 
-  const isDelegated = !opts.resolvedSource && !!opts.approvalSource;
+  let askSource = targetSource;
+  let onlyContactId: string | undefined;
+  if (exitAsk) {
+    if (!ownerVerified || !ownerContactId) {
+      return refuseExit(opts, "not_owner", isDelegated);
+    }
+    const privateChat = resolvePersonDirectChatTarget({
+      channel: targetSource.channel,
+      accountId: targetSource.accountId,
+      instanceId: targetSource.instanceId ?? null,
+      contactId: ownerContactId,
+    });
+    // Slack addresses a person, not a chat: the card is an ephemeral message only they see, or their DM with the app,
+    // sent to the owner's linked Slack user alone (`onlyContactId`), so it does not wait for a catalogued direct chat
+    // (a DM known only through a thread has none). Every other channel needs the owner's proved direct chat.
+    if (privateChat) {
+      askSource = privateChat;
+    } else if (!isSlackChannel(targetSource.channel)) {
+      return refuseExit(opts, "owner_unreachable", isDelegated, ownerContactId);
+    }
+    onlyContactId = ownerContactId;
+  }
+
   opts.beforeExternalApproval?.();
   log.info(`${opts.type} approval requested`, { sessionName: opts.sessionName, isDelegated });
 
@@ -810,14 +920,14 @@ export async function requestCascadingApproval(
       sessionName: opts.sessionName,
       agentId: opts.agentId,
       delegated: isDelegated,
-      channel: targetSource.channel,
-      chatId: targetSource.chatId,
+      channel: askSource.channel,
+      chatId: askSource.chatId,
       timestamp: Date.now(),
       ...(opts.eventData ?? {}),
     })
     .catch(() => {});
 
-  const result = await requestApproval(targetSource, opts.text, {
+  const result = await requestApproval(askSource, opts.text, {
     timeoutMs: opts.timeoutMs,
     callerContextId: opts.callerContextId,
     type: opts.type,
@@ -827,7 +937,13 @@ export async function requestCascadingApproval(
     permission: stringField(opts.eventData, "permission"),
     objectType: stringField(opts.eventData, "objectType"),
     objectId: stringField(opts.eventData, "objectId"),
+    ...(onlyContactId ? { onlyContactId } : {}),
   });
+
+  // Nobody on Slack could be asked: the owner has no linked, able Slack user here. Same refusal as an unreachable owner.
+  if (exitAsk && result.settlement === "no_recipient") {
+    return refuseExit(opts, "owner_unreachable", isDelegated, onlyContactId);
+  }
 
   await emitApprovalResponseOnce({
     type: opts.type,
@@ -839,7 +955,109 @@ export async function requestCascadingApproval(
     ...(opts.eventData ?? {}),
   }).catch(() => {});
 
-  return { ...result, isDelegated };
+  if (exitAsk) {
+    const audited = exitSettlementAudit(result.settlement);
+    emitExitApprovalAudit(opts, audited.outcome, {
+      ...(audited.reason ? { reason: audited.reason } : {}),
+      ownerContactId: onlyContactId,
+      ...(result.settlement === "approved" || result.settlement === "rejected"
+        ? result.decidedBy
+          ? { decidedBy: result.decidedBy }
+          : {}
+        : {}),
+    });
+  }
+
+  return { approved: result.approved, ...(result.reason ? { reason: result.reason } : {}), isDelegated };
+}
+
+/**
+ * A plan or spec exit refused before anybody was asked: the audit event, and the terminal `ravi.approval.response` that
+ * whoever follows the session (the stream, a trigger on `ravi.approval.response`) has always received when a request
+ * ended. A refusal is its own terminal and does not go through the once-per-request guard: two refusals in one session
+ * are two answers.
+ */
+async function refuseExit(
+  opts: CascadingApprovalOptions,
+  cause: "not_owner" | "owner_unreachable",
+  isDelegated: boolean,
+  ownerContactId?: string,
+): Promise<{ approved: false; reason: string; isDelegated: boolean }> {
+  const reason =
+    cause === "not_owner" ? APPROVAL_REFUSAL_REASON.exitNotOwner : APPROVAL_REFUSAL_REASON.exitOwnerUnreachable;
+  emitExitApprovalAudit(opts, "refused", { reason: cause, ...(ownerContactId ? { ownerContactId } : {}) });
+  try {
+    await approvalServiceDependencies.nats.emit("ravi.approval.response", {
+      type: opts.type,
+      sessionName: opts.sessionName,
+      agentId: opts.agentId,
+      approved: false,
+      reason,
+      ...(opts.eventData ?? {}),
+      _emitId: `approval-refused-${randomUUID()}`,
+      timestamp: Date.now(),
+    });
+  } catch (error) {
+    // The refusal already stands for the agent; a lost response event is named in the log with its cause.
+    log.warn("Exit refusal response event was not published", {
+      type: opts.type,
+      sessionName: opts.sessionName,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return { approved: false, reason, isDelegated };
+}
+
+/**
+ * What the exit audit says about how the ask ended: a closed outcome and a closed cause, never the person's words. A
+ * delivery that failed or a wait that ran out is not a refusal by the owner.
+ */
+function exitSettlementAudit(settlement: ApprovalSettlement | undefined): {
+  outcome: "approved" | "rejected" | "undeliverable" | "expired" | "failed";
+  reason?: string;
+} {
+  switch (settlement) {
+    case "approved":
+      return { outcome: "approved" };
+    case "rejected":
+      return { outcome: "rejected", reason: "owner_rejected" };
+    case "expired":
+      return { outcome: "expired", reason: "timeout" };
+    case "undeliverable":
+      return { outcome: "undeliverable", reason: "delivery_failed" };
+    case "caller_ended":
+      return { outcome: "failed", reason: "caller_ended" };
+    default:
+      return { outcome: "failed", reason: "wait_failed" };
+  }
+}
+
+function emitExitApprovalAudit(
+  opts: CascadingApprovalOptions,
+  outcome: "auto_approved" | "refused" | "approved" | "rejected" | "undeliverable" | "expired" | "failed",
+  detail: { reason?: string; ownerContactId?: string; decidedBy?: string },
+): void {
+  approvalServiceDependencies.nats
+    .emit("ravi.approval.exit", {
+      type: opts.type,
+      outcome,
+      sessionName: opts.sessionName,
+      agentId: opts.agentId,
+      textSha256: createHash("sha256").update(opts.text).digest("hex"),
+      ...(detail.reason ? { reason: detail.reason } : {}),
+      ...(detail.ownerContactId ? { ownerContactId: detail.ownerContactId } : {}),
+      ...(detail.decidedBy ? { decidedBy: detail.decidedBy } : {}),
+      timestamp: Date.now(),
+    })
+    .catch((error) => {
+      // The decision already stands; a lost audit line is named in the log with its cause rather than hidden.
+      log.warn("Exit approval audit event was not published", {
+        type: opts.type,
+        outcome,
+        sessionName: opts.sessionName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
 }
 
 export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions): Promise<ContextAuthorizationResult> {
@@ -973,8 +1191,13 @@ function buildReactionApprovalText(
   text: string,
   agentId: string | undefined,
   delegated: boolean,
+  sessionName?: string,
 ): string {
   const label = type === "plan" ? "Plano pendente" : type === "spec" ? "Spec pendente" : "Permissão solicitada";
+  // A plan or spec exit is asked in the owner's private chat, not in the chat where the turn runs: say whose it is.
+  if ((type === "plan" || type === "spec") && agentId && sessionName) {
+    return `📋 *${label}* (de _${agentId}_, sessão _${sessionName}_)\n\n${text}\n\n_Reaja com 👍 ou ❤️ pra aprovar, ou responda pra rejeitar._`;
+  }
   if (delegated) {
     return `📋 *${label}* (de _${agentId ?? "unknown"}_)\n\n${text}\n\n_Reaja com 👍 ou ❤️ pra aprovar, ou responda pra rejeitar._`;
   }
@@ -984,7 +1207,7 @@ function buildReactionApprovalText(
 async function waitForApprovalResponse(
   requestId: string,
   timeoutMs: number,
-): Promise<{ approved: boolean; reason?: string }> {
+): Promise<Omit<ApprovalResult, "messageId">> {
   const stream = approvalServiceDependencies.nats.subscribe(
     "ravi.inbound.interaction",
     "ravi.inbound.reaction",
@@ -999,7 +1222,7 @@ async function waitForApprovalResponse(
       stream.return?.(undefined);
     };
 
-    const finish = (result: { approved: boolean; reason?: string }) => {
+    const finish = (result: Omit<ApprovalResult, "messageId">) => {
       if (settled) return;
       clearTimeout(timer);
       clearInterval(callerTimer);
@@ -1014,7 +1237,7 @@ async function waitForApprovalResponse(
       void finalizeApprovalMessage(current, "expired").catch((error) => {
         log.warn("Failed to finalize approval after caller ended", { requestId, error });
       });
-      finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid });
+      finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.callerInvalid, settlement: "caller_ended" });
       return true;
     };
     const callerTimer = getApprovalRequest(requestId)?.callerContextId ? setInterval(checkCaller, 100) : undefined;
@@ -1028,7 +1251,7 @@ async function waitForApprovalResponse(
         });
       }
       log.warn("Approval timed out", { requestId });
-      finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.timeout });
+      finish({ approved: false, reason: APPROVAL_REFUSAL_REASON.timeout, settlement: "expired" });
     }, timeoutMs);
 
     if (checkCaller()) return;
@@ -1070,12 +1293,14 @@ async function waitForApprovalResponse(
           });
           finish({
             approved: claimed.decision === "approved",
+            settlement: claimed.decision === "approved" ? "approved" : "rejected",
+            ...(evaluation.actorId ? { decidedBy: evaluation.actorId } : {}),
             ...(claimed.decision === "rejected" ? { reason: claimed.reason ?? evaluation.reason } : {}),
           });
           return;
         }
       } catch (err) {
-        finish({ approved: false, reason: err instanceof Error ? err.message : String(err) });
+        finish({ approved: false, reason: err instanceof Error ? err.message : String(err), settlement: "failed" });
       }
     })();
   });

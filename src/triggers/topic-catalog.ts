@@ -381,6 +381,43 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     examples: ['ravi triggers add "Approval requested" --topic "ravi.approval.request" --message "..."'],
   },
   {
+    id: "approval.exit",
+    category: "approval",
+    pattern: "ravi.approval.exit",
+    title: "Plan or spec exit",
+    description:
+      "How the exit of a plan or spec ended: asked of the owner, refused, passed with no chat, or failed. Never carries the text or a person's words.",
+    payload: "{ type, outcome, reason?, sessionName, agentId, textSha256, ownerContactId?, decidedBy?, timestamp }",
+    schema: {
+      version: 1,
+      fields: [
+        { path: "type", type: "string", required: true, description: "`plan` or `spec`." },
+        {
+          path: "outcome",
+          type: "string",
+          required: true,
+          description:
+            "`approved`, `rejected` (the owner decided), `expired`, `undeliverable`, `refused`, `auto_approved` or `failed`.",
+        },
+        {
+          path: "reason",
+          type: "string",
+          description:
+            "Closed cause: `not_owner`, `owner_unreachable`, `no_source`, `owner_rejected`, `timeout`, `delivery_failed`, `caller_ended`, `wait_failed`.",
+        },
+        { path: "sessionName", type: "string", required: true, description: "Session that asked to leave the mode." },
+        { path: "agentId", type: "string", required: true, description: "Agent that asked." },
+        { path: "textSha256", type: "string", required: true, description: "SHA-256 of the plan or spec text." },
+        { path: "ownerContactId", type: "string", description: "The owner it was asked of, when it was asked." },
+        { path: "decidedBy", type: "string", description: "Platform id of who decided, when somebody did." },
+        { path: "timestamp", type: "number", description: "Event timestamp." },
+      ],
+    },
+    examples: [
+      'ravi triggers add "Plan exit refused" --topic "ravi.approval.exit" --filter \'data.outcome == "refused"\' --message "..."',
+    ],
+  },
+  {
     id: "approval.response",
     category: "approval",
     pattern: "ravi.approval.response",
