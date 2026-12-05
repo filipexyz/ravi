@@ -273,7 +273,10 @@ details and policy outcome:
   follow for `pr publish`, a queue receipt for `thread-send`); a partial answer
   says it is incomplete, what to check, and prints the JSON. The text MUST NOT
   print an idempotency key (a shortened or retyped key names another request)
-  and MUST state a dedupe window when the receipt has one. Only reads say
+  and MUST state a dedupe window only when a fresh `queued` receipt has one
+  (the window starts at the first accepted send; a duplicate does not renew
+  it). `pr publish` confirms only a 40-hex head equal on both sides and equal
+  to the call's `--expect-sha`. Only reads say
   "repeat with --json"; a write says to pass `--json` on the next call. A stop
   request is not a stopped job. `--json` output, the gateway, the SDK and the
   OpenAPI do not change; `--json` stays the only contract for scripts, crons

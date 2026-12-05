@@ -33,6 +33,7 @@ ravi skills show pages --file references/<file> --raw > out.txt   # copy a file 
 ### Output
 
 - Add `--json` to get a machine-readable result on stdout. Use it in scripts instead of parsing the text output.
+- Inside an agent turn, the commands agents call most (`sessions create-thread`, `thread-send`, `handoffs`, `handoff-ack`, `report`, `close-thread`, `pr publish`, `jobs list|show|tail|wait|kill`) print a few lines of text with the fact on the first line, and any error prints its code first and whether it may have run. A script that runs inside a turn passes `--json` (or sets `RAVI_CLI_OUTPUT=json` for the whole process); the text is not a contract.
 - With `--json`, a failure is also JSON on stdout, never plain text:
 
   ```json

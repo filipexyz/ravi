@@ -177,7 +177,7 @@ describe("ravi CLI in an agent turn: review fixes", () => {
     );
     const result = await runCli(["sessions", "thread-send", "main-t-1", "faz X", "--idempotency-key", "k-1"], socket);
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("em até 60 s não entrega de novo");
+    expect(result.stdout).toContain("em até 60 s contados deste envio não entrega de novo");
     expect(result.stdout).toContain("ravi sessions read main-t-1");
     expect(result.stdout).not.toContain("k-1");
   }, 60_000);
@@ -241,5 +241,77 @@ describe("ravi CLI in an agent turn: review fixes", () => {
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout).error.code).toBe("HANDOFF_NOT_FOUND");
     expect(result.stderr).not.toContain("ERRO");
+  }, 60_000);
+
+  it("B2 (round 2): a duplicate receipt promises no window", async () => {
+    const socket = await gateway(() =>
+      Response.json({
+        status: "published",
+        actionId: "thread.send",
+        requestId: "slkthr_req_1",
+        messageId: "msg_1",
+        reopened: false,
+        thread: { requestId: "slkthr_req_1", childSessionName: "main-t-1", status: "open" },
+        receipt: {
+          state: "duplicate",
+          messageId: "msg_1",
+          deduplicatedBy: "key",
+          idempotencyKey: "k-1",
+          dedupeWindowSeconds: 60,
+        },
+      }),
+    );
+    const result = await runCli(["sessions", "thread-send", "main-t-1", "faz X", "--idempotency-key", "k-1"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("o prazo que resta da janela é desconhecido");
+    expect(result.stdout).not.toMatch(/em até \d+ s/);
+  }, 60_000);
+
+  const COMPLETE_PUBLISH = {
+    publicationId: "prpub_" + "c".repeat(24),
+    attemptId: "00000000-0000-4000-8000-000000000000",
+    repo: "filipexyz/ravi",
+    base: "dev",
+    head: "agent/x",
+    localSha: SHA,
+    remoteSha: SHA,
+    treeSha: "d".repeat(40),
+    pr: { number: 9, url: "https://github.com/filipexyz/ravi/pull/9", reused: false, ready: true },
+    follow: { watchId: "w", ciWatchId: "w", triggerId: "t1", replySession: "main", verifiedAt: "2026-12-05T00:00:00Z" },
+    checks: { state: "pending", count: 0 },
+  };
+  const publish = ["pr", "publish", "--repo", "filipexyz/ravi", "--base", "dev", "--expect-sha", SHA, "--execute"];
+
+  it("B5 (round 2): head 'unknown' equal on both sides is not conferido", async () => {
+    const socket = await gateway(() =>
+      Response.json({ ...COMPLETE_PUBLISH, localSha: "unknown", remoteSha: "unknown" }),
+    );
+    const result = await runCli(publish, socket);
+    expect(result.stdout).not.toContain("publicado e conferido");
+    expect(result.stdout.split("\n")[0]).toMatch(/NÃO conferido|INCOMPLETA/);
+  }, 60_000);
+
+  it("B5 (round 2): a valid head other than --expect-sha is NÃO conferido and names the head that came back", async () => {
+    const other = "b".repeat(40);
+    const socket = await gateway(() => Response.json({ ...COMPLETE_PUBLISH, localSha: other, remoteSha: other }));
+    const result = await runCli(publish, socket);
+    const first = result.stdout.split("\n")[0]!;
+    expect(first).toContain("NÃO conferido");
+    expect(first).toContain(other);
+    expect(result.stdout).not.toContain("publicado e conferido");
+  }, 60_000);
+
+  it("B5 (round 2): without pr.reused there is no 'PR aberta' claim", async () => {
+    const { reused: _reused, ...pr } = COMPLETE_PUBLISH.pr;
+    const socket = await gateway(() => Response.json({ ...COMPLETE_PUBLISH, pr }));
+    const result = await runCli(publish, socket);
+    expect(result.stdout.split("\n")[0]).toContain("INCOMPLETA");
+    expect(result.stdout).not.toContain("PR aberta");
+  }, 60_000);
+
+  it("B5 (round 2): the complete answer for the --expect-sha is conferido", async () => {
+    const socket = await gateway(() => Response.json(COMPLETE_PUBLISH));
+    const result = await runCli(publish, socket);
+    expect(result.stdout.split("\n")[0]).toContain("publicado e conferido");
   }, 60_000);
 });

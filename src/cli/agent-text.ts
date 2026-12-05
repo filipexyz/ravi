@@ -19,6 +19,7 @@
  */
 
 import { stripVTControlCharacters } from "node:util";
+import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../channels/slack/thread-request-identity.js";
 import type { ContractErrorEnvelope } from "./agent-contract.js";
 
 /**
@@ -123,7 +124,7 @@ const renderCreateThread: Renderer = (p, input) => {
     lines.push(
       callerKey
         ? "repetir é seguro só com a MESMA --idempotency-key desta chamada, sem mudar nada: devolve este pedido"
-        : "sem --idempotency-key: repetir a mesma mensagem só devolve este pedido por 2 min e enquanto ele está vivo; depois disso confira com ravi sessions threads antes de repetir",
+        : `sem --idempotency-key: repetir a mesma mensagem só devolve este pedido por ${SLACK_THREAD_REPLAY_WINDOW_MS / 60_000} min e enquanto ele está vivo; depois disso confira com ravi sessions threads antes de repetir`,
     );
   }
   const runtime = runtimeLabel(p.child);
@@ -152,16 +153,30 @@ const renderThreadSend: Renderer = (p) => {
   if (p.reopened === true) lines.push("a thread estava fechada e foi reaberta por esta mensagem");
   else if (p.continued === true) lines.push("a thread parada foi retomada por esta mensagem (--continue)");
   if (receipt) {
-    // The stream deduplicates keyed and unkeyed sends for the same window: past it a repeat delivers again.
-    const how = receipt.deduplicatedBy === "key" ? "com a MESMA --idempotency-key desta chamada" : "com o mesmo texto";
+    // The stream's dedupe window starts at the FIRST accepted send and a duplicate does not renew it (review of
+    // #1377: a send queued again 28 s after a duplicate receipt). Only a fresh `queued` receipt knows the window
+    // starts now; a duplicate or a send confirmed after a timeout does not know what is left of it.
+    const how =
+      receipt.deduplicatedBy === "key"
+        ? "o mesmo comando, na mesma thread e com a MESMA --idempotency-key desta chamada,"
+        : receipt.deduplicatedBy === "content"
+          ? "o comando idêntico (mesma thread, mesmo texto e mesmas flags, como --steer)"
+          : null;
     const window = typeof receipt.dedupeWindowSeconds === "number" ? receipt.dedupeWindowSeconds : null;
-    lines.push(
-      window
-        ? `repetir ${how} em até ${window} s não entrega de novo; depois disso entrega de novo: confira com ${check} antes de repetir`
-        : `antes de repetir, confira com ${check}: o recibo não diz por quanto tempo a repetição é segura`,
-    );
-    if (receipt.confirmedAfterTimeout === true)
-      lines.push("a primeira publicação demorou; a fila confirmou que a instrução entrou uma vez só");
+    if (receipt.state === "duplicate")
+      lines.push(
+        `a instrução já tinha sido aceita antes; o prazo que resta da janela é desconhecido: não repita, confira com ${check}`,
+      );
+    else if (receipt.confirmedAfterTimeout === true)
+      lines.push(
+        `a primeira publicação demorou; a fila confirmou que a instrução entrou uma vez só, sem dizer quando: o prazo que resta é desconhecido, confira com ${check} antes de repetir`,
+      );
+    else
+      lines.push(
+        how && window
+          ? `repetir ${how} em até ${window} s contados deste envio não entrega de novo; depois disso entrega de novo: confira com ${check} antes de repetir`
+          : `antes de repetir, confira com ${check}: o recibo não diz como nem por quanto tempo a repetição é segura`,
+      );
   } else {
     lines.push(`antes de repetir, confira com ${check}: sem recibo não há garantia contra entrega duplicada`);
   }
@@ -288,19 +303,34 @@ const renderCloseThread: Renderer = (p) => {
   return lines;
 };
 
-const renderPrPublish: Renderer = (p) => {
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+
+const renderPrPublish: Renderer = (p, input) => {
   const pr = isRec(p.pr) ? p.pr : {};
   const follow = isRec(p.follow) ? p.follow : {};
   const checks = isRec(p.checks) ? p.checks : {};
   const url = str(pr.url);
-  const localSha = str(p.localSha);
+  // Compared raw, before any formatting, and held to the publication contract's SHA shape (src/pr/contracts.ts).
+  const localSha = typeof p.localSha === "string" && SHA_PATTERN.test(p.localSha) ? p.localSha : null;
+  // Equal to a valid localSha means valid too: one shape check covers both.
+  const remoteSha = typeof p.remoteSha === "string" ? p.remoteSha : null;
+  const expectSha = typeof input.expectSha === "string" && input.expectSha.trim() ? input.expectSha.trim() : null;
+  // The head this call asked for: a returned head that is not it was not verified by this call.
+  if (expectSha && (localSha ?? one(p.localSha, 80)) !== expectSha)
+    return {
+      incomplete: [
+        `pr publish: NÃO conferido: o head devolvido (${one(p.localSha, 80) || "nenhum"}) não é o --expect-sha pedido (${one(expectSha, 80)})`,
+        `confira antes de seguir: gh pr view ${typeof pr.number === "number" ? pr.number : "<branch>"} --json headRefOid e git rev-parse HEAD na worktree`,
+      ],
+    };
   // Each claim needs its own evidence: the remote head equal to the local one, a ready PR, a verified follow.
   const missing = [
     url ? null : "pr.url",
-    typeof pr.number === "number" ? null : "pr.number",
+    typeof pr.number === "number" && Number.isInteger(pr.number) && pr.number > 0 ? null : "pr.number",
     pr.ready === true ? null : "pr.ready",
+    typeof pr.reused === "boolean" ? null : "pr.reused",
     localSha ? null : "localSha",
-    localSha && str(p.remoteSha) === localSha ? null : "remoteSha igual ao localSha",
+    localSha && remoteSha === localSha ? null : "remoteSha igual ao localSha",
     str(follow.triggerId) ? null : "follow.triggerId",
     str(follow.replySession) ? null : "follow.replySession",
     str(follow.verifiedAt) ? null : "follow.verifiedAt",
@@ -314,7 +344,7 @@ const renderPrPublish: Renderer = (p) => {
       ],
     };
   return [
-    `PR ${pr.reused === true ? "atualizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido · pronta para revisão`,
+    `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido · pronta para revisão`,
     `CI: ${one(checks.state, 20)} (${typeof checks.count === "number" ? checks.count : "?"} checks) · follow do CI verificado em ${one(follow.replySession, 120)} (trigger ${one(follow.triggerId, 80)})`,
     `${one(p.repo, 120)}: ${one(p.head, 120)} → ${one(p.base, 120)} · publicação ${one(p.publicationId, 80)}`,
   ];
@@ -446,7 +476,14 @@ export function renderAgentErrorText(
   const lines: string[] = [];
   if (error.dryRun === true) {
     lines.push(`PRÉVIA, nada foi executado: ${one(error.message, 400)}`);
-    if (isRec(error.plan) || Array.isArray(error.plan)) lines.push(`plano: ${one(JSON.stringify(error.plan), 4000)}`);
+    if (isRec(error.plan) || Array.isArray(error.plan)) {
+      const plan = JSON.stringify(error.plan);
+      lines.push(
+        plan.length > 4000
+          ? `plano (cortado em 4000 de ${plan.length} caracteres; o inteiro sai com --json): ${one(plan, 4000)}`
+          : `plano: ${one(plan, 4000)}`,
+      );
+    }
   } else {
     lines.push(`ERRO ${one(error.code, 80)}: ${one(error.message, 400)}`);
     if (error.mayHaveRun === true)
@@ -456,6 +493,11 @@ export function renderAgentErrorText(
     else if (error.mayHaveRun === false || error.transient === true)
       lines.push(error.retryable === true ? "não rodou; pode repetir" : "não rodou");
     else if (error.retryable === true) lines.push("pode repetir");
+    // #1075: a transient failure must not be read as a rule about what the caller may do.
+    if (error.transient === true)
+      lines.push(
+        "se continuar falhando, reporte este código como está; é uma falha temporária do Ravi, não permissão, modo somente leitura nem serviço indisponível",
+      );
   }
   if (typeof error.cause === "string" && error.cause !== error.message) lines.push(`causa: ${one(error.cause, 400)}`);
   for (const [field, value] of Object.entries(context)) lines.push(`${one(field, 60)}: ${one(value, 240)}`);

@@ -18,6 +18,7 @@ import {
 } from "./commands/sessions.js";
 import { resultSchema as prPublishResultSchema } from "../pr/contracts.js";
 import { RAVI_AUTOMATION_PRINCIPAL_ENV } from "../runtime/turn-origin.js";
+import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../channels/slack/thread-request-identity.js";
 import {
   gatewayTransportFailureError,
   GatewayResponseTimeoutError,
@@ -245,7 +246,7 @@ const CASES: Array<{
     payload: threadSend,
     first: ["main-t-1", "recibo: queued", "msg_42"],
     anywhere: [
-      "em até 60 s não entrega de novo",
+      "em até 60 s contados deste envio não entrega de novo",
       "depois disso entrega de novo",
       "ravi sessions read main-t-1",
       "dec_9",
@@ -425,6 +426,158 @@ describe("agent text per command", () => {
   });
 });
 
+describe("every claim has its own evidence (review of #1377 @4237e61)", () => {
+  const unset = (record: Record<string, unknown>, path: string): Record<string, unknown> => {
+    const copy = structuredClone(record);
+    const [head, tail] = path.split(".") as [string, string | undefined];
+    if (tail) delete (copy[head] as Record<string, unknown>)[tail];
+    else delete copy[head];
+    return copy;
+  };
+  const complete = prPublish as unknown as Record<string, unknown>;
+  const FIELDS: Array<[string, string]> = [
+    ["pr.url", "pr.url"],
+    ["pr.number", "pr.number"],
+    ["pr.ready", "pr.ready"],
+    ["pr.reused", "pr.reused"],
+    ["localSha", "localSha"],
+    ["remoteSha", "remoteSha igual ao localSha"],
+    ["follow.triggerId", "follow.triggerId"],
+    ["follow.replySession", "follow.replySession"],
+    ["follow.verifiedAt", "follow.verifiedAt"],
+    ["checks.state", "checks.state"],
+  ];
+  for (const [path, label] of FIELDS) {
+    it(`pr publish without only ${path} is INCOMPLETA and names it`, () => {
+      const text = renderAgentSuccessText("pr publish", JSON.stringify(unset(complete, path)))!;
+      const first = text.split("\n")[0]!;
+      expect(first).toContain("INCOMPLETA");
+      expect(first.split("faltam: ")[1]?.split(", ")).toContain(label);
+      expect(text).not.toContain("publicado e conferido");
+    });
+  }
+
+  it("pr publish: a head that is not a 40-hex SHA is not a verified head, even when local equals remote", () => {
+    const text = renderAgentSuccessText(
+      "pr publish",
+      JSON.stringify({ ...complete, localSha: "unknown", remoteSha: "unknown" }),
+    )!;
+    expect(text.split("\n")[0]).toContain("INCOMPLETA");
+    expect(text).not.toContain("publicado e conferido");
+  });
+
+  it("pr publish: a valid head that is not the --expect-sha of the call is NÃO conferido and names both", () => {
+    const other = "b".repeat(40);
+    const text = renderAgentSuccessText(
+      "pr publish",
+      JSON.stringify({ ...complete, localSha: other, remoteSha: other }),
+      {
+        expectSha: sha,
+      },
+    )!;
+    const first = text.split("\n")[0]!;
+    expect(first).toContain("NÃO conferido");
+    expect(first).toContain(other);
+    expect(first).toContain(sha);
+    expect(text).not.toContain("publicado e conferido");
+    expect(renderAgentSuccessText("pr publish", JSON.stringify(complete), { expectSha: sha })).toContain(
+      "publicado e conferido",
+    );
+  });
+
+  it("thread-send: only a fresh queued receipt promises the window; a duplicate or an unknown method does not", () => {
+    const duplicate = renderAgentSuccessText(
+      "sessions thread-send",
+      JSON.stringify({ ...threadSend, receipt: { ...threadSend.receipt, state: "duplicate" } }),
+    )!;
+    expect(duplicate.split("\n")[0]).toContain("recibo: duplicate");
+    expect(duplicate).toContain("o prazo que resta da janela é desconhecido");
+    expect(duplicate).not.toMatch(/em até \d+ s/);
+    const afterTimeout = renderAgentSuccessText(
+      "sessions thread-send",
+      JSON.stringify({ ...threadSend, receipt: { ...threadSend.receipt, confirmedAfterTimeout: true } }),
+    )!;
+    expect(afterTimeout).not.toMatch(/em até \d+ s/);
+    const { deduplicatedBy: _by, ...noMethod } = threadSend.receipt as Record<string, unknown>;
+    const unknown = renderAgentSuccessText(
+      "sessions thread-send",
+      JSON.stringify({ ...threadSend, receipt: noMethod }),
+    )!;
+    expect(unknown).not.toMatch(/em até \d+ s/);
+    expect(unknown).toContain("não diz como nem por quanto tempo");
+  });
+
+  it("pr publish of an existing PR says reused, not updated", () => {
+    const text = renderAgentSuccessText(
+      "pr publish",
+      JSON.stringify({ ...complete, pr: { ...prPublish.pr, reused: true } }),
+    )!;
+    expect(text.split("\n")[0]).toContain("PR existente reutilizada");
+  });
+
+  it("thread-send says how it deduplicates: the same key or the same text", () => {
+    const byKey = renderAgentSuccessText("sessions thread-send", JSON.stringify(threadSend))!;
+    expect(byKey).toContain("com a MESMA --idempotency-key desta chamada, em até 60 s contados deste envio");
+    const byContent = renderAgentSuccessText(
+      "sessions thread-send",
+      JSON.stringify({
+        ...threadSend,
+        receipt: { ...threadSend.receipt, deduplicatedBy: "content", idempotencyKey: null },
+      }),
+    )!;
+    expect(byContent).toContain(
+      "o comando idêntico (mesma thread, mesmo texto e mesmas flags, como --steer) em até 60 s",
+    );
+    expect(byContent).not.toContain("--idempotency-key desta chamada");
+  });
+
+  it("thread-send reports a reopened, a continued and a confirmed-after-timeout send", () => {
+    expect(renderAgentSuccessText("sessions thread-send", JSON.stringify({ ...threadSend, reopened: true }))).toContain(
+      "foi reaberta",
+    );
+    expect(
+      renderAgentSuccessText("sessions thread-send", JSON.stringify({ ...threadSend, continued: true })),
+    ).toContain("foi retomada");
+    expect(
+      renderAgentSuccessText(
+        "sessions thread-send",
+        JSON.stringify({ ...threadSend, receipt: { ...threadSend.receipt, confirmedAfterTimeout: true } }),
+      ),
+    ).toContain("entrou uma vez só");
+  });
+
+  it("create-thread: a replayed request is a duplicate with no repeat advice; a pending card is said", () => {
+    const replayed = renderAgentSuccessText(
+      "sessions create-thread",
+      JSON.stringify({ ...createThread, replayed: true }),
+    )!;
+    expect(replayed.split("\n")[0]).toContain("recibo: duplicate");
+    expect(replayed).not.toContain("repetir é seguro");
+    expect(
+      renderAgentSuccessText("sessions create-thread", JSON.stringify({ ...createThread, publishPending: true })),
+    ).toContain("card do Slack ainda está sendo publicado");
+  });
+
+  it("create-thread derives the replay window from the constant the producer uses", () => {
+    const text = renderAgentSuccessText("sessions create-thread", JSON.stringify(createThread), {})!;
+    expect(text).toContain(`por ${SLACK_THREAD_REPLAY_WINDOW_MS / 60_000} min`);
+  });
+
+  it("close-thread on a thread already closed says a new --return is not delivered again", () => {
+    const text = renderAgentSuccessText("sessions close-thread", JSON.stringify({ ...closeThread, changed: false }))!;
+    expect(text.split("\n")[0]).toContain("já estava fechada");
+    expect(text).toContain("um --return novo não é entregue de novo");
+  });
+
+  it("a session without a name is labelled by its key", () => {
+    const text = renderAgentSuccessText(
+      "sessions close-thread",
+      JSON.stringify({ ...closeThread, childSession: { sessionKey: "agent:main:main:thread:9", sessionName: null } }),
+    )!;
+    expect(text.split("\n")[0]).toContain("agent:main:main:thread:9");
+  });
+});
+
 describe("agent text for errors", () => {
   it("a gateway that does not answer: the code first, may have run, check before repeating", () => {
     const error = gatewayTransportFailureError("sessions thread-send", new GatewayResponseTimeoutError(30_000));
@@ -458,6 +611,36 @@ describe("agent text for errors", () => {
       transient: true,
     });
     expect(renderAgentErrorText(error.envelope()).split("\n")[1]).toBe("não rodou; pode repetir");
+  });
+
+  it("a transient failure keeps the #1075 notice: report the code, not a permission or read-only rule", () => {
+    const error = new ContractError("sessions handoffs", "SERVER_UNAVAILABLE", "busy", 1, {
+      ...errorDiagnostic("busy", { operation: "sessions handoffs" }),
+      retryable: true,
+      transient: true,
+    });
+    const text = renderAgentErrorText(error.envelope());
+    expect(text).toContain("reporte este código como está");
+    expect(text).toContain("não permissão, modo somente leitura nem serviço indisponível");
+  });
+
+  it("a retryable failure that is not transient says it can be repeated", () => {
+    const error = new ContractError("sessions handoffs", "RATE_LIMITED", "slow down", 1, {
+      ...errorDiagnostic("slow down", { operation: "sessions handoffs" }),
+      retryable: true,
+    });
+    const lines = renderAgentErrorText(error.envelope()).split("\n");
+    expect(lines[1]).toBe("pode repetir");
+    expect(lines.join("\n")).not.toContain("reporte este código");
+  });
+
+  it("a long dry-run plan says it was cut and where the whole one is", () => {
+    const error = new ContractError("pr publish", "WRITE_REQUIRES_EXECUTE", "Dry-run: nothing was written.", 3, {
+      ...errorDiagnostic("Dry-run: nothing was written.", { operation: "pr publish" }),
+      dryRun: true,
+      plan: { blob: "z".repeat(5000) },
+    });
+    expect(renderAgentErrorText(error.envelope())).toContain("plano (cortado em 4000 de");
   });
 
   it("a dry-run is a preview with its plan, not an error", () => {
