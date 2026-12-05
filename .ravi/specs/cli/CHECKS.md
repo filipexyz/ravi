@@ -312,11 +312,22 @@ test identity and platform evidence, not only totals.
   and `permissions inventory`, that fixtures with the live gateway's shapes print the fact on the first line and the
   read footer; a payload without the expected shape (and a body that is not JSON) keeps the JSON; planted context
   ids, credential ids and fingerprints, runtime session params, trace payloads and blobs and bundle paths never reach
-  the text; terminal control sequences are stripped from multi-line content; a long or multi-line value never breaks
+  the text; terminal control sequences are stripped from multi-line content and every line of it is quoted (`│ `), so
+  a contact message carrying `--- assistant · …` (the security review's PoC) yields exactly the real headers, and a
+  forged header or footer in an app's stdout, stderr or JSON result, a cron message, a log line or a skill stays
+  quoted, and each line break CR, VT, FF, NEL, U+2028 and U+2029 inside a message is quoted too (one helper,
+  `quoted()`, serves all five reads); `sessions read` names the source chat; a long or
+  multi-line value never breaks
   the first line; `apps run` is a read only with `mutating: false`; `daemon logs --clear|--path` and `permissions
   inventory --code` keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
   and an app process and `RAVI_CLI_OUTPUT=json` keep it, and `self whoami` never prints the context id. Guards with a
   killed mutant: the thread turn state, a message kept multi-line, the trace time order, `codeStale`, the `daemon
   logs` action gate, `apps run` read only when declared, the app's stderr, control sequences stripped, the orphaned
   grant warning, the first line of a skill description, the context id out of `whoami`, and the cron owner when it
-  does not run as the operator.
+  does not run as the operator; and (review of `dac9e297`) the quote mark, U+2028 as a break, the quoting of the
+  message, of the log line, of the app stdout, result and stderr, of the skill and of the cron message, and the source
+  chat in the `sessions read` header; and (correctness review of `dac9e297`) `skills show --file` printing the requested
+  file, the `# <name>` line that keeps the loaded-skill detection (tested through `markLoadedFromRaviSkillToolCall`),
+  answers with uncertain delivery and the wait deadline in `sessions threads`, `closedAt`, `stale`, `envStale` and
+  `matchesCli` in `daemon status`, the route pattern in `self whoami`, and a non-completed `apps run` answer keeping
+  the JSON.

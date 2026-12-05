@@ -6,10 +6,14 @@
  *
  * What a renderer never prints, even when the JSON carries it: context ids and keys, credential ids or fingerprints,
  * runtime session parameters, bundle paths and cwd of other processes. Those stay behind `--json`.
+ *
+ * Content written by someone else (a message, a log line, a skill, an app's stdout and stderr, a cron message) goes
+ * through `quoted()`: multi-line as written, every line opening with the quote mark, so it can never pass for a line of
+ * the frame (a header, a label, the footer).
  */
 
 import {
-  block,
+  quoted,
   count,
   isRec,
   one,
@@ -67,13 +71,16 @@ const renderThreads: Renderer = (p) => {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${one(wait.kind, 30)}${str(wait.ref) ? ` ${one(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+        `espera ${one(wait.kind, 30)}${str(wait.ref) ? ` ${one(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
       );
     }
     const decisions = count(thread.openDecisionCount);
     if (decisions) parts.push(`${decisions} decisão(ões) aberta(s)`);
     const answers = count(thread.pendingAnswerCount);
     if (answers) parts.push(`${answers} resposta(s) pendente(s)`);
+    // An answer whose delivery is uncertain may or may not have reached the thread: say so before anyone resends.
+    const uncertain = count(thread.uncertainAnswerCount);
+    if (uncertain) parts.push(`${uncertain} resposta(s) com entrega INCERTA (confira antes de reenviar)`);
     if (isRec(thread.parentReturn) && thread.parentReturn.pending === true) parts.push("retorno ao pai pendente");
     const updated = minutesSince(thread.updatedAt, now);
     if (updated) parts.push(`atualizada ${updated}`);
@@ -101,16 +108,26 @@ const renderRead: Renderer = (p) => {
     lines.push(`histórico indisponível${str(p.transcript.reason) ? `: ${one(p.transcript.reason, 200)}` : ""}`);
   for (const message of messages) {
     const when = str(message.time) ?? str(message.createdAt);
+    // A session can hold several attached chats: the header names the chat each message came from (review N2).
+    const source = isRec(message.source) ? message.source : null;
+    const origin = source
+      ? [str(source.channel), str(source.chatId)]
+          .filter(Boolean)
+          .map((part) => one(part, 80))
+          .join(" ")
+      : "";
     const header = [
       one(message.role, 20),
+      origin ? `de ${origin}` : null,
       when ? one(when, 40) : null,
       message.id !== undefined ? `id ${one(message.id, 40)}` : null,
     ]
       .filter(Boolean)
       .join(" · ");
     lines.push(`--- ${header}`);
-    // The message is the content asked for: printed as written, not flattened.
-    lines.push(block(message.text as string) || "(vazia)");
+    // The message is the content asked for: kept multi-line, every line marked as quoted content, so a message that
+    // carries a header line of its own cannot pass for another message (review of #1383, B1).
+    lines.push(quoted(message.text as string, "(vazia)"));
   }
   if (messages.length > 0) lines.push("---");
   return lines;
@@ -220,7 +237,10 @@ const renderWhoami: Renderer = (p) => {
   else lines.push(`chat: indisponível${chat.reason ? ` (${one(chat.reason, 160)})` : ""}`);
   const route = sectionStatus(p.route);
   const routeData = route.data && isRec(route.data.boundRoute) ? route.data.boundRoute : null;
-  if (route.ok && routeData) lines.push(`rota: ${one(routeData.id ?? routeData.routeId ?? "?", 80)}`);
+  if (route.ok && routeData)
+    lines.push(
+      `rota: ${one(routeData.pattern ?? routeData.id ?? routeData.routeId ?? "?", 120)}${str(routeData.pattern) && routeData.id !== undefined ? ` (id ${one(routeData.id, 40)})` : ""}`,
+    );
   else lines.push(`rota: nenhuma${route.reason ? ` (${one(route.reason, 160)})` : ""}`);
   const expires = utcDateTime(identity.expiresAt);
   if (expires) lines.push(`este contexto vale até ${expires}`);
@@ -301,8 +321,7 @@ const renderDaemonLogs: Renderer = (p) => {
   ];
   if (typeof p.pm2Status === "number" && p.pm2Status !== 0) lines.push(`AVISO: o PM2 saiu com ${p.pm2Status}`);
   for (const record of records) {
-    const text = block(record.line as string);
-    lines.push(record.stream === "stderr" ? `[stderr] ${text}` : text);
+    lines.push(quoted(record.stream === "stderr" ? `[stderr] ${record.line as string}` : (record.line as string), ""));
   }
   return lines;
 };
@@ -310,18 +329,20 @@ const renderDaemonLogs: Renderer = (p) => {
 // ----------------------------------------------------------------------------------------------------------- apps run
 
 const renderAppsRun: Renderer = (p) => {
-  if (!str(p.appId) || !str(p.operation) || !str(p.status) || typeof p.ok !== "boolean") return null;
+  // A failed operation never reaches this renderer: the router answers it without stdout and the app error contract
+  // turns it into an error envelope (review N2). Anything but a completed answer with both streams keeps the JSON.
+  if (!str(p.appId) || !str(p.operation) || !str(p.status) || p.ok !== true) return null;
   if (typeof p.stdout !== "string" || typeof p.stderr !== "string") return null;
   const exit = typeof p.exitCode === "number" ? ` exit ${p.exitCode}` : "";
   const lines = [
-    `app ${one(p.appId, 60)} ${one(p.operation, 60)}: ${p.ok ? "" : "FALHOU · "}${one(p.status, 30)}${exit}${typeof p.durationMs === "number" ? ` em ${Math.round(p.durationMs)} ms` : ""}${p.mutating === true ? " · muda estado" : ""}`,
+    `app ${one(p.appId, 60)} ${one(p.operation, 60)}: ${one(p.status, 30)}${exit}${typeof p.durationMs === "number" ? ` em ${Math.round(p.durationMs)} ms` : ""}${p.mutating === true ? " · muda estado" : ""}`,
   ];
-  // The app's own output, as it wrote it. A result the app gave only as JSON (empty stdout) is printed as JSON.
-  if (p.stdout.length > 0) lines.push("saída do app:", block(p.stdout));
+  // The app's own output, quoted. A result the app gave only as JSON (empty stdout) is printed as quoted JSON.
+  if (p.stdout.length > 0) lines.push("saída do app:", quoted(p.stdout));
   else if (p.result !== undefined && p.result !== null)
-    lines.push("resultado do app:", JSON.stringify(p.result, null, 2));
+    lines.push("resultado do app:", quoted(JSON.stringify(p.result, null, 2)));
   else lines.push("(o app não escreveu nada na saída)");
-  if (p.stderr.trim().length > 0) lines.push("stderr do app:", block(p.stderr));
+  if (p.stderr.trim().length > 0) lines.push("stderr do app:", quoted(p.stderr));
   return lines;
 };
 
@@ -330,11 +351,26 @@ const renderAppsRun: Renderer = (p) => {
 const renderSkillShow: Renderer = (p) => {
   const skill = p.skill;
   if (!isRec(skill) || !str(skill.name) || typeof skill.content !== "string") return null;
-  const name = str(skill.pluginName) ? `${one(skill.pluginName, 60)}:${one(skill.name, 80)}` : one(skill.name, 80);
-  const lines = [
-    `skill ${name}${str(skill.source) ? ` · fonte ${one(skill.source, 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
-  ];
-  lines.push(block(skill.content));
+  // `--file` (and `--raw` with it) asked for one file of the skill: that file is the answer, not the SKILL.md (review B1).
+  const file = p.file === undefined ? null : p.file;
+  if (file !== null && (!isRec(file) || !str(file.path) || typeof file.content !== "string")) return null;
+  const name = one(skill.name, 80);
+  const label = str(skill.pluginName) ? `${one(skill.pluginName, 60)}:${name}` : name;
+  // `# <name>` and `Path:` keep the shape the loaded-skill detection reads from the output of a turn
+  // (`parseSkillFromShowOutput` in src/runtime/skill-visibility.ts); quoted content can never match either line.
+  const lines = [`# ${name}`];
+  lines.push(
+    file
+      ? `arquivo ${one(file.path, 300)} da skill ${label} (o SKILL.md não está abaixo; abra com ravi skills show ${name})`
+      : `skill ${label}${str(skill.source) ? ` · fonte ${one(skill.source, 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
+  );
+  if (str(skill.path)) lines.push(`Path: ${one(skill.path, 300)}`);
+  lines.push(quoted(file ? (file.content as string) : skill.content));
+  const files = Array.isArray(p.files) ? p.files.filter((entry): entry is string => typeof entry === "string") : [];
+  if (files.length > 1)
+    lines.push(
+      `arquivos desta skill: ${files.map((entry) => one(entry, 120)).join(", ")} · abra um: ravi skills show ${name} --file <caminho>`,
+    );
   return lines;
 };
 
@@ -416,7 +452,7 @@ const renderCronShow: Renderer = (p) => {
   if (str(job.ownershipError)) lines.push(`AVISO de dono: ${one(job.ownershipError, 240)}`);
   const last = cronLastRun(job);
   lines.push(last ?? "ainda não rodou");
-  if (typeof job.message === "string" && job.message.length > 0) lines.push("mensagem:", block(job.message));
+  if (typeof job.message === "string" && job.message.length > 0) lines.push("mensagem:", quoted(job.message));
   return lines;
 };
 

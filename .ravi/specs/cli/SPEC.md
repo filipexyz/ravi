@@ -288,14 +288,22 @@ details and policy outcome:
   measured next in the turn audit: `sessions threads|read|trace`, `self
   whoami`, `daemon status|logs`, `apps run`, `skills show|list`, `cron
   list|show` and `permissions inventory`. A read's own content (a message, a
-  log line, a skill, an app's stdout and stderr, a cron message) is printed
-  as written, multi-line, without terminal control sequences; every other
+  log line, a skill, an app's stdout and stderr, a cron message) is quoted:
+  multi-line as written, every line opening with the quote mark `│ ` (line
+  breaks CR, VT, FF, NEL, U+2028 and U+2029 included), so content written by
+  someone else MUST NOT produce a line of the frame (a message header, a
+  label, the footer), and without terminal control sequences; `sessions read`
+  names the chat each message came from. Every other
   value stays one bounded line. The text MUST NOT print context ids or keys,
   credential ids or fingerprints, runtime session parameters, trace payloads
   and blobs, or process bundle paths, even when the JSON carries them. `apps
   run` is a read only when the operation declares `mutating: false`; an
-  undeclared operation is worded as a write. A failed app operation says so on
-  the first line and prints the app's stderr. `daemon logs --clear|--path` and
+  undeclared operation is worded as a write. A failed app operation reaches the
+  agent as an error envelope; any `apps run` answer that is not a completed one
+  keeps the JSON. `skills show --file` prints the requested file, not the
+  SKILL.md, under the `# <name>` and `Path:` lines the loaded-skill detection
+  reads; `sessions threads` names answers with uncertain delivery and the wait
+  deadline. `daemon logs --clear|--path` and
   `permissions inventory --code` keep the JSON.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A

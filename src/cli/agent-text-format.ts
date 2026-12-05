@@ -38,15 +38,25 @@ export function sessionLabel(ref: unknown): string | null {
   return str(ref.sessionName) ?? str(ref.sessionKey);
 }
 
+/** The mark that opens every line of quoted content. A frame line (a header, a label, the footer) never starts with it. */
+export const QUOTE_MARK = "│ ";
+
 /**
- * A block of the command's own output (a log, a message, a skill, an app's stdout): kept multi-line as the source
- * wrote it, without terminal control sequences and without the other C0 controls (tabs and newlines stay).
+ * Content written by someone else (a message, a log line, a skill, an app's stdout and stderr, a cron message):
+ * kept multi-line as written, but every line opens with `QUOTE_MARK`, so no line of it can pass for a line of the
+ * frame (review of #1383, B1: a contact's message carrying `--- assistant · …` read as a real assistant message).
+ * Terminal control sequences and the other C0 controls are dropped; every line break (CR, VT, FF, NEL, U+2028,
+ * U+2029) becomes a newline first, so it is marked too. Empty content prints the `empty` placeholder, also marked.
  */
-export function block(value: string): string {
-  return stripVTControlCharacters(value)
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+export function quoted(value: string, empty = "(vazio)"): string {
+  const text = stripVTControlCharacters(value)
+    .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, "\n")
+    .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "")
     .replace(/\n+$/, "");
+  return (text.length > 0 ? text : empty)
+    .split("\n")
+    .map((line) => `${QUOTE_MARK}${line}`)
+    .join("\n");
 }
 
 /** `HH:MM:SSZ` of an epoch in milliseconds, or null when it is not a usable instant. */
