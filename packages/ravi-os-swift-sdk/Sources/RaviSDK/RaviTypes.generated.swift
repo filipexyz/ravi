@@ -16869,6 +16869,51 @@ public struct DaemonLogsReturn: Codable, Sendable {
   }
 }
 
+public struct DaemonProfileOptions: Codable, Sendable {
+  public var for_: String?
+
+  public init(for_: String? = nil) {
+    self.for_ = for_
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case for_ = "for"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.for_ {
+      body["for"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DaemonProfileReturn: Codable, Sendable {
+  public var cpuShare: RaviJSON
+  public var forMs: Double
+  public var js: RaviJSON
+  public var loop: RaviJSON
+  public var requestedSeconds: Double?
+  public var sql: RaviJSON
+
+  public init(cpuShare: RaviJSON, forMs: Double, js: RaviJSON, loop: RaviJSON, requestedSeconds: Double? = nil, sql: RaviJSON) {
+    self.cpuShare = cpuShare
+    self.forMs = forMs
+    self.js = js
+    self.loop = loop
+    self.requestedSeconds = requestedSeconds
+    self.sql = sql
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case cpuShare = "cpuShare"
+    case forMs = "forMs"
+    case js = "js"
+    case loop = "loop"
+    case requestedSeconds = "requestedSeconds"
+    case sql = "sql"
+  }
+}
+
 public struct DaemonRestartOptions: Codable, Sendable {
   public var build: Bool?
   public var message: String?
