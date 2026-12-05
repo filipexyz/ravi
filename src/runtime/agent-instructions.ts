@@ -327,6 +327,7 @@ export async function loadCarriedWorkspaceInstructions(cwd: string): Promise<Car
       try {
         text = readFileSync(target.real, "utf8");
       } catch {
+        // no-cause: an import that cannot be read is skipped, as Claude Code skips it; the rest still loads.
         continue;
       }
       imports.push({ path: target.path, importedBy: file, content: text.trim() });
@@ -376,6 +377,7 @@ function resolveImportInsideWorkspace(
   try {
     if (!statSync(real).isFile()) return null;
   } catch {
+    // no-cause: a reference that is not a readable file is not an import.
     return null;
   }
   return { path, real };
@@ -385,6 +387,7 @@ function safeRealpath(path: string): string | null {
   try {
     return realpathSync(path);
   } catch {
+    // no-cause: a path that does not resolve has no real path; callers treat it as absent.
     return null;
   }
 }
