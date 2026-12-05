@@ -71,7 +71,7 @@ export function describeConsoleRefusal(refusal: ConsoleRefusal): string {
   const parts = [`Console refused it: ${refusal.reason}`];
   if (refusal.field) parts[0] += ` (input: ${refusal.field})`;
   if (refusal.rule) parts.push(refusal.rule.replace(/[.\s]+$/, ""));
-  if (refusal.requiredRole) parts.push(`requires the ${refusal.requiredRole} role on this project`);
+  if (refusal.requiredRole) parts.push(`requires the ${refusal.requiredRole} role`);
   if (refusal.example) parts.push(`a value that passes: ${refusal.example}`);
   return `${parts.join(". ")}.`;
 }
@@ -79,7 +79,8 @@ export function describeConsoleRefusal(refusal: ConsoleRefusal): string {
 /** The next step the refusal implies, or `undefined` to keep the code's generic one. */
 export function consoleRefusalNextStep(refusal: ConsoleRefusal): string | undefined {
   if (refusal.example && refusal.field) return `use a ${refusal.field} such as ${refusal.example}, then retry`;
-  if (refusal.requiredRole) return `ask a project ${refusal.requiredRole} to run it or to grant the role, then retry`;
+  if (refusal.requiredRole)
+    return `ask someone with the ${refusal.requiredRole} role to run it or to grant the role, then retry`;
   if (refusal.field) return `change ${refusal.field} so it passes the rule above, then retry`;
   return undefined;
 }

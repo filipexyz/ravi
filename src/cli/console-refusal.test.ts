@@ -60,7 +60,7 @@ describe("projectConsoleRefusal: a closed shape, never the body", () => {
     );
     expect(consoleRefusalNextStep(refusal!)).toBe("use a slug such as luis-blog, then retry");
     expect(consoleRefusalNextStep({ reason: "no_role", requiredRole: "admin" })).toBe(
-      "ask a project admin to run it or to grant the role, then retry",
+      "ask someone with the admin role to run it or to grant the role, then retry",
     );
     expect(consoleRefusalNextStep({ reason: "bad", field: "name" })).toBe(
       "change name so it passes the rule above, then retry",
@@ -102,7 +102,7 @@ describe("cloudErrorToContractError carries the Console's reason to the agent", 
     expect(envelope.message).toContain("Binding a domain needs the admin role");
     expect(envelope.message).toContain("requires the admin role");
     expect(envelope.cause).not.toContain("[redacted:provider.body]");
-    expect(envelope.suggestedAction).toBe("ask a project admin to run it or to grant the role, then retry");
+    expect(envelope.suggestedAction).toBe("ask someone with the admin role to run it or to grant the role, then retry");
   });
 
   it("an older Console with no details keeps exactly today's copy", () => {
