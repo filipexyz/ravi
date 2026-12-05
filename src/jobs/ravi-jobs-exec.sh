@@ -29,6 +29,7 @@ RAVI_CLI_ARG='@@CLI_ARG@@'
 # Flags de guarda do Bun (vazio quando o CLI não é Bun): o script roda no cwd do turno, que um turno retido escreve.
 RAVI_CLI_FLAGS='@@CLI_FLAGS@@'
 DETACH_AFTER_MS_DEFAULT=@@DETACH_AFTER_MS@@
+DEADLINE_MS_DEFAULT=@@DEADLINE_MS@@
 
 # Um lugar só para chamar o CLI: `ravi jobs register|finish`.
 # RAVI_JOBS_CLI (multi-palavra) existe para teste e para operador trocar o CLI.
@@ -75,11 +76,55 @@ if [ "${1:-}" = "--__runner" ]; then
   # usa para contar o que aconteceu. Capturado, ele espera o filho terminar e
   # grava `128 + n`, que é o código que o próprio shell reportaria.
   runner_signal=0
-  trap 'runner_signal=143' TERM
-  trap 'runner_signal=130' INT
-  sh -c "$runner_command" </dev/null
+  runner_child=''
+  # O comando tem grupo próprio (job control, abaixo): o sinal que o job recebe
+  # (`ravi jobs kill`, abort) precisa ser repassado ao grupo dele.
+  trap 'runner_signal=143; [ -n "$runner_child" ] && kill -TERM -- "-$runner_child" 2>/dev/null' TERM
+  trap 'runner_signal=130; [ -n "$runner_child" ] && kill -INT -- "-$runner_child" 2>/dev/null' INT
+
+  # Prazo de relógio: comando preso (laço sem saída, espera que nunca termina) não
+  # pode ocupar CPU e uma vaga para sempre. Estourado o prazo, o grupo do comando
+  # leva TERM e, 5 s depois, KILL; o desfecho é exit 124 + marcador `.deadline`,
+  # nunca 0. `RAVI_JOBS_DEADLINE_MS=0` desliga.
+  deadline_ms=${RAVI_JOBS_DEADLINE_MS:-$DEADLINE_MS_DEFAULT}
+  case "$deadline_ms" in
+    '' | *[!0-9]*) deadline_ms=$DEADLINE_MS_DEFAULT ;;
+  esac
+  rm -f "$runner_exit.deadline" 2>/dev/null
+  # Job control: o comando ganha grupo de processos próprio (pgid = pid), então
+  # o prazo mata ele e os filhos sem tocar neste runner, que ainda grava o estado.
+  set -m
+  sh -c "$runner_command" </dev/null &
+  runner_child=$!
+  runner_watchdog=''
+  if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
+    deadline_s=$(printf '%d.%03d' $((deadline_ms / 1000)) $((deadline_ms % 1000)))
+    (
+      sleep "$deadline_s" &
+      watchdog_sleep=$!
+      trap 'kill "$watchdog_sleep" 2>/dev/null; exit 0' TERM
+      wait "$watchdog_sleep" 2>/dev/null || exit 0
+      printf '%s\n' "$deadline_ms" >"$runner_exit.deadline" 2>/dev/null
+      kill -TERM -- "-$runner_child" 2>/dev/null
+      sleep 5
+      kill -KILL -- "-$runner_child" 2>/dev/null
+    ) &
+    runner_watchdog=$!
+  fi
+  wait "$runner_child"
   runner_code=$?
+  # `wait` volta cedo quando este shell recebe um sinal; espera o comando de verdade.
+  while kill -0 "$runner_child" 2>/dev/null; do
+    wait "$runner_child" 2>/dev/null
+    runner_code=$?
+  done
+  [ -n "$runner_watchdog" ] && kill "$runner_watchdog" 2>/dev/null
   [ "$runner_signal" -ne 0 ] && runner_code=$runner_signal
+  if [ -s "$runner_exit.deadline" ]; then
+    runner_code=124
+  fi
+  # CPU gasta pelo comando e filhos (user/sys) para o desfecho dizer quanto custou.
+  times 2>/dev/null | sed -n 2p >"$runner_exit.cpu" 2>/dev/null
 
   # Escrita atômica: quem lê o estado nunca pega um arquivo pela metade.
   printf '%s\n' "$runner_code" >"$runner_exit.part" 2>/dev/null &&

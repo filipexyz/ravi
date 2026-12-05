@@ -29,7 +29,7 @@ import {
   dbRecordJobDeliveryFailure,
 } from "./store.js";
 import { isJobTerminal, type JobRecord } from "./types.js";
-import { jobStatusFromExitCode, readJobExitState } from "./detach.js";
+import { jobStatusFromExitCode, readJobDeadlineState, readJobExitState } from "./detach.js";
 import { sweepJobContinuations } from "./continuation.js";
 
 const log = logger.child("jobs:runner");
@@ -393,9 +393,16 @@ export function buildJobOutcomeSummary(job: JobRecord, tailChars = JOB_RESULT_TA
       ? `\nAtenção: ${job.authDenials} chamada(s) \`ravi\` dentro do job foram recusadas porque o turno que o lançou terminou` +
         ` (última: ${job.lastAuthDenial ?? "sem detalhe"}). O resultado não é confiável: rode de novo num turno aberto ou num cron.`
       : "";
+  // Prazo estourado: o motivo vem do marcador do runner, nunca de exit 0.
+  const deadline = readJobDeadlineState(job.logPath);
+  const deadlineLine = deadline
+    ? `\nDEADLINE_EXCEEDED: o job passou do prazo de ${Math.round(deadline.deadlineMs / 1000)} s e o grupo do comando foi encerrado` +
+      `${deadline.cpu ? `; CPU gasta (user sys): ${deadline.cpu}` : ""}. ` +
+      "Procure o motivo no log (laço sem saída, erro de sintaxe, espera que não termina) antes de repetir; para um job legítimo mais longo, rode com RAVI_JOBS_DEADLINE_MS maior."
+    : "";
   const tail = readJobTail(job.logPath, tailChars);
   const body = tail.trim() ? `\nÚltimas linhas:\n${tail.trim()}` : "\n(sem saída)";
-  return `${header}${denials}${body}\nO turno não está bloqueado; siga com o próximo passo ou use \`ravi jobs tail ${job.id}\`.`;
+  return `${header}${denials}${deadlineLine}${body}\nO turno não está bloqueado; siga com o próximo passo ou use \`ravi jobs tail ${job.id}\`.`;
 }
 
 export function readJobTail(logPath: string, maxChars = JOB_RESULT_TAIL_CHARS): string {

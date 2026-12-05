@@ -251,3 +251,60 @@ describe("detach kill path", () => {
     expect(existsSync(killed.logPath)).toBe(true);
   }, 25_000);
 });
+
+describe("detach deadline", () => {
+  function pidAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      // no-cause: kill -0 only tests liveness; ESRCH is the expected answer here.
+      return false;
+    }
+  }
+
+  it("kills the command group at the deadline and closes the job failed with DEADLINE_EXCEEDED, never exit 0", async () => {
+    const dir = tempDir("ravi-deadline-");
+    const pidFile = join(dir, "child.pid");
+    const scriptPath = scriptPathFor(300);
+    // O comando trata TERM com `exit 0`: sem a regra do prazo, o job fecharia como sucesso.
+    const command = `echo $$ > ${pidFile}; trap 'exit 0' TERM; sleep 60 & wait`;
+    const result = runWrapper(scriptPath, command, {
+      detachAfterMs: 300,
+      env: { RAVI_JOBS_DEADLINE_MS: "2000" },
+    });
+    const id = detachedJobId(result.stdout);
+    expect(id).toBeTruthy();
+    trackJob(await waitForJob(id!, (job) => job.pid !== null));
+
+    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
+    expect(finished.status).toBe("failed");
+    expect(finished.exitCode).toBe(124);
+
+    const deliveries: string[] = [];
+    const runner = new JobsRunner({ notifySession: async (_job, summary) => void deliveries.push(summary) });
+    await runner.handleJobFinished(id!);
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toContain("DEADLINE_EXCEEDED");
+    expect(deliveries[0]).toContain("prazo de 2 s");
+    expect(deliveries[0]).toContain("CPU gasta");
+
+    // O grupo inteiro morreu: nem o shell do comando nem o `sleep` ficam para trás.
+    const childPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+    expect(pidAlive(childPid)).toBe(false);
+  }, 30_000);
+
+  it("RAVI_JOBS_DEADLINE_MS=0 turns the deadline off", async () => {
+    const scriptPath = scriptPathFor(300);
+    const result = runWrapper(scriptPath, "sleep 2.5; printf ok", {
+      detachAfterMs: 300,
+      env: { RAVI_JOBS_DEADLINE_MS: "0" },
+    });
+    const id = detachedJobId(result.stdout);
+    expect(id).toBeTruthy();
+    trackJob(await waitForJob(id!, (job) => job.pid !== null));
+    const finished = await waitForJob(id!, (job) => job.status === "succeeded" || job.status === "failed", 15_000);
+    expect(finished.status).toBe("succeeded");
+    expect(finished.exitCode).toBe(0);
+  }, 30_000);
+});
