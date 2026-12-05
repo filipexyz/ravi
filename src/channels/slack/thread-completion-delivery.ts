@@ -22,9 +22,6 @@ import type { ChannelOutboundFinalFailure, ChannelOutboundReceipt } from "../out
 
 /** A completion not confirmed by the channel after this long is reported as held (the channel may still send it). */
 export const THREAD_COMPLETION_HELD_AFTER_MS = 15 * 60_000;
-/** How long after its last move a completion's notices are still checked and repaired. */
-export const THREAD_COMPLETION_NOTICE_WINDOW_MS = 7 * 24 * 60 * 60_000;
-
 export type ThreadCompletionDeliveryState = "pending" | "held" | "delivered" | "refused";
 export type ThreadCompletionNoticeState = "held" | "refused" | "delivered";
 
@@ -161,21 +158,22 @@ export function getThreadCompletionDelivery(requestId: string, closeSequence: nu
 }
 
 /**
- * Completions the reconciliation looks at, for every close: handed off and still open (pending or held), and those
- * whose state owes a notice and moved within the notice window (the notice is repaired after any crash).
+ * Completions the reconciliation looks at, by state and never by age: handed off and still open (pending or held),
+ * and every one whose state owes a notice (refused, or delivered after a hold). Showing a state is idempotent and
+ * reads its destinations first, so a close whose notice already shows its state costs reads and writes nothing; a
+ * close whose notice is stale is repaired however late the pass runs (a runner back after days still withdraws a
+ * hold). Rows are not pruned: there is one per close of a thread asked for from a chat outside Slack.
  */
-export function listThreadCompletionDeliveriesToReconcile(now: number): ThreadCompletionDelivery[] {
+export function listThreadCompletionDeliveriesToReconcile(): ThreadCompletionDelivery[] {
   return (
     getDb()
       .prepare(
         `SELECT * FROM slack_thread_completion_delivery
          WHERE handed_off_at IS NOT NULL
-           AND (state IN ('pending','held')
-             OR (state = 'refused' AND updated_at >= ?)
-             OR (state = 'delivered' AND held_at IS NOT NULL AND updated_at >= ?))
+           AND (state IN ('pending','held','refused') OR (state = 'delivered' AND held_at IS NOT NULL))
          ORDER BY handed_off_at, request_id, close_sequence`,
       )
-      .all(now - THREAD_COMPLETION_NOTICE_WINDOW_MS, now - THREAD_COMPLETION_NOTICE_WINDOW_MS) as Row[]
+      .all() as Row[]
   ).map(fromRow);
 }
 

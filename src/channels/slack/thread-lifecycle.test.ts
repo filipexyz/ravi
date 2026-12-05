@@ -1336,6 +1336,51 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     });
   }
 
+  for (const days of [8, 30]) {
+    it(`withdraws the hold however late the next pass runs (resumed ${days} days later)`, async () => {
+      const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+      const ok = withRealOutbox(dependencies, jobs);
+      await closeSlackThread(child, "Trabalho pronto", ok);
+      await reconcileThreadCompletionDeliveries(later(ok));
+      receiptSent(noticeKeyOf(), "1796500000.000902");
+      receiptSent(completionOf()!.idempotencyKey);
+      // The pass that records the delivery dies before it edits the hold notice or touches the inbox.
+      await reconcileThreadCompletionDeliveries(later(dyingBeforeNoticeHandOff(dependencies, jobs)));
+      expect(completionOf()!.state).toBe("delivered");
+      expect(edits(jobs)).toHaveLength(0);
+      expect(pendingCompletionTitles()).toEqual(["conclusão retida"]);
+
+      const resumed = { ...ok, now: () => Date.now() + days * 24 * 60 * 60_000 };
+      await reconcileThreadCompletionDeliveries(resumed);
+      await reconcileThreadCompletionDeliveries(resumed);
+
+      expect(edits(jobs)).toHaveLength(1);
+      expect(contentText(edits(jobs)[0]!)).toContain("chegou");
+      expect(pendingCompletionTitles()).toEqual(["conclusão entregue"]);
+    });
+  }
+
+  it("converges to refused when a refusal whose record was lost is refused again on the next attempt", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const ok = withRealOutbox(dependencies, jobs);
+    await closeSlackThread(child, "Trabalho pronto", ok);
+    // The first refusal was not recorded (the runner that got it could not write it): after the hold time it is held.
+    await reconcileThreadCompletionDeliveries(later(ok));
+    expect(completionOf()!.state).toBe("held");
+    receiptSent(noticeKeyOf(), "1796500000.000903");
+    // Another runner sends again and the channel refuses again: this time the refusal is recorded.
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+
+    await reconcileThreadCompletionDeliveries(later(ok));
+    await reconcileThreadCompletionDeliveries(later(ok));
+
+    expect(completionOf()).toMatchObject({ state: "refused", cause: "not_paired" });
+    expect(posts(jobs)).toHaveLength(1);
+    expect(edits(jobs)).toHaveLength(1);
+    expect(contentText(edits(jobs)[0]!)).toContain("NÃO chegou");
+    expect(pendingCompletionTitles()).toEqual(["conclusão não entregue"]);
+  });
+
   it("never edits the hold notice before Slack says where it is; posts nothing new meanwhile", async () => {
     const { child, jobs, dependencies } = await threadAskedByAnotherSession();
     const ok = withRealOutbox(dependencies, jobs);

@@ -1795,7 +1795,7 @@ export async function reconcileThreadCompletionDeliveries(
 ): Promise<number> {
   let failures = 0;
   const now = dependencies.now?.() ?? Date.now();
-  for (const listed of listThreadCompletionDeliveriesToReconcile(now)) {
+  for (const listed of listThreadCompletionDeliveriesToReconcile()) {
     try {
       let delivery = listed;
       if ((delivery.state === "pending" || delivery.state === "held") && delivery.handedOffAt !== null) {

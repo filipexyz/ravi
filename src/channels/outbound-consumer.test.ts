@@ -334,6 +334,45 @@ describe("channel outbound consumer", () => {
     expect(refusing.deliverText).toHaveBeenCalledTimes(1);
   });
 
+  it("converges to a recorded refusal when another runner, without the lost refusal, sends again and is refused again", async () => {
+    resetUnrecordedFinalRefusalsForTests();
+    const notPaired: NativeTextDelivery = {
+      channelId: "slack",
+      supports: () => true,
+      deliverText: mock(async () => {
+        throw new Error("Slack chat.postMessage failed: account_inactive");
+      }),
+    };
+    const job = withKey(makeJob(), "refusal-lost-across-runners");
+    const brokenStore: ChannelOutboundReceiptStore = {
+      ...sqliteChannelOutboundReceiptStore,
+      releaseClaimAsFinal: () => {
+        throw new Error("database is locked");
+      },
+    };
+    const first = await processChannelOutboundJob(job, {
+      deliveries: [notPaired],
+      emitEvent: mock(async () => {}),
+      receiptStore: brokenStore,
+    });
+    expect(first).toMatchObject({ disposition: "nak" });
+    // Another runner process: it never saw the refusal the first one could not write.
+    resetUnrecordedFinalRefusalsForTests();
+
+    const second = await processChannelOutboundJob(job, {
+      deliveries: [notPaired],
+      emitEvent: mock(async () => {}),
+      now: () => Date.now() + 6 * 60_000,
+    });
+
+    expect(second).toMatchObject({ disposition: "ack", retryable: false, status: "failed" });
+    expect(getChannelOutboundFinalFailure(job.request.idempotencyKey)?.error).toContain("account_inactive");
+    // At most one more attempt, refused again; a third delivery never reaches the transport.
+    expect(notPaired.deliverText).toHaveBeenCalledTimes(2);
+    await processChannelOutboundJob(job, { deliveries: [notPaired], emitEvent: mock(async () => {}) });
+    expect(notPaired.deliverText).toHaveBeenCalledTimes(2);
+  });
+
   it("never sends again a job the channel already refused for good (an acknowledgement lost after the refusal)", async () => {
     let calls = 0;
     const flipping: NativeTextDelivery = {
