@@ -110,7 +110,7 @@ describe("disk owner alert with signals off", () => {
     });
     expect(sent).toHaveLength(3);
 
-    // Recovered, then short again: a new episode, a new notice.
+    // Recovered above the edge, then short again minutes later: the same bounce, not a new notice.
     await tickSignals({
       execute: true,
       now: now + day + 120_000,
@@ -125,7 +125,106 @@ describe("disk owner alert with signals off", () => {
       notifyOwner,
       measureDiskUsage,
     });
+    expect(sent).toHaveLength(3);
+
+    // Recovered again and short again 7 h later, still the same UTC day: still one notice for the day.
+    await tickSignals({
+      execute: true,
+      now: now + day + 3_600_000,
+      probe: diskProbe(40) as never,
+      notifyOwner,
+      measureDiskUsage,
+    });
+    await tickSignals({
+      execute: true,
+      now: now + day + 7 * 3_600_000,
+      probe: diskProbe(13) as never,
+      notifyOwner,
+      measureDiskUsage,
+    });
+    expect(sent).toHaveLength(3);
+
+    // The next day: one notice that says how many times it fell in between.
+    await tickSignals({
+      execute: true,
+      now: now + 2 * day,
+      probe: diskProbe(13) as never,
+      notifyOwner,
+      measureDiskUsage,
+    });
     expect(sent).toHaveLength(4);
+    expect(sent[3]).toContain("caiu abaixo de 15 GiB 2 vezes");
+    expect(sent[3]).toContain("o mínimo foi 9.0 GiB");
+  });
+
+  it("does not alert on every dip when the disk bounces around the warn line (05/12)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const hour = 3_600_000;
+    const start = Date.UTC(2026, 11, 5, 0, 30, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+
+    // 14.77 -> 20.57 -> 14.77 ...: cleanup frees, the daemon fills, all day long.
+    await tick(start, 14.77);
+    for (let i = 1; i <= 9; i++) {
+      await tick(start + (2 * i - 1) * hour, 20.57);
+      await tick(start + 2 * i * hour, 14.77);
+    }
+    expect(sent).toHaveLength(1);
+
+    // The next UTC day: one consolidated notice, not one per dip.
+    await tick(start + 24 * hour, 20.57);
+    await tick(start + 25 * hour, 12.2);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("caiu abaixo de 15 GiB 10 vezes");
+    expect(sent[1]).toContain("o mínimo foi 12 GiB");
+    await tick(start + 26 * hour, 20.57);
+    await tick(start + 27 * hour, 14.77);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("counts a rise inside the hysteresis zone as the same episode", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const day = 86_400_000;
+    const start = Date.UTC(2026, 11, 5, 0, 30, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    // 17 GiB is above the warn line but under the recovery edge (20 GiB): still the same episode.
+    await tick(start + 7 * 3_600_000, 17);
+    await tick(start + 8 * 3_600_000, 14);
+    // 7 h on and the disk is short again, but the episode never ended: it waits for the new day.
+    expect(sent).toHaveLength(1);
+    await tick(start + day, 14);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).not.toContain("vezes");
+  });
+
+  it("lets the critical band follow sooner, but not on every sweep", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const start = Date.UTC(2026, 11, 5, 8, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    await tick(start + 20 * 60_000, 4);
+    expect(sent).toHaveLength(1);
+    await tick(start + 61 * 60_000, 4);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("Disco CRÍTICO");
+    await tick(start + 2 * 3_600_000, 3);
+    expect(sent).toHaveLength(2);
   });
 
   it("names what uses the disk and marks what must never be deleted", async () => {
@@ -151,12 +250,29 @@ describe("disk owner alert with signals off", () => {
     expect(sent[0]).toContain("Nunca apague `~/.ravi/jetstream`");
   });
 
-  it("reads the marker from before the bands as a warn notice", () => {
-    expect(shouldNotifyDiskBand("warn", { band: "warn", day: "2026-12-02", at: 1 }, "2026-12-02")).toBe(false);
-    expect(shouldNotifyDiskBand("critical", { band: "warn", day: "2026-12-02", at: 1 }, "2026-12-02")).toBe(true);
-    expect(shouldNotifyDiskBand("warn", { band: "critical", day: "2026-12-02", at: 1 }, "2026-12-02")).toBe(false);
-    expect(shouldNotifyDiskBand("warn", { band: "warn", day: "2026-12-01", at: 1 }, "2026-12-02")).toBe(true);
-    expect(shouldNotifyDiskBand("ok", null, "2026-12-02")).toBe(false);
+  it("decides by band, gap and episode", () => {
+    const h = 3_600_000;
+    const at = Date.UTC(2026, 11, 2, 9, 0, 0);
+    const warn = { band: "warn" as const, day: "2026-12-02", at };
+    // Same band, same day: quiet. Worse band: only an hour after the last notice.
+    expect(shouldNotifyDiskBand("warn", warn, at + 7 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", warn, at + 30 * 60_000)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", warn, at + h)).toBe(true);
+    // A better band than the last notice never speaks on the same day.
+    expect(shouldNotifyDiskBand("warn", { ...warn, band: "critical" }, at + 7 * h)).toBe(false);
+    // New day: needs 6 h too (23:50 -> 00:10 is not a daily reminder).
+    const late = { band: "warn" as const, day: "2026-12-02", at: Date.UTC(2026, 11, 2, 23, 50, 0) };
+    expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 0, 10, 0))).toBe(false);
+    expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 6, 0, 0))).toBe(true);
+    // A confirmed recovery does not buy a second warn notice the same day; critical may speak again after 6 h.
+    expect(shouldNotifyDiskBand("warn", { ...warn, below: false }, at + 7 * h)).toBe(false);
+    const critical = { ...warn, band: "critical" as const };
+    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 5 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 6 * h)).toBe(true);
+    expect(shouldNotifyDiskBand("critical", { ...critical, newEpisode: true }, at + 6 * h)).toBe(true);
+    expect(shouldNotifyDiskBand("critical", critical, at + 7 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("ok", null, at)).toBe(false);
+    expect(shouldNotifyDiskBand("warn", null, at)).toBe(true);
   });
 
   it("upgrades the old timestamp marker: a critical drop still warns", async () => {
@@ -248,11 +364,14 @@ describe("disk owner alert with signals off", () => {
       sent.push(text);
       return true;
     };
-    await tickSignals({ execute: true, probe: diskProbe(3) as never, notifyOwner, measureDiskUsage: noUsage });
+    const h = 3_600_000;
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(FIXED_NOON, 3);
     dbSetSetting("signals.enabled", "true");
-    await tickSignals({ execute: true, probe: diskProbe(25) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(FIXED_NOON + h, 25);
     dbSetSetting("signals.enabled", "false");
-    await tickSignals({ execute: true, probe: diskProbe(3) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(FIXED_NOON + 7 * h, 3);
     expect(sent).toHaveLength(2);
   });
 
