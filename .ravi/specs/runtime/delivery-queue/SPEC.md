@@ -91,10 +91,23 @@ health alerts, and any future system notice. On 24/11 the parent return of a
 closed thread was published with `after_tool`; the runtime cut the parent's
 next tool and the provider showed the model a user refusal that no person made.
 
-When the runtime itself interrupts a turn to deliver the next prompt, the
-restarted turn MUST tell the model that the runtime interrupted the previous
-tool and that nobody refused it, because the provider renders the abort as a
-user refusal ("STOP and wait for the user").
+When the runtime itself cuts a running turn, to deliver the next prompt
+(`recoverable_interrupt_failure`) or by restarting a stuck session
+(`idle_gap_stuck`, `stuck_session_reclaim`, `provider_turn_inactive`), the
+restarted turn MUST tell the model that the runtime cut the previous tool or
+background task, why, that nobody refused it, and that it may have run in
+part or in full. The provider renders the cut as a user refusal ("the user
+doesn't want to proceed ... STOP and wait for the user", "[Request
+interrupted by user for tool use]"); without the notice the agent stops and
+asks a person who decided nothing.
+
+The notice MUST travel inside the stashed message the restart re-injects,
+not only in the restart's launch prompt: a resumed start feeds the model the
+stash (`_resumeStashedMessages`), so a launch-prompt-only notice never
+reaches it. On 04/12 that is exactly what happened: the notice from #967
+lived in `prompt.prompt`, and the main session and several threads read
+dozens of runtime interrupts as the operator refusing commits, reads and
+mutants. Restarts that cut nothing (a model change) carry no notice.
 
 ## Followup, Steer, and Immediate
 
