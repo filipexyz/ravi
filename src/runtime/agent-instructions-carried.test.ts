@@ -126,6 +126,21 @@ describe("carried workspace instructions (one copy per call for Claude)", () => 
     expect(findInstructionImports(content)).toEqual(["someone.", "END.md.", "FILE.md", "LINK.md", "SPACE NAME.md"]);
   });
 
+  it("reads the rest of an HTML block once its comments are removed, as Claude Code does", () => {
+    expect(findInstructionImports("Intro.\n\n<!-- @OLD.md hidden --> @KEPT.md\n\nEnd.\n")).toEqual(["KEPT.md"]);
+  });
+
+  it("carries nothing when the canonical file is itself a bridge (the runtime resolves the chain)", async () => {
+    const cwd = workspace();
+    writeFileSync(join(cwd, "AGENTS.md"), "@CLAUDE.md\n");
+    writeFileSync(join(cwd, "CLAUDE.md"), buildGeneratedClaudeBridge());
+
+    const carried = await loadCarriedWorkspaceInstructions(cwd);
+
+    expect(carried?.carriedPaths).toEqual([]);
+    expect(carried?.imports).toEqual([]);
+  });
+
   it("stops at Claude Code's depth: 5 counting the CLAUDE.md bridge as 0", async () => {
     const cwd = workspace();
     writeFileSync(join(cwd, "AGENTS.md"), "@d2.md\n");
