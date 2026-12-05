@@ -262,6 +262,18 @@ export async function loadAgentWorkspaceInstructions(cwd: string): Promise<Agent
 /** Claude Code skips a CLAUDE.md (or an imported file) over this size (2.1.3xx, read from the shipped binary). */
 export const CLAUDE_MEMORY_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
+/** A settings file larger than this is not read to look for excludes; Ravi keeps its copy instead. */
+export const CLAUDE_SETTINGS_FILE_MAX_BYTES = 1024 * 1024;
+
+/** The bridge exactly as Ravi writes it (generated, or the plain `@AGENTS.md` line). */
+function isUneditedBridge(content: string): boolean {
+  const normalized = normalizeInstructionContent(content);
+  return (
+    normalized === normalizeInstructionContent(buildGeneratedClaudeBridge()) ||
+    normalized === SIMPLE_CLAUDE_COMPAT_BRIDGE
+  );
+}
+
 /** Managed (policy) settings Claude Code reads on macOS and Linux, files and drop-in directories. */
 export const CLAUDE_MANAGED_SETTINGS = {
   files: ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"],
@@ -286,8 +298,15 @@ export function claudeCodeLoadsWorkspaceInstructions(
   if (instructions.path !== agentsPath) return false;
   if (!isPlainFileWithin(agentsPath, CLAUDE_MEMORY_FILE_MAX_BYTES)) return false;
   if (!isPlainFileWithin(claudePath, CLAUDE_MEMORY_FILE_MAX_BYTES)) return false;
+  // Only the bridge Ravi itself writes, unchanged: with any other text around it (a comment wrapping the import, an
+  // edit) Ravi cannot prove what Claude Code makes of it.
   const bridge = readPlainFile(claudePath);
-  if (bridge === null || !isClaudeCompatibilityBridge(bridge)) return false;
+  if (bridge === null || !isUneditedBridge(bridge)) return false;
+  // Claude Code drops HTML comments (and treats front matter apart) when it reads a memory file; Ravi's copy carried
+  // them as plain text. With either, the model would get less than before: keep Ravi's copy.
+  if (instructions.content.includes("<!--") || /^\s*---\s*$/m.test(instructions.content.split("\n")[0] ?? "")) {
+    return false;
+  }
   // A drop-in directory Ravi does not read may carry an exclude: keep Ravi's copy.
   if (managed.dropInDirs.some((dir) => existsSync(dir))) return false;
   const settingsFiles = [
@@ -297,6 +316,8 @@ export function claudeCodeLoadsWorkspaceInstructions(
   ];
   for (const settingsPath of settingsFiles) {
     if (!existsSync(settingsPath)) continue;
+    // A symlinked or oversized settings file is not read: Ravi keeps its copy.
+    if (!isPlainFileWithin(settingsPath, CLAUDE_SETTINGS_FILE_MAX_BYTES)) return false;
     const raw = readPlainFile(settingsPath);
     if (raw === null) return false;
     try {

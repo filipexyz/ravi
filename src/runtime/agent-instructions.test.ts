@@ -16,6 +16,7 @@ import {
   buildGeneratedAgentsBridge,
   buildGeneratedClaudeBridge,
   CLAUDE_MEMORY_FILE_MAX_BYTES,
+  CLAUDE_SETTINGS_FILE_MAX_BYTES,
   claudeCodeLoadsWorkspaceInstructions,
   ensureAgentInstructionFiles,
   inspectAgentInstructionFiles,
@@ -282,5 +283,46 @@ describe("claudeCodeLoadsWorkspaceInstructions (one copy per call for Claude)", 
     expect(claudeCodeLoadsWorkspaceInstructions(cwd, carried(cwd), { files: [file], dropInDirs: [dropIn] })).toBe(
       false,
     );
+  });
+
+  it("is false when Claude Code would change the text: HTML comments or front matter in AGENTS.md, an edited bridge", () => {
+    const commented = bridged();
+    expect(
+      claudeCodeLoadsWorkspaceInstructions(commented, {
+        path: join(commented, "AGENTS.md"),
+        content: "# Agent\n<!-- reminder: never answer in English -->\nRules.",
+      }),
+    ).toBe(false);
+    expect(
+      claudeCodeLoadsWorkspaceInstructions(commented, {
+        path: join(commented, "AGENTS.md"),
+        content: "---\npaths: x\n---\n# Agent",
+      }),
+    ).toBe(false);
+
+    const wrapped = bridged();
+    writeFileSync(join(wrapped, "CLAUDE.md"), `<!-- ${buildGeneratedClaudeBridge()} -->\n`);
+    expect(claudeCodeLoadsWorkspaceInstructions(wrapped, carried(wrapped))).toBe(false);
+
+    const edited = bridged();
+    writeFileSync(join(edited, "CLAUDE.md"), `${buildGeneratedClaudeBridge()}\nExtra rule from the client.\n`);
+    expect(claudeCodeLoadsWorkspaceInstructions(edited, carried(edited))).toBe(false);
+
+    const simple = bridged();
+    writeFileSync(join(simple, "CLAUDE.md"), "@AGENTS.md\n");
+    expect(claudeCodeLoadsWorkspaceInstructions(simple, carried(simple))).toBe(true);
+  });
+
+  it("is false when a settings file is a symlink or too large to read", () => {
+    const linked = bridged();
+    mkdirSync(join(linked, ".claude"), { recursive: true });
+    writeFileSync(join(linked, "real-settings.json"), "{}");
+    symlinkSync(join(linked, "real-settings.json"), join(linked, ".claude", "settings.json"));
+    expect(claudeCodeLoadsWorkspaceInstructions(linked, carried(linked))).toBe(false);
+
+    const big = bridged();
+    mkdirSync(join(big, ".claude"), { recursive: true });
+    writeFileSync(join(big, ".claude", "settings.json"), `{"x":"${"a".repeat(CLAUDE_SETTINGS_FILE_MAX_BYTES)}"}`);
+    expect(claudeCodeLoadsWorkspaceInstructions(big, carried(big))).toBe(false);
   });
 });

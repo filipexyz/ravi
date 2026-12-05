@@ -60,6 +60,7 @@ const {
   buildClaudeCodeEnvironment,
   buildClaudeQueryOptions,
   checkClaudeInitMcpServers,
+  claudeCodeReadsProjectInstructionsHere,
   CLAUDE_STREAM_ACTIVITY_INTERVAL_MS,
   createClaudeRuntimeProvider,
   normalizeClaudeEvents,
@@ -1310,8 +1311,18 @@ describe("registered-only MCP loading", () => {
     expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
   });
 
-  it("declares that Claude Code reads the project's instruction file itself", () => {
-    expect(createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions).toBe(true);
+  it("claims Claude Code reads the project's instruction file only for a proved native package and no override", () => {
+    expect(claudeCodeReadsProjectInstructionsHere({}, "0.3.323")).toBe(true);
+    // Another version, no native package, or an executable chosen by env: no proof, Ravi keeps its copy.
+    expect(claudeCodeReadsProjectInstructionsHere({}, "0.3.999")).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({}, null)).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({ CLAUDE_CODE_EXECUTABLE: "/opt/claude" }, "0.3.323")).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({ RAVI_CLAUDE_CODE_EXECUTABLE: "/opt/claude" }, "0.3.323")).toBe(
+      false,
+    );
+    expect(typeof createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions).toBe(
+      "boolean",
+    );
   });
 
   it("passes the three settings on every query of a session", async () => {
