@@ -128,6 +128,11 @@ export class CloudAuthError extends Error {
    * (such as `KIT_WIDGET_UNAUDITED`), so a caller can act on it. Never serialized.
    */
   readonly consoleCode?: string;
+  /**
+   * The Console response named a reason of its own, in any of the places it may put one and in any shape. That makes it a
+   * refusal, never a validation made on this machine, whether or not the reason is one this CLI knows. Never serialized.
+   */
+  readonly consoleNamedReason?: boolean;
   readonly exitCode: number;
 
   constructor(
@@ -143,6 +148,7 @@ export class CloudAuthError extends Error {
       details?: Record<string, unknown>;
       requestId?: string;
       consoleCode?: string;
+      consoleNamedReason?: boolean;
     } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -152,9 +158,10 @@ export class CloudAuthError extends Error {
     this.retryAfterMs = normalizeRetryAfterMs(options.retryAfterMs);
     this.retryable = options.retryable;
     this.issues = options.issues;
-    this.details = options.details;
+    this.details = withoutLocalStamp(options.details);
     this.requestId = options.requestId;
     this.consoleCode = options.consoleCode;
+    this.consoleNamedReason = options.consoleNamedReason;
     this.exitCode = options.exitCode ?? defaultExitCode(code);
   }
 
@@ -266,4 +273,15 @@ function defaultExitCode(code: CloudAuthErrorCode): number {
     default:
       return 1;
   }
+}
+
+/**
+ * `consoleRefusal` is the stamp the CLI itself puts on an envelope it wrote for a Console refusal. It is never a thing the
+ * Console sends: whatever `details` a response carried, it is dropped here, so no path that spreads `error.details` into
+ * an envelope can forge it.
+ */
+function withoutLocalStamp(details: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!details || !Object.hasOwn(details, "consoleRefusal")) return details;
+  const { consoleRefusal: _stamp, ...rest } = details;
+  return rest;
 }

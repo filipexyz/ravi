@@ -3458,6 +3458,12 @@ public struct DaemonNamespace: Sendable {
     return try await transport.call(groupSegments: ["daemon"], command: "logs", body: requestBody, as: DaemonLogsReturn.self)
   }
 
+  public func profile(_ options: DaemonProfileOptions = .init()) async throws -> DaemonProfileReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["daemon"], command: "profile", body: requestBody, as: DaemonProfileReturn.self)
+  }
+
   public func restart(_ options: DaemonRestartOptions = .init()) async throws -> DaemonRestartReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)

@@ -1,6 +1,4 @@
 import { getContext } from "../cli/context.js";
-import { approvalOrigin, runtimeCommandSource } from "../runtime/context-source.js";
-import { redactSessionCloneText } from "../sessions/clone.js";
 import { authorizeCredentialUse, type CredentialBrokerAuthority } from "./authorization.js";
 export type { CredentialBrokerAuthority } from "./authorization.js";
 import { readSecret, redactSecretRef } from "./backends.js";
@@ -10,9 +8,9 @@ import type { CredentialConnectionRecord, CredentialPolicyExplanation, PublicCre
 
 /**
  * What a write touches, declared by the host code that performs it from the
- * same values it sends to the provider. Shown on the approval card so the
- * approver sees where it lands, which item it changes and what it writes.
- * It never widens or narrows authorization; it only describes the request.
+ * same values it sends to the provider. It never widens or narrows
+ * authorization. No approval card shows it any more (04/12/2026); its removal,
+ * with the YouTube description that fills it, is a follow-up.
  */
 export interface CredentialActionTarget {
   /** Where the action lands: a conversation, a channel, a document. */
@@ -21,47 +19,6 @@ export interface CredentialActionTarget {
   item?: string;
   /** The beginning of the content it writes. */
   preview?: string;
-}
-
-const TARGET_FIELD_MAX = 80;
-const TARGET_PREVIEW_MAX = 160;
-
-/**
- * One line, bounded, with no markup a card renderer could turn into a mention or a link. Secrets are redacted
- * first, on the whole value, with the same redactor the session clone and traces use, so a token pasted into the
- * content never reaches the card, the delivery or the chat history, even partly cut by the bound.
- */
-function targetField(value: string | undefined, max: number): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const flat = Array.from(redactSessionCloneText(value).text, (char) => {
-    const code = char.charCodeAt(0);
-    return code < 0x20 || code === 0x7f ? " " : char;
-  })
-    .join("")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/&/g, "\uff06")
-    .replace(/</g, "\u2039")
-    .replace(/>/g, "\u203a");
-  if (!flat) return undefined;
-  return flat.length > max ? `${flat.slice(0, max - 1)}\u2026` : flat;
-}
-
-/** The approval card text: the action, then where it lands, what it changes and what it writes. */
-export function credentialApprovalText(input: {
-  provider: string;
-  connection: string;
-  action: string;
-  target?: CredentialActionTarget;
-}): string {
-  const lines = [`Approve credential action ${input.provider}:${input.connection} / ${input.action}?`];
-  const where = targetField(input.target?.where, TARGET_FIELD_MAX);
-  const item = targetField(input.target?.item, TARGET_FIELD_MAX);
-  const preview = targetField(input.target?.preview, TARGET_PREVIEW_MAX);
-  if (where) lines.push(`Where: ${where}`);
-  if (item) lines.push(`Item: ${item}`);
-  if (preview) lines.push(`Content: "${preview}"`);
-  return lines.join("\n");
 }
 
 export function explainCredentialPolicy(input: {
@@ -86,13 +43,13 @@ export async function resolveCredentialSecret(input: {
   connection: string;
   action: string;
   authority?: CredentialBrokerAuthority;
-  /** What the write touches, shown on the approval card. Description only; never changes the decision. */
+  /** What the write touches. Description only; never changes the decision (no card shows it since 04/12/2026). */
   target?: CredentialActionTarget;
-  /** Host-only additional guard, after approval and immediately before backend access. */
+  /** Host-only additional guard, after authorization and immediately before backend access. */
   beforeResolve?: () => Promise<void>;
   options?: CredentialStoreOptions;
 }): Promise<{ connection: CredentialConnectionRecord; secret: string; policy: CredentialPolicyExplanation }> {
-  let connection = requireActiveConnection(input);
+  const connection = requireActiveConnection(input);
   const policy = explainCredentialPolicy(input);
   let decision = "deny";
   let approvalStatus: string | null = null;
@@ -115,7 +72,7 @@ export async function resolveCredentialSecret(input: {
       input.options,
     );
   try {
-    let authorization = authorizeCredentialUse({
+    const authorization = authorizeCredentialUse({
       ...input,
       onCallerResolved: (caller) => {
         actorContextId = caller.actorContextId;
@@ -126,69 +83,16 @@ export async function resolveCredentialSecret(input: {
     agentId = authorization.agentId;
     decision = "allow";
     if (policy.approval.required && authorization.context) {
-      decision = "needs_approval";
-      approvalStatus = "pending";
-      audit("approval_pending");
-      const { APPROVAL_REFUSAL_REASON, isFixedApprovalRefusalReason, requestCascadingApproval } = await import(
-        "../approval/service.js"
-      );
-      const context = authorization.context;
-      const result = await requestCascadingApproval({
-        // A relayed turn has no origin of its own; its card goes to the caller's origin, marked as delegated.
-        resolvedSource: runtimeCommandSource(context),
-        approvalSource: runtimeCommandSource(context) ? undefined : approvalOrigin(context),
-        callerContextId: context.contextId,
-        type: "permission",
-        sessionName: context.sessionName ?? context.contextId,
-        agentId: context.agentId!,
-        text: credentialApprovalText({
-          provider: connection.provider,
-          connection: connection.connection,
-          action: input.action,
-          ...(input.target ? { target: input.target } : {}),
-        }),
-        autoApproveWithoutSource: false,
-        eventData: {
-          contextId: context.contextId,
-          permission: "execute",
-          objectType: connection.provider,
-          objectId: input.action,
-        },
+      // No approval is asked in a chat (owner decision, 04/12/2026: "essas
+      // autorizações não podem mais chegar. ou passa, ou falha"). A write that
+      // needs approval fails here, before any card, with the cause; the operator
+      // runs it from the terminal, outside an agent turn, where it passes.
+      // Refused in the turn: nothing is pending anywhere, no card exists.
+      approvalStatus = "refused_in_turn";
+      throw new CredentialBrokerError("approval_required", "Credential write cannot run from an agent turn.", {
+        approval: "refused_in_turn",
+        detail: `Credential action ${connection.provider}:${connection.connection} / ${input.action} is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. The operator can run it from their own terminal.`,
       });
-      if (!result.approved) {
-        if (result.reason === APPROVAL_REFUSAL_REASON.callerInvalid) {
-          approvalStatus = "expired";
-          throw new CredentialBrokerError("caller_invalid", APPROVAL_REFUSAL_REASON.callerInvalid);
-        }
-        approvalStatus = "denied";
-        // Keep only fixed text the approval service wrote: an exception
-        // message or a rejecting human's words never leave as `detail`.
-        const fixedReason =
-          result.reason &&
-          isFixedApprovalRefusalReason(result.reason, "permission", {
-            permission: "execute",
-            objectType: connection.provider,
-            objectId: input.action,
-          })
-            ? result.reason
-            : undefined;
-        throw new CredentialBrokerError("approval_denied", "Credential action approval was not granted.", {
-          ...(fixedReason ? { detail: fixedReason } : {}),
-        });
-      }
-      approvalStatus = "approved";
-      // Approval cannot revive a revoked context, bypass a changed provider or
-      // authorize a connection that was disabled/replaced while we waited.
-      const current = requireActiveConnection(input);
-      if (current.secretRef !== connection.secretRef || current.updatedAt !== connection.updatedAt) {
-        throw new CredentialBrokerError("authorization_denied", "Credential connection changed during approval.");
-      }
-      connection = current;
-      authorization = authorizeCredentialUse(input);
-      if (authorization.actorContextId !== actorContextId || authorization.agentId !== agentId) {
-        throw new CredentialBrokerError("caller_invalid", "Credential caller changed during approval.");
-      }
-      decision = "allow";
     } else if (policy.approval.required) {
       approvalStatus = "operator_control";
     }
@@ -208,27 +112,31 @@ export async function resolveCredentialSecret(input: {
     const code = error instanceof CredentialBrokerError ? error.code : "secret_unavailable";
     if (code === "approval_required") {
       decision = "needs_approval";
-      approvalStatus = "pending";
-    } else if (["caller_invalid", "authorization_denied", "approval_denied", "connection_disabled"].includes(code)) {
+      // An external authority that keeps its own approval open reports it pending; the in-turn refusal set its own status.
+      approvalStatus = approvalStatus ?? "pending";
+    } else if (["caller_invalid", "authorization_denied", "connection_disabled"].includes(code)) {
       decision = "deny";
     }
     audit("failed", code);
     // Backend/parser causes can contain the plaintext. Do not retain them on
     // an error that CLI diagnostics or a runner may serialize.
-    // An approval refusal keeps its reason only when it is fixed text the
-    // approval service wrote (checked where it was thrown), so the caller can
-    // show the way out without echoing an exception or a person's words.
+    // An approval refusal keeps its reason and its cause: both are fixed text
+    // written where it was thrown (this function or the external authority
+    // check), so the caller can show the way out without echoing an exception.
     const detail =
       code === "caller_invalid"
-        ? "O chamador da operação não está mais válido. Inicie uma nova tentativa; a aprovação anterior não pode ser aplicada."
-        : error instanceof CredentialBrokerError && code === "approval_denied"
+        ? "O chamador da operação não está mais válido. Inicie uma nova tentativa."
+        : error instanceof CredentialBrokerError && code === "approval_required"
           ? error.detail
           : undefined;
+    const approval =
+      error instanceof CredentialBrokerError && code === "approval_required" ? error.approval : undefined;
     throw new CredentialBrokerError(
       code,
       `Credential operation failed (${code}): ${input.provider}:${input.connection}`,
       {
         ...(detail ? { detail } : {}),
+        ...(approval ? { approval } : {}),
       },
     );
   }
@@ -323,8 +231,10 @@ export function publicCredentialConnection(record: CredentialConnectionRecord): 
   };
 }
 
-// Provider reads that change nothing. Anything else is a write and asks a
-// human, except for a provider in PROVIDERS_WITHOUT_APPROVAL.
+// Provider reads that change nothing. Anything else is a write: from an agent
+// turn it fails as approval_required (nobody is asked), from the operator's
+// terminal it runs, except for a provider in PROVIDERS_WITHOUT_APPROVAL, which
+// runs either way.
 const READ_ONLY_ACTIONS = new Set([
   "auth.check",
   "auth.test",

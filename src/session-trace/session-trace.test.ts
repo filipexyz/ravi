@@ -12,6 +12,8 @@ import {
 } from "./runtime-trace.js";
 import {
   getLatestSessionTurn,
+  listLatestSessionTurns,
+  listRecentSessionNames,
   getSessionTraceBlob,
   getSessionTurn,
   listRecentSessionEventsByType,
@@ -289,6 +291,80 @@ describe("session trace query", () => {
     expect(getLatestSessionTurn(sessionKey)?.turnId).toBe("turn-new");
     expect(getLatestSessionTurn(sessionKey, 3000)).toMatchObject({ turnId: "turn-new", completedAt: 3500 });
     expect(getLatestSessionTurn(sessionKey, 3001)).toBeNull();
+  });
+
+  it("lists a session's latest turns newest first, up to the limit, without other sessions' turns", () => {
+    const sessionKey = "agent:main:latest-turns";
+    for (const [turnId, startedAt] of [
+      ["a", 1000],
+      ["b", 2000],
+      ["c", 3000],
+    ] as const) {
+      upsertSessionTurn({
+        turnId,
+        sessionKey,
+        status: "complete",
+        startedAt,
+        completedAt: startedAt + 10,
+        updatedAt: startedAt,
+      });
+    }
+    upsertSessionTurn({
+      turnId: "z",
+      sessionKey: "agent:main:other-turns",
+      status: "complete",
+      startedAt: 9000,
+      updatedAt: 9000,
+    });
+
+    expect(listLatestSessionTurns(sessionKey, 2).map((turn) => turn.turnId)).toEqual(["c", "b"]);
+    expect(listLatestSessionTurns(sessionKey, 10).map((turn) => turn.turnId)).toEqual(["c", "b", "a"]);
+    expect(listLatestSessionTurns("agent:main:none", 3)).toEqual([]);
+  });
+
+  it("lists the names a session was recorded under: its turns' and its latest turns' events", () => {
+    const sessionKey = "agent:main:names-seen";
+    upsertSessionTurn({
+      turnId: "n1",
+      sessionKey,
+      sessionName: "first-name",
+      status: "complete",
+      startedAt: 1000,
+      completedAt: 1100,
+      updatedAt: 1100,
+    });
+    // The turn that renamed the session started under "second-name" and ended under "third-name".
+    upsertSessionTurn({
+      turnId: "n2",
+      sessionKey,
+      sessionName: "third-name",
+      status: "complete",
+      startedAt: 2000,
+      completedAt: 2100,
+      updatedAt: 2100,
+    });
+    recordSessionEvent({
+      sessionKey,
+      sessionName: "second-name",
+      turnId: "n2",
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: 2000,
+      payloadJson: {},
+    });
+    upsertSessionTurn({
+      turnId: "other",
+      sessionKey: "agent:main:another",
+      sessionName: "someone-else",
+      status: "complete",
+      startedAt: 3000,
+      updatedAt: 3000,
+    });
+
+    expect(listRecentSessionNames(sessionKey).sort()).toEqual(["first-name", "second-name", "third-name"]);
+    // Only the turns' own names when the events of no turn are read.
+    expect(listRecentSessionNames(sessionKey, { eventTurns: 0 }).sort()).toEqual(["first-name", "third-name"]);
+    expect(listRecentSessionNames("agent:main:none")).toEqual([]);
   });
 
   it("upgrades existing turns while preserving measured usage and unknown new usage", () => {

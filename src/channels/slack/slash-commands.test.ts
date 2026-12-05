@@ -161,6 +161,16 @@ describe("the help", () => {
     expect(help.text).not.toContain("/ravi");
   });
 
+  it("sends a person to the typed commands, never to the Fechar and Parar buttons that were taken out", () => {
+    const { text } = slackCommandHelpMessage("/ravi");
+
+    expect(text).not.toContain("Fechar");
+    expect(text).not.toContain("Parar");
+    expect(text).not.toContain("button");
+    expect(text).toContain("`/ravi close <thread>`");
+    expect(text).toContain("`/ravi stop <thread>`");
+  });
+
   it("falls back to /ravi when the typed name is not a command name", () => {
     expect(slackCommandHelpMessage("`; drop").text).toContain("/ravi status");
   });

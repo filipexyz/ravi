@@ -91,6 +91,16 @@ describe("classifyTurnProvenance", () => {
     }
   });
 
+  it("the jobs runner's wake about a finished detached job is background, never unknown", () => {
+    expect(
+      classifyTurnProvenance({
+        prompt: { prompt: "[System] Job job_1 terminou", _jobOutcome: { jobId: "job_1", status: "succeeded" } },
+      }),
+    ).toMatchObject({ origin: "background", reason: "prompt._jobOutcome", automationId: "job:job_1" });
+    // A prompt without the marker stays what it was.
+    expect(classifyTurnProvenance({ prompt: { prompt: "[System] Job job_1 terminou" } }).origin).not.toBe("background");
+  });
+
   it("the prompt the runtime actually publishes for a lost task classifies as background", async () => {
     const published: Array<Record<string, unknown>> = [];
     await publishBackgroundWake(

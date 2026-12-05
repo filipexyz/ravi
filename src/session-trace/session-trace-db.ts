@@ -805,6 +805,52 @@ export function getLatestSessionTurn(sessionKey: string, since = 0): SessionTurn
 }
 
 /**
+ * Every name this session was recorded under lately, newest first: the name on its latest turns and on the events of
+ * its very latest ones (the turn that renames a session started under the old name, and its terminal write may
+ * already carry the new one). Names are the only handle jobs have on a session, so this is how a reader finds what
+ * a renamed session left under an earlier name.
+ */
+export function listRecentSessionNames(
+  sessionKey: string,
+  options: { turns?: number; eventTurns?: number } = {},
+): string[] {
+  const turnLimit = Math.max(1, Math.floor(options.turns ?? 200));
+  const eventTurnLimit = Math.max(0, Math.floor(options.eventTurns ?? 10));
+  const db = getDb();
+  const turns = db
+    .prepare(
+      "SELECT turn_id, session_name FROM session_turns WHERE session_key = ? ORDER BY started_at DESC, turn_id DESC LIMIT ?",
+    )
+    .all(sessionKey, turnLimit) as Array<{ turn_id: string; session_name: string | null }>;
+  const names = new Set<string>();
+  for (const turn of turns) if (turn.session_name) names.add(turn.session_name);
+  const recent = turns.slice(0, eventTurnLimit).map((turn) => turn.turn_id);
+  if (recent.length > 0) {
+    const events = db
+      .prepare(
+        `SELECT DISTINCT session_name FROM session_events WHERE turn_id IN (${recent.map(() => "?").join(",")}) AND session_name IS NOT NULL`,
+      )
+      .all(...recent) as Array<{ session_name: string }>;
+    for (const event of events) names.add(event.session_name);
+  }
+  return [...names];
+}
+
+/** The session's latest turns, newest first. */
+export function listLatestSessionTurns(sessionKey: string, limit: number): SessionTurnRecord[] {
+  const rows = getDb()
+    .prepare(`
+      SELECT *
+      FROM session_turns
+      WHERE session_key = ?
+      ORDER BY started_at DESC, turn_id DESC
+      LIMIT ?
+    `)
+    .all(sessionKey, Math.max(1, Math.floor(limit))) as SessionTurnRow[];
+  return rows.map(rowToSessionTurn);
+}
+
+/**
  * Events for a single turn, in trace order.
  *
  * Scope on `turn_id` alone, on purpose. `idx_session_events_turn_seq` is

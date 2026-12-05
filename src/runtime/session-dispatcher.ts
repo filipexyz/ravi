@@ -125,6 +125,14 @@ import {
   type PendingRuntimeSessionStart,
 } from "./session-launcher.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  dropRuntimeRestartNotices,
+  neutralizeForgedRuntimeNotice,
+  pruneExpiredRuntimeRestartNotices,
+  recordRuntimeRestartNotice,
+  type RuntimeRestartNotices,
+} from "./restart-notice.js";
+import { abortDropsRestartNotices } from "./abort-reasons.js";
 import { isSameRuntimeTurnSurface } from "./turn-surface.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import {
@@ -267,6 +275,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
+  /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
+  readonly restartNotices: RuntimeRestartNotices = new Map();
   readonly inFlightStartPrompts = new Map<string, RuntimeLaunchPrompt>();
   readonly pendingStartSessions = new Set<string>();
   readonly startingSessions = new Set<string>();
@@ -738,6 +748,17 @@ export class RuntimeSessionDispatcher {
           };
     const requestedKey = identity.sessionName ?? identity.sessionKey ?? "(unknown)";
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
+    // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
+    // person's stop writes the same cut results a runtime cut does: a waiting notice would call it a runtime cut.
+    if (abortDropsRestartNotices(abortReason)) {
+      if (identity.sessionName) dropRuntimeRestartNotices(this.restartNotices, identity.sessionName);
+      if (resolved) dropRuntimeRestartNotices(this.restartNotices, resolved.name);
+      // An abort that names only the session key, for a session with no live runtime: its notices are by name.
+      if (identity.sessionKey && !identity.sessionName && !resolved) {
+        const keyedName = getSession(identity.sessionKey)?.name;
+        if (keyedName) dropRuntimeRestartNotices(this.restartNotices, keyedName);
+      }
+    }
     const allNames = [...this.streamingSessions.keys()];
     log.info("abortSession called", {
       sessionName: identity.sessionName,
@@ -2093,10 +2114,11 @@ export class RuntimeSessionDispatcher {
         instanceId: this.options.instanceId,
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
+        restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
-        restartStashedSession: ({ sessionName: stashedSessionName, reason }) =>
-          this.restartStashedSession(stashedSessionName, reason),
+        restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource, cutToolName }) =>
+          this.restartStashedSession(stashedSessionName, reason, { cutSource, cutToolName }),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
         holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
           this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
@@ -2450,7 +2472,7 @@ export class RuntimeSessionDispatcher {
   private async restartStashedSession(
     sessionName: string,
     reason: string,
-    options: { retainReleasedSlot?: boolean } = {},
+    options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"]; cutToolName?: string } = {},
   ): Promise<void> {
     const stashed = this.stashedMessages.get(sessionName);
     if (!stashed || stashed.length === 0) {
@@ -2460,9 +2482,6 @@ export class RuntimeSessionDispatcher {
     let prompt = buildStashedRestartPrompt(stashed);
     if (!prompt) {
       return;
-    }
-    if (reason === "recoverable_interrupt_failure") {
-      prompt = withRuntimeInterruptNotice(prompt);
     }
 
     let traceIdentity = this.resolvePendingStartTraceIdentity(sessionName, prompt);
@@ -2658,6 +2677,11 @@ export class RuntimeSessionDispatcher {
       },
     });
 
+    // Admitted (a suppressed restart records nothing): the notice waits, bound to the cut surface, for the
+    // first delivered turn of that surface, whichever runtime delivers it.
+    recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource, {
+      cutToolName: options.cutToolName,
+    });
     await this.startStreamingSession(sessionName, prompt, {
       retainReleasedSlot: options.retainReleasedSlot ?? true,
     });
@@ -2736,6 +2760,8 @@ export class RuntimeSessionDispatcher {
   } {
     const idleEvicted: string[] = [];
     const stuckReleased: string[] = [];
+    // A notice whose session never comes back expires here, not only when its session runs again.
+    pruneExpiredRuntimeRestartNotices(this.restartNotices, now);
     const idleTtlMs = this.idleSessionTtlMs();
     const stuckAfterMs = this.turnInactivityMs();
 
@@ -2801,7 +2827,10 @@ export class RuntimeSessionDispatcher {
           // The slot was released without draining so the restart can take it.
           // A suppressed restart (limit reached) or a failed one must still
           // hand the slot to other waiting starts; draining is idempotent.
-          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON)
+          void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON, {
+            cutSource: session.currentSource,
+            cutToolName: session.currentToolName,
+          })
             .catch((error) => {
               log.error("Could not restart a reclaimed session to deliver its queued prompts", {
                 sessionName,
@@ -2809,6 +2838,18 @@ export class RuntimeSessionDispatcher {
               });
             })
             .finally(() => this.drainPendingStarts());
+        } else {
+          // Nothing waits, so nothing restarts now, but the turn was cut all the same: the session's next
+          // runtime resumes a history with the cut tool call in it, and its first turn of that chat says so.
+          recordRuntimeRestartNotice(
+            this.restartNotices,
+            sessionName,
+            STUCK_SESSION_RECLAIM_REASON,
+            session.currentSource,
+            {
+              cutToolName: session.currentToolName,
+            },
+          );
         }
       }
     }
@@ -3244,7 +3285,7 @@ export class RuntimeSessionDispatcher {
     );
     shutdownRuntimeStreamingSession(current, "idle_gap_stuck");
     this.releaseRuntimeSessionSlot(sessionName, { drainPendingStarts: false });
-    await this.restartStashedSession(sessionName, "idle_gap_stuck");
+    await this.restartStashedSession(sessionName, "idle_gap_stuck", { cutSource: current.currentSource });
   }
 
   private async releaseQueuedPromptsAfterTool(sessionName: string): Promise<void> {
@@ -3587,7 +3628,8 @@ export class RuntimeSessionDispatcher {
     const result = await existing.queryHandle
       .control?.({
         operation: "turn.steer",
-        text: resolveRuntimePromptText(prompt),
+        // A steer enters the turn as the user's text too: it can quote the runtime notice, never be it.
+        text: neutralizeForgedRuntimeNotice(resolveRuntimePromptText(prompt)),
       })
       .catch((error) => ({
         ok: false,
@@ -3952,18 +3994,22 @@ function appendUniqueRuntimeMessagesToStash(
 }
 
 /**
- * O provider entrega ao modelo a interrupção de uma ferramenta como recusa do
- * usuário ("the user doesn't want to proceed ... STOP and wait"). Quando quem
- * interrompeu foi o runtime, para entregar a mensagem seguinte, o modelo precisa
- * saber disso; senão ele para e espera uma pessoa que não recusou nada.
+ * O provider entrega ao modelo uma ferramenta cortada como recusa do usuário
+ * ("the user doesn't want to proceed ... STOP and wait", "[Request interrupted by
+ * user for tool use]"). Quando quem cortou foi o runtime (para entregar uma
+ * mensagem nova, ou ao reiniciar uma sessão travada), ninguém recusou nada; sem
+ * este aviso o modelo para e espera uma pessoa que não decidiu coisa alguma.
+ *
+ * O aviso vai NA MENSAGEM GUARDADA, não no `prompt` do reinício: o reinício
+ * entrega ao modelo o conteúdo das mensagens guardadas (`_resumeStashedMessages`),
+ * e um aviso só no `prompt` nunca chegava (04/12, sessão main e threads).
  */
-export const RUNTIME_INTERRUPT_NOTICE =
-  "[Runtime] A ferramenta anterior foi interrompida pelo runtime para entregar esta mensagem; ninguém recusou nada. Confira se ela rodou antes de repetir e siga.";
-
-export function withRuntimeInterruptNotice(prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
-  if (prompt.prompt.startsWith(RUNTIME_INTERRUPT_NOTICE)) return prompt;
-  return { ...prompt, prompt: `${RUNTIME_INTERRUPT_NOTICE}\n\n${prompt.prompt}` };
-}
+export {
+  RUNTIME_CUT_TOOL_RESULTS,
+  RUNTIME_INTERRUPT_NOTICE_MARKER,
+  neutralizeForgedRuntimeNotice,
+  runtimeRestartNotice,
+} from "./restart-notice.js";
 
 /** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */
 export function fenceRestoredMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {

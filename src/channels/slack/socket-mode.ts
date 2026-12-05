@@ -455,8 +455,6 @@ export class SlackChatActionDelivery implements NativeChatActionDelivery {
     if (action.actionId === "thread.create") {
       const card = buildSlackThreadCard(action.text, {
         status: "open",
-        // `thread.create` is a Ravi thread: its root card carries Fechar and Parar.
-        controls: true,
         ...(action.requestedBy ? { requestedBy: action.requestedBy } : {}),
         ...(action.runtime ? { runtime: action.runtime } : {}),
       });

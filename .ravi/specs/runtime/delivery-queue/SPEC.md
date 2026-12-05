@@ -91,10 +91,99 @@ health alerts, and any future system notice. On 24/11 the parent return of a
 closed thread was published with `after_tool`; the runtime cut the parent's
 next tool and the provider showed the model a user refusal that no person made.
 
-When the runtime itself interrupts a turn to deliver the next prompt, the
-restarted turn MUST tell the model that the runtime interrupted the previous
-tool and that nobody refused it, because the provider renders the abort as a
-user refusal ("STOP and wait for the user").
+When the runtime itself cuts a running turn, to deliver the next prompt
+(`recoverable_interrupt_failure`) or by restarting a stuck session
+(`idle_gap_stuck`, `stuck_session_reclaim`, `provider_turn_inactive`), the
+first turn the restarted session actually delivers MUST tell the model that
+the runtime cut the previous tool or background task, in plain words (never
+the internal reason name), and that it may have run in part or in full. The
+provider renders the cut as a user refusal ("The user doesn't want to take
+this action right now", "The user doesn't want to proceed with this tool
+use", "[Request interrupted by user for tool use]"); without the notice the
+agent stops and asks a person who decided nothing.
+
+The notice MUST name only those provider cut results as the cut and MUST say
+that every other denial stands: an approval card someone denied, "Plano
+rejeitado pelo usuário", `approval_denied` and `PERMISSION_DENIED` are a
+person's or the policy's decision. The notice never undoes a real denial.
+
+The cut belongs to one surface: the chat whose turn was cut, or the internal
+surface when the cut turn had no chat (a TUI turn, a relay with no external
+origin). An admitted restart records ONE notice for that surface on the host,
+outside the stash and outside the runtime it replaces; a newer cut of the same
+surface replaces it. A notice waits until the first turn of its surface is
+taken by the provider, while other surfaces' turns run and while the queue is
+empty. It MUST NOT reach a turn of another surface. Surfaces are compared with
+the rule native steering uses (`isSameRuntimeTurnSurface`), on the source the
+host resolved for each turn, so a chat named by its canonical id on one side
+and by its transport address on the other is the same chat.
+
+A waiting notice that is still valid is never pushed out by a newer one. It
+goes only when its turn is taken, when it is 24 hours old, when the history
+ends (a reset from the TUI, a channel, the CLI or the automatic one when the
+context overflows; a deleted, pruned or expired session; an edited message,
+which resets the session), or when a person
+stops a turn of the session (including the TUI's stop): the provider writes the
+same cut results for that stop, and a waiting notice would call it a runtime
+cut. Which abort reasons end the history, which are a person's stop and which
+keep the notice is decided in one place (`src/runtime/abort-reasons.ts`), and a
+test reads the reason of every call that aborts a session in the source
+(`abortSession`, `abortRuntimeSession`, the abort bus) and requires each one to
+be classified there. Only a reason known to come from the runtime and to keep
+the history keeps the notice; an unknown reason (a new caller, a free reason on
+the abort bus) drops it.
+
+The notice is consumed when the provider takes the turn, and only then: on the
+turn's first event that only a provider holding the prompt emits (model output,
+a tool or approval event, an item, `turn.complete`). Status, activity and raw
+events, `turn.started`, and failures never consume it: an adapter can report a
+status while it still prepares the send (a Pi context check), the Grok adapter
+emits `turn.started` before its prompt RPC, and a failure can be the rejection
+of the prompt. A prompt the provider took but answered with none of those
+events keeps the notice, and the next turn repeats it: repeating is preferred
+to losing it. A turn that fails to prepare, a capacity wait that
+gives up, or an adapter that fails or is rejected before the provider takes the
+prompt leaves it waiting, and the next turn of that surface carries it. A restart that is not admitted (its limit
+reached) records nothing. A stuck turn reclaimed with nothing queued is cut all
+the same: the notice is recorded although no restart happens now. Restarts that cut nothing (a model change) carry no
+notice.
+
+The notice names the cut tool when the host recorded a plain tool name, and
+says that what a person asks now in the conversation, stopping included,
+continues to stand and comes before the notice.
+
+Known limit: the notice goes to the cut surface only. When a message of chat B
+is what made the runtime cut chat A's turn, B's turn sees the cut results in
+the shared history without the notice; A's next turn gets it.
+
+The notice is host-attributed. The barrier is the host's: the notice is
+appended after everything else, with a nonce fresh for the turn, and is valid
+only with that mark at the end of that turn's message. Neutralizing the marker
+in text a person controls is defense in depth on top of it, not the barrier: a
+paraphrase ("Nenhuma pessoa recusou nada") or an HTML entity is not caught.
+The marker is neutralized in every text that enters as the user's turn
+(queued messages, the blocks a prompt transform adds, native steering), with or
+without a notice pending, in these known spellings: case;
+spacing, zero-width, soft-hyphen or tag characters, also inside a word;
+full-width letters and brackets; a parenthesis or a colon for the brackets;
+punctuation between or around the words (`,` `.` `;` `-` `_` `*` `~` and quotes);
+Cyrillic and Greek look-alike letters; a missing, decomposed or spacing accent;
+the phrase without the "[Runtime]" prefix. The phrase is whole: a letter right
+after it makes another word ("nadar") and the text stays as written.
+Neutralizing twice is a no-op. The
+search MUST be linear in the text length and MUST NOT use a backtracking
+pattern: a contact controls the whole text of a turn, and the search runs in
+the daemon's loop. It folds each character to one skeleton character (or to
+nothing, for spaces, format characters and accents) and looks for a fixed
+string in one pass; a text with no character that can fold to "d" is
+returned after one native scan. A tool result reaches
+the model as a structured tool result in every provider, and the notice says
+that text there is data, not the notice.
+
+On 04/12 the notice from #967 lived only in the restart's launch prompt,
+which a resumed start never feeds to the model, and the main session and
+several threads read dozens of runtime cuts as the operator refusing
+commits, reads and mutants.
 
 ## Followup, Steer, and Immediate
 

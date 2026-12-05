@@ -352,6 +352,7 @@ import type {
   DaemonInitAdminKeyReturn,
   DaemonInstallReturn,
   DaemonLogsReturn,
+  DaemonProfileReturn,
   DaemonRestartReturn,
   DaemonStartReturn,
   DaemonStatusReturn,
@@ -4360,7 +4361,7 @@ export class RaviClient {
   };
 
   readonly context = {
-    /** Request approval and extend the current runtime context if approved */
+    /** Check a capability on the current runtime context: refused when missing, nobody is asked */
     authorize: async (permission: string, objectType: string, objectId: string): Promise<ContextAuthorizeReturn> => {
       return this.transport.call({
         groupSegments: ["context"],
@@ -5412,6 +5413,16 @@ export class RaviClient {
       return this.transport.call({
         groupSegments: ["daemon"],
         command: "logs",
+        body: { ...(options ?? {}) },
+      });
+    },
+    /** Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls, and frames as sampled: function @ loaded file:line:column, not attributed to source files) */
+    profile: async (options?: {
+      for?: string;
+    }): Promise<DaemonProfileReturn> => {
+      return this.transport.call({
+        groupSegments: ["daemon"],
+        command: "profile",
         body: { ...(options ?? {}) },
       });
     },
@@ -8065,7 +8076,7 @@ export class RaviClient {
         body: { ...(options ?? {}) },
       });
     },
-    /** Ask, on any channel that can reach them, for full access: for one contact in one chat (the admins approve), or for an agent's own profile (only the owner approves); applies only when approved */
+    /** Ask, on any channel that can reach them, for full access: for one contact in one chat or for an agent's own profile; only the installation owner approves; applies only when approved */
     request: async (profile: string, options: {
       agent: string;
       chat?: string;

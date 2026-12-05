@@ -89,7 +89,7 @@ describe("runtime command approval on Slack", () => {
     stateDir = null;
   });
 
-  it("runs a command once the owner approves its executable in Slack", async () => {
+  it("refuses an executable the agent does not hold, without asking anyone", async () => {
     const context = dbCreateContext({
       contextId: "ctx_slack_turn",
       contextKey: "rctx_slack_turn",
@@ -108,9 +108,10 @@ describe("runtime command approval on Slack", () => {
 
     const result = await services.authorizeCommandExecution({ command: "curl https://example.com" });
 
-    expect(delivered).toHaveLength(1);
-    expect(delivered[0]?.privateTo).toEqual([APPROVAL_TEST_SLACK_OWNER_USER]);
-    expect(result).toMatchObject({ approved: true });
+    expect(delivered).toHaveLength(0);
+    expect(result).toMatchObject({ approved: false });
+    expect((result as { reason?: string }).reason).toContain("execute:executable:curl");
+    expect((result as { reason?: string }).reason).toContain("Nobody is asked to approve it in the chat");
   });
 
   function slackTurnServices() {
@@ -154,15 +155,15 @@ describe("runtime command approval on Slack", () => {
     expect(result).toMatchObject({ approved: false, reason: flagAsCommandReason("--x") });
   });
 
-  it("still asks for a real executable that is not allowed", async () => {
+  it("refuses a real executable that is not allowed, naming it and not its flags", async () => {
     const result = await slackTurnServices().authorizeCommandExecution({
       command: "ls -la --set a=b; curl https://example.com --idempotency-key k",
     });
 
-    expect(delivered).toHaveLength(1);
-    expect(JSON.stringify(delivered[0])).toContain("curl");
-    expect(JSON.stringify(delivered[0])).not.toContain("--set");
-    expect(result).toMatchObject({ approved: true });
+    expect(delivered).toHaveLength(0);
+    expect(result).toMatchObject({ approved: false });
+    expect((result as { reason?: string }).reason).toContain("curl");
+    expect((result as { reason?: string }).reason).not.toContain("--set");
   });
 
   // A terminal-only command is refused outright: no card could make it an agent's to run.
@@ -224,16 +225,17 @@ describe("runtime command approval on Slack", () => {
     }
   });
 
-  it("lets a heavy command go through approval as before when the disk is fine", async () => {
+  it("does not refuse a heavy command for disk when the disk is fine", async () => {
     dbSetSetting("disk.warn_free_gib", "0.001");
     dbSetSetting("disk.critical_free_gib", "0.0001");
     resetDiskHeadroomCache();
     try {
       const result = await slackTurnServices().authorizeCommandExecution({ command: "bun install" });
-      // Not refused for disk: `bun` is not in this agent's list, so the owner is asked as usual.
-      expect(delivered).toHaveLength(1);
-      expect(JSON.stringify(delivered[0])).toContain("bun");
-      expect(result).toMatchObject({ approved: true });
+      // Not refused for disk: `bun` is not in this agent's list, so it is refused for that, and nobody is asked.
+      expect(delivered).toHaveLength(0);
+      expect(result).toMatchObject({ approved: false });
+      expect((result as { reason?: string }).reason).toContain("execute:executable:bun");
+      expect((result as { reason?: string }).reason).not.toContain("Disk space");
     } finally {
       resetDiskHeadroomCache();
     }

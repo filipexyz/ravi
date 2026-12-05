@@ -260,6 +260,31 @@ details and policy outcome:
 - Process CLI: `--json` writes the envelope to stdout and exits with the
   canonical code without adding stderr output. Text mode stays concise and
   keeps the same exit code.
+- Agent-turn text (`src/cli/agent-text.ts`): when the process runs for an
+  agent turn (a runtime context key plus a runtime session; not an app, not a
+  spawned automation, not `RAVI_CLI_OUTPUT=json`) and `--json` is absent, the
+  commands in its renderer table print text rendered by the client from the
+  same gateway JSON: the fact on the first line (receipt, id, state), then what
+  makes a repeat safe and the next step. The text MUST NOT carry a field the
+  JSON did not, a payload without the expected shape MUST fall back to the
+  JSON, and an error prints its code first, then whether it may have run and
+  what to check before repeating, with the same exit code. A claim needs its
+  evidence in the answer (a remote head equal to the local one and a verified
+  follow for `pr publish`, a queue receipt for `thread-send`); a partial answer
+  says it is incomplete, what to check, and prints the JSON. The text MUST NOT
+  print an idempotency key (a shortened or retyped key names another request)
+  and MUST state a dedupe window only when a fresh `queued` receipt has one
+  (the window starts at the first accepted send; a duplicate does not renew
+  it). `pr publish` confirms only a 40-hex head equal on both sides and equal
+  to the call's `--expect-sha`, taken as typed: a `--expect-sha` that was
+  passed empty or malformed verifies nothing, and without the option the text
+  says the head was not checked against an expected one. Only reads say
+  "repeat with --json"; a write says to pass `--json` on the next call. A stop
+  request is not a stopped job. `--json` output, the gateway, the SDK and the
+  OpenAPI do not change; `--json` stays the only contract for scripts, crons
+  and apps. `RAVI_CLI_OUTPUT=json` in a process with a runtime context key
+  behaves as `--json` for the result and for errors. The operator's terminal
+  keeps its output.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution

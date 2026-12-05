@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { mkdirSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { logger } from "../utils/logger.js";
+import { callSiteForLog, logger } from "../utils/logger.js";
 import { defaultChannelModeFor } from "../channels/native-only.js";
 import {
   agentDefaultsDiffIsEmpty,
@@ -47,6 +47,7 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import { RUNTIME_EFFORT_LEVELS } from "../runtime/effort.js";
 import type { AgentConfig, AgentUpdateInput, RouteConfig, DmScope } from "./types.js";
+import { QUERY_CALLER_MIN_MS, callSiteFromStack, normalizeSql, routerQueryTime } from "../db/query-time-window.js";
 
 const log = logger.child("router:db");
 
@@ -1216,14 +1217,21 @@ function shortSql(sql: string): string {
 }
 
 function reportSlowQuery(elapsed: number, method: string, sql: string): void {
+  // Every statement adds to the window the lag report reads; the stack is read only for the expensive calls, and a
+  // slow line names its call site (`src/file.ts:line`) so the statement is not the only clue.
+  const stack = elapsed >= QUERY_CALLER_MIN_MS ? new Error().stack : undefined;
+  routerQueryTime.record(sql, elapsed, stack === undefined ? undefined : () => stack);
+  // One checked and cut form for the warning and the error line (Codex review of 7664a3d8, B5).
+  const at = callSiteForLog(callSiteFromStack(stack));
   if (elapsed >= SLOW_QUERY_ERROR_MS) {
     log.error("very slow db query (possible lock contention)", {
       ms: elapsed,
       method,
-      sql: shortSql(sql),
+      sql: normalizeSql(sql),
+      at,
     });
   } else if (elapsed >= SLOW_QUERY_WARN_MS) {
-    log.warn("slow db query", { ms: elapsed, method, sql: shortSql(sql) });
+    log.warn("slow db query", { ms: elapsed, method, sql: normalizeSql(sql), at });
   }
 }
 
@@ -1317,6 +1325,8 @@ export function trackReadIterator<T extends object>(
 }
 
 function instrumentSlowQueries(db: Database, dbPath?: string): void {
+  // Off by configuration: the lag report must say "not measured", not "the database took no time".
+  routerQueryTime.setRecording(!SLOW_QUERY_DISABLED);
   if (SLOW_QUERY_DISABLED) return;
 
   // In-flight registry + WAL pin dump: a reader that never returns pins the

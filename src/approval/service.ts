@@ -1,19 +1,14 @@
-import { approvalOrigin, runtimeCommandSource } from "../runtime/context-source.js";
 import { randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
 import { isChatOnlyAgent, isToolOrExecCapability } from "../permissions/agent-default-capabilities-provider.js";
-import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
 import { askResourceSource } from "../permissions/source/resource-ask.js";
 import { isCompleteCandidate } from "../permissions/source/candidate.js";
-import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import { PermissionSourceError } from "../permissions/source/types.js";
 import {
   recordAndEmitPermissionDenial,
-  listPermissionDenials,
   resolvePermissionDenials,
   emitPermissionGrantAudit,
-  type PermissionDenial,
 } from "../permissions/denials.js";
 import {
   applyPermissionGrant,
@@ -21,14 +16,8 @@ import {
   type PermissionGrantScopeValue,
 } from "../permissions/apply-grant.js";
 import { buildAuditContextProvenance } from "../permissions/audit-provenance.js";
-import { buildAuthorizationGuidance, formatCanonicalCapability } from "../permissions/authorization-guidance.js";
-import {
-  dbGetChat,
-  dbGetContext,
-  dbUpdateContextCapabilities,
-  type ContextCapability,
-  type ContextRecord,
-} from "../router/router-db.js";
+import { formatCanonicalCapability } from "../permissions/authorization-guidance.js";
+import { dbGetContext, type ContextRecord } from "../router/router-db.js";
 import { isRuntimeContextLive } from "../runtime/context-liveness.js";
 import { updateSlackText } from "../channels/slack/text-send.js";
 import { respondToSlackInteraction } from "../channels/slack/interactions.js";
@@ -37,7 +26,6 @@ import { logger } from "../utils/logger.js";
 import { evaluateApprovalInboundEvent, type ApprovalInboundEvaluation } from "./decision.js";
 import { findSlackUserIdForContact, listSlackApprovalGrantorUserIds } from "../channels/slack/grantors.js";
 import {
-  buildPermissionGrantMetadata,
   describeGrantScope,
   readPermissionGrantMetadata,
   sameGrantTuple,
@@ -461,9 +449,7 @@ async function waitForExistingApproval(
 
 /**
  * Fixed refusal texts this service returns. Every refusal site uses these
- * constants, and `isFixedApprovalRefusalReason` accepts exactly them (plus
- * the no-grantor text built for the same request), so a new site cannot
- * drift from the allowlist.
+ * constants, so a new site cannot drift from them.
  */
 export const APPROVAL_REFUSAL_REASON = {
   sendFailed:
@@ -475,22 +461,6 @@ export const APPROVAL_REFUSAL_REASON = {
   grantNotRecorded: "The permission grant result could not be recorded.",
   grantNotApplied: "The permission grant could not be applied.",
 } as const;
-
-/**
- * Refusal reasons this service writes from fixed text. Any other reason may
- * carry an exception message or the text a human typed when rejecting, so a
- * caller that shows the reason outside the approval flow keeps only these.
- */
-const FIXED_APPROVAL_REFUSAL_REASONS: ReadonlySet<string> = new Set(Object.values(APPROVAL_REFUSAL_REASON));
-
-/** True when `reason` is fixed text this service wrote for this request. */
-export function isFixedApprovalRefusalReason(
-  reason: string,
-  type: ApprovalCardRequestType,
-  options?: RequestApprovalOptions,
-): boolean {
-  return FIXED_APPROVAL_REFUSAL_REASONS.has(reason) || reason === buildNoSlackGrantorReason(type, options);
-}
 
 function buildNoSlackGrantorReason(type: ApprovalCardRequestType, options: RequestApprovalOptions | undefined): string {
   const asked =
@@ -1030,189 +1000,37 @@ export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions)
     return denyRuntimeContext(opts, reason, "runtime_actor_unresolved");
   }
 
-  const resolvedSource = toApprovalTarget(runtimeCommandSource(context));
-  const approvalSource = resolvedSource ? undefined : toApprovalTarget(approvalOrigin(context));
-
-  // An approval that is not routed privately to grantors is posted into the turn's own
-  // conversation. In a direct chat the only person there is the one who asked: when that
-  // person cannot grant what is asked, nobody who sees the prompt can decide it, and it
-  // would ask the requester to approve their own missing permission. Fail closed instead.
-  if (
-    resolvedSource &&
-    !isSlackChannel(resolvedSource.channel) &&
-    directChatRequesterCannotGrant(context, { permission, objectType, objectId })
-  ) {
-    return denyRuntimeContext(
-      opts,
-      buildNoApproverInDirectChatReason({ permission, objectType, objectId }),
-      "runtime_requester_cannot_grant",
-    );
-  }
-
-  const text = buildPermissionRequestText(permission, objectType, objectId, context);
-  const grant = buildRuntimePermissionGrant(context, { permission, objectType, objectId });
-  const result = await requestCascadingApproval({
-    resolvedSource,
-    approvalSource,
-    // The card is bound to this turn: revoking or expiring the caller cancels it.
-    callerContextId: context.contextId,
-    type: "permission",
-    sessionName: context.sessionName ?? context.contextId,
-    agentId: context.agentId ?? "unknown",
-    text,
-    timeoutMs: opts.timeoutMs,
-    autoApproveWithoutSource: false,
-    beforeExternalApproval: opts.beforeExternalApproval,
-    ...(grant ? { grant } : {}),
-    ...(grant ? requesterUserIdFor(grant, resolvedSource ?? approvalSource) : {}),
-    eventData: {
-      ...(opts.eventData ?? {}),
-      contextId: context.contextId,
-      permission,
-      objectType,
-      objectId,
-    },
-  });
-
-  if (!result.approved) {
-    const reason =
-      result.reason ??
-      `Permission denied: agent:${context.agentId ?? "unknown"} requires ${permission} on ${objectType}:${objectId}`;
-    return denyRuntimeContext(opts, reason, "runtime_context_permission_denied");
-  }
-
-  const updated = dbUpdateContextCapabilities(
-    context.contextId,
-    dedupeCapabilities([...context.capabilities, { permission, objectType, objectId, source: "approval" }]),
+  // No approval is ever asked in a chat (owner decision, 04/12/2026: "essas
+  // autorizações não podem mais chegar. ou passa, ou falha"). A turn that lacks
+  // the capability is refused now, with the cause; nothing is posted to the
+  // turn's conversation, the owner or any other person in the session.
+  return denyRuntimeContext(
+    opts,
+    buildCapabilityMissingReason(context, { permission, objectType, objectId }),
+    "runtime_context_permission_denied",
   );
-  applyContextSnapshot(context, updated);
+}
 
-  return {
-    allowed: true,
-    approved: true,
-    inherited: false,
-    reason: result.reason,
-    context,
-  };
+/**
+ * The refusal a turn gets when it lacks a capability. It names who is missing
+ * what and the way to grant it ahead of time; it never asks anyone to approve.
+ */
+export function buildCapabilityMissingReason(
+  context: Pick<ContextRecord, "agentId">,
+  capability: { permission: string; objectType: string; objectId: string },
+): string {
+  const asked = formatCanonicalCapability(capability);
+  const agent = `agent:${context.agentId ?? "unknown"}`;
+  return `Permission denied: ${agent} does not hold ${asked} in this turn. Nobody is asked to approve it in the chat: the action either passes because the policy already grants it, or fails. To allow it from now on, the operator grants ${asked} ahead of time (ravi permissions resolve <denial-id> shows the least-privilege plan for this denial).`;
 }
 
 function isUnresolvedExternalActor(context: ContextRecord): boolean {
   return context.metadata?.actorResolution === "missing_contact";
 }
 
-function parseRuntimePrincipal(value: unknown): { type: string; id: string } | null {
-  if (typeof value !== "string") return null;
-  const separator = value.indexOf(":");
-  if (separator <= 0 || separator === value.length - 1) return null;
-  return { type: value.slice(0, separator), id: value.slice(separator + 1) };
-}
-
-/**
- * True when the turn's actor is a contact talking to the agent in a direct chat and that
- * contact does not hold the requested capability. Only the actor can answer a prompt posted
- * into a direct chat, so such a prompt could never reach anyone allowed to decide it.
- * Channel-neutral: it reads the actor and surface principals and the chat type the core
- * already records for every conversation.
- */
-function directChatRequesterCannotGrant(
-  context: ContextRecord,
-  capability: { permission: string; objectType: string; objectId: string },
-): boolean {
-  const actor = parseRuntimePrincipal(context.metadata?.actorPrincipal);
-  const surface = parseRuntimePrincipal(context.metadata?.surfacePrincipal);
-  if (actor?.type !== "contact" || surface?.type !== "chat") return false;
-  if (dbGetChat(surface.id)?.chatType !== "dm") return false;
-  const capabilities = materializeSubjectCapabilities("contact", actor.id);
-  // A half-asked capability is held by nobody, so nobody who sees the prompt could decide it either: refuse.
-  return !(isCompleteCandidate(capability) && askSnapshotSource(capabilities, [capability]));
-}
-
-export function buildNoApproverInDirectChatReason(capability: {
-  permission: string;
-  objectType: string;
-  objectId: string;
-}): string {
-  const asked = formatCanonicalCapability(capability);
-  return `Ninguém nesta conversa pode aprovar ${asked}: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem administra o Ravi pode ver o plano de menor privilégio para essa negativa com ravi permissions resolve <id-da-negativa>.`;
-}
-
-/**
- * What a Slack denial card may offer for this turn. Only a Slack turn with a
- * canonical chat and a resolvable subject gets grant metadata; every other
- * case keeps today's one-shot approval card.
- */
-function buildRuntimePermissionGrant(
-  context: ContextRecord,
-  capability: { permission: string; objectType: string; objectId: string },
-): PermissionGrantMetadata | null {
-  const source = runtimeCommandSource(context);
-  if (!source || !isSlackChannel(source.channel)) return null;
-  const instanceId = source.instanceId ?? source.accountId;
-  try {
-    const adminUserIds = listSlackApprovalGrantorUserIds({
-      instanceId,
-      permission: "admin",
-      objectType: "system",
-      objectId: "*",
-    });
-    const denialId = latestOpenDenialId(context, capability);
-    return buildPermissionGrantMetadata({
-      context,
-      capability,
-      adminUserIds,
-      ...(typeof denialId === "number" ? { denialId } : {}),
-    });
-  } catch (error) {
-    log.warn("Could not build permission grant metadata", {
-      contextId: context.contextId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
-}
-
-function latestOpenDenialId(
-  context: ContextRecord,
-  capability: { permission: string; objectType: string; objectId: string },
-): number | undefined {
-  const agentId = context.agentId;
-  if (!agentId) return undefined;
-  const provenance = buildAuditContextProvenance({ context });
-  const scope = {
-    chatId: provenance?.source?.chatId ?? context.source?.chatId ?? undefined,
-    contactId: contactIdFromPrincipal(provenance?.actorPrincipal),
-  };
-  const open = listPermissionDenials({ subjectType: "agent", subjectId: agentId, resolved: false });
-  for (let index = open.length - 1; index >= 0; index -= 1) {
-    const denial = open[index];
-    if (
-      denial.relation === capability.permission &&
-      denial.objectType === capability.objectType &&
-      denial.objectId === capability.objectId &&
-      denialMatchesScope(denial, scope)
-    ) {
-      return denial.id;
-    }
-  }
-  return undefined;
-}
-
 interface DenialScopeFilter {
   readonly chatId?: string;
   readonly contactId?: string;
-}
-
-/**
- * A denial is only attributable to a scope when its provenance says so. A
- * denial with no provenance is kept: it cannot be assigned to another chat.
- */
-function denialMatchesScope(denial: PermissionDenial, scope: DenialScopeFilter): boolean {
-  const context = denialProvenanceContext(denial);
-  const denialChatId = stringValue(nestedValue(context, "source", "chatId"));
-  if (scope.chatId && denialChatId && denialChatId !== scope.chatId) return false;
-  const denialContactId = contactIdFromPrincipal(stringValue(context?.actorPrincipal));
-  if (scope.contactId && denialContactId && denialContactId !== scope.contactId) return false;
-  return true;
 }
 
 /**
@@ -1232,43 +1050,6 @@ function denialScopeSelector(
   }
   const contactId = grant.targets.contactId;
   return contactId ? { contactId } : {};
-}
-
-function denialProvenanceContext(denial: PermissionDenial): Record<string, unknown> | null {
-  const context = denial.detail?.context;
-  return context && typeof context === "object" && !Array.isArray(context)
-    ? (context as Record<string, unknown>)
-    : null;
-}
-
-function nestedValue(record: Record<string, unknown> | null, ...path: string[]): unknown {
-  let current: unknown = record;
-  for (const key of path) {
-    if (!current || typeof current !== "object" || Array.isArray(current)) return undefined;
-    current = (current as Record<string, unknown>)[key];
-  }
-  return current;
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
-function contactIdFromPrincipal(principal: string | undefined): string | undefined {
-  const normalized = principal?.trim();
-  if (!normalized?.startsWith("contact:")) return undefined;
-  const contactId = normalized.slice("contact:".length).trim();
-  return contactId.length > 0 ? contactId : undefined;
-}
-
-function requesterUserIdFor(
-  grant: PermissionGrantMetadata,
-  source: ApprovalTarget | undefined,
-): { requesterUserId?: string } {
-  const contactId = grant.targets.contactId;
-  if (!contactId) return {};
-  const userId = findSlackUserIdForContact({ contactId, instanceId: source?.instanceId ?? source?.accountId });
-  return userId ? { requesterUserId: userId } : {};
 }
 
 function denyRuntimeContext(
@@ -1327,31 +1108,6 @@ function buildReactionApprovalText(
     return `📋 *${label}* (de _${agentId ?? "unknown"}_)\n\n${text}\n\n_Reaja com 👍 ou ❤️ pra aprovar, ou responda pra rejeitar._`;
   }
   return `📋 *${label}*\n\n${text}\n\n_Reaja com 👍 ou ❤️ pra aprovar, ou responda pra rejeitar._`;
-}
-
-function buildPermissionRequestText(
-  permission: string,
-  objectType: string,
-  objectId: string,
-  context: ContextRecord,
-): string {
-  const sessionLabel = context.sessionName ?? context.sessionKey ?? context.contextId;
-  const capability = { permission, objectType, objectId };
-  const guidance = buildAuthorizationGuidance({
-    capability,
-    subject: context.agentId ? { type: "agent", id: context.agentId } : undefined,
-    scope: "current-context",
-    includeProviderOwnedTags: true,
-  });
-  return [
-    `Sessão: ${sessionLabel}`,
-    `Capability: ${formatCanonicalCapability(capability)}`,
-    "Escopo: contexto atual",
-    "",
-    "Autorizar só para este contexto?",
-    `Recorrente: ${guidance.preferredPath.message}`,
-    `Fallback técnico: ${guidance.rawCapabilityFallback}`,
-  ].join("\n");
 }
 
 async function waitForApprovalResponse(
@@ -1816,36 +1572,6 @@ async function waitForPollAnswer(
       }
     })();
   });
-}
-
-function toApprovalTarget(source: ContextRecord["source"]): ApprovalTarget | undefined {
-  if (!source) return undefined;
-  return {
-    channel: source.channel,
-    accountId: source.accountId,
-    chatId: source.chatId,
-    ...(source.threadId ? { threadId: source.threadId } : {}),
-  };
-}
-
-function dedupeCapabilities(capabilities: ContextCapability[]): ContextCapability[] {
-  const seen = new Set<string>();
-  const result: ContextCapability[] = [];
-  for (const capability of capabilities) {
-    const key = `${capability.permission}:${capability.objectType}:${capability.objectId}:${capability.source ?? ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(capability);
-  }
-  return result;
-}
-
-function applyContextSnapshot(target: ContextRecord, updated: ContextRecord): void {
-  target.capabilities = updated.capabilities;
-  target.lastUsedAt = updated.lastUsedAt;
-  target.revokedAt = updated.revokedAt;
-  target.expiresAt = updated.expiresAt;
-  target.metadata = updated.metadata;
 }
 
 function isSlackChannel(channel: string): boolean {

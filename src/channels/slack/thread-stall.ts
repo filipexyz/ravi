@@ -1,6 +1,9 @@
 import { executeWrite } from "../../db/write-retry.js";
+import { dbListPendingJobIdsForSession } from "../../jobs/store.js";
 import { getDb } from "../../router/router-db.js";
+import { getSession } from "../../router/sessions.js";
 import type { TurnOrigin } from "../../runtime/turn-provenance.js";
+import { listRecentSessionNames } from "../../session-trace/session-trace-db.js";
 import type { SessionTurnRecord } from "../../session-trace/types.js";
 import { findThreadBackgroundTask, findThreadCiFollow } from "../../threads/wait.js";
 
@@ -237,8 +240,31 @@ export function threadHasLiveWaker(
 ): boolean {
   return (
     findThreadCiFollow(childSessionKey, childSessionName) !== null ||
-    findThreadBackgroundTask(childSessionKey, now) !== null
+    findThreadBackgroundTask(childSessionKey, now) !== null ||
+    threadHasLiveJob(childSessionKey, childSessionName)
   );
+}
+
+/**
+ * A detached job of the thread's session that has not finished. A job holds the session NAME, and a session can be
+ * renamed after the name was fixed (a turn's context carries the name it had when it was issued, so a job a turn
+ * creates after renaming its own session lands under the old one). Jobs and renames stay as they are; the guard
+ * asks every name the session answers to: the thread record's, the current one resolved from the session key,
+ * and the ones its recent turns and events were recorded under. Fail closed: when no name can be resolved the
+ * thread is taken as having a live job. Shared by the auto-close (a thread with a live job never closes) and the
+ * stall rule (a live job is something alive that will wake the thread).
+ */
+export function threadHasLiveJob(childSessionKey: string, childSessionName: string | null | undefined): boolean {
+  const names = new Set<string>();
+  if (childSessionName) names.add(childSessionName);
+  const current = getSession(childSessionKey)?.name;
+  if (current) names.add(current);
+  for (const name of listRecentSessionNames(childSessionKey)) names.add(name);
+  if (names.size === 0) return true;
+  for (const name of names) {
+    if (dbListPendingJobIdsForSession(name).length > 0) return true;
+  }
+  return false;
 }
 
 /**

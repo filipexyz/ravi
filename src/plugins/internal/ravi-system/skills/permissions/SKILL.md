@@ -54,17 +54,21 @@ sozinho não substituem essa aprovação. O preview e a revogação continuam
 disponíveis. Para conseguir full-access aprovado, de qualquer turno (Slack, WhatsApp, terminal):
 `ravi permissions request full-access --to contact:<id> --chat <chat-id>
 --agent <executor> --execute` (sem `--execute` só mostra o plano, exit 3). Ele
-não grava nada e volta na hora com um `requestId`: o pedido vai para todo contato
-com admin que algum canal consiga alcançar (o adaptador de Slack manda um
+não grava nada e volta na hora com um `requestId`: o pedido vai só ao dono da
+instalação (contato com a tag de dono, `allowed`, com admin), em privado, em cada
+canal que o alcança; outro admin nunca recebe (o adaptador de Slack manda um
 cartão privado, "Full access requested", com contato e chat nomeados e seus ids; o de
-WhatsApp manda uma mensagem no DM do grantor e a resposta `aprovo` ou `nego`, citando
+WhatsApp manda uma mensagem no DM do dono e a resposta `aprovo` ou `nego`, citando
 a mensagem, decide; quem respondeu é o remetente verificado da plataforma, nunca o texto).
-Só aplica quando um desses aprova, naquele chat apenas; o pedido expira em 10
-minutos. Acompanhe com `ravi permissions request-status <requestId>` (`applied`
-só vale com o grant lido de volta). O executor de `--agent` precisa já ter admin
-por conta própria (`agents permissions <id> full-access`, ação de operador): o
-comando nunca alarga o teto de um agent. Sem adaptador, sem admin alcançável ou
-sem entrega: falha sem deixar nada pendente. Revogar:
+O pedido de acesso de um dono não vai a ninguém, nem a outro dono. Só aplica quando
+o dono aprova; o pedido expira em 10 minutos. Acompanhe com `ravi permissions request-status <requestId>` (`applied`
+só vale com o grant lido de volta). O grant do contato vale naquele chat apenas. Se o
+executor de `--agent` não tem admin, a mesma aprovação também dá admin a esse agent em
+**todos os chats que ele atende**: o plano (`raiseExecutorCeiling`) e a prévia dizem isso
+antes de perguntar. Executor `chat-only` é recusado (`FULL_ACCESS_EXECUTOR_CEILING`):
+peça antes ao dono `ravi permissions request full-access --to agent:<id> --execute`. Sem adaptador, sem dono alcançável ou
+sem entrega: falha sem deixar nada pendente, com a causa e o próximo passo
+(sem dono: o operador roda `ravi owner claim --execute` no host). Revogar:
 `ravi permissions deny permission-admin --to contact:<id> --chat <chat-id> --apply`. `chat-only` e `explicit-only` sem capabilities são grants
 válidos de zero autoridade. Outros grants do contato continuam somando;
 conceder um profile vazio não revoga grants existentes.

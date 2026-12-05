@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import { runWithContext } from "../cli/context.js";
 // Registers who counts as the owner for a contact status write: a block is the owner's alone, and this test blocks as the local operator.
 import "../permissions/source/owner-check.js";
-import * as slackTextSend from "../channels/slack/text-send.js";
 import * as credentialBackends from "../credentials/backends.js";
 import { withoutRaviRuntimeContextEnv } from "../test/ravi-state.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -22,16 +21,15 @@ import {
   answersOpenPersonQuestion,
   authorizeRuntimeContext,
   requestApproval,
-  finalizeStoredSlackApprovalDelivery,
   DEFAULT_APPROVAL_TIMEOUT_MS,
   emitApprovalResponseOnce,
   setApprovalServiceDependenciesForTest,
   type ApprovalFinalizeSlackInput,
   type ApprovalRespondSlackInput,
   type ApprovalServiceDependencies,
-  APPROVAL_REFUSAL_REASON,
-  buildNoApproverInDirectChatReason,
-  isFixedApprovalRefusalReason,
+  buildCapabilityMissingReason,
+  requestCascadingApproval,
+  type ApprovalTarget,
   MAX_PERSON_ANSWER_OPTION_LENGTH,
   MAX_PERSON_ANSWER_QUESTION_LENGTH,
   requestPersonAnswer,
@@ -40,20 +38,8 @@ import {
 import { resolvePersonDirectChatTarget } from "./direct-chat-target.js";
 import { buildPermissionGrantMetadata } from "./grant-metadata.js";
 import { setApprovalGrantorRouterConfigForTest } from "../channels/slack/grantors.js";
-import {
-  SLACK_APPROVAL_ACTION_APPROVE,
-  SLACK_APPROVAL_ACTION_REJECT,
-  SLACK_PERMISSION_GRANT_ACTION_EXACT,
-  SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-  SLACK_PERMISSION_GRANT_ACTION_SCOPE,
-} from "./slack-blocks.js";
-import { attachApprovalRequestMessageId, createApprovalRequest, getApprovalRequest } from "./store.js";
-import { sameGrantTuple } from "./grant-metadata.js";
-import { dbGetContactChatGrant, dbListContactChatGrants } from "../permissions/contact-chat-grants.js";
-import { getContact, getContactDetails, listContactEvents, updateContact } from "../contacts.js";
-import { readAgentRuntimePermissionsConfig } from "../permissions/agent-default-capabilities-provider.js";
-import { recordPermissionDenial } from "../permissions/denials.js";
-import { dbCreateTagDefinition } from "../tags/index.js";
+import { SLACK_APPROVAL_ACTION_APPROVE, SLACK_APPROVAL_ACTION_REJECT } from "./slack-blocks.js";
+import { getContactDetails, updateContact } from "../contacts.js";
 import { DEFAULT_APPROVAL_TIMEOUT_MS as APPROVAL_TIMEOUT_FROM_TIMEOUTS } from "./timeouts.js";
 import { APPROVAL_GATED_TOOL_TIMEOUT_MS } from "../runtime/tool-liveness.js";
 import {
@@ -193,6 +179,40 @@ function hydrateEvent(event: { topic: string; data: Record<string, unknown> }): 
   };
 }
 
+/**
+ * Drives the approval card machinery that broker and plan/spec flows still use. A runtime turn never asks
+ * (it passes or fails), so these card tests post the request through `requestCascadingApproval` directly.
+ */
+async function askThroughCard(input: {
+  context: ReturnType<typeof dbCreateContext>;
+  permission: string;
+  objectType: string;
+  objectId: string;
+  timeoutMs?: number;
+  beforeExternalApproval?: () => void;
+}) {
+  const ctx = input.context;
+  const target = (ctx.metadata?.approvalSource ?? ctx.source) as ApprovalTarget | undefined;
+  const result = await requestCascadingApproval({
+    approvalSource: target,
+    callerContextId: ctx.contextId,
+    type: "permission",
+    sessionName: ctx.sessionName ?? ctx.contextId,
+    agentId: ctx.agentId ?? "unknown",
+    text: "Permission request",
+    autoApproveWithoutSource: false,
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.beforeExternalApproval ? { beforeExternalApproval: input.beforeExternalApproval } : {}),
+    eventData: {
+      contextId: ctx.contextId,
+      permission: input.permission,
+      objectType: input.objectType,
+      objectId: input.objectId,
+    },
+  });
+  return { allowed: result.approved, approved: result.approved, inherited: false, reason: result.reason, context: ctx };
+}
+
 describe("approval service", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-approval-service-test-");
@@ -328,7 +348,7 @@ describe("approval service", () => {
     expect(externalOrder).toEqual([]);
   });
 
-  it("requests approval through metadata.approvalSource and persists the granted capability", async () => {
+  it("delivers an approval card through metadata.approvalSource and reads the grantor's reaction", async () => {
     seedWhatsAppOwner();
     subscribeEvents = [
       {
@@ -354,7 +374,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -368,27 +388,10 @@ describe("approval service", () => {
       approved: true,
       inherited: false,
     });
-    expect(result.context.capabilities).toContainEqual({
-      permission: "execute",
-      objectType: "group",
-      objectId: "daemon",
-      source: "approval",
-    });
-    expect(dbGetContext(context.contextId)?.capabilities).toContainEqual({
-      permission: "execute",
-      objectType: "group",
-      objectId: "daemon",
-      source: "approval",
-    });
     const deliveredText = String(deliveredRequests[0]?.data.text ?? "");
     expect(deliveredRequests[0]?.topic).toBe("ravi.outbound.deliver");
     expect(deliveredRequests[0]?.data.blocks).toBeUndefined();
-    expect(deliveredText).toContain("Capability: execute:group:daemon");
-    expect(deliveredText).toContain("Escopo: contexto atual");
-    expect(deliveredText).toContain(
-      "Recorrente: Use ravi permissions allow permission-execute-group-daemon --capabilities execute:group:daemon --apply",
-    );
-    expect(deliveredText).toContain("Fallback técnico: Use raw capability execute:group:daemon");
+    expect(deliveredText).toContain("Permission request");
     expect(deliveredText).toContain("Reaja com 👍 ou ❤️");
     expect(emitted.map((entry) => entry.topic)).toEqual(["ravi.approval.request", "ravi.approval.response"]);
     const approvalResponse = emitted.find((entry) => entry.topic === "ravi.approval.response");
@@ -428,7 +431,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -481,7 +484,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -543,7 +546,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -600,7 +603,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -664,7 +667,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -674,12 +677,6 @@ describe("approval service", () => {
 
     expect(result.approved).toBe(true);
     expect(finalizedSlack).toHaveLength(1);
-    expect(dbGetContext(context.contextId)?.capabilities).toContainEqual({
-      permission: "execute",
-      objectType: "group",
-      objectId: "daemon",
-      source: "approval",
-    });
   });
 
   it("ignores a Slack click on the wrong message", async () => {
@@ -716,7 +713,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -743,7 +740,7 @@ describe("approval service", () => {
     };
     subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, messageTs: "eph_seen_by_slack" })];
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context: createSlackApprovalContext("ctx_slack_private"),
       permission: "execute",
       objectType: "executable",
@@ -786,7 +783,7 @@ describe("approval service", () => {
     };
     subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, messageTs: "eph_seen_by_slack" })];
 
-    await authorizeRuntimeContext({
+    await askThroughCard({
       context: createSlackApprovalContext("ctx_approval_subject", chat.id),
       permission: "execute",
       objectType: "executable",
@@ -816,7 +813,7 @@ describe("approval service", () => {
     });
 
     const startedAt = Date.now();
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context: createSlackApprovalContext("ctx_slack_no_grantor"),
       permission: "execute",
       objectType: "executable",
@@ -839,7 +836,7 @@ describe("approval service", () => {
     };
     subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, channelId: "D777", messageTs: "dm_1" })];
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context: createSlackApprovalContext("ctx_slack_dm"),
       permission: "execute",
       objectType: "executable",
@@ -861,7 +858,7 @@ describe("approval service", () => {
     };
     subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER })];
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context: createSlackApprovalContext("ctx_slack_not_recipient"),
       permission: "execute",
       objectType: "executable",
@@ -899,7 +896,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -947,7 +944,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -960,125 +957,125 @@ describe("approval service", () => {
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
   });
 
-  describe("a direct chat whose requester cannot grant", () => {
-    function seedRequesterTurn(input: { id: string; chatType: "dm" | "group"; phone: string; tags: string[] }) {
-      const requester = seedApprovalContact({ phone: input.phone, name: "Requester", tags: input.tags });
-      const platformChatId = input.chatType === "dm" ? input.phone : "120363000000000001@g.us";
+  describe("no approval is asked in a chat: the turn passes or fails", () => {
+    function seedTurn(input: { id: string; channel: "whatsapp" | "slack"; chatId: string; chatType: "dm" | "group" }) {
+      dbCreateAgent({ id: "dev", cwd: "/tmp/dev" });
       const chat = dbUpsertChat({
-        channel: "whatsapp",
+        channel: input.channel,
         instanceId: "main",
-        platformChatId,
+        platformChatId: input.chatId,
         chatType: input.chatType,
       });
       const context = dbCreateContext({
         contextId: input.id,
         contextKey: `r${input.id}`,
         kind: "agent-runtime",
+        agentId: "dev",
         sessionName: "dev-main",
         capabilities: [],
-        source: { channel: "whatsapp", accountId: "main", chatId: platformChatId },
+        source: { channel: input.channel, accountId: "main", chatId: input.chatId },
         metadata: {
-          actorPrincipal: `contact:${requester.id}`,
-          actorResolution: "resolved",
+          approvalSource: { channel: input.channel, accountId: "main", chatId: input.chatId },
           surfacePrincipal: `chat:${chat.id}`,
         },
         createdAt: 1000,
       });
       createdContextIds.add(context.contextId);
-      return { requester, chat, context };
+      return context;
     }
 
-    it("refuses without posting the prompt to the requester's own chat", async () => {
-      seedWhatsAppOwner();
-      const { context } = seedRequesterTurn({
-        id: "ctx_dm_requester_cannot_grant",
-        chatType: "dm",
-        phone: APPROVAL_TEST_STRANGER_PHONE,
-        tags: ["lead"],
-      });
-
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "execute",
-        objectType: "group",
-        objectId: "daemon",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
-      expect(result.reason).toBe(
-        buildNoApproverInDirectChatReason({ permission: "execute", objectType: "group", objectId: "daemon" }),
-      );
-      expect(deliveredRequests).toEqual([]);
-      expect(emitted.map((entry) => entry.topic)).not.toContain("ravi.approval.request");
-      expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
-    });
-
-    it("still posts the prompt in a group, where someone else may decide it", async () => {
-      seedWhatsAppOwner();
-      subscribeEvents = [
-        { topic: "ravi.inbound.reaction", data: { targetMessageId: "msg_1", emoji: "👍", senderId: OWNER_PHONE } },
-      ];
-      const { context } = seedRequesterTurn({
-        id: "ctx_group_requester_cannot_grant",
+    const cases = [
+      {
+        name: "a WhatsApp group, where everyone would see the prompt",
+        channel: "whatsapp",
+        chatId: "120363000000000009@g.us",
         chatType: "group",
-        phone: APPROVAL_TEST_STRANGER_PHONE,
-        tags: ["lead"],
+      },
+      { name: "a WhatsApp direct chat", channel: "whatsapp", chatId: "5511900000009", chatType: "dm" },
+      {
+        name: "a Slack channel, where the card went privately to the grantors",
+        channel: "slack",
+        chatId: "C0NOASK01",
+        chatType: "group",
+      },
+      { name: "a Slack direct chat", channel: "slack", chatId: "D0NOASK01", chatType: "dm" },
+    ] as const;
+
+    for (const turn of cases) {
+      it(`refuses at once in ${turn.name}, and nobody is asked`, async () => {
+        seedWhatsAppOwner();
+        seedSlackOwner();
+        subscribeEvents = [
+          { topic: "ravi.inbound.reaction", data: { targetMessageId: "msg_1", emoji: "👍", senderId: OWNER_PHONE } },
+          {
+            topic: "ravi.inbound.interaction",
+            data: {
+              provider: "slack",
+              accountId: "main",
+              instanceId: "main",
+              channelId: turn.chatId,
+              messageTs: "msg_1",
+              userId: OWNER_SLACK_USER,
+              actionId: SLACK_APPROVAL_ACTION_APPROVE,
+              value: "$requestId",
+            },
+          },
+        ];
+        const context = seedTurn({ id: `ctx_no_ask_${turn.channel}_${turn.chatType}`, ...turn });
+
+        const result = await authorizeRuntimeContext({
+          context,
+          permission: "execute",
+          objectType: "group",
+          objectId: "daemon",
+          timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+          beforeExternalApproval: () => externalOrder.push("before-external-approval"),
+        });
+
+        expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
+        expect(result.reason).toBe(
+          buildCapabilityMissingReason(context, { permission: "execute", objectType: "group", objectId: "daemon" }),
+        );
+        expect(result.reason).toContain("Nobody is asked to approve it in the chat");
+        expect(deliveredRequests).toEqual([]);
+        expect(emitted.map((entry) => entry.topic)).not.toContain("ravi.approval.request");
+        expect(externalOrder).toEqual([]);
+        expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+        expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })).toContainEqual(
+          expect.objectContaining({
+            contextId: context.contextId,
+            relation: "execute",
+            objectType: "group",
+            objectId: "daemon",
+          }),
+        );
       });
+    }
+
+    it("still passes, without asking, when the turn already holds the capability", async () => {
+      const context = seedTurn({
+        id: "ctx_no_ask_holds",
+        channel: "whatsapp",
+        chatId: "120363000000000010@g.us",
+        chatType: "group",
+      });
+      const held = dbCreateContext({
+        ...context,
+        contextId: "ctx_no_ask_holds_cap",
+        contextKey: "rctx_no_ask_holds_cap",
+        capabilities: [{ permission: "execute", objectType: "group", objectId: "daemon" }],
+      });
+      createdContextIds.add(held.contextId);
 
       const result = await authorizeRuntimeContext({
-        context,
+        context: held,
         permission: "execute",
         objectType: "group",
         objectId: "daemon",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
       });
 
-      expect(deliveredRequests[0]?.topic).toBe("ravi.outbound.deliver");
-      expect(result.approved).toBe(true);
-    });
-
-    it("still asks a requester who can grant, in their own direct chat", async () => {
-      subscribeEvents = [
-        { topic: "ravi.inbound.reaction", data: { targetMessageId: "msg_1", emoji: "👍", senderId: OWNER_PHONE } },
-      ];
-      const { context } = seedRequesterTurn({
-        id: "ctx_dm_requester_can_grant",
-        chatType: "dm",
-        phone: OWNER_PHONE,
-        tags: ["permission.admin"],
-      });
-
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "execute",
-        objectType: "group",
-        objectId: "daemon",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(deliveredRequests[0]?.topic).toBe("ravi.outbound.deliver");
-      expect(result.approved).toBe(true);
-    });
-
-    it("never lets the requester approve their own request by reacting", async () => {
-      seedWhatsAppOwner();
-      seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Requester", tags: ["lead"] });
-      subscribeEvents = [
-        {
-          topic: "ravi.inbound.reaction",
-          data: { targetMessageId: "msg_1", emoji: "👍", senderId: APPROVAL_TEST_STRANGER_PHONE },
-        },
-      ];
-
-      const result = await requestApproval(
-        { channel: "whatsapp", accountId: "main", chatId: "120363000000000001@g.us" },
-        "permission request",
-        { timeoutMs: APPROVAL_TEST_TIMEOUT_MS, permission: "execute", objectType: "group", objectId: "daemon" },
-      );
-
-      expect(result.approved).toBe(false);
-      expect(result.reason ?? "").toMatch(/Timeout/);
+      expect(result).toMatchObject({ allowed: true, approved: false, inherited: true });
+      expect(deliveredRequests).toEqual([]);
     });
   });
 
@@ -1272,7 +1269,7 @@ describe("approval service", () => {
     );
   });
 
-  it("fails closed when no approval source is available", async () => {
+  it("fails closed, and records the denial, when the turn lacks the capability and has no chat", async () => {
     dbCreateAgent({ id: "dev", cwd: "/tmp/dev" });
     getOrCreateSession("agent:dev:dev-main", "dev", "/tmp/dev", { name: "dev-main" });
     const context = dbCreateContext({
@@ -1299,7 +1296,7 @@ describe("approval service", () => {
       allowed: false,
       approved: false,
       inherited: false,
-      reason: "Não há chat de origem para pedir aprovação.",
+      reason: buildCapabilityMissingReason(context, { permission: "execute", objectType: "group", objectId: "daemon" }),
     });
     expect(emitted).toHaveLength(0);
     expect(externalOrder).toEqual([]);
@@ -1316,7 +1313,7 @@ describe("approval service", () => {
     );
   });
 
-  it("stops before external approval emission when its boundary fence fails", async () => {
+  it("never reaches the external approval boundary: a missing capability is refused before it", async () => {
     const context = dbCreateContext({
       contextId: "ctx_boundary_failure",
       contextKey: "rctx_boundary_failure",
@@ -1334,20 +1331,19 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    await expect(
-      authorizeRuntimeContext({
-        context,
-        permission: "execute",
-        objectType: "group",
-        objectId: "daemon",
-        beforeExternalApproval: () => {
-          externalOrder.push("before-external-approval");
-          throw new Error("durable output marker unavailable");
-        },
-      }),
-    ).rejects.toThrow("durable output marker unavailable");
+    const result = await authorizeRuntimeContext({
+      context,
+      permission: "execute",
+      objectType: "group",
+      objectId: "daemon",
+      beforeExternalApproval: () => {
+        externalOrder.push("before-external-approval");
+        throw new Error("durable output marker unavailable");
+      },
+    });
 
-    expect(externalOrder).toEqual(["before-external-approval"]);
+    expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
+    expect(externalOrder).toEqual([]);
     expect(emitted).toEqual([]);
     expect(deliveredRequests).toEqual([]);
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
@@ -1385,9 +1381,9 @@ describe("approval service", () => {
           type: "scope",
           agentId: "dev",
           denied: "group:daemon",
-          reason: "[REDACTED:content length=43]",
+          reason: "[REDACTED:content length=360]",
           denialId: expect.any(Number),
-          dedupeKey: "audit.denied:scope:dev:group:daemon:[REDACTED:content length=43]",
+          dedupeKey: "audit.denied:scope:dev:group:daemon:[REDACTED:content length=360]",
           context: expect.objectContaining({
             contextId: "ctx_audit_denied",
             sessionName: "dev-main",
@@ -1398,600 +1394,6 @@ describe("approval service", () => {
     expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })[0]?.notifiedAt).toEqual(
       expect.any(Number),
     );
-  });
-
-  describe("permission grant card", () => {
-    const REQUESTER_SLACK_USER = "UREQTEST9";
-
-    function seedGrantChat() {
-      return dbUpsertChat({
-        channel: "slack",
-        instanceId: "main",
-        platformChatId: "C123",
-        chatType: "group",
-        title: "ops",
-      });
-    }
-
-    function seedRequester() {
-      return seedApprovalContact({
-        phone: APPROVAL_TEST_STRANGER_PHONE,
-        name: "Requester",
-        tags: ["lead"],
-        slack: { userId: REQUESTER_SLACK_USER, instanceId: "main" },
-      });
-    }
-
-    function seedDeniedContext(input: { contextId: string; contactId: string; chatId: string }) {
-      try {
-        dbCreateAgent({ id: "dev", cwd: "/tmp/dev" });
-      } catch {
-        // The agent already exists in this isolated state.
-      }
-      const context = dbCreateContext({
-        contextId: input.contextId,
-        contextKey: `r${input.contextId}`,
-        kind: "agent-runtime",
-        agentId: "dev",
-        sessionName: "dev-main",
-        capabilities: [],
-        source: {
-          channel: "slack",
-          accountId: "main",
-          instanceId: "main",
-          chatId: "C123",
-          canonicalChatId: input.chatId,
-        },
-        metadata: {
-          authorityMode: "agent-identity",
-          actorPrincipal: `contact:${input.contactId}`,
-          actorResolution: "resolved",
-          actorAuthorizationMode: "user-overlay",
-          executorAgentId: "dev",
-          userOverlay: "active",
-          userOverlayChat: `chat:${input.chatId}`,
-        },
-        createdAt: 1000,
-      });
-      createdContextIds.add(context.contextId);
-      return context;
-    }
-
-    it("sends the card to the admin and applies the grant the admin clicked", async () => {
-      delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      const denial = recordPermissionDenial({
-        subjectType: "agent",
-        subjectId: "dev",
-        relation: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        agentId: "dev",
-        sessionKey: "agent:dev:dev-main",
-        sessionName: "dev-main",
-        contextId: "ctx_prior",
-        reason: "Permission denied: use tool:Bash",
-      });
-      expect(denial?.id).toBeGreaterThan(0);
-
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_apply", contactId: requester.id, chatId: chat.id });
-
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: true, approved: true });
-      // The card went only to the admin, not to the requester.
-      expect(deliveredRequests[0]?.data.privateTo).toEqual([OWNER_SLACK_USER]);
-      expect(JSON.stringify(deliveredRequests[0]?.data.blocks)).toContain("<@" + OWNER_SLACK_USER + ">");
-      expect(JSON.stringify(deliveredRequests[0]?.data.blocks)).toContain("<@" + REQUESTER_SLACK_USER + ">");
-      expect(JSON.stringify(deliveredRequests[0]?.data.blocks)).toContain(SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS);
-      // The click carried no scope, so the recorded default (this chat) applied.
-      expect(
-        dbGetContactChatGrant({
-          contactId: requester.id,
-          profileSlug: "permission-use-tool-bash",
-          scopeType: "chat",
-          scopeId: chat.id,
-        }),
-      ).not.toBeNull();
-      expect(readAgentRuntimePermissionsConfig("dev")?.capabilities).toEqual([
-        { permission: "use", objectType: "tool", objectId: "Bash" },
-      ]);
-      expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })).toEqual([]);
-      await flushPermissionAuditEvents();
-      expect(auditEvents.map((entry) => entry.topic)).toContain("ravi.audit.permission_grant");
-      const audit = auditEvents.find((entry) => entry.topic === "ravi.audit.permission_grant");
-      expect(audit?.data).toMatchObject({
-        requestId: expect.any(String),
-        capability: "use:tool:Bash",
-        intent: "exact",
-        scope: "chat",
-        profile: "permission-use-tool-bash",
-        applied: true,
-        changed: true,
-        resolvedDenials: 1,
-      });
-    });
-
-    it("does not resolve an open denial from another chat when the grant is chat scoped", async () => {
-      delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      dbUpsertChat({
-        channel: "slack",
-        instanceId: "main",
-        platformChatId: "C999",
-        chatType: "group",
-        title: "other",
-      });
-      const denialInChat = recordPermissionDenial({
-        subjectType: "agent",
-        subjectId: "dev",
-        relation: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        agentId: "dev",
-        contextId: "ctx_prior_chat_a",
-        detail: { context: { source: { chatId: "C123" } } },
-      });
-      const denialOtherChat = recordPermissionDenial({
-        subjectType: "agent",
-        subjectId: "dev",
-        relation: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        agentId: "dev",
-        contextId: "ctx_prior_chat_b",
-        detail: { context: { source: { chatId: "C999" } } },
-      });
-      const otherChatDenialId = denialOtherChat?.id ?? -1;
-      expect(otherChatDenialId).toBeGreaterThan(0);
-
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-
-      const context = seedDeniedContext({
-        contextId: "ctx_grant_chat_scope",
-        contactId: requester.id,
-        chatId: chat.id,
-      });
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: true, approved: true });
-      const open = listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false });
-      expect(open.map((denial) => denial.id)).toEqual([otherChatDenialId]);
-      expect(open.map((denial) => denial.id)).not.toContain(denialInChat?.id);
-      await flushPermissionAuditEvents();
-      expect(auditEvents.find((entry) => entry.topic === "ravi.audit.permission_grant")?.data).toMatchObject({
-        resolvedDenials: 1,
-      });
-    });
-
-    it("resolves every open denial for the subject and capability, not only the newest one", async () => {
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      const denials = [1, 2, 3].map((index) =>
-        recordPermissionDenial({
-          subjectType: "agent",
-          subjectId: "dev",
-          relation: "use",
-          objectType: "tool",
-          objectId: "Bash",
-          agentId: "dev",
-          contextId: `ctx_prior_all_${index}`,
-          detail: { context: { source: { chatId: "C123" } } },
-        }),
-      );
-      expect(denials.every((denial) => typeof denial?.id === "number")).toBe(true);
-
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-
-      const context = seedDeniedContext({
-        contextId: "ctx_grant_all_denials",
-        contactId: requester.id,
-        chatId: chat.id,
-      });
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: true, approved: true });
-      expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })).toEqual([]);
-    });
-
-    it("offers Full access to an admin even when the requester is the admin", async () => {
-      const owner = seedApprovalContact({
-        phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
-        name: "Admin requester",
-        tags: ["permission.admin"],
-        slack: { userId: OWNER_SLACK_USER, instanceId: "main" },
-      });
-      const chat = seedGrantChat();
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-        }),
-      ];
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_admin", contactId: owner.id, chatId: chat.id });
-
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: true, approved: true });
-      expect(deliveredRequests[0]?.data.privateTo).toEqual([OWNER_SLACK_USER]);
-      expect(JSON.stringify(deliveredRequests[0]?.data.blocks)).toContain(SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS);
-      expect(
-        dbGetContactChatGrant({
-          contactId: owner.id,
-          profileSlug: "permission-admin",
-          scopeType: "chat",
-          scopeId: chat.id,
-        }),
-      ).not.toBeNull();
-    });
-
-    it("hides Full access when no admin exists, falling back to the exact grantor", async () => {
-      dbCreateTagDefinition({
-        slug: "permission-use-tool-bash",
-        label: "Use Bash",
-        kind: "system",
-        source: "permissions",
-        metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
-      });
-      seedApprovalContact({
-        phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
-        name: "Exact grantor",
-        tags: ["lead", "permission.use-tool-bash"],
-        slack: { userId: OWNER_SLACK_USER, instanceId: "main" },
-      });
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_no_admin", contactId: requester.id, chatId: chat.id });
-
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: true, approved: true });
-      const blocks = JSON.stringify(deliveredRequests[0]?.data.blocks);
-      expect(blocks).not.toContain(SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS);
-      expect(blocks).toContain(SLACK_PERMISSION_GRANT_ACTION_EXACT);
-      expect(blocks).toContain("Full access is not offered here");
-    });
-
-    it("waits on the open card for the same chat, subject and capability instead of sending another", async () => {
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      createApprovalRequest({
-        id: "req_existing_grant",
-        type: "permission",
-        channel: "slack",
-        accountId: "main",
-        chatId: "C123",
-        instanceId: "main",
-        sessionName: "dev-main",
-        agentId: "dev",
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        grant: {
-          capability: { permission: "use", objectType: "tool", objectId: "Bash" },
-          targets: { contactId: requester.id, chatId: chat.id, chatTags: [], agentId: "dev" },
-          adminUserIds: [OWNER_SLACK_USER],
-          allowed: ["full-access", "exact"],
-          scopes: ["chat", "contact"],
-        },
-        createdAt: APPROVAL_TEST_NOW_MS,
-        expiresAt: APPROVAL_TEST_NOW_MS + 9_000,
-      });
-      attachApprovalRequestMessageId("req_existing_grant", "eph_existing");
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_dedupe", contactId: requester.id, chatId: chat.id });
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: 120,
-      });
-
-      expect(deliveredRequests).toEqual([]);
-      expect(result).toMatchObject({ allowed: false, approved: false });
-      expect(result.reason ?? "").toMatch(/Timeout/);
-    });
-
-    it("persists the picked scope and applies the button that follows it", async () => {
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        // The select sends its own interaction; the buttons that follow carry no scope.
-        {
-          topic: "ravi.inbound.interaction",
-          data: {
-            provider: "slack",
-            accountId: "main",
-            instanceId: "main",
-            channelId: "C123",
-            messageTs: "eph_seen_by_slack",
-            userId: OWNER_SLACK_USER,
-            actionId: SLACK_PERMISSION_GRANT_ACTION_SCOPE,
-            value: "$requestId|contact",
-            responseUrlId: "resp_scope",
-          },
-        },
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_scope", contactId: requester.id, chatId: chat.id });
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: true, approved: true });
-      // The card was re-rendered with the picked scope before the button was used.
-      expect(respondedSlack.length).toBeGreaterThanOrEqual(1);
-      expect(respondedSlack[0]?.responseUrlId).toBe("resp_scope");
-      expect(respondedSlack[0]?.payload.replace_original).toBe(true);
-      expect(JSON.stringify(respondedSlack[0]?.payload.blocks)).toContain("This contact (all chats)");
-      // The decision itself then finalized the clicker's card too.
-      expect(respondedSlack[respondedSlack.length - 1]?.payload.text).toContain("Approved by");
-      // Contact scope means the global contact tag, not a chat grant.
-      expect(getContact(requester.id)?.tags).toContain("permission-use-tool-bash");
-      expect(dbListContactChatGrants({ contactId: requester.id })).toEqual([]);
-      // The contact timeline names who approved: the verified person who clicked the card, not `system`.
-      const tagged = listContactEvents(requester.id, { limit: 20 }).items.find(
-        (event) => event.eventType === "profile.tag_added",
-      );
-      expect(tagged).toMatchObject({ actorType: "user", actorId: OWNER_SLACK_USER });
-      expect(tagged!.evidence).toMatchObject({ via: "approval.grant-card", channel: "slack" });
-    });
-
-    it("applies the grant once when the same click arrives twice", async () => {
-      delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      const click = slackClick({
-        userId: OWNER_SLACK_USER,
-        messageTs: "eph_seen_by_slack",
-        actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-      });
-      subscribeEvents = [click, click];
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_once", contactId: requester.id, chatId: chat.id });
-      await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      const rows = getDb().prepare("SELECT COUNT(*) AS count FROM permission_grant_applications").get() as {
-        count: number;
-      };
-      expect(rows.count).toBe(1);
-      await flushPermissionAuditEvents();
-      expect(auditEvents.filter((entry) => entry.topic === "ravi.audit.permission_grant")).toHaveLength(1);
-    });
-
-    it("does not let the blocked call through when the grant cannot be written", async () => {
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      // A tag with the derived profile name that permissions does not own.
-      dbCreateTagDefinition({ slug: "permission-use-tool-bash", label: "Bash fans", kind: "user", source: "manual" });
-      requestReplyResult = {
-        messageId: "eph_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          messageTs: "eph_seen_by_slack",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-
-      const context = seedDeniedContext({ contextId: "ctx_grant_fails", contactId: requester.id, chatId: chat.id });
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-
-      expect(result).toMatchObject({ allowed: false, approved: false });
-      expect(respondedSlack[respondedSlack.length - 1]?.payload.text ?? "").toContain("grant failed");
-    });
-
-    it("persists a failed grant before DM finalization and renders that failure from durable state", async () => {
-      seedSlackOwner();
-      const requester = seedRequester();
-      const chat = seedGrantChat();
-      dbCreateTagDefinition({ slug: "permission-use-tool-bash", label: "Bash fans", kind: "user", source: "manual" });
-      requestReplyResult = {
-        messageId: "dm_1",
-        deliveries: [{ userId: OWNER_SLACK_USER, kind: "dm", chatId: "D_OWNER", messageId: "dm_1" }],
-      };
-      subscribeEvents = [
-        slackClick({
-          userId: OWNER_SLACK_USER,
-          channelId: "D_OWNER",
-          messageTs: "dm_1",
-          actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        }),
-      ];
-      const context = seedDeniedContext({ contextId: "ctx_grant_dm_fails", contactId: requester.id, chatId: chat.id });
-      const result = await authorizeRuntimeContext({
-        context,
-        permission: "use",
-        objectType: "tool",
-        objectId: "Bash",
-        timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
-      });
-      expect(result).toMatchObject({ allowed: false, approved: false });
-      const requestId = extractDeliveredRequestId();
-      expect(getApprovalRequest(requestId)).toMatchObject({ decision: "approved", grantOutcome: "failed" });
-      expect(finalizedSlack[0]).toMatchObject({ requestId, chatId: "D_OWNER", messageId: "dm_1" });
-      const update = spyOn(slackTextSend, "updateSlackText").mockResolvedValue({
-        transport: "slack-native",
-        provider: "slack",
-        success: true,
-        status: "updated",
-        messageId: "dm_1",
-        raw: {},
-      });
-      try {
-        await finalizeStoredSlackApprovalDelivery({ requestId, messageId: "dm_1" });
-        expect(update.mock.calls[0]?.[0].text).toContain("grant failed");
-        expect(update.mock.calls[0]?.[0].text).not.toContain("Granted ");
-        expect(JSON.stringify(update.mock.calls[0]?.[0].blocks)).not.toContain('"type":"actions"');
-      } finally {
-        update.mockRestore();
-      }
-    });
-
-    it("keeps one card per agent when two agents serve the same contact", () => {
-      const base = {
-        capability: { permission: "use", objectType: "tool", objectId: "Bash" },
-        adminUserIds: [OWNER_SLACK_USER],
-        allowed: ["exact"] as const,
-        scopes: ["chat"] as const,
-      };
-      const forAgent = (agentId: string) =>
-        ({ ...base, targets: { contactId: "c1", chatId: "chat1", chatTags: [], agentId } }) as never;
-      expect(sameGrantTuple(forAgent("dev"), forAgent("dev"))).toBe(true);
-      expect(sameGrantTuple(forAgent("dev"), forAgent("ops"))).toBe(false);
-    });
-  });
-});
-
-describe("isFixedApprovalRefusalReason", () => {
-  const options = { permission: "execute", objectType: "slack", objectId: "conversations.create" };
-
-  it("accepts fixed text this service writes, including the no-grantor reason for the same request", () => {
-    expect(isFixedApprovalRefusalReason("Timeout — nenhuma resposta em 5 minutos.", "permission", options)).toBe(true);
-    expect(isFixedApprovalRefusalReason("Não há chat de origem para pedir aprovação.", "permission", options)).toBe(
-      true,
-    );
-    const noGrantor =
-      "Ninguém neste Slack pode aprovar execute:slack:conversations.create: nenhuma pessoa vinculada a um usuário do Slack tem a permissão execute:slack:conversations.create. Nenhum pedido foi enviado. Quem tem essa permissão precisa vincular o próprio usuário do Slack ao seu contato, ou conceder a permissão direto ao agente.";
-    expect(isFixedApprovalRefusalReason(noGrantor, "permission", options)).toBe(true);
-  });
-
-  it("accepts every shared refusal constant and nothing else fixed", () => {
-    for (const reason of Object.values(APPROVAL_REFUSAL_REASON)) {
-      expect(isFixedApprovalRefusalReason(reason, "permission", options)).toBe(true);
-    }
-    expect(isFixedApprovalRefusalReason(`${APPROVAL_REFUSAL_REASON.timeout} `, "permission", options)).toBe(false);
-  });
-
-  it("rejects exception text, a person's words and a no-grantor reason for another request", () => {
-    expect(isFixedApprovalRefusalReason("Error: connect ECONNREFUSED 10.0.0.1:8200", "permission", options)).toBe(
-      false,
-    );
-    expect(isFixedApprovalRefusalReason("não, isso apaga o canal do cliente", "permission", options)).toBe(false);
-    const other =
-      "Ninguém neste Slack pode aprovar execute:slack:chat.delete: nenhuma pessoa vinculada a um usuário do Slack tem a permissão execute:slack:chat.delete. Nenhum pedido foi enviado. Quem tem essa permissão precisa vincular o próprio usuário do Slack ao seu contato, ou conceder a permissão direto ao agente.";
-    expect(isFixedApprovalRefusalReason(other, "permission", options)).toBe(false);
   });
 });
 

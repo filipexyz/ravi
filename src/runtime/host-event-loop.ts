@@ -87,6 +87,12 @@ import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import { createQueuedRuntimeUserMessage, withoutTriggerAuthority } from "./delivery-queue.js";
 import {
+  acknowledgeRuntimeRestartNotice,
+  dropRuntimeRestartNotices,
+  type RuntimeRestartNotices,
+  runtimeEventAcknowledgesTurn,
+} from "./restart-notice.js";
+import {
   canRetainDirectInterruptedRequest,
   captureDirectInterruptedRequest,
   mayProjectDirectInterruptedRequest,
@@ -178,7 +184,12 @@ import type {
 } from "./types.js";
 import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
 import { buildRuntimeToolPresentation } from "./tool-presentation.js";
-import type { ChannelBackendPromptMetadata, ResponseContentPart, ResponseMediaAttachment } from "./message-types.js";
+import type {
+  ChannelBackendPromptMetadata,
+  ResponseContentPart,
+  ResponseMediaAttachment,
+  RuntimeLaunchPrompt,
+} from "./message-types.js";
 import {
   createApprovalWaitLeaseTracker,
   createToolLivenessLease,
@@ -1017,9 +1028,18 @@ export interface RunRuntimeEventLoopOptions {
   defaultRuntimeProviderId: RuntimeProviderId;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  /** Notices of restarts that cut a turn; a session reset drops the session's. */
+  restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
-  restartStashedSession?(input: { sessionName: string; reason: string }): void | Promise<void>;
+  restartStashedSession?(input: {
+    sessionName: string;
+    reason: string;
+    /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
+    cutSource?: RuntimeLaunchPrompt["source"];
+    /** The tool that was running when the runtime cut the turn. */
+    cutToolName?: string;
+  }): void | Promise<void>;
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /** Injectable scheduling dependencies for deterministic capacity-retry tests. */
   capacityRetryRuntime?: {
@@ -1100,6 +1120,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     instanceId,
     streamingSessions,
     stashedMessages,
+    restartNotices,
     safeEmit,
     drainPendingStarts,
     restartStashedSession,
@@ -3463,6 +3484,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         break;
       }
       if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
+      // The provider took the turn: only now is a restart notice written into it consumed.
+      if (runtimeEventAcknowledgesTurn(event.type)) acknowledgeRuntimeRestartNotice(streaming);
       if (event.type === "turn.complete") {
         const blockedComplete = resolveHostTurnCompleteAfterTools({
           provider: runtimeSession.provider,
@@ -4639,6 +4662,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             reason: "prompt_too_long_reset",
           });
           deleteSession(session.sessionKey);
+          // The new history has no cut in it: a notice still waiting would describe nothing.
+          dropRuntimeRestartNotices(restartNotices, sessionName);
           streaming._promptTooLong = false;
 
           // Notify the user that the session was reset (skip for sentinel)
@@ -5757,6 +5782,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             await restartStashedSession({
               sessionName,
               reason: restartStashedReason,
+              cutSource: streaming.currentSource,
+              cutToolName: streaming.currentToolName,
             });
           }
         } finally {
