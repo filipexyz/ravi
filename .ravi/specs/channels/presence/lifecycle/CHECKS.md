@@ -19,18 +19,19 @@
 - Account-name active target plus instance-id runtime source for the same Omni
   instance MUST renew/stop the existing heartbeat without fallback
   `typing=true` or duplicate pause.
-- `src/gateway-presence-differential.test.ts` MUST pass: each sequence (quiet turn,
-  two messages in the same DM, two chats in one session, notices before/during/after
-  the turn, a notice between two messages, the earlier turn's tool during the next
-  turn, merged batches, interruptions, a refused `setStatus`, a reply during the turn)
-  produces the exact `setStatus` requests listed; the lines marked `changed` are the
-  only ones that differ from `dev` 69e74cbbf. Run it with `PRESENCE_DIFF_OUT=<file>`
-  against two trees to compare them.
-- A background notice taken in before the person's message that is interrupted,
-  completes (with or without a message id) or answers silently while the person's
-  turn runs MUST NOT stop the person's presence; one taken in after it MUST stop it
-  at its end; a notice ending under a queued person's message id MUST NOT drop that
-  message (`src/gateway-session-trace.test.ts`).
+- `src/gateway-presence-differential.test.ts` MUST pass. Each row is one event
+  sequence through the gateway, the presence consumer step, the Slack status adapter
+  and the Slack Web API client, with the exact `setStatus` requests expected.
+- Rows marked `changed` are the only ones that differ from `dev` 69e74cbbf; record two
+  trees with `PRESENCE_DIFF_OUT=<file>` and compare.
+- The table covers: quiet turn; two messages in the same DM; two chats in one session;
+  notices before, during and after the turn; a notice between two messages; the earlier
+  turn's tool during the next turn; merged batches; interruptions; a refused
+  `setStatus`; a reply during the turn; the known limit of a second notice behind the
+  person.
+- `src/gateway-session-trace.test.ts` covers the notice rule with and without a message
+  id, queued, bounded by the deadline, the batch end, the id collision and the silent
+  answer.
 - Presence transitions MUST be queryable with
   `ravi sessions trace <session> --only presence`.
 - Presence transitions MUST be replayable from `ravi.presence.typing`.

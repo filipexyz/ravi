@@ -429,8 +429,9 @@ export class Gateway {
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
   /**
-   * Sessions where a background notice was taken in (`prompt.received`) while a person's turn was already
-   * running: that notice sits behind the person, so its end may close a batch that includes the person.
+   * Sessions where a background notice was taken in (`prompt.received`) after the last person's message was
+   * taken in: that notice sits behind the person, so a notice's end may close a batch that includes the
+   * person. The next person's receipt clears it.
    */
   private noticeBehindPersonTurn = new Set<string>();
   /**
@@ -1023,7 +1024,8 @@ export class Gateway {
   private keepPersonTurnAfterNoticeEnd(sessionName: string, source: PresenceTarget | undefined): boolean {
     if (this.runningPromptTurns.has(sessionName)) {
       // A notice taken in after the person's message may have run in the same batch, whose end carries the
-      // last message's source: its end is treated as the person's, as before.
+      // last message's source. A notice's end names no turn, so once any notice sits behind the person every
+      // notice end is treated as the person's, as before (even one from a notice taken in earlier).
       if (this.noticeBehindPersonTurn.has(sessionName)) return false;
       log.debug("Keeping presence for the person's turn after a background notice ended", { sessionName });
       if (!this.runningTurnSilenceStops.has(sessionName)) this.armRunningTurnSilenceStop(sessionName, source);
@@ -1267,7 +1269,6 @@ export class Gateway {
     this.activeRuntimeSessions.delete(sessionName);
     this.terminalRuntimeSessions.add(sessionName);
     this.presenceRenewedAt.delete(sessionName);
-    this.noticeBehindPersonTurn.delete(sessionName);
     this.runtimeActivitySequences.delete(sessionName);
     this.clearPostDeliveryRenewal(sessionName);
     this.clearInterruptedPresenceStop(sessionName);
@@ -2500,9 +2501,7 @@ export class Gateway {
     this.recordSeenPrompt(sessionName, data.type, data._source);
 
     if (this.isPresenceSuppressed(data._source)) {
-      if (data.type === "prompt.received" && this.runningPromptTurns.has(sessionName)) {
-        this.noticeBehindPersonTurn.add(sessionName);
-      }
+      if (data.type === "prompt.received") this.noticeBehindPersonTurn.add(sessionName);
       this.activeRuntimeSessions.delete(sessionName);
       this.presenceRenewedAt.delete(sessionName);
       this.runtimeActivitySequences.delete(sessionName);

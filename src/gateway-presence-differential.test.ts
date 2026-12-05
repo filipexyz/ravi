@@ -267,6 +267,40 @@ const SCENARIOS: Scenario[] = [
     ],
   },
   {
+    // Known limit (same as dev): a notice's end names no turn, so once a notice waits behind the person the end of
+    // the earlier notice is treated as the person's.
+    name: "a second notice taken in behind the person before the first notice ends (documented limit)",
+    steps: [
+      rt("received notice 1", "prompt.received", NOTICE),
+      rt("received A", "prompt.received", A),
+      rt("received notice 2", "prompt.received", NOTICE),
+      rt("interrupted notice 1", "turn.interrupted", NOTICE),
+      rt("complete A", "turn.complete", A),
+    ],
+    expected: [
+      ["received A", "DA", "100.001", "set"],
+      ["interrupted notice 1", "DA", "100.001", "clear"],
+    ],
+  },
+  {
+    name: "a notice behind one person's message, then the person's next message, then that notice ends",
+    changed:
+      "dev clears at that notice's end; the notice is ahead of the newer message, so it stays until that message's end",
+    steps: [
+      rt("received A", "prompt.received", A),
+      rt("received notice", "prompt.received", NOTICE),
+      rt("received B", "prompt.received", B_SAME_DM),
+      rt("complete notice", "turn.complete", NOTICE),
+      rt("complete B", "turn.complete", B_SAME_DM),
+    ],
+    expected: [
+      ["received A", "DA", "100.001", "set"],
+      ["received B", "DA", "100.001", "clear"],
+      ["received B", "DA", "100.002", "set"],
+      ["complete B", "DA", "100.002", "clear"],
+    ],
+  },
+  {
     name: "person's own interruption and pickup",
     steps: [
       rt("received A", "prompt.received", A),
