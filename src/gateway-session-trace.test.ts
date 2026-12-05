@@ -1304,23 +1304,6 @@ describe("Gateway session trace instrumentation", () => {
       expect(state.terminalRuntimeSessions.has(sessionName)).toBe(true);
       expect(state.runningTurnSilenceStops.has(sessionName)).toBe(false);
     });
-
-    it("lets the person's turn renew after a post while the notice still works", async () => {
-      const { sessionName, target, noticeTarget, personTarget, gateway } = setup();
-      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
-      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
-      // The notice is still running a tool when the app posts in the conversation.
-      await handleRuntimePresence(gateway, sessionName, { type: "tool.started", _source: noticeTarget });
-      emitted.length = 0;
-      await handleDeliveryObservation(gateway, sessionName, {
-        status: "delivered",
-        messageId: "1796470239.461629",
-        platformMessageId: "1796470239.461629",
-        target: { ...target },
-      });
-      await wait(1_200);
-      expect(presenceCalls()).toContain("set");
-    });
   });
 
   describe("a background notice never moves or stretches the person's indicator", () => {
@@ -1371,18 +1354,6 @@ describe("Gateway session trace instrumentation", () => {
         await wait(50);
       }
       // 400 ms of person silence, well past the 150 ms deadline: it stopped while notices kept ending.
-      expect(calls("DA", false)).toBeGreaterThan(0);
-    });
-
-    it("counts the deadline from the person's last activity, not from the notice's end", async () => {
-      const { sessionName, noticeTarget, personA, gateway } = setup();
-      (gateway as unknown as { runningTurnSilenceMs: number }).runningTurnSilenceMs = 300;
-      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
-      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
-      await wait(200);
-      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
-      await wait(200);
-      // 400 ms since the person's last activity (deadline 300 ms), 200 ms since the notice's end.
       expect(calls("DA", false)).toBeGreaterThan(0);
     });
 
