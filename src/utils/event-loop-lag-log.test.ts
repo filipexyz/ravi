@@ -245,3 +245,53 @@ describe("a long call site on the slow-query line", () => {
     }
   });
 });
+
+describe("comment markers inside strings, through the real logger (security review of a9135ca9, N1)", () => {
+  it("never prints a literal next to a -- or /* that sits inside another string", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      const statements = [
+        "SELECT '--', 'b'\n, 'SECRET_A'",
+        "SELECT '--x' AS a, col FROM t WHERE k = 'q'\nAND v = 'SECRET_B'",
+        "SELECT [a'b] FROM t WHERE c = 'SECRET_D'",
+        "SELECT \"x -- y\", 'SECRET_E'",
+        "SELECT '/* not a comment', 'SECRET_F'",
+        "SELECT 'it''s', 'SECRET_G'",
+        "SELECT 'line1\nline2', 'SECRET_H'",
+        "SELECT 1 /* never closes 'SECRET_I'",
+        "SELECT $tag$ SECRET_J $tag$, 2",
+        `SELECT ${"a, ".repeat(13_000)} 'SECRET_BIG' FROM t`,
+      ];
+      const window = createQueryTimeWindow(() => 0);
+      window.setRecording(true);
+      for (const sql of statements) {
+        window.record(sql, 70, () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/src/threads/wait.ts:3:1)`);
+        for (const level of ["info", "warn", "error"] as const) {
+          logger[level]("slow db query", {
+            ms: 70,
+            method: "get",
+            sql: normalizeSql(sql),
+            at: "src/threads/wait.ts:3",
+          });
+          expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).not.toContain("SECRET");
+        }
+      }
+      logger.warn("lag", topSqlFields(window.report(3)));
+      expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).not.toContain("SECRET");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("drops a call site that climbs out of the package", () => {
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      logger.error("slow db query", { ms: 6000, method: "get", at: "src/../../etc/passwd.ts:1" });
+      expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).not.toContain("passwd");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});

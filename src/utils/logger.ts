@@ -68,7 +68,7 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   const method = safeDiagnosticField(source, "method");
   if (typeof method === "string" && /^(run|get|all|values|iterate|exec)$/.test(method)) result.method = method;
   const at = safeDiagnosticField(source, "at");
-  if (typeof at === "string" && /^src\/[\w./-]{1,200}\.[cm]?[jt]s:\d{1,6}$/.test(at)) result.at = at;
+  if (typeof at === "string" && /^src\/(?!.*\.\.)[\w./-]{1,200}\.[cm]?[jt]s:\d{1,6}$/.test(at)) result.at = at;
   return result;
 }
 

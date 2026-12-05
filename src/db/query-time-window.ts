@@ -56,25 +56,76 @@ export interface QueryTimeReport {
 /** What a statement prints as when its text cannot be shown without risking a literal value. */
 export const UNSHOWN_SQL = "(statement not shown)";
 
+/** Where a quoted token that starts at `start` with `quote` ends (index after its closing quote), or -1 if it never closes. */
+function closingQuote(sql: string, start: number, quote: string): number {
+  let i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] === quote) {
+      // A doubled quote is an escaped quote inside the token.
+      if (sql[i + 1] === quote) {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 /**
  * Collapses whitespace and replaces every literal and comment, so the same statement with other values is one entry
- * and no value reaches a log line. It fails closed: comments are dropped, single- and double-quoted text (SQLite takes
- * an unknown double-quoted name as a string) becomes `?` even when it never closes, and if a quote still remains the
- * whole text is withheld.
+ * and no value reaches a log line.
+ *
+ * One left-to-right pass decides each token by its first character, so a `--` or `/*` inside a string is part of the
+ * string, and a quote inside a comment is part of the comment (two regex passes got both wrong: "SELECT '--', 'b'\n,
+ * 'SECRET'" printed SECRET). Single- and double-quoted text and dollar-quoted text become `?` (SQLite takes an
+ * unknown double-quoted name as a string); comments are dropped; bracket and backtick names stay. It fails closed: a
+ * string, name or block comment that never closes, or any quote left over, withholds the whole statement.
  */
 export function normalizeSql(sql: string): string {
-  const normalized = sql
-    // Comments first: they may hold anything, including quotes.
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, " ")
-    // Quoted text, closed or not (a literal that never closes runs to the end of the statement).
-    .replace(/'(?:[^']|'')*(?:'|$)/g, "?")
-    .replace(/"(?:[^"]|"")*(?:"|$)/g, "?")
+  let code = "";
+  let i = 0;
+  while (i < sql.length) {
+    const char = sql[i]!;
+    const next = sql[i + 1];
+    if (char === "'" || char === '"') {
+      const end = closingQuote(sql, i, char);
+      if (end < 0) return UNSHOWN_SQL;
+      code += "?";
+      i = end;
+    } else if (char === "-" && next === "-") {
+      const lineEnd = sql.indexOf("\n", i);
+      code += " ";
+      i = lineEnd < 0 ? sql.length : lineEnd;
+    } else if (char === "/" && next === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      if (end < 0) return UNSHOWN_SQL;
+      code += " ";
+      i = end + 2;
+    } else if (char === "$" && /^\$[A-Za-z_]*\$/.test(sql.slice(i, i + 64))) {
+      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i, i + 64))![0];
+      const end = sql.indexOf(tag, i + tag.length);
+      if (end < 0) return UNSHOWN_SQL;
+      code += "?";
+      i = end + tag.length;
+    } else if (char === "[" || char === "`") {
+      const end = char === "[" ? sql.indexOf("]", i + 1) : closingQuote(sql, i, "`") - 1;
+      if (end < 0) return UNSHOWN_SQL;
+      code += sql.slice(i, end + 1);
+      i = end + 1;
+    } else {
+      code += char;
+      i += 1;
+    }
+  }
+  const normalized = code
     // Every numeric literal form of SQLite (hex, decimal, leading dot, exponent, digit separators), but not digits
     // inside an identifier.
     .replace(/(?<![\w.])(?:0x[0-9a-f_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:e[+-]?\d[\d_]*)?)(?![\w.])/gi, "?")
     .replace(/\s+/g, " ")
     .trim();
+  // A quote can only survive inside a bracket or backtick name: never print it.
   if (/['"]/.test(normalized)) return UNSHOWN_SQL;
   return normalized.length > SQL_LENGTH ? `${normalized.slice(0, SQL_LENGTH)}…` : normalized;
 }
@@ -100,6 +151,8 @@ export function callSiteFromStack(stack: string | undefined, root: string = QUER
     const path = match[1]!.replace(/\\/g, "/");
     if (!path.startsWith(own)) continue;
     const file = `src/${path.slice(own.length)}`;
+    // A path that climbs out of the package is not a call site of this package.
+    if (file.split("/").includes("..")) continue;
     if (file === "src/router/router-db.ts" || file === "src/db/query-time-window.ts") continue;
     return `${file}:${match[2]}`;
   }

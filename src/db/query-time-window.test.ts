@@ -221,12 +221,20 @@ describe("query time window, review of 859379e8", () => {
   it("normalizes digit separators and fails closed on any quote it cannot place", () => {
     expect(normalizeSql("SELECT 1_024, 0x2_a")).toBe("SELECT ?, ?");
     expect(normalizeSql("SELECT * FROM t WHERE a = 'x' AND b = \"y\"")).toBe("SELECT * FROM t WHERE a = ? AND b = ?");
-    expect(normalizeSql("SELECT 'never closes")).toBe("SELECT ?");
+    expect(normalizeSql("SELECT 'never closes")).toBe(UNSHOWN_SQL);
     expect(normalizeSql("SELECT 1 -- it's here\nFROM t")).toBe("SELECT ? FROM t");
-    expect(normalizeSql("SELECT 1 /* it's here */ FROM t /* and 'here")).toBe("SELECT ? FROM t");
-    // A quote inside a backtick name is taken as a literal that runs to the end: nothing after it is printed.
-    expect(normalizeSql("SELECT `a'b` FROM secret_table")).toBe("SELECT `a?");
+    expect(normalizeSql("SELECT 1 /* it's here */ FROM t /* and 'here")).toBe(UNSHOWN_SQL);
+    // A quote inside a backtick name stays in the name, and a name holding a quote is never printed.
+    expect(normalizeSql("SELECT `a'b` FROM secret_table")).toBe(UNSHOWN_SQL);
     expect(normalizeSql("SELECT \"a\" || 'b'")).not.toMatch(/['"]/);
     expect(UNSHOWN_SQL).toBe("(statement not shown)");
+  });
+});
+
+describe("call sites that climb out of the package", () => {
+  it("are skipped", () => {
+    const stack =
+      "Error\n    at a (/opt/ravi/src/../../etc/passwd.ts:1:1)\n    at b (/opt/ravi/src/threads/wait.ts:7:1)";
+    expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/threads/wait.ts:7");
   });
 });
