@@ -605,6 +605,37 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
     for (const thread of [jobThenRename, renameThenJob, currentName]) expect(status(thread.requestId)).toBe("closed");
   });
 
+  it("known limit: a name another session took after a rename keeps the delivered thread open until that session's job ends", async () => {
+    const delivered = seedThread();
+    seedDelivered(delivered, now - 20 * 60_000, "reuse-d");
+    seedTurn(delivered, {
+      turnId: "reuse-0",
+      startedAt: now - 19 * 60_000,
+      completedAt: now - 19 * 60_000 + 3_000,
+      origin: "background",
+      silent: true,
+    });
+    const oldName = delivered.childName;
+    renameSessionName(delivered.childKey, `${oldName}-renamed`);
+    // Another session takes the name the first one released and runs its own job under it.
+    getOrCreateSession(`${parentKey}:thread:reuse-other`, "main", "/tmp/ravi", { name: oldName });
+    dbRegisterJob({
+      id: "job_reuse_other",
+      sessionName: oldName,
+      command: "sleep 1",
+      logPath: "/tmp/job_reuse_other.log",
+      pid: 1,
+    });
+
+    // The guard asks by name, not by owner: the other session's job holds the first thread open (the safe side).
+    await tick(now + 5 * 60_000);
+    expect(status(delivered.requestId)).toBe("open");
+    // It lasts only as long as that job: once it ends, the first thread closes.
+    dbFinishJob("job_reuse_other", { status: "succeeded", exitCode: 0, signal: null });
+    await tick(now + 10 * 60_000);
+    expect(status(delivered.requestId)).toBe("closed");
+  });
+
   it("closes the backlog of delivered threads in batches on the first ticks, without notices to the parent", async () => {
     const backlog = Array.from({ length: THREAD_AUTOCLOSE_PER_TICK + 2 }, (_, index) => {
       const thread = seedThread(now - 3 * 24 * 60 * 60_000);
