@@ -7222,6 +7222,25 @@ describe("Slack App Home", () => {
     expect(published[0]!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
   });
 
+  it("republishes the owner's panel on the refresh timer without any Slack event, and nobody else's", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const colleague = createContact({ phone: "5511900000098", name: "Colega", status: "allowed" });
+    linkContactIdentity(colleague.id, { channel: "slack", platformUserId: "U0COLLEAGUE", instanceId: "slack-main" });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(service.refreshOwnerOpsHomes()).resolves.toBe(1);
+
+    expect(published.map((entry) => entry.userId)).toEqual(["U123"]);
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+  });
+
   it("answers a refresh tap from a non-owner with the default Home, not the panel", async () => {
     seedHomeOwner({ tagOwner: false });
     const published: PublishedHome[] = [];
