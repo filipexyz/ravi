@@ -14,10 +14,11 @@ import type { ChannelOutboundFinalFailure, ChannelOutboundReceipt } from "../out
  * - `delivered`: the channel accepted it (terminal);
  * - `refused`: the channel refused it for good, or a policy suppressed it (terminal; never sent again).
  *
- * What the operator is shown is DERIVED from the row, never kept beside it: `completionNoticeState` says which
- * notice the current state owes (none, held, refused, or delivered after a hold), and each destination is written
- * with a key of that close and state, so a repeat after any crash is a no-op and a later state replaces the earlier
- * one (thread-lifecycle.ts, `reconcileThreadCompletionDeliveries`).
+ * `completionNoticeState` says which notice the current state owes (none, held, refused, or delivered after a hold).
+ * Each destination is written with a key of that close and state, then the row records what it shows (and where the
+ * Slack notice is): a crash between the two repeats a keyed no-op, and a destination already showing the state is
+ * never written again, even after the outbox and its receipts are pruned (thread-lifecycle.ts,
+ * `reconcileThreadCompletionDeliveries`).
  */
 
 /** A completion not confirmed by the channel after this long is reported as held (the channel may still send it). */
@@ -37,6 +38,11 @@ export interface ThreadCompletionDelivery {
   /** When the completion was reported held; kept after a later delivery or refusal. */
   heldAt: number | null;
   settledAt: number | null;
+  /** The notice state the Slack thread already shows (posted or edited to), and where that message is. */
+  slackShown: ThreadCompletionNoticeState | null;
+  slackMessageId: string | null;
+  /** The notice state the parent's inbox already holds. */
+  inboxShown: ThreadCompletionNoticeState | null;
   updatedAt: number;
 }
 
@@ -50,6 +56,9 @@ interface Row {
   handed_off_at: number | null;
   held_at: number | null;
   settled_at: number | null;
+  slack_shown: ThreadCompletionNoticeState | null;
+  slack_message_id: string | null;
+  inbox_shown: ThreadCompletionNoticeState | null;
   updated_at: number;
 }
 
@@ -64,6 +73,9 @@ function fromRow(row: Row): ThreadCompletionDelivery {
     handedOffAt: row.handed_off_at,
     heldAt: row.held_at,
     settledAt: row.settled_at,
+    slackShown: row.slack_shown,
+    slackMessageId: row.slack_message_id,
+    inboxShown: row.inbox_shown,
     updatedAt: row.updated_at,
   };
 }
@@ -157,12 +169,15 @@ export function getThreadCompletionDelivery(requestId: string, closeSequence: nu
   return row ? fromRow(row) : null;
 }
 
+/** The notice a row's state owes, in SQL (`completionNoticeState`). */
+const NOTICE_SQL = `CASE WHEN state IN ('held','refused') THEN state
+  WHEN state = 'delivered' AND held_at IS NOT NULL THEN 'delivered' END`;
+
 /**
  * Completions the reconciliation looks at, by state and never by age: handed off and still open (pending or held),
- * and every one whose state owes a notice (refused, or delivered after a hold). Showing a state is idempotent and
- * reads its destinations first, so a close whose notice already shows its state costs reads and writes nothing; a
- * close whose notice is stale is repaired however late the pass runs (a runner back after days still withdraws a
- * hold). Rows are not pruned: there is one per close of a thread asked for from a chat outside Slack.
+ * and every one whose owed notice a destination does not show yet (the row records what each destination shows), or
+ * whose Slack notice is shown but its message id is not recorded yet. A close whose destinations show its state is
+ * never selected again, however old: nothing about it is re-sent after the outbox and its receipts are pruned.
  */
 export function listThreadCompletionDeliveriesToReconcile(): ThreadCompletionDelivery[] {
   return (
@@ -170,11 +185,50 @@ export function listThreadCompletionDeliveriesToReconcile(): ThreadCompletionDel
       .prepare(
         `SELECT * FROM slack_thread_completion_delivery
          WHERE handed_off_at IS NOT NULL
-           AND (state IN ('pending','held','refused') OR (state = 'delivered' AND held_at IS NOT NULL))
+           AND (state IN ('pending','held')
+             OR (${NOTICE_SQL}) IS NOT slack_shown
+             OR (${NOTICE_SQL}) IS NOT inbox_shown
+             OR (slack_shown IS NOT NULL AND slack_message_id IS NULL))
          ORDER BY handed_off_at, request_id, close_sequence`,
       )
       .all() as Row[]
   ).map(fromRow);
+}
+
+/** Records what a destination now shows; called only after that destination's write was handed off. */
+export function markThreadCompletionShown(input: {
+  requestId: string;
+  closeSequence: number;
+  destination: "slack" | "inbox";
+  state: ThreadCompletionNoticeState;
+  now: number;
+}): void {
+  const column = input.destination === "slack" ? "slack_shown" : "inbox_shown";
+  executeWrite(getDb(), (db) =>
+    db
+      .prepare(
+        `UPDATE slack_thread_completion_delivery SET ${column} = ?, updated_at = ?
+         WHERE request_id = ? AND close_sequence = ?`,
+      )
+      .run(input.state, input.now, input.requestId, input.closeSequence),
+  );
+}
+
+/** Records where the Slack notice is, the first time its receipt says it (kept: the receipt is pruned later). */
+export function recordThreadCompletionNoticeMessage(input: {
+  requestId: string;
+  closeSequence: number;
+  messageId: string;
+  now: number;
+}): void {
+  executeWrite(getDb(), (db) =>
+    db
+      .prepare(
+        `UPDATE slack_thread_completion_delivery SET slack_message_id = COALESCE(slack_message_id, ?), updated_at = ?
+         WHERE request_id = ? AND close_sequence = ?`,
+      )
+      .run(input.messageId, input.now, input.requestId, input.closeSequence),
+  );
 }
 
 /**

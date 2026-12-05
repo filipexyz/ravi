@@ -27,7 +27,9 @@ import { dbGetChat, dbSetSetting, dbUpsertChat, getDb } from "../../router/route
 import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
 import { listInboxItems } from "../../session-inbox/store.js";
 import {
+  CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS,
   claimChannelOutboundReceipt,
+  pruneExpiredChannelOutboundReceipts,
   recordChannelOutboundFinalFailure,
   recordChannelOutboundSent,
 } from "../outbound-receipts.js";
@@ -39,7 +41,11 @@ import {
   settleThreadCompletionDelivery,
   THREAD_COMPLETION_HELD_AFTER_MS,
 } from "./thread-completion-delivery.js";
-import { saveChannelOutboundPublishJob } from "../outbound-publish-outbox.js";
+import {
+  markChannelOutboundPublishJobPublished,
+  prunePublishedChannelOutboundPublishJobs,
+  saveChannelOutboundPublishJob,
+} from "../outbound-publish-outbox.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
   buildCompletionForAskingChat,
@@ -1359,6 +1365,82 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
       expect(pendingCompletionTitles()).toEqual(["conclusão entregue"]);
     });
   }
+
+  /** Runs the runner's real 14-day pruning of the outbox and the receipts, as seen from `days` later. */
+  function pruneOutboxAndReceipts(days: number): void {
+    for (const job of getDb().prepare("SELECT idempotency_key FROM channel_outbound_publish_jobs").all() as Array<{
+      idempotency_key: string;
+    }>) {
+      markChannelOutboundPublishJobPublished(job.idempotency_key, Date.now());
+    }
+    const later = Date.now() + days * 24 * 60 * 60_000;
+    const cutoff = later - CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS;
+    expect(prunePublishedChannelOutboundPublishJobs(cutoff, later)).toBeGreaterThan(0);
+    pruneExpiredChannelOutboundReceipts(cutoff, later);
+  }
+  const rawPostsOf = (jobs: ChannelOutboundJob[], key: string) =>
+    jobs.filter((job) => job.request.idempotencyKey === key && job.request.content.type === "text");
+
+  for (const days of [8, 30]) {
+    it(`tells a refusal whose notice was lost, however late the next pass runs (resumed ${days} days later)`, async () => {
+      const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+      const ok = withRealOutbox(dependencies, jobs);
+      await closeSlackThread(child, "Trabalho pronto", ok);
+      recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+      await reconcileThreadCompletionDeliveries(dyingBeforeNoticeHandOff(dependencies, jobs));
+      expect(completionOf()!.state).toBe("refused");
+      expect(posts(jobs)).toHaveLength(0);
+
+      const resumed = { ...ok, now: () => Date.now() + days * 24 * 60 * 60_000 };
+      await reconcileThreadCompletionDeliveries(resumed);
+      await reconcileThreadCompletionDeliveries(resumed);
+
+      expect(rawPostsOf(jobs, noticeKeyOf())).toHaveLength(1);
+      expect(pendingCompletionTitles()).toEqual(["conclusão não entregue"]);
+    });
+  }
+
+  it("never posts a refusal notice twice, even after the runner prunes the outbox and the receipts (day 30)", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const ok = withRealOutbox(dependencies, jobs);
+    await closeSlackThread(child, "Trabalho pronto", ok);
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+    await reconcileThreadCompletionDeliveries(ok);
+    receiptSent(noticeKeyOf(), "1796500000.000904");
+    await reconcileThreadCompletionDeliveries(ok);
+    expect(completionOf()).toMatchObject({ slackShown: "refused", slackMessageId: "1796500000.000904" });
+
+    pruneOutboxAndReceipts(15);
+    const resumed = { ...ok, now: () => Date.now() + 30 * 24 * 60 * 60_000 };
+    await reconcileThreadCompletionDeliveries(resumed);
+    await reconcileThreadCompletionDeliveries(resumed);
+
+    expect(rawPostsOf(jobs, noticeKeyOf())).toHaveLength(1);
+    expect(edits(jobs)).toHaveLength(0);
+    expect(completionItems()).toHaveLength(1);
+  });
+
+  it("withdraws a hold by editing the message it recorded, after the runner pruned its receipt (day 30)", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const ok = withRealOutbox(dependencies, jobs);
+    await closeSlackThread(child, "Trabalho pronto", ok);
+    await reconcileThreadCompletionDeliveries(later(ok));
+    receiptSent(noticeKeyOf(), "1796500000.000905");
+    await reconcileThreadCompletionDeliveries(later(ok));
+    expect(completionOf()!.slackMessageId).toBe("1796500000.000905");
+
+    pruneOutboxAndReceipts(15);
+    receiptSent(completionOf()!.idempotencyKey);
+    const resumed = { ...ok, now: () => Date.now() + 30 * 24 * 60 * 60_000 };
+    await reconcileThreadCompletionDeliveries(resumed);
+    await reconcileThreadCompletionDeliveries(resumed);
+
+    expect(completionOf()!.state).toBe("delivered");
+    expect(rawPostsOf(jobs, noticeKeyOf())).toHaveLength(1);
+    expect(edits(jobs)).toHaveLength(1);
+    expect(edits(jobs)[0]!.request.content).toMatchObject({ providerMessageId: "1796500000.000905" });
+    expect(pendingCompletionTitles()).toEqual(["conclusão entregue"]);
+  });
 
   it("converges to refused when a refusal whose record was lost is refused again on the next attempt", async () => {
     const { child, jobs, dependencies } = await threadAskedByAnotherSession();

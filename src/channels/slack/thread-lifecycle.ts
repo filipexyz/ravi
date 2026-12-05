@@ -22,7 +22,7 @@ import { bindChildRunSession, isChildRunSurfaceRef, markChildRunLaunched } from 
 import { handOffClosingThreadFollows } from "../../triggers/follow-owner.js";
 import { clearTriggersRefreshPending, markTriggersRefreshPending } from "../../triggers/refresh-intent.js";
 import { frozenThreadAttentionCallerContextId, prepareThreadAttentionNotice } from "./thread-attention-admission.js";
-import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
+import { publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
 import { getChannelOutboundFinalFailure, getChannelOutboundReceipt } from "../outbound-receipts.js";
 import {
   completionNoticeState,
@@ -30,7 +30,9 @@ import {
   getThreadCompletionDelivery,
   listThreadCompletionDeliveriesToReconcile,
   markThreadCompletionHandedOff,
+  markThreadCompletionShown,
   prepareThreadCompletion,
+  recordThreadCompletionNoticeMessage,
   settleThreadCompletionDelivery,
   type ThreadCompletionDelivery,
   type ThreadCompletionNoticeState,
@@ -1854,11 +1856,6 @@ function completionNoticeKey(delivery: ThreadCompletionDelivery): string {
   return `slack-thread-completion-notice:${delivery.requestId}:${delivery.closeSequence}`;
 }
 
-function publishedText(job: ChannelOutboundJob | undefined): string | undefined {
-  const content = job?.request.content as { text?: unknown } | undefined;
-  return typeof content?.text === "string" ? content.text : undefined;
-}
-
 async function handOff(
   publish: NonNullable<SlackThreadLifecycleDependencies["publishOutbound"]>,
   job: ChannelOutboundJob,
@@ -1895,49 +1892,62 @@ async function showThreadCompletionState(
     suppressPresence: true,
   };
 
-  // Slack: one notice message per close. The first state that needs it posts it (the outbox freezes that text); a
-  // later state edits the same message once its receipt says where it is.
+  const now = dependencies.now?.() ?? Date.now();
+  const at = { requestId: delivery.requestId, closeSequence: delivery.closeSequence, now };
+
+  // Slack: ONE notice message per close. The first state that needs it posts it; a later state edits that message by
+  // the id recorded on the row (read once from the post's receipt, which the runner prunes later). A message already
+  // showing the state is never posted or edited again.
   const noticeKey = completionNoticeKey(delivery);
-  const posted = getChannelOutboundPublishJob(noticeKey);
-  if (!posted) {
-    await handOff(
-      publish,
-      buildChannelTextOutboundJob({
-        requestId: noticeKey,
-        emitId: noticeKey,
-        idempotencyKey: noticeKey,
-        sessionName,
-        text,
-        target,
-      }),
-      `Slack thread completion notice (${delivery.requestId})`,
-    );
-  } else if (publishedText("job" in posted ? posted.job : undefined) !== text) {
-    const messageId = getChannelOutboundReceipt(noticeKey)?.platformMessageId;
-    if (messageId) {
-      const edit = buildChannelChatActionJob({
-        sessionName,
-        requestId: `${noticeKey}:${state}`,
-        target,
-        content: { type: "chat_action", actionId: "message.edit", providerMessageId: messageId, text },
-      });
-      if (!getChannelOutboundPublishJob(edit.request.idempotencyKey)) {
-        await handOff(publish, edit, `Slack thread completion notice edit (${delivery.requestId})`);
-      }
+  let messageId = delivery.slackMessageId;
+  if (!messageId && delivery.slackShown) {
+    messageId = getChannelOutboundReceipt(noticeKey)?.platformMessageId ?? null;
+    if (messageId) recordThreadCompletionNoticeMessage({ ...at, messageId });
+  }
+  if (delivery.slackShown !== state) {
+    if (delivery.slackShown === null) {
+      await handOff(
+        publish,
+        buildChannelTextOutboundJob({
+          requestId: noticeKey,
+          emitId: noticeKey,
+          idempotencyKey: noticeKey,
+          sessionName,
+          text,
+          target,
+        }),
+        `Slack thread completion notice (${delivery.requestId})`,
+      );
+      markThreadCompletionShown({ ...at, destination: "slack", state });
+    } else if (messageId) {
+      await handOff(
+        publish,
+        buildChannelChatActionJob({
+          sessionName,
+          requestId: `${noticeKey}:${state}`,
+          target,
+          content: { type: "chat_action", actionId: "message.edit", providerMessageId: messageId, text },
+        }),
+        `Slack thread completion notice edit (${delivery.requestId})`,
+      );
+      markThreadCompletionShown({ ...at, destination: "slack", state });
     }
-    // Not sent yet: the edit waits for the message's receipt (a later pass), so it never lands before the post.
+    // Shown but not sent yet: the edit waits for the message's receipt (a later pass), never a second post.
   }
 
   // Inbox: one current item per close; a later state supersedes the pending item of the earlier one.
-  enqueueInboxItem({
-    targetSessionName: record.parentSessionName ?? record.parentSessionKey,
-    sourceKind: "thread",
-    sourceRef: record.childSessionName ?? record.childSessionKey ?? record.requestId,
-    title: `Slack thread ${slackThreadTitle(record) ?? record.requestId}: ${COMPLETION_NOTICE_TITLE[state]}`,
-    body: withThreadLink(record, text),
-    supersedeKey: noticeKey,
-    onceKey: `${noticeKey}:${state}`,
-  });
+  if (delivery.inboxShown !== state) {
+    enqueueInboxItem({
+      targetSessionName: record.parentSessionName ?? record.parentSessionKey,
+      sourceKind: "thread",
+      sourceRef: record.childSessionName ?? record.childSessionKey ?? record.requestId,
+      title: `Slack thread ${slackThreadTitle(record) ?? record.requestId}: ${COMPLETION_NOTICE_TITLE[state]}`,
+      body: withThreadLink(record, text),
+      supersedeKey: noticeKey,
+      onceKey: `${noticeKey}:${state}`,
+    });
+    markThreadCompletionShown({ ...at, destination: "inbox", state });
+  }
 }
 
 export async function deliverSlackThreadParentReturn(

@@ -2135,7 +2135,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
 
     -- The completion of a thread asked for from a chat outside Slack, one row per close
     -- (thread-completion-delivery.ts): the text frozen before the outbox hand-off and a state that only moves forward
-    -- (pending, held, then delivered or refused). The operator's notices are derived from it, not stored here.
+    -- (pending, held, then delivered or refused). The notice each destination already shows, and the Slack notice's
+    -- message id, live on the row: the outbox and its receipts are pruned after 14 days, the proof of a notice is not.
     -- Written only by this release; no legacy writer.
     CREATE TABLE IF NOT EXISTS slack_thread_completion_delivery (
       request_id      TEXT NOT NULL REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
@@ -2148,6 +2149,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       handed_off_at   INTEGER,
       held_at         INTEGER,
       settled_at      INTEGER,
+      slack_shown     TEXT CHECK(slack_shown IN ('held','refused','delivered')),
+      slack_message_id TEXT,
+      inbox_shown     TEXT CHECK(inbox_shown IN ('held','refused','delivered')),
       updated_at      INTEGER NOT NULL,
       PRIMARY KEY (request_id, close_sequence)
     );
