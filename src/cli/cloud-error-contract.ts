@@ -20,6 +20,27 @@ import { projectPageDomainSetups } from "../pages/domain-setup.js";
 import { turnLinkContract } from "../identity-link/turn-link-copy.js";
 import { TurnRefusalError, turnRefusalDetails } from "../cloud-auth/turn-refusal.js";
 import { payloadInvalidIssues, sanitizePayloadInvalidMessage } from "./payload-error-message.js";
+import {
+  consoleRefusalNextStep,
+  describeConsoleRefusal,
+  projectConsoleRefusal,
+  type ConsoleRefusal,
+} from "./console-refusal.js";
+
+/** Codes where the Console says which rule refused; the others keep their catalog copy. */
+const REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "PAYLOAD_INVALID",
+  "PROJECT_ACCESS_DENIED",
+  "ORG_ACCESS_DENIED",
+  "PUBLISH_NOT_ALLOWED",
+  "CONFLICT",
+  "NOT_FOUND",
+]);
+
+/** The rule the Console named for this refusal, shape-checked; `undefined` when it named none (an older Console). */
+function consoleRefusalOf(error: CloudAuthError): ConsoleRefusal | undefined {
+  return REFUSAL_CODES.has(error.code) ? projectConsoleRefusal(error.details) : undefined;
+}
 
 export function commandOperation(group: string, command: string): string {
   if (group === "_root") return command;
@@ -28,14 +49,22 @@ export function commandOperation(group: string, command: string): string {
 
 /** Map provider/auth failures into the global CLI exit taxonomy without losing their stable code. */
 export function cloudErrorToContractError(op: string, error: CloudAuthError): ContractError {
-  const issues = error.code === "PAYLOAD_INVALID" ? payloadInvalidIssues(error.message, error.issues) : error.issues;
+  const refusal = consoleRefusalOf(error);
+  const baseIssues =
+    error.code === "PAYLOAD_INVALID" ? payloadInvalidIssues(error.message, error.issues) : error.issues;
+  const issues =
+    baseIssues ??
+    (refusal && refusal.field
+      ? [{ path: [refusal.field], code: refusal.reason, message: refusal.rule ?? refusal.reason }]
+      : undefined);
   const connectorTurn = connectorTurnCopy(error);
   const domainSetup =
     error.code === "DOMAIN_SETUP_REQUIRED" ? projectPageDomainSetups(error.details?.setups) : undefined;
   const turnLink = turnLinkErrorCopy(error);
   const turnRefusal = turnRefusalErrorCopy(error);
-  const message =
+  const headline =
     turnRefusal?.message ?? turnLink?.message ?? connectorTurn?.message ?? publicMessage(error.code, error.message);
+  const message = refusal ? `${headline} ${describeConsoleRefusal(refusal)}` : headline;
   return new ContractError(
     op,
     error.code,
@@ -51,7 +80,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         retryable: isRetryableCloudAuthError(error),
         ...(error.status !== undefined ? { status: error.status } : {}),
         ...(issues ? { issues } : {}),
-        suggestedAction: suggestedAction(error.code),
+        suggestedAction: (refusal && consoleRefusalNextStep(refusal)) ?? suggestedAction(error.code),
         ...(domainSetup ? { domainSetup } : {}),
         ...(connectorTurn?.details ?? {}),
         ...(turnLink?.details ?? {}),
@@ -92,6 +121,7 @@ function cloudFailureDiagnostic(op: string, error: CloudAuthError, message: stri
     messages.push(projected);
     const projectedSource =
       local !== undefined ||
+      (current === error && consoleRefusalOf(current) !== undefined) ||
       current.code === "DOMAIN_SETUP_REQUIRED" ||
       (current.code === "PAYLOAD_INVALID" && sanitizePayloadInvalidMessage(current.message) !== undefined);
     if (!projectedSource && current.message !== projected) messages.push("[redacted:provider.body]");
