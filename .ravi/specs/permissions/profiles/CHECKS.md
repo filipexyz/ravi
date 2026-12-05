@@ -120,8 +120,9 @@ capability: profiles
 - When a provider-owned system tag from source `permissions` contains the
   missing capability, `permissions check` and command-access denial guidance
   MUST name that tag in `preferredPath.suggestedTags`.
-- Permission approval prompts MUST say the approval is for the current context
-  only and point recurring access to provider-owned profile/tag policy.
+- A runtime refusal for a missing capability MUST name the capability and
+  point recurring access to provider-owned profile/tag policy; no approval
+  prompt is sent.
 - The installed `ravi-system-permissions-manager` skill MUST teach agents to
   materialize/check first, ask for provider-owned profiles/tags for recurring
   access, and avoid `full-access` except break-glass.

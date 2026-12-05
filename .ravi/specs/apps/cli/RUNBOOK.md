@@ -60,7 +60,7 @@ For code inside `src/cli/commands`:
    ravi context whoami --json
    ```
 
-4. App checks or requests the narrow capability:
+4. App checks the narrow capability (a missing one is refused; nobody is asked):
 
    ```bash
    ravi context check <permission> <object-type> <object-id> --json

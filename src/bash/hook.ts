@@ -590,10 +590,11 @@ function canWithBashContext(
   objectType: string,
   objectId: string,
 ): boolean {
-  // A person who can grant it approved this capability for this context (the
-  // approval service adds it with `source: "approval"`). It holds for that
-  // context whatever the agent's ceiling says: otherwise an approved command is
-  // asked for, approved, and still refused.
+  // A capability persisted with `source: "approval"` by a context approved
+  // before 04/12/2026, when a runtime turn could still be approved in the chat.
+  // Nothing adds it now (a missing capability is refused, nobody is asked); the
+  // branch only honors those contexts until they expire, and goes with the
+  // removal of the approval card code.
   if (hasApprovalGrant(ctx, permission, objectType, objectId)) return true;
   // Resolved agent-identity / delegated turns use the live executor ceiling so
   // `ravi agents permissions` expansions and reductions apply on the next

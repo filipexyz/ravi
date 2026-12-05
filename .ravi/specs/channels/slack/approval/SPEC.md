@@ -38,8 +38,11 @@ normative: true
 
 ## Intent
 
-Native Slack permission, plan, and spec approvals MUST resolve through
-authorized Block Kit Approve/Reject buttons, sent privately to the people
+A runtime turn that lacks a capability is refused at once and asks nobody
+(owner decision, 04/12/2026: "essas autorizações não podem mais chegar. ou
+passa, ou falha"; see `permissions/provider-runtime`): it never produces a
+permission card. Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); they change in later PRs. The approvals that still use this mechanism MUST resolve
+through authorized Block Kit Approve/Reject buttons, sent privately to the people
 who can grant the request and to nobody else. WhatsApp/Omni keep
 reaction/reply UX. Every channel MUST enforce the same server-side grantor
 rule: only an actor who already has authority to grant the requested
@@ -106,12 +109,13 @@ grant fails at once instead of holding the turn.
   expired, already decided by someone else (naming who), or unknown request
   (card replaced). A second click from whoever decided MUST stay silent.
   These answers MUST NOT decide or grant anything.
-- A capability granted by approval (`source: "approval"` on the context)
-  MUST be honored by the Bash check for that context, even when the agent's
-  live ceiling does not include it, and MUST cover only what was approved.
-- While an authorization waits on a person, the running tool's inactivity
-  window MUST cover the approval window (`APPROVAL_GATED_TOOL_TIMEOUT_MS`)
-  and return to the tool's own window when the wait ends.
+- A runtime turn without a capability MUST NOT wait on a person: it is
+  refused before any card, so no capability is granted by approval to a
+  runtime context.
+- While an approval that still exists waits on a person,
+  the running tool's inactivity window MUST cover the approval window
+  (`APPROVAL_GATED_TOOL_TIMEOUT_MS`) and return to the tool's own window when
+  the wait ends.
 - Inbound approval interactions MUST reuse `ravi.inbound.interaction` and
   MUST NOT create a session prompt or runtime turn.
 
@@ -119,8 +123,9 @@ grant fails at once instead of holding the turn.
 
 - Only people who can grant the request receive the Slack card, privately.
 - A request nobody in the Slack can grant is refused at once, without a card.
-- An authorized Slack Approve click grants the pending capability without
-  timeout, and an approved executable runs.
+- An authorized Slack Approve click approves the pending request without
+  timeout.
+- A runtime turn without a capability is refused with no card in any chat.
 - Every click gets a private answer.
 - An authorized Slack Reject click denies the request and persists no
   capability.
