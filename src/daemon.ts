@@ -52,6 +52,7 @@ import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js"
 import { startCronRunner, stopCronRunner } from "./cron/index.js";
 import { revokeOrphanedShellCronContexts } from "./cron/shell-context.js";
 import { startLocalWatchRunner, stopLocalWatchRunner } from "./watch/local-runner.js";
+import { reconcileRuntimeTreesAtBoot } from "./runtime/runtime-tree.js";
 import { startGhFollowMaintenanceRunner, stopGhFollowMaintenanceRunner } from "./hooks/gh-follow-sweep.js";
 import { repairThreadBoundPageCommentFollows } from "./pages/comment-follow.js";
 import { repairOrphanContactChatGrants } from "./permissions/contact-merge-grants.js";
@@ -588,6 +589,15 @@ export async function startDaemon() {
   // Before any gateway listens: a shell cron key whose issuing process is gone
   // must not be usable against this daemon.
   revokeOrphanedShellCronKeysAtBoot();
+  // Before any runtime starts: the runtimes of the previous daemon are gone, so the
+  // tool calls they left running (bun test, builds) are ended by their watchdogs (05/12).
+  try {
+    reconcileRuntimeTreesAtBoot();
+  } catch (error) {
+    log.warn("Could not reconcile runtime tree marks at boot; leftover tool calls end at the wrapper deadline", {
+      error,
+    });
+  }
   // Before the trigger runner loads: its subscriptions read the repaired owners.
   repairThreadBoundPageCommentFollowsAtBoot();
   repairOrphanContactChatGrantsAtBoot();

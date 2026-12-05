@@ -75,8 +75,70 @@ if [ "${1:-}" = "--__watchdog" ]; then
     return 1
   }
 
-  # Espera o prazo em fatias de 2 s: se o runner some (cancelamento forçado, KILL),
-  # o watchdog para junto em vez de dormir até o prazo.
+  wd_group_alive() {
+    # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
+    # O runner (pid == pgid) não conta: ele espera o fim do watchdog; contam os membros do comando.
+    wd_scan=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || return 0
+    printf '%s\n' "$wd_scan" | awk -v g="$wd_runner_pid" '$2 == g && $1 != g && $3 !~ /^Z/ { f = 1 } END { exit !f }'
+  }
+
+  # O runtime (Claude, pi) que pediu esta chamada ainda vive? O daemon mantém
+  # `<estado>/runtime-trees/<token>` enquanto ele vive (src/runtime/runtime-tree.ts) e o
+  # apaga quando ele termina, por qualquer motivo. Sem token, ou token fora do formato,
+  # não há como saber: conta como vivo (só o prazo vale), nunca como encerrado.
+  wd_tree_token=${RAVI_RUNTIME_TREE:-}
+  case "$wd_tree_token" in
+    rt_????????????????????????????????) ;;
+    *) wd_tree_token='' ;;
+  esac
+  case "$wd_tree_token" in
+    *[!a-z0-9_]*) wd_tree_token='' ;;
+  esac
+  wd_tree_file=${RAVI_STATE_DIR:-${HOME:-/tmp}/.ravi}/runtime-trees/$wd_tree_token
+  wd_runtime_gone() {
+    [ -n "$wd_tree_token" ] || return 1
+    [ ! -e "$wd_tree_file" ]
+  }
+
+  # Registro de cada grupo encerrado sem o runner (sobras ou runtime encerrado): uma linha
+  # por grupo em `<estado>/jobs/reaped.log`, com motivo, grupo, sessão e os comandos vivos.
+  wd_reaped_log=${RAVI_STATE_DIR:-${HOME:-/tmp}/.ravi}/jobs/reaped.log
+  wd_record_reap() {
+    mkdir -p "${wd_reaped_log%/*}" 2>/dev/null
+    wd_members=$(ps -A -o pgid= -o pid= -o command= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { $1 = ""; sub(/^ +/, ""); printf "%s; ", substr($0, 1, 160) }')
+    printf '%s reason=%s pgid=%s session=%s tree=%s members=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$wd_runner_pid" "${RAVI_SESSION_NAME:-}" "$wd_tree_token" "$wd_members" >>"$wd_reaped_log" 2>/dev/null
+  }
+  # Existe processo (não zumbi) com pid igual ao id do grupo? Falha de `ps` conta como "existe":
+  # na dúvida, o grupo pode ser alheio e não é sinalizado.
+  wd_leader_present() {
+    wd_lstat=$(ps -o stat= -p "$wd_runner_pid" 2>/dev/null)
+    wd_lcode=$?
+    [ "$wd_lcode" -gt 1 ] && return 0
+    case "$wd_lstat" in '' | Z*) return 1 ;; esac
+    return 0
+  }
+  # Encerra as sobras de um grupo sem líder: TERM, até 5 s, KILL. Antes de cada sinal, o grupo
+  # continua sem líder (senão o id pode ter mudado de dono).
+  wd_end_group() {
+    wd_leader_present && return 0
+    kill -s TERM -- "-$wd_runner_pid" 2>/dev/null || return 0
+    wd_start=$(date +%s)
+    while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
+      sleep 0.2
+    done
+    if wd_group_alive && ! wd_leader_present; then
+      kill -s KILL -- "-$wd_runner_pid" 2>/dev/null
+    fi
+    return 0
+  }
+
+  # Espera o prazo em fatias de 2 s. A cada fatia:
+  # - o runtime dono da chamada terminou e a chamada não virou job: encerra agora (05/12:
+  #   um `bun test` girou 5h45 depois de o runtime que o lançou ter acabado);
+  # - o runner saiu e não sobrou ninguém no grupo: nada a vigiar;
+  # - o runner saiu mas sobrou processo no grupo (`( ... ) &` dentro do comando): o prazo
+  #   continua valendo para as sobras.
+  wd_reason=deadline
   wd_sleep=''
   trap 'kill "$wd_sleep" 2>/dev/null; exit 0' TERM
   while [ "$wd_left_ms" -gt 0 ]; do
@@ -86,12 +148,36 @@ if [ "${1:-}" = "--__watchdog" ]; then
     wd_sleep=$!
     wait "$wd_sleep" 2>/dev/null || exit 0
     wd_left_ms=$((wd_left_ms - wd_slice))
-    wd_runner_ok || exit 0
+    if [ ! -e "$wd_detach" ] && wd_runtime_gone; then
+      wd_reason=runtime_ended
+      break
+    fi
+    wd_runner_ok || wd_group_alive || exit 0
   done
 
-  # O comando já terminou por conta própria: nada a fazer.
-  [ -s "$wd_exit" ] && exit 0
-  wd_runner_ok || exit 0
+  # O comando principal já terminou (exit gravado ou runner fora): só restam sobras no grupo.
+  # Só sinaliza um grupo SEM líder: enquanto o grupo tem membro, o id dele não volta a ser pid de
+  # outro processo, e o watchdog o viu com membros na fatia anterior. Um líder vivo que não é o
+  # runner desta run é um grupo ALHEIO que reusou o pid: nada é sinalizado.
+  # Também é o destino quando o comando principal sai no instante do prazo (ou do fim do
+  # runtime): o runner fica com o claim e deixa o watchdog vigiar as sobras, então o watchdog
+  # não pode simplesmente sair.
+  wd_handle_leftovers() {
+    i=0
+    while wd_runner_ok && [ "$i" -lt 50 ]; do
+      sleep 0.2
+      i=$((i + 1))
+    done
+    wd_runner_ok && exit 0
+    wd_leader_present && exit 0
+    wd_group_alive || exit 0
+    wd_record_reap "leftover_$wd_reason"
+    wd_end_group
+    exit 0
+  }
+  if [ -s "$wd_exit" ] || ! wd_runner_ok; then
+    wd_handle_leftovers
+  fi
 
   # O prazo só vale com PROVA POSITIVA de que o comando está vivo neste instante: o pid
   # publicado pelo runner existe, não é zumbi, é filho do runner e está no grupo dele. Falha
@@ -107,20 +193,14 @@ if [ "${1:-}" = "--__watchdog" ]; then
     [ "${2:-}" = "$wd_runner_pid" ] && [ "${3:-}" = "$wd_runner_pid" ] || return 1
     kill -s 0 "$wd_cp" 2>/dev/null
   }
-  wd_cmd_alive || exit 0
-  mkdir "$wd_exit.claim" 2>/dev/null || exit 0
+  wd_cmd_alive || wd_handle_leftovers
+  mkdir "$wd_exit.claim" 2>/dev/null || wd_handle_leftovers
   # Prova de novo logo depois de tomar o claim: se o comando saiu neste intervalo, devolve o
   # claim e deixa o exit natural valer.
   if ! wd_cmd_alive; then
     rmdir "$wd_exit.claim" 2>/dev/null
-    exit 0
+    wd_handle_leftovers
   fi
-  wd_group_alive() {
-    # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
-    # O runner (pid == pgid) não conta: ele espera o fim do watchdog; contam os membros do comando.
-    wd_scan=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || return 0
-    printf '%s\n' "$wd_scan" | awk -v g="$wd_runner_pid" '$2 == g && $1 != g && $3 !~ /^Z/ { f = 1 } END { exit !f }'
-  }
   # CPU dos processos vivos do grupo no instante do prazo (soma de `ps time`; `d-hh:mm:ss` conta os dias).
   ps -A -o pgid= -o time= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { v = $2; days = 0; if (index(v, "-")) { split(v, d, "-"); days = d[1]; v = d[2] } n = split(v, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; t += days * 86400 + s } END { printf "%.2f\n", t }' >"$wd_exit.cpu" 2>/dev/null
 
@@ -132,7 +212,15 @@ if [ "${1:-}" = "--__watchdog" ]; then
     rmdir "$wd_exit.claim" 2>/dev/null
     exit 0
   fi
-  printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
+  # Prazo: `.deadline` (exit 124). Runtime encerrado: `.runtime_ended` (exit 143) e uma linha no registro.
+  if [ "$wd_reason" = runtime_ended ]; then
+    wd_code=143
+    printf '%s\n' 1 >"$wd_exit.runtime_ended" 2>/dev/null
+    wd_record_reap runtime_ended
+  else
+    wd_code=124
+    printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
+  fi
   wd_start=$(date +%s)
   while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
     sleep 0.2
@@ -149,8 +237,8 @@ if [ "${1:-}" = "--__watchdog" ]; then
   # Sobrou membro vivo (KILL falhou ou foi pulado por dúvida de identidade): fica registrado.
   wd_group_alive && printf '%s\n' 1 >"$wd_exit.survivors" 2>/dev/null
 
-  # O runner pode ter morrido no KILL sem gravar o exit: o prazo fecha o job com 124.
-  printf '%s\n' 124 >"$wd_exit.part" 2>/dev/null &&
+  # O runner pode ter morrido no KILL sem gravar o exit: o watchdog fecha o job (124 prazo, 143 runtime encerrado).
+  printf '%s\n' "$wd_code" >"$wd_exit.part" 2>/dev/null &&
     mv "$wd_exit.part" "$wd_exit" 2>/dev/null
   if [ -e "$wd_detach" ]; then
     wd_job_id=$(cat "$wd_job_file" 2>/dev/null || true)
@@ -224,7 +312,14 @@ if [ "${1:-}" = "--__runner" ]; then
   case "$detach_elapsed_ms" in
     '' | *[!0-9]*) detach_elapsed_ms=0 ;;
   esac
-  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.survivors" "$runner_exit.cpu" "$runner_exit.cmdpid" 2>/dev/null
+  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.runtime_ended" "$runner_exit.survivors" "$runner_exit.cpu" "$runner_exit.cmdpid" 2>/dev/null
+
+  # Membros vivos do grupo do runner além dele mesmo (não zumbis). Falha de `ps` conta como
+  # "sobrou": o watchdog fica e decide com a prova dele.
+  runner_leftovers_alive() {
+    runner_scan=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || return 0
+    printf '%s\n' "$runner_scan" | awk -v g="$$" '$2 == g && $1 != g && $3 !~ /^Z/ { f = 1 } END { exit !f }'
+  }
 
   wd_pid=''
   if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
@@ -289,16 +384,25 @@ if [ "${1:-}" = "--__runner" ]; then
   # desfecho é 124; se o runner ganhou, o watchdog nunca age.
   if [ -n "$wd_pid" ]; then
     if mkdir "$runner_exit.claim" 2>/dev/null; then
-      kill "$wd_pid" 2>/dev/null
+      # O comando principal saiu. Se ficou processo no grupo (`( ... ) &`, `cmd &`), o watchdog
+      # segue vigiando essas sobras até o prazo ou o fim do runtime; senão, não há o que vigiar.
+      if runner_leftovers_alive; then
+        rmdir "$runner_exit.claim" 2>/dev/null
+      else
+        kill "$wd_pid" 2>/dev/null
+      fi
     else
       i=0
-      while [ ! -s "$runner_exit.deadline" ] && [ "$i" -lt 10 ]; do
+      while [ ! -s "$runner_exit.deadline" ] && [ ! -s "$runner_exit.runtime_ended" ] && [ "$i" -lt 10 ]; do
         sleep 0.2
         i=$((i + 1))
       done
       if [ -s "$runner_exit.deadline" ]; then
         wait "$wd_pid" 2>/dev/null
         runner_code=124
+      elif [ -s "$runner_exit.runtime_ended" ]; then
+        wait "$wd_pid" 2>/dev/null
+        runner_code=143
       else
         kill "$wd_pid" 2>/dev/null
       fi
