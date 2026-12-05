@@ -325,6 +325,30 @@ describe("detach deadline", () => {
     expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
   }, 30_000);
 
+  it("a command that already exited with 37 before the deadline keeps 37 even if the runner only resumes after the deadline", async () => {
+    const { id, registered } = await runDetached("sleep 1; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "2500" } });
+    // Runner parado: o comando sai com 37 (vira zumbi, não colhido) bem antes do prazo (2,8 s) e o
+    // watchdog vence o relógio com o runner ainda parado. O comando já tinha terminado: vale o 37.
+    process.kill(registered.pid!, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 4_300));
+    process.kill(registered.pid!, "SIGCONT");
+    const finished = await settled(id);
+    expect(finished.exitCode).toBe(37);
+    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
+  }, 40_000);
+
+  it("the watchdog stops with the runner: a forced (KILL) cancel does not leave it sleeping until the deadline", async () => {
+    const { id, registered } = await runDetached("trap '' TERM; while :; do sleep 0.2; done", {
+      env: { RAVI_JOBS_DEADLINE_MS: "600000" },
+    });
+    const runner = new JobsRunner({ notifySession: async () => undefined });
+    expect(await runner.killJob(id)).toBe(true);
+    await settled(id, 20_000);
+    await new Promise((resolve) => setTimeout(resolve, 4_500));
+    const listing = spawnSync("ps", ["-A", "-o", "command="], { encoding: "utf8" }).stdout;
+    expect(listing.includes(`--__watchdog`) && listing.includes(`${registered.logPath}.exit `)).toBe(false);
+  }, 40_000);
+
   it("a lost claim means the natural exit wins: the deadline never stamps 124 over a command that already decided", async () => {
     const { id, registered } = await runDetached("sleep 2.2; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "1000" } });
     // Quem decide primeiro toma o claim; aqui ele é tomado por fora para fixar a ordem sem relógio.

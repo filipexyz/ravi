@@ -60,16 +60,35 @@ if [ "${1:-}" = "--__watchdog" ]; then
   wd_detach=${3:-/dev/null}
   wd_job_file=${4:-/dev/null}
   wd_deadline_ms=${5:-0}
-  wd_total_s=${6:-0}
+  wd_left_ms=${6:-0}
 
-  sleep "$wd_total_s" &
-  wd_sleep=$!
+  # Espera o prazo em fatias de 2 s: se o runner some (cancelamento forçado, KILL),
+  # o watchdog para junto em vez de dormir até o prazo.
+  wd_sleep=''
   trap 'kill "$wd_sleep" 2>/dev/null; exit 0' TERM
-  wait "$wd_sleep" 2>/dev/null || exit 0
+  while [ "$wd_left_ms" -gt 0 ]; do
+    wd_slice=2000
+    [ "$wd_left_ms" -lt 2000 ] && wd_slice=$wd_left_ms
+    sleep "$(printf '%d.%03d' $((wd_slice / 1000)) $((wd_slice % 1000)))" &
+    wd_sleep=$!
+    wait "$wd_sleep" 2>/dev/null || exit 0
+    wd_left_ms=$((wd_left_ms - wd_slice))
+    kill -s 0 "$wd_runner_pid" 2>/dev/null || exit 0
+  done
 
   # O comando já terminou por conta própria: nada a fazer.
   [ -s "$wd_exit" ] && exit 0
   kill -s 0 "$wd_runner_pid" 2>/dev/null || exit 0
+
+  # O prazo só vale com o comando VIVO no instante do prazo. O comando é o filho do
+  # runner que está no grupo do runner (o watchdog tem sessão própria): se ele já saiu
+  # (zumbi, ainda não colhido por um runner atrasado, ou já colhido), o exit natural é
+  # o que vale, mesmo que o runner ainda não o tenha gravado. Falha de `ps` não impede o prazo.
+  if wd_cmd_scan=$(ps -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null); then
+    if ! printf '%s\n' "$wd_cmd_scan" | awk -v r="$wd_runner_pid" '$2 == r && $3 == r && $4 !~ /^Z/ { f = 1 } END { exit !f }'; then
+      exit 0
+    fi
+  fi
   mkdir "$wd_exit.claim" 2>/dev/null || exit 0
   printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
 
@@ -188,12 +207,11 @@ if [ "${1:-}" = "--__runner" ]; then
       exit 126
     fi
     total_ms=$((deadline_ms + detach_elapsed_ms))
-    total_s=$(printf '%d.%03d' $((total_ms / 1000)) $((total_ms % 1000)))
     if command -v setsid >/dev/null 2>&1; then
-      setsid "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_s" </dev/null >/dev/null 2>&1 &
+      setsid "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_ms" </dev/null >/dev/null 2>&1 &
     else
       perl -MPOSIX -e 'POSIX::setsid() >= 0 or exit 111; exec @ARGV or exit 127' -- \
-        "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_s" </dev/null >/dev/null 2>&1 &
+        "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_ms" </dev/null >/dev/null 2>&1 &
     fi
     wd_pid=$!
   fi
