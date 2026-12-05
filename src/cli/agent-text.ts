@@ -18,9 +18,10 @@
  * - Errors keep their contract (code, cause, next step, retryable, mayHaveRun, requestId) and are worded the same way.
  */
 
-import { stripVTControlCharacters } from "node:util";
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../channels/slack/thread-request-identity.js";
 import type { ContractErrorEnvelope } from "./agent-contract.js";
+import { isRec, one, type Rec, type Renderer, type RenderResult, sessionLabel, str } from "./agent-text-format.js";
+import { READ_RENDERERS, isReadResult } from "./agent-text-reads.js";
 
 /**
  * The env a daemon-spawned automation carries (`RAVI_AUTOMATION_PRINCIPAL_ENV` in `src/runtime/turn-origin.ts`; a test
@@ -53,38 +54,6 @@ export function isAgentTurnTextOutput(env: NodeJS.ProcessEnv = process.env): boo
   if (env.RAVI_APP_ID?.trim()) return false;
   if (env[AUTOMATION_PRINCIPAL_ENV]?.trim()) return false;
   return true;
-}
-
-type Rec = Record<string, unknown>;
-/**
- * Lines to print, null to print the JSON as before, or `incomplete`: the answer lacks what the fact needs, so the
- * text says so and what to check, and the JSON follows it unchanged (no claim from a partial answer, no fact lost).
- */
-type RenderResult = string[] | null | { incomplete: string[] };
-type Renderer = (payload: Rec, input: Rec) => RenderResult;
-
-function isRec(value: unknown): value is Rec {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-/** One line, no control characters, bounded. A value never breaks the "fact on the first line" shape. */
-function one(value: unknown, max = 240): string {
-  const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
-  const flat = stripVTControlCharacters(raw)
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-
-/** A present string field, already flattened to one bounded line (ids, names, urls, shas). */
-function str(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? one(value, 400) : null;
-}
-
-function sessionLabel(ref: unknown): string | null {
-  if (!isRec(ref)) return null;
-  return str(ref.sessionName) ?? str(ref.sessionKey);
 }
 
 function runtimeLabel(child: Rec): string | null {
@@ -425,7 +394,10 @@ const renderJobsKill: Renderer = (p) => {
     : [`job ${one(p.id, 80)}: nada a parar, já terminou (${one(p.status, 20)})`];
 };
 
-/** Fatia 1: the commands agents call most. Keyed by `<group path> <command>` as in `commandOperation`. */
+/**
+ * The commands agents call most, keyed by `<group path> <command>` as in `commandOperation`. Fatia 1: threads,
+ * handoffs, publish and jobs; fatia 2 (`agent-text-reads.ts`): the reads measured next in the turn audit.
+ */
 const RENDERERS: Record<string, Renderer> = {
   "sessions create-thread": renderCreateThread,
   "sessions thread-send": renderThreadSend,
@@ -439,10 +411,15 @@ const RENDERERS: Record<string, Renderer> = {
   "jobs tail": renderJobsTail,
   "jobs wait": renderJobsWait,
   "jobs kill": renderJobsKill,
+  ...READ_RENDERERS,
 };
 
 /** Reads can be repeated with --json to see the detail; every other renderer is a write. */
 const READ_OPS = new Set(["sessions handoffs", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
+
+function isRead(op: string, payload: Rec): boolean {
+  return READ_OPS.has(op) || isReadResult(op, payload);
+}
 
 export function hasAgentTextRenderer(op: string): boolean {
   return Object.hasOwn(RENDERERS, op);
@@ -473,7 +450,7 @@ export function renderAgentSuccessText(op: string, body: string, input: Rec = {}
   if (result && !Array.isArray(result))
     return `${[...result.incomplete, JSON.stringify(payload, null, 2)].join("\n")}\n`;
   if (!result || result.length === 0 || !result[0]?.trim()) return null;
-  return `${[...result, READ_OPS.has(op) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE].join("\n")}\n`;
+  return `${[...result, isRead(op, payload) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE].join("\n")}\n`;
 }
 
 /**

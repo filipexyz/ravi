@@ -307,3 +307,16 @@ test identity and platform evidence, not only totals.
   boolean, and the thread-send window promised only on a fresh `queued` receipt with a known dedupe kind (a
   duplicate or a send confirmed after a timeout says the time left is unknown). The create-thread replay window
   reads `SLACK_THREAD_REPLAY_WINDOW_MS`; its mutant to a literal `2 min` is equivalent while the constant is 120 s.
+- Agent-turn text, fatia 2: `bun test src/cli/agent-text-reads.test.ts src/cli/agent-text-cli.test.ts` proves, for
+  `sessions threads|read|trace`, `self whoami`, `daemon status|logs`, `apps run`, `skills show|list`, `cron list|show`
+  and `permissions inventory`, that fixtures with the live gateway's shapes print the fact on the first line and the
+  read footer; a payload without the expected shape (and a body that is not JSON) keeps the JSON; planted context
+  ids, credential ids and fingerprints, runtime session params, trace payloads and blobs and bundle paths never reach
+  the text; terminal control sequences are stripped from multi-line content; a long or multi-line value never breaks
+  the first line; `apps run` is a read only with `mutating: false`; `daemon logs --clear|--path` and `permissions
+  inventory --code` keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
+  and an app process and `RAVI_CLI_OUTPUT=json` keep it, and `self whoami` never prints the context id. Guards with a
+  killed mutant: the thread turn state, a message kept multi-line, the trace time order, `codeStale`, the `daemon
+  logs` action gate, `apps run` read only when declared, the app's stderr, control sequences stripped, the orphaned
+  grant warning, the first line of a skill description, the context id out of `whoami`, and the cron owner when it
+  does not run as the operator.

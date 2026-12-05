@@ -332,3 +332,53 @@ describe("ravi CLI in an agent turn: review fixes", () => {
     expect(omitted.stdout).not.toContain("publicado e conferido");
   }, 90_000);
 });
+
+describe("fatia 2 through the real CLI", () => {
+  const THREADS = {
+    includeClosed: false,
+    parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+    threads: [{ childSessionName: "main-t-9", requestId: "thr_9", status: "open", title: "nove", wait: null }],
+  };
+  const WHOAMI = {
+    identity: {
+      contextId: "ctx_cli_planted",
+      kind: "turn-runtime",
+      agentId: "main",
+      sessionName: "main-t-9",
+      metadata: {},
+    },
+    actor: { status: "ok", data: { actorType: "contact", contactId: "c_9" } },
+    chat: { status: "missing", reason: "no chat" },
+    route: { status: "missing", reason: "no route" },
+  };
+
+  it("sessions threads prints the list as text; --json is the gateway JSON byte for byte", async () => {
+    const socket = await gateway(() => Response.json(THREADS));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    expect(lines[0]).toBe("1 thread(s) abertas de main");
+    expect(lines[1]).toStartWith("- main-t-9 · open");
+    expect(lines.at(-1)).toBe("detalhe completo: repita com --json");
+    const json = await runCli(["sessions", "threads", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(THREADS, null, 2)}\n`);
+  }, 60_000);
+
+  it("self whoami prints who and where, never the context id", async () => {
+    const socket = await gateway(() => Response.json(WHOAMI));
+    const result = await runCli(["self", "whoami"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toBe("agente main na sessão main-t-9 · contexto turn-runtime");
+    expect(result.stdout).toContain("chat: indisponível (no chat)");
+    expect(result.stdout).not.toContain("ctx_cli_planted");
+  }, 60_000);
+
+  it("an app process and RAVI_CLI_OUTPUT=json keep the JSON for the new reads", async () => {
+    const socket = await gateway(() => Response.json(THREADS));
+    const expected = `${JSON.stringify(THREADS, null, 2)}\n`;
+    const app = await runCli(["sessions", "threads"], socket, { RAVI_APP_ID: "blog" });
+    expect(app.stdout).toBe(expected);
+    const forced = await runCli(["sessions", "threads"], socket, { RAVI_CLI_OUTPUT: "json" });
+    expect(forced.stdout).toBe(expected);
+  }, 90_000);
+});

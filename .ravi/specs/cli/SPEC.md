@@ -284,7 +284,19 @@ details and policy outcome:
   OpenAPI do not change; `--json` stays the only contract for scripts, crons
   and apps. `RAVI_CLI_OUTPUT=json` in a process with a runtime context key
   behaves as `--json` for the result and for errors. The operator's terminal
-  keeps its output.
+  keeps its output. Fatia 2 (`src/cli/agent-text-reads.ts`) adds the reads
+  measured next in the turn audit: `sessions threads|read|trace`, `self
+  whoami`, `daemon status|logs`, `apps run`, `skills show|list`, `cron
+  list|show` and `permissions inventory`. A read's own content (a message, a
+  log line, a skill, an app's stdout and stderr, a cron message) is printed
+  as written, multi-line, without terminal control sequences; every other
+  value stays one bounded line. The text MUST NOT print context ids or keys,
+  credential ids or fingerprints, runtime session parameters, trace payloads
+  and blobs, or process bundle paths, even when the JSON carries them. `apps
+  run` is a read only when the operation declares `mutating: false`; an
+  undeclared operation is worded as a write. A failed app operation says so on
+  the first line and prints the app's stderr. `daemon logs --clear|--path` and
+  `permissions inventory --code` keep the JSON.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution

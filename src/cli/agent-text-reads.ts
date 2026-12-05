@@ -1,0 +1,482 @@
+/**
+ * Fatia 2 of the agent-turn text: the reads agents call most after the thread and job commands (turn audit of
+ * 04–05/12: sessions threads, sessions read, apps run, sessions trace, self whoami, skills, daemon status and logs,
+ * permissions inventory, cron). Same contract as `agent-text.ts`: only fields of the JSON the caller already received,
+ * the fact on the first line, JSON as before when the shape is not the expected one, `--json` untouched.
+ *
+ * What a renderer never prints, even when the JSON carries it: context ids and keys, credential ids or fingerprints,
+ * runtime session parameters, bundle paths and cwd of other processes. Those stay behind `--json`.
+ */
+
+import {
+  block,
+  count,
+  isRec,
+  one,
+  type Rec,
+  type Renderer,
+  sessionLabel,
+  str,
+  utcDateTime,
+  utcTime,
+} from "./agent-text-format.js";
+
+function minutesSince(ms: unknown, now: number): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
+  const minutes = Math.round((now - ms) / 60_000);
+  return minutes >= 0 ? `há ${minutes} min` : null;
+}
+
+function runtimeOf(runtime: unknown): string | null {
+  if (!isRec(runtime)) return null;
+  const parts = [
+    [str(runtime.provider), str(runtime.model)].filter(Boolean).join("/"),
+    str(runtime.effort) ? `effort ${one(runtime.effort, 20)}` : "",
+    str(runtime.thinking) ? `thinking ${one(runtime.thinking, 20)}` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.map((part) => one(part, 80)).join(" ") : null;
+}
+
+// ---------------------------------------------------------------------------------------------------- sessions threads
+
+const renderThreads: Renderer = (p) => {
+  if (!Array.isArray(p.threads) || !p.threads.every(isRec)) return null;
+  const threads = p.threads as Rec[];
+  if (!threads.every((thread) => (str(thread.childSessionName) || str(thread.requestId)) && str(thread.status)))
+    return null;
+  const parent = sessionLabel(p.parentSession);
+  const scope = p.includeClosed === true ? "incluindo fechadas" : "abertas";
+  if (threads.length === 0) return [`nenhuma thread ${scope}${parent ? ` de ${one(parent, 120)}` : ""}`];
+  const now = Date.now();
+  const lines = [`${threads.length} thread(s) ${scope}${parent ? ` de ${one(parent, 120)}` : ""}`];
+  for (const thread of threads) {
+    const name = str(thread.childSessionName) ?? str(thread.requestId)!;
+    const parts = [name, one(thread.status, 20)];
+    if (str(thread.title)) parts.push(`"${one(thread.title, 100)}"`);
+    const runtime = runtimeOf(thread.runtime);
+    if (runtime) parts.push(runtime);
+    if (thread.childSessionMissing === true) parts.push("SESSÃO DA THREAD NÃO ENCONTRADA");
+    if (isRec(thread.turnHealth) && str(thread.turnHealth.state)) {
+      const health = thread.turnHealth;
+      const since = minutesSince(health.since, now);
+      parts.push(
+        `turno ${one(health.state, 20)}${str(health.reason) ? ` (${one(health.reason, 80)})` : ""}${since ? ` ${since}` : ""}`,
+      );
+    }
+    if (isRec(thread.wait) && str(thread.wait.kind)) {
+      const wait = thread.wait;
+      const since = minutesSince(wait.since, now);
+      parts.push(
+        `espera ${one(wait.kind, 30)}${str(wait.ref) ? ` ${one(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+      );
+    }
+    const decisions = count(thread.openDecisionCount);
+    if (decisions) parts.push(`${decisions} decisão(ões) aberta(s)`);
+    const answers = count(thread.pendingAnswerCount);
+    if (answers) parts.push(`${answers} resposta(s) pendente(s)`);
+    if (isRec(thread.parentReturn) && thread.parentReturn.pending === true) parts.push("retorno ao pai pendente");
+    const updated = minutesSince(thread.updatedAt, now);
+    if (updated) parts.push(`atualizada ${updated}`);
+    if (str(thread.closedAt) || typeof thread.closedAt === "number")
+      parts.push(`fechada ${utcDateTime(thread.closedAt) ?? one(thread.closedAt, 40)}`);
+    if (str(thread.requestId) && str(thread.childSessionName)) parts.push(`pedido ${one(thread.requestId, 80)}`);
+    lines.push(`- ${parts.join(" · ")}`);
+  }
+  lines.push('leia: ravi sessions read <thread> --count 5 · instrua: ravi sessions thread-send <thread> "<instrução>"');
+  return lines;
+};
+
+// ------------------------------------------------------------------------------------------------------ sessions read
+
+const renderRead: Renderer = (p) => {
+  if (!Array.isArray(p.messages) || !p.messages.every(isRec)) return null;
+  const messages = p.messages as Rec[];
+  if (!messages.every((message) => str(message.role) && typeof message.text === "string")) return null;
+  const session = isRec(p.session) ? (str(p.session.name) ?? str(p.session.sessionKey)) : null;
+  const total = count(p.totalMessages);
+  const lines = [
+    `${messages.length}${total !== null ? ` de ${total}` : ""} mensagem(ns)${session ? ` da sessão ${one(session, 120)}` : ""}${messages.length > 0 ? " (da mais antiga para a mais nova)" : ""}`,
+  ];
+  if (isRec(p.transcript) && p.transcript.available === false)
+    lines.push(`histórico indisponível${str(p.transcript.reason) ? `: ${one(p.transcript.reason, 200)}` : ""}`);
+  for (const message of messages) {
+    const when = str(message.time) ?? str(message.createdAt);
+    const header = [
+      one(message.role, 20),
+      when ? one(when, 40) : null,
+      message.id !== undefined ? `id ${one(message.id, 40)}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    lines.push(`--- ${header}`);
+    // The message is the content asked for: printed as written, not flattened.
+    lines.push(block(message.text as string) || "(vazia)");
+  }
+  if (messages.length > 0) lines.push("---");
+  return lines;
+};
+
+// ----------------------------------------------------------------------------------------------------- sessions trace
+
+function traceEventLine(event: Rec): string {
+  const parts = [`${utcTime(event.timestamp) ?? "?"} ${one(event.eventType, 60)}`];
+  if (str(event.status)) parts.push(one(event.status, 20));
+  if (str(event.preview)) parts.push(one(event.preview, 160));
+  if (typeof event.durationMs === "number") parts.push(`${Math.round(event.durationMs)} ms`);
+  if (str(event.error)) parts.push(`erro: ${one(event.error, 240)}`);
+  return parts.join(" · ");
+}
+
+function traceTurnLine(turn: Rec): string {
+  const parts = [`${utcTime(turn.startedAt) ?? "?"} turno ${one(turn.turnId, 60)} ${one(turn.status, 20)}`];
+  const runtime = runtimeOf(turn);
+  if (runtime) parts.push(runtime);
+  if (typeof turn.inputTokens === "number" || typeof turn.outputTokens === "number")
+    parts.push(`tokens ${turn.inputTokens ?? "?"} entrada / ${turn.outputTokens ?? "?"} saída`);
+  if (str(turn.outputState)) parts.push(`saída ${one(turn.outputState, 20)}`);
+  if (typeof turn.completedAt === "number" && typeof turn.startedAt === "number")
+    parts.push(`${Math.round((turn.completedAt - turn.startedAt) / 1000)} s`);
+  if (str(turn.abortReason)) parts.push(`abortado: ${one(turn.abortReason, 160)}`);
+  if (str(turn.error)) parts.push(`erro: ${one(turn.error, 240)}`);
+  return parts.join(" · ");
+}
+
+const renderTrace: Renderer = (p) => {
+  const trace = p.trace;
+  if (!isRec(trace) || !Array.isArray(trace.events) || !Array.isArray(trace.turns)) return null;
+  const events = trace.events.filter(isRec);
+  const turns = trace.turns.filter(isRec);
+  if (events.length !== trace.events.length || turns.length !== trace.turns.length) return null;
+  if (!events.every((event) => str(event.eventType) && typeof event.timestamp === "number")) return null;
+  if (!turns.every((turn) => str(turn.turnId) && typeof turn.startedAt === "number")) return null;
+  const session = str(trace.sessionName) ?? str(trace.sessionKey) ?? str(trace.session) ?? "?";
+  const items = [
+    ...events.map((event) => ({ at: event.timestamp as number, line: traceEventLine(event) })),
+    ...turns.map((turn) => ({ at: turn.startedAt as number, line: traceTurnLine(turn) })),
+  ].sort((a, b) => a.at - b.at);
+  const filters = isRec(trace.filters) ? trace.filters : {};
+  const day = items.length > 0 ? new Date(items[0]!.at).toISOString().slice(0, 10) : null;
+  const lines = [
+    `trace de ${one(session, 120)}: ${events.length} evento(s), ${turns.length} turno(s)${typeof filters.limit === "number" ? ` (limite ${filters.limit})` : ""}${day ? ` · ${day}, horários UTC` : ""}`,
+  ];
+  if (items.length === 0) lines.push("nenhuma linha no trace para esse filtro");
+  for (const item of items) lines.push(item.line);
+  if (isRec(p.explanation)) {
+    const explanation = p.explanation;
+    const findings = Array.isArray(explanation.findings) ? explanation.findings.filter(isRec) : [];
+    lines.push(`diagnóstico: ${one(explanation.status, 30)} · ${findings.length} achado(s)`);
+    for (const finding of findings) {
+      const at = utcTime(finding.timestamp);
+      lines.push(
+        `- ${one(finding.severity, 20)} ${one(finding.code, 60)}: ${one(finding.title, 160)}${str(finding.detail) ? ` (${one(finding.detail, 160)})` : ""}${at ? ` às ${at}` : ""}${str(finding.turnId) ? ` turno ${one(finding.turnId, 60)}` : ""}`,
+      );
+      if (str(finding.hint)) lines.push(`  dica: ${one(finding.hint, 240)}`);
+    }
+  }
+  lines.push(
+    isRec(p.explanation)
+      ? "prompts, payloads e blobs saem com --json"
+      : "prompts, payloads e blobs saem com --json; o diagnóstico, com --explain",
+  );
+  return lines;
+};
+
+// --------------------------------------------------------------------------------------------------------- self whoami
+
+function sectionStatus(section: unknown): { ok: boolean; data: Rec | null; reason: string | null } {
+  if (!isRec(section)) return { ok: false, data: null, reason: null };
+  return {
+    ok: section.status === "ok",
+    data: isRec(section.data) ? section.data : null,
+    reason: str(section.reason) ?? str(section.status),
+  };
+}
+
+const renderWhoami: Renderer = (p) => {
+  const identity = p.identity;
+  if (!isRec(identity) || !str(identity.kind)) return null;
+  const meta = isRec(identity.metadata) ? identity.metadata : {};
+  const lines = [
+    `agente ${one(identity.agentId ?? "?", 80)} na sessão ${one(str(identity.sessionName) ?? str(identity.sessionKey) ?? "?", 120)} · contexto ${one(identity.kind, 40)}`,
+  ];
+  const runtime = runtimeOf({ provider: meta.runtimeProvider, model: meta.runtimeModel, effort: meta.runtimeEffort });
+  if (runtime) lines.push(`runtime: ${runtime}`);
+  const actor = sectionStatus(p.actor);
+  if (actor.ok && actor.data) {
+    const who = [
+      one(actor.data.actorType, 20),
+      str(actor.data.contactId) ? `contato ${one(actor.data.contactId, 60)}` : null,
+      str(actor.data.agentId) ? `agente ${one(actor.data.agentId, 60)}` : null,
+      str(meta.actorDisplayName) ? `"${one(meta.actorDisplayName, 80)}"` : null,
+    ].filter(Boolean);
+    lines.push(`quem pediu este turno: ${who.join(" ")}`);
+  } else lines.push(`quem pediu este turno: indisponível${actor.reason ? ` (${one(actor.reason, 160)})` : ""}`);
+  const chat = sectionStatus(p.chat);
+  const chatData = chat.data && isRec(chat.data.chat) ? chat.data.chat : null;
+  if (chat.ok && chatData)
+    lines.push(
+      `chat: ${[one(chatData.channel, 20), one(chatData.chatType, 20), one(chatData.id, 80), str(chatData.instanceId) ? `instância ${one(chatData.instanceId, 60)}` : null].filter(Boolean).join(" · ")}`,
+    );
+  else lines.push(`chat: indisponível${chat.reason ? ` (${one(chat.reason, 160)})` : ""}`);
+  const route = sectionStatus(p.route);
+  const routeData = route.data && isRec(route.data.boundRoute) ? route.data.boundRoute : null;
+  if (route.ok && routeData) lines.push(`rota: ${one(routeData.id ?? routeData.routeId ?? "?", 80)}`);
+  else lines.push(`rota: nenhuma${route.reason ? ` (${one(route.reason, 160)})` : ""}`);
+  const expires = utcDateTime(identity.expiresAt);
+  if (expires) lines.push(`este contexto vale até ${expires}`);
+  if (Array.isArray(p.nextReads) && p.nextReads.length > 0)
+    lines.push(
+      `mais: ${p.nextReads
+        .filter((read) => typeof read === "string")
+        .map((read) => one(read, 80))
+        .join(" · ")}`,
+    );
+  return lines;
+};
+
+// ------------------------------------------------------------------------------------------------------- daemon status
+
+function processLine(label: string, proc: Rec): string {
+  const parts = [`${label}: ${one(proc.status ?? (proc.online === true ? "online" : "?"), 30)}`];
+  const version = str(proc.runningVersion);
+  if (version)
+    parts.push(
+      `versão ${version}${str(proc.diskVersion) && proc.diskVersion !== version ? ` (no disco ${one(proc.diskVersion, 40)})` : ""}`,
+    );
+  if (typeof proc.pid === "number") parts.push(`pid ${proc.pid}`);
+  if (typeof proc.memoryMb === "number") parts.push(`${Math.round(proc.memoryMb)} MB`);
+  if (typeof proc.cpu === "number") parts.push(`CPU ${proc.cpu}%`);
+  const startedAt = utcDateTime(proc.startedAt);
+  if (startedAt) parts.push(`desde ${startedAt}`);
+  const stale = [
+    proc.stale === true ? "processo velho" : null,
+    proc.codeStale === true ? "código velho" : null,
+    proc.envStale === true ? "ambiente velho" : null,
+  ].filter(Boolean);
+  if (stale.length > 0) parts.push(`DESATUALIZADO: ${stale.join(", ")} (reinicie)`);
+  if (proc.matchesCli === false) parts.push("versão diferente da deste CLI");
+  return parts.join(" · ");
+}
+
+const renderDaemonStatus: Renderer = (p) => {
+  if (!isRec(p.ravi) || !str(p.ravi.status)) return null;
+  const runtime = isRec(p.runtime) ? p.runtime : {};
+  const lines = [processLine("daemon ravi", p.ravi)];
+  if (isRec(runtime.channels)) lines.push(processLine("canais ravi-channels", runtime.channels));
+  if (str(runtime.alignment)) lines.push(`alinhamento daemon/canais/CLI: ${one(runtime.alignment, 40)}`);
+  if (isRec(runtime.cli) && str(runtime.cli.version)) lines.push(`CLI: versão ${one(runtime.cli.version, 40)}`);
+  if (isRec(p.infrastructure))
+    for (const [name, infra] of Object.entries(p.infrastructure))
+      if (isRec(infra))
+        lines.push(
+          `${one(name, 40)}: ${one(infra.status, 40)}${typeof infra.pid === "number" ? ` · pid ${infra.pid}` : ""}`,
+        );
+  if (Array.isArray(p.processes) && p.processes.length > 0)
+    lines.push(
+      `PM2: ${p.processes
+        .filter(isRec)
+        .map((proc) => `${one(proc.name, 40)} ${one(proc.status, 20)}`)
+        .join(" · ")}`,
+    );
+  const warnings = [
+    ...(Array.isArray(p.warnings) ? p.warnings : []),
+    ...(Array.isArray(p.ravi.warnings) ? p.ravi.warnings : []),
+    ...(isRec(runtime.channels) && Array.isArray(runtime.channels.warnings) ? runtime.channels.warnings : []),
+  ];
+  for (const warning of warnings)
+    lines.push(`AVISO: ${one(isRec(warning) ? (warning.message ?? JSON.stringify(warning)) : warning, 300)}`);
+  if (p.pm2Available === false) lines.push("PM2 indisponível: estado dos processos não lido");
+  return lines;
+};
+
+// --------------------------------------------------------------------------------------------------------- daemon logs
+
+const renderDaemonLogs: Renderer = (p) => {
+  // Only the read: `--clear` and `--path` answer with other shapes and keep the JSON.
+  if (p.action !== "logs" || !Array.isArray(p.records) || !p.records.every(isRec)) return null;
+  const records = p.records as Rec[];
+  if (!records.every((record) => typeof record.line === "string")) return null;
+  const lines = [
+    `log do processo ${one(p.process ?? "ravi", 40)}: ${records.length} linha(s)${str(p.tail) || typeof p.tail === "number" ? ` (últimas ${one(p.tail, 10)} por arquivo)` : ""}`,
+  ];
+  if (typeof p.pm2Status === "number" && p.pm2Status !== 0) lines.push(`AVISO: o PM2 saiu com ${p.pm2Status}`);
+  for (const record of records) {
+    const text = block(record.line as string);
+    lines.push(record.stream === "stderr" ? `[stderr] ${text}` : text);
+  }
+  return lines;
+};
+
+// ----------------------------------------------------------------------------------------------------------- apps run
+
+const renderAppsRun: Renderer = (p) => {
+  if (!str(p.appId) || !str(p.operation) || !str(p.status) || typeof p.ok !== "boolean") return null;
+  if (typeof p.stdout !== "string" || typeof p.stderr !== "string") return null;
+  const exit = typeof p.exitCode === "number" ? ` exit ${p.exitCode}` : "";
+  const lines = [
+    `app ${one(p.appId, 60)} ${one(p.operation, 60)}: ${p.ok ? "" : "FALHOU · "}${one(p.status, 30)}${exit}${typeof p.durationMs === "number" ? ` em ${Math.round(p.durationMs)} ms` : ""}${p.mutating === true ? " · muda estado" : ""}`,
+  ];
+  // The app's own output, as it wrote it. A result the app gave only as JSON (empty stdout) is printed as JSON.
+  if (p.stdout.length > 0) lines.push("saída do app:", block(p.stdout));
+  else if (p.result !== undefined && p.result !== null)
+    lines.push("resultado do app:", JSON.stringify(p.result, null, 2));
+  else lines.push("(o app não escreveu nada na saída)");
+  if (p.stderr.trim().length > 0) lines.push("stderr do app:", block(p.stderr));
+  return lines;
+};
+
+// ------------------------------------------------------------------------------------------------------------- skills
+
+const renderSkillShow: Renderer = (p) => {
+  const skill = p.skill;
+  if (!isRec(skill) || !str(skill.name) || typeof skill.content !== "string") return null;
+  const name = str(skill.pluginName) ? `${one(skill.pluginName, 60)}:${one(skill.name, 80)}` : one(skill.name, 80);
+  const lines = [
+    `skill ${name}${str(skill.source) ? ` · fonte ${one(skill.source, 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
+  ];
+  lines.push(block(skill.content));
+  return lines;
+};
+
+const renderSkillsList: Renderer = (p) => {
+  if (!Array.isArray(p.items) || !p.items.every((item) => isRec(item) && !!str(item.name))) return null;
+  const items = p.items as Rec[];
+  const total = count(p.total) ?? items.length;
+  if (items.length === 0) return [`nenhuma skill (total ${total})`];
+  const lines = [`${items.length} de ${total} skill(s)${str(p.source) ? ` · fonte ${one(p.source, 40)}` : ""}`];
+  for (const item of items) {
+    const name = str(item.pluginName) ? `${one(item.pluginName, 60)}:${one(item.name, 80)}` : one(item.name, 80);
+    // The first line of the description says what the skill is for; the rest is in `skills show`.
+    const description = typeof item.description === "string" ? one(item.description.split("\n")[0], 160) : "";
+    lines.push(`- ${name}${description ? ` — ${description}` : ""}`);
+  }
+  if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand))
+    lines.push(`mais: ${one(p.pagination.nextCommand, 300)}`);
+  lines.push("leia uma: ravi skills show <nome>");
+  return lines;
+};
+
+// --------------------------------------------------------------------------------------------------------------- cron
+
+function cronScheduleLabel(job: Rec): string {
+  if (str(job.scheduleDescription)) return one(job.scheduleDescription, 120);
+  return isRec(job.schedule) ? one(JSON.stringify(job.schedule), 120) : "?";
+}
+
+function cronLastRun(job: Rec): string | null {
+  if (!str(job.lastStatus)) return null;
+  const at = utcDateTime(job.lastRunAt);
+  return `última: ${one(job.lastStatus, 20)}${at ? ` em ${at}` : ""}${str(job.lastError) ? ` (${one(job.lastError, 200)})` : ""}`;
+}
+
+function isCronJob(value: unknown): value is Rec {
+  return isRec(value) && !!str(value.id) && typeof value.enabled === "boolean";
+}
+
+const renderCronList: Renderer = (p) => {
+  if (!Array.isArray(p.items) || !p.items.every(isCronJob)) return null;
+  const items = p.items as Rec[];
+  const total = count(p.total) ?? items.length;
+  const filters = isRec(p.filters) ? p.filters : {};
+  const scope = str(filters.agentId) ? ` do agente ${one(filters.agentId, 60)}` : "";
+  if (items.length === 0) return [`nenhum cron${scope} (total ${total})`];
+  const lines = [`${items.length} de ${total} cron(s)${scope}`];
+  for (const job of items) {
+    const parts = [
+      one(job.id, 40),
+      str(job.name) ? `"${one(job.name, 80)}"` : null,
+      job.enabled ? "ativo" : "desligado",
+      cronScheduleLabel(job),
+      str(job.executionType) ? one(job.executionType, 20) : null,
+      cronLastRun(job),
+    ].filter(Boolean);
+    lines.push(`- ${parts.join(" · ")}`);
+  }
+  if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand))
+    lines.push(`mais: ${one(p.pagination.nextCommand, 300)}`);
+  lines.push("detalhe de um: ravi cron show <id>");
+  return lines;
+};
+
+const renderCronShow: Renderer = (p) => {
+  const job = p.job;
+  if (!isCronJob(job)) return null;
+  const lines = [
+    `cron ${one(job.id, 40)}${str(job.name) ? ` "${one(job.name, 80)}"` : ""} · ${job.enabled ? "ativo" : "desligado"} · ${cronScheduleLabel(job)}${job.deleteAfterRun === true ? " · apaga depois de rodar" : ""}`,
+  ];
+  const runsAs =
+    job.runsAsOperator === true
+      ? "operador"
+      : str(job.ownerPrincipal)
+        ? one(job.ownerPrincipal, 80)
+        : "dono não definido";
+  lines.push(
+    `roda como: ${runsAs} · agente ${one(job.effectiveAgentId ?? job.agentId ?? "?", 60)} · ${one(job.executionType ?? "?", 20)}${str(job.replySession) ? ` · responde em ${one(job.replySession, 120)}` : ""}`,
+  );
+  if (str(job.ownershipError)) lines.push(`AVISO de dono: ${one(job.ownershipError, 240)}`);
+  const last = cronLastRun(job);
+  lines.push(last ?? "ainda não rodou");
+  if (typeof job.message === "string" && job.message.length > 0) lines.push("mensagem:", block(job.message));
+  return lines;
+};
+
+// ------------------------------------------------------------------------------------------------ permissions inventory
+
+function countsOf(list: unknown, keys: string[]): string | null {
+  if (!Array.isArray(list)) return null;
+  const rows = list.filter(isRec).filter((row) => typeof row.count === "number");
+  if (rows.length === 0) return null;
+  return rows.map((row) => `${keys.map((key) => one(row[key], 60)).join("/")} ${row.count}`).join(", ");
+}
+
+const renderPermissionsInventory: Renderer = (p) => {
+  // The code inventory (`--code`) is a different, long answer: it keeps the JSON.
+  if (p.code !== null && p.code !== undefined) return null;
+  const data = p.data;
+  if (!isRec(data) || !isRec(data.agents) || !isRec(data.chatGrants) || !isRec(data.contacts) || !isRec(data.owners))
+    return null;
+  const { agents, chatGrants, contacts, owners } = data;
+  const lines = [
+    `inventário de permissões: ${one(agents.total, 10)} agente(s), ${one(chatGrants.total, 10)} grant(s) de chat, ${one(owners.withOwnerTag, 10)} dono(s) com tag`,
+  ];
+  const byProfile = countsOf(agents.byProfile, ["profile"]);
+  if (byProfile) lines.push(`agentes por perfil: ${byProfile}`);
+  if (typeof agents.withContactSandbox === "number")
+    lines.push(`agentes com sandbox de contato: ${agents.withContactSandbox}`);
+  const grants = countsOf(chatGrants.byProfileAndScope, ["profile", "scope"]);
+  if (grants) lines.push(`grants de chat: ${grants}`);
+  if (typeof chatGrants.orphaned === "number" && chatGrants.orphaned > 0)
+    lines.push(`AVISO: ${chatGrants.orphaned} grant(s) de chat órfão(s)`);
+  if (typeof chatGrants.onBlockedOrOptedOut === "number" && chatGrants.onBlockedOrOptedOut > 0)
+    lines.push(`AVISO: ${chatGrants.onBlockedOrOptedOut} grant(s) em contato bloqueado ou que saiu`);
+  if (typeof owners.inertOwnerTag === "number" && owners.inertOwnerTag > 0)
+    lines.push(`AVISO: ${owners.inertOwnerTag} tag(s) de dono sem efeito (contato não aprovado)`);
+  const contactStatus = countsOf(contacts.byStatus, ["status"]);
+  if (contactStatus) lines.push(`contatos por status: ${contactStatus}`);
+  return lines;
+};
+
+/** Fatia 2 renderers, keyed by `<group path> <command>` as in `commandOperation`. All of them are reads. */
+export const READ_RENDERERS: Record<string, Renderer> = {
+  "sessions threads": renderThreads,
+  "sessions read": renderRead,
+  "sessions trace": renderTrace,
+  "self whoami": renderWhoami,
+  "daemon status": renderDaemonStatus,
+  "daemon logs": renderDaemonLogs,
+  "apps run": renderAppsRun,
+  "skills show": renderSkillShow,
+  "skills list": renderSkillsList,
+  "cron list": renderCronList,
+  "cron show": renderCronShow,
+  "permissions inventory": renderPermissionsInventory,
+};
+
+/**
+ * Whether the answer is a read (repeat with --json to see the detail) or a write (do not repeat it for that). Every
+ * fatia 2 command is a read except `apps run`, which is whatever the app operation declares.
+ */
+export function isReadResult(op: string, payload: Rec): boolean {
+  if (op === "apps run") return payload.mutating === false;
+  return Object.hasOwn(READ_RENDERERS, op);
+}
