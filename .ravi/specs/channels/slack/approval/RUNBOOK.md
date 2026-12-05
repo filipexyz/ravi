@@ -23,11 +23,22 @@ Socket Mode publishes `ravi.inbound.interaction` and does not call
 sqlite3 ~/.ravi/ravi.db "SELECT request_id, user_id, kind, chat_id FROM approval_request_deliveries ORDER BY created_at DESC LIMIT 10;"
 ```
 
-A runtime turn that lacks a capability is refused and never has a row here
-(`permissions/provider-runtime`). For an approval request of this table, no
-row at all means nobody on that Slack instance could grant it, and the refusal
-reason says so; a row with no delivery rows is a card that could not be sent,
-expired before any delivery was recorded.
+This lists who received a card, one row per person. It does not say why an
+attempt was refused: start from the refusal reason the caller got. With a
+request id, read the request and then its cards:
+
+```bash
+sqlite3 ~/.ravi/ravi.db "SELECT id, status, reason FROM approval_requests WHERE id = '<request-id>';"
+sqlite3 ~/.ravi/ravi.db "SELECT user_id, kind, chat_id FROM approval_request_deliveries WHERE request_id = '<request-id>';"
+```
+
+A runtime turn that lacks a capability never creates a request
+(`permissions/provider-runtime`). A request is created `pending` before its
+cards are sent, so it can have no cards while they are going out. A reason
+that says nobody on this Slack can approve it means no linked person holds the
+permission; a reason that says the request could not be delivered means the
+send failed. Other reasons (an expired or revoked caller, a timeout, a typed
+rejection) mean what they say.
 
 ## Confirm grantor failure
 
