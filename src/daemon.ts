@@ -72,6 +72,7 @@ import { registerDefaultHandoffOwnerPort, registerDefaultHandoffPullRequestReade
 import { startHandoffPullRequestListener } from "./handoffs/pr-events.js";
 import { createSlackThreadHandoffParentNotifier } from "./channels/slack/thread-lifecycle.js";
 import { registerOmieProviderReads } from "./apps/omie-orders/provider-reads.js";
+import { registerYouTubeProviderReads } from "./apps/youtube/provider-reads.js";
 import {
   startWhatsAppGrantRequestRunner,
   stopWhatsAppGrantRequestRunner,
@@ -779,6 +780,7 @@ export async function startDaemon() {
   handoffPullRequestListener = startHandoffPullRequestListener();
   // The broker must know the executor's reads before any query has loaded the executor (spec credentials/broker).
   registerOmieProviderReads();
+  registerYouTubeProviderReads();
 
   await startSyncRunner();
   log.info("Sync runner started");

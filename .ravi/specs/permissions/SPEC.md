@@ -148,9 +148,9 @@ Agents MUST be guided toward explainable least-privilege requests.
   04/12/2026: "essas autorizações não podem mais chegar. ou passa, ou falha").
   The reason names the missing capability and points to
   `ravi permissions resolve <denial-id>`. The rule reads no channel name.
-  Other paths still ask for approval (the credential broker, leaving plan or
-  spec mode, `ravi permissions request`, and a write after a turn read
-  unapproved Knowledge content); they change in later PRs. This change does
+  Other paths still ask for approval (leaving plan or spec mode,
+  `ravi permissions request`, and a write after a turn read unapproved
+  Knowledge content); they change in later PRs. This change does
   not alter any of them.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,

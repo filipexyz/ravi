@@ -1,5 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
-import { parseYouTubeCredential, YouTubeClient, youtubeWriteTarget } from "./client.js";
+import { parseYouTubeCredential, YouTubeClient, YouTubeCredentialRefusal, youtubeWriteTarget } from "./client.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 
 type RequestRecord = { url: URL; init: RequestInit };
 
@@ -43,6 +44,43 @@ describe("YouTubeClient", () => {
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(credentialResolver).not.toHaveBeenCalled();
+  });
+
+  it("passes a broker refusal through with its code and detail, not the onboarding message", async () => {
+    const fetch = fakeFetch(() => {
+      throw new Error("a refused write must fail before fetch");
+    });
+    const detail =
+      "Credential action youtube:default / videos.delete is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. The operator can run it from their own terminal.";
+    const client = new YouTubeClient({
+      fetch,
+      credentialResolver: async () => {
+        throw new CredentialBrokerError("approval_required", "Credential write cannot run from an agent turn.", {
+          detail,
+        });
+      },
+      connectionInspector: () => null,
+    });
+    const error = await client.deleteVideo("abc").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(YouTubeCredentialRefusal);
+    expect(error).toMatchObject({ code: "approval_required", detail });
+    expect(String((error as Error).message)).toContain(detail);
+    expect(String((error as Error).message)).not.toContain("Configure provider");
+    // A setup failure of the broker keeps the onboarding message, with its code.
+    for (const code of ["connection_not_found", "secret_unavailable", "backend_unavailable"] as const) {
+      const missing = new YouTubeClient({
+        fetch,
+        credentialResolver: async () => {
+          throw new CredentialBrokerError(code, "Credential setup failure.");
+        },
+        connectionInspector: () => null,
+      });
+      const setup = await missing.channelInfo().catch((caught: unknown) => caught);
+      expect(setup).not.toBeInstanceOf(YouTubeCredentialRefusal);
+      expect(String((setup as Error).message)).toContain(
+        `YouTube credential unavailable for connection "default" (${code}). Configure provider "youtube"`,
+      );
+    }
   });
 
   it("fails closed before fetch when the credential broker has no connection", async () => {

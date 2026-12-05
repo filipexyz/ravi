@@ -48,8 +48,15 @@ audit surfaces while still allowing Ravi to perform approved external actions.
 - The broker MUST check `use:credential:<provider>:<connection>` before
   resolving a secret.
 - The broker MUST check `execute:<provider>:<action>` before resolving a secret.
-- The broker MUST request approval for sensitive actions before resolving a
-  secret.
+- A sensitive action (a write of a provider outside the no-approval list)
+  MUST NOT ask anyone. From an agent turn it MUST fail before resolving the
+  secret, as `approval_required` with a detail that names the action and says
+  to run it from the operator's terminal; from the operator's terminal (no
+  agent context) it runs. Why: 04/12/2026, the owner: "essas autorizações não
+  podem mais chegar. ou passa, ou falha"; the card went to the turn's chat,
+  inside a WhatsApp group too. Proof: `broker-authorization.test.ts` "fails a
+  write that needs approval at once in an agent turn, and asks nobody";
+  mutant "skip the refusal" fails it.
 - The broker MUST write audit events without secret values.
 - Provider adapters MUST receive secrets only inside the broker operation
   boundary.
@@ -75,29 +82,10 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   missing contexts MUST NOT fall back to a default credential or local operator.
 - The issued capability snapshot and current executor ceiling MUST both cover
   the request. Provider denial or `needs_approval` MUST stop before backend read.
-- Operation approval MUST bind durably to the exact caller context. Its deadline
-  MUST NOT exceed that context's remaining lease. Revocation or deletion MUST
-  atomically expire pending requests, including cascaded child revocation; a
-  lost waiter MUST NOT leave a claimable request behind.
-- Approval schema MUST participate in daemon state preparation/readiness. CLI
-  and channel consumers MUST NOT migrate the approval store on first use.
-- Delivery adapters MUST persist approval message correlation independently of
-  request-reply listeners and finalize terminal requests even on late delivery.
-- Approval decision claims MUST revalidate caller liveness. Active waiters MUST
-  settle and finalize delivered cards when the caller ends, including when it
-  ends during delivery. A late click MUST NOT revive the caller or read secrets.
+- The broker MUST NOT post, deliver or wait on an approval request. It does
+  not use the approval service and does not read a turn's origin.
 - Caller invalidation MUST surface as `caller_invalid` with a fixed, non-secret
-  explanation to start a new attempt, distinct from `approval_denied`.
-- Missing origin MUST fail closed as `approval_denied` with the fixed detail
-  "Não há chat de origem para pedir aprovação." Delivery/adapter failure MUST
-  also return a fixed diagnostic, never raw transport errors or human text.
-- Approval routing and lifetime MUST use generic channel/account/chat/thread
-  metadata. No provider-specific condition may grant authority or extend a
-  caller's life. Existing legacy requests without caller linkage expire at
-  their original deadline; no caller may be guessed from a session's latest turn.
-- Sensitive runtime actions MUST obtain operation approval without adding a
-  capability grant. After waiting, the broker MUST revalidate caller, current
-  permissions, provider decision and unchanged active connection before reading.
+  explanation to start a new attempt, distinct from `approval_required`.
 - Slack never asks (owner decision, 01/12/2026 15:28Z: "nenhuma dessas
   aprovações", "até de outros canais não deve pedir aprovação"). Every action
   of the bot through a `slack` connection runs without an approval card:
@@ -117,13 +105,15 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   `turn_origin_delivery` for an upload into the turn's own chat,
   `host_link_message` for the `ravi link` DM) and the caller's `destructive`
   mark are removed: nothing could reach them.
-- Every other provider keeps the card for every action that is not read-only.
-  The card names the action and, when the host declares it, the write's
-  `target` (see Broker Flow step 6).
-- An approval refusal MAY reach the caller as `detail` only when it is fixed
-  text the approval service wrote for that request
-  (`isFixedApprovalRefusalReason`). Exception messages and a rejecting
-  person's words MUST NOT leave the broker.
+- Every other provider: an action that is not read-only is refused from an
+  agent turn as `approval_required`, before the secret is read and with no
+  card, and runs from the operator's terminal (see Broker Flow step 6).
+- A refusal MAY reach the caller as `detail` only when it is fixed text
+  written where it was thrown: the broker's in-turn `approval_required` text,
+  or the external authority's pending-approval text. An `approval_required`
+  error carries its cause in `approval`: `refused_in_turn` (the operator can
+  run it from their terminal) or `pending_external` (the external permission
+  provider decides it). Exception messages MUST NOT leave the broker.
 - Read-only actions do not require operation approval on any provider:
   `auth.check`, `auth.test`, `whoami`, `blocks.validate`,
   `canvases.sections.lookup`, `channels.list`, `channels.info`,
@@ -177,12 +167,9 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   convenience from an explicit runtime caller. A scoped default MUST NOT turn
   explicit host bootstrap into an agent invocation, and an invalid explicit
   key MUST NOT fall back to that default.
-- Approval-card finalization MUST use the host delivery boundary instead of
-  recursively consuming credentials under the waiting agent's context. That
-  boundary MUST derive targets, terminal state and grant outcome from persisted
-  approval records, never arbitrary text or destinations from an event payload.
-- Audit MUST distinguish denied authorization, pending provider approval,
-  operation approval, a provider without approval (`approval_required = 0`)
+- Audit MUST distinguish denied authorization, a write refused from an agent
+  turn (`needs_approval`, `approval_status = refused_in_turn`, error
+  `approval_required`), a provider without approval (`approval_required = 0`)
   and explicit operator-control. It MUST NOT manufacture an
   `allow` decision or retain backend exceptions that could contain plaintext.
 - The current diagnostic `broker exec` MUST remain `@CliOnly` until it executes
@@ -195,14 +182,11 @@ audit surfaces while still allowing Ravi to perform approved external actions.
 3. Explain required capabilities.
 4. Authorize credential usage.
 5. Authorize provider action execution.
-6. Request approval if required. The call blocks until the decision: the
-   secret is not read while the card is pending, and an approval resumes the
-   same call (it does not re-run the command). The card names the action and,
-   when the host declares it, the write's `target`: where it lands, the item
-   it changes and the first characters it writes. The target is host-declared
-   from the same request sent to the provider, flattened to one bounded line
-   per field with `<`, `>` and `&` neutralized, and it never changes the
-   decision.
+6. If the action needs approval (a write of a provider outside the
+   no-approval list): from an agent turn, refuse it as `approval_required`
+   with a fixed detail that names the action and says to run it from the
+   operator's terminal; nothing is posted and nothing waits. From the
+   operator's terminal (no agent context) it continues as operator-control.
 7. Resolve the secret through the configured backend.
 8. Execute the provider adapter.
 9. Clear secret material from local scope as soon as possible.
@@ -392,7 +376,7 @@ Audit events MUST NOT include:
 
 - `broker exec` becomes a secret oracle by returning the resolved secret.
 - `--dry-run` resolves the secret accidentally.
-- Sensitive action asks for approval after secret resolution.
+- A sensitive write from an agent turn posts an approval request, waits on one, or resolves the secret before refusing.
 - Authorization checks only action permission and forget credential usage.
 - A provider adapter logs request headers with bearer tokens.
 - Vault delete removes an entire shared path instead of only the configured key.
@@ -403,7 +387,7 @@ Audit events MUST NOT include:
 ## Additional native action guards
 
 Native integrations MAY supply an in-process `beforeResolve` callback. It MUST
-run after any operation approval and before backend secret access. It is an
+run after authorization and before backend secret access. It is an
 additional restriction, never an authorization override; no CLI/gateway input
 may provide it. After it awaits, the broker MUST revalidate current caller,
 capabilities and the unchanged active connection before reading the secret.
@@ -412,7 +396,9 @@ A provider integration MAY declare its read-only actions with
 `registerProviderReadOnlyActions(provider, actions)`, from its own packaged
 catalogue and keyed by provider: one provider's declaration never marks another
 provider's action as a read. The Omie executor declares exactly the read entries of
-its catalogue. Channel reads the broker already knows (such as
+its catalogue. The YouTube client declares the twelve actions it sends as HTTP
+GET (`src/apps/youtube/provider-reads.ts`), when the client module loads and at
+daemon boot; its seven writes (POST, PUT, DELETE) stay sensitive. Channel reads the broker already knows (such as
 `conversations.members`) stay in its own list.
 Neither method name patterns nor client-declared `mutating` flags may downgrade
 a provider write.
