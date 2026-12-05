@@ -1363,7 +1363,7 @@ export class SlackSocketModeService {
     ];
     const revoked = readOpsHomeRecipients(this.options.accountId).filter((userId) => !ownerUserIds.includes(userId));
     for (const userId of [...ownerUserIds, ...revoked]) {
-      await this.queueAppHomePublish({ userId, tab: "home" });
+      await this.queueAppHomePublish({ userId, tab: "home", source: "timer" });
     }
     return ownerUserIds.length;
   }
@@ -1808,7 +1808,8 @@ export class SlackSocketModeService {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-      log.info("Slack App Home published", {
+      // The minute refresh logs at debug: an info line per owner per minute would drown the log.
+      (opened.source === "timer" ? log.debug : log.info).call(log, "Slack App Home published", {
         accountId: this.options.accountId,
         userId: opened.userId,
         agentId: agent?.id ?? null,
@@ -1887,7 +1888,9 @@ export class SlackSocketModeService {
         threadsError = "a sessão da sua DM ainda não existe (ela nasce na primeira mensagem)";
       } else {
         // The parent session may hold threads of other accounts or instances: only this app's own are shown.
-        const records = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey)).filter(
+        const records = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey), {
+          limit: 500,
+        }).filter(
           (record) => record.accountId === this.options.accountId && aliases.scopedAliases.includes(record.instanceId),
         );
         threads = opsHomeThreadsFromSummaries(records.map(summarizeSlackThread));

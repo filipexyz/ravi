@@ -33,6 +33,8 @@ export interface SlackAppHomeOpened {
   readonly currentPrivateMetadata?: string;
   /** Workspace the event came from, when Slack sent it; compared with the bot's own workspace before a privileged view. */
   readonly teamId?: string;
+  /** `timer` when the owner refresh publishes with no Slack event; logged at debug. */
+  readonly source?: "timer";
 }
 
 export interface SlackDefaultHomeInput {

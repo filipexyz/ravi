@@ -1,5 +1,5 @@
 /**
- * Operations health snapshot (spec ops/health-snapshot).
+ * Operations health snapshot (spec channels/slack/block-kit, "App Home do Dono").
  *
  * One cheap, channel-neutral reading of how this Ravi installation is doing right now: the machine (load, memory,
  * disk, uptime), the saved capacity refusals (requests waiting for a runtime slot), and the runtime credentials (which
@@ -14,6 +14,7 @@
 import { statfsSync } from "node:fs";
 import os from "node:os";
 import { isBridgeSessionRef } from "../bridge/isolation.js";
+import { INELIGIBLE_STATUSES } from "../runtime/credential-pool.js";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 
@@ -149,8 +150,9 @@ export function opsHealthAlerts(input: {
   return alerts;
 }
 
+/** The same rule the credential selector uses: usable unless the status is one it never picks. */
 export function credentialIsUsable(status: string): boolean {
-  return status === "healthy" || status === "active" || status === "degraded";
+  return !(INELIGIBLE_STATUSES as ReadonlySet<string>).has(status);
 }
 
 export function readMachineHealth(): OpsMachineHealth {

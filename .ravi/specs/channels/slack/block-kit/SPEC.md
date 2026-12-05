@@ -212,6 +212,18 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   (estado, o que esperam, desde quando; no maximo 15, o resto contado) e as
   credenciais habilitadas por provider (quantas disponiveis, quando a esgotada
   volta) so por rotulo;
+- o painel MUST ir so para quem a identidade desta instancia (nunca o vinculo
+  legado sem instancia) resolve como dono, com o workspace do bot conhecido
+  (`auth.test`) e igual ao do evento quando o evento traz `team_id`;
+- quem recebeu o painel e deixou de ser dono MUST receber a Home padrao no
+  proximo ciclo do timer (a lista de quem tem o painel fica no state dir e
+  sobrevive a reinicio); publicacoes de um mesmo usuario MUST ser serializadas
+  e uma rajada MUST virar no maximo duas publicacoes;
+- a fila e as threads do painel MUST excluir o namespace reservado do human
+  bridge (`console-<uuid>`, `isBridgeSessionRef`), como toda listagem generica,
+  o dono incluso; as threads MUST ser so as desta conta e instancia;
+- falha de leitura MUST aparecer com motivo fixo (sem caminho nem mensagem
+  crua); disco nao medido MUST virar alerta;
 - uma secao que nao pode ser medida MUST dizer isso ("nao consegui medir"),
   nunca aparecer vazia ou zerada; o painel nunca fica em branco;
 - o painel MUST NOT carregar segredo, argv de processo nem prompt;
@@ -222,7 +234,7 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   usuario do toque e julgado de novo como dono a cada publicacao;
 - alem do evento, o runner MUST medir e publicar de novo o painel de cada
   usuario Slack desta instancia que seja o dono num timer leve (padrao 60 s,
-  minimo 10 s, uma leitura por volta, sem sobreposicao). `views.publish` nao
+  minimo 10 s, sem sobreposicao; a leitura de saude e reaproveitada por 5 s). `views.publish` nao
   depende de `app_home_opened`: com a Home Tab ligada, a aba do dono fica
   atual e nunca em branco mesmo quando o Slack nao entrega o evento. O timer
   MUST parar no drain e no stop do runner;

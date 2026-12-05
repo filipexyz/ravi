@@ -60,6 +60,17 @@ describe("ops health snapshot", () => {
     ).toEqual(["Disco não medido: diretório de estado indisponível"]);
   });
 
+  it("counts an unknown credential as usable, the selector's own rule", () => {
+    expect(
+      opsHealthAlerts({
+        takenAt: 1_000,
+        machine: null,
+        queue: null,
+        credentials: [{ label: "a", provider: "claude", status: "unknown", returnsAt: null }],
+      }),
+    ).toEqual([]);
+  });
+
   it("raises nothing when everything is normal", () => {
     expect(
       opsHealthAlerts({
