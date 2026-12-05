@@ -72,9 +72,9 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   // control or invisible format character; any other character a file name may hold (letters of any script with their
   // combining marks, spaces, parentheses, `..` inside a name) is kept. A very long one keeps its tail (file and line)
   // with a declared cut, the same at every level.
-  if (isLogCallSite(at))
-    // Redacted like every other printed value: a credential-shaped run inside a path never leaves at any level.
-    result.at = redactDiagnosticText(callSiteForLog(at));
+  const shownAt = callSiteForLog(at);
+  // Redacted like every other printed value: a credential-shaped run inside a path never leaves at any level.
+  if (shownAt !== undefined) result.at = redactDiagnosticText(shownAt);
   // The lag line's numbers stay; its statements (`topSql`, `topSql1`..) carry SQL text, which this level never prints,
   // so the line says they were left out instead of reading as "no slow statement".
   for (const key of ["maxLagMs", "lateTicks", "inFlightCount"] as const) {
@@ -337,7 +337,18 @@ export type { LogLevel, LogContext, Logger, TerminalStream };
 /** Longest call site printed whole; past it, the tail (file and line) is kept after a declared cut. */
 export const CALL_SITE_LOG_LIMIT = 600;
 
-/** The call site as printed on every level: whole, or `…` plus its last characters when longer than the limit. */
-export function callSiteForLog(at: string): string {
-  return at.length <= CALL_SITE_LOG_LIMIT ? at : `…${at.slice(at.length - (CALL_SITE_LOG_LIMIT - 1))}`;
+/**
+ * The call site as printed on every level, the one function warning and error lines both use: `undefined` when the
+ * value is not a call site (`isLogCallSite`: a `.`/`..` segment, a control, format or separator character), else
+ * whole, or `…` plus its tail when longer than the limit. The cut never splits a code point: a tail that would start on
+ * the second half of a surrogate pair starts one unit later (a lone half failed the check and dropped the whole call
+ * site at error level; Codex review of 7664a3d8, B2).
+ */
+export function callSiteForLog(at: unknown): string | undefined {
+  if (!isLogCallSite(at)) return undefined;
+  if (at.length <= CALL_SITE_LOG_LIMIT) return at;
+  let start = at.length - (CALL_SITE_LOG_LIMIT - 1);
+  const unit = at.charCodeAt(start);
+  if (unit >= 0xdc00 && unit <= 0xdfff) start += 1;
+  return `…${at.slice(start)}`;
 }

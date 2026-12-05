@@ -91,3 +91,10 @@ normative: false
   line on warning and error lines through the real router and logger. Mutants killed: bytes not counted; `>=` at the
   limit; a branch that does not advance (with and without the progress guard); the old character list at error
   level; no segment check. Equivalent mutant: a budget of one turn per unit (the pass never needs more).
+- Round after `7664a3d8` (Codex B2, B5; security and correctness N1, N2): one function (`callSiteForLog`) checks and
+  cuts the call site for the warning and the error line; the cut never starts on the second half of a surrogate pair
+  (a path with an emoji 598 units from its end keeps `lookup.ts:2` on both levels, `ab` as control); physical
+  directories with a tab or a zero-width space leave the call site out on both levels; one case per class (control,
+  format, lone surrogate, line separator, `.` and `..` segments dropped; combining mark, `..` inside a name, spaces and
+  parentheses kept). Mutants killed: cut splitting a pair; no control class; no format class; no `.` segment; warning
+  line unchecked.

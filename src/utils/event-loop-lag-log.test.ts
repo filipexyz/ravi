@@ -435,3 +435,37 @@ describe("credential-shaped text in a call site (security review of f68d5857, N2
     }
   });
 });
+
+describe("what a call site may hold, one check for every level (reviews of 7664a3d8, N1 and N2)", () => {
+  const kept = ["src/a/área.ts:1", "src/duas..partes/x.ts:2", "src/dir (legacy)/x y.ts:3", "…/tail/x.ts:4"];
+  const dropped = [
+    "src/a/tab\there.ts:1", // control
+    "src/a/bell\u0007.ts:1", // control
+    "src/a/zero​width.ts:1", // format
+    "src/a/bom﻿.ts:1", // format
+    "src/a/half\ud83d.ts:1", // lone surrogate
+    "src/a/line sep.ts:1", // line separator
+    "src/./x.ts:1", // `.` segment
+    "src/a/../x.ts:1", // `..` segment
+  ];
+
+  it("keeps the valid ones and drops each class of invalid one, on the warning and the error line", () => {
+    for (const at of kept) expect(callSiteForLog(at)).toBe(at);
+    for (const at of dropped) expect(callSiteForLog(at)).toBeUndefined();
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      for (const at of dropped) {
+        logger.error("slow db query", { ms: 6000, method: "get", at });
+        expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).not.toContain(" at=");
+      }
+      for (const at of kept) {
+        logger.error("slow db query", { ms: 6000, method: "get", at });
+        expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).toContain(`at=${at}`);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});

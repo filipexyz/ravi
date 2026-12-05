@@ -1221,8 +1221,8 @@ function reportSlowQuery(elapsed: number, method: string, sql: string): void {
   // slow line names its call site (`src/file.ts:line`) so the statement is not the only clue.
   const stack = elapsed >= QUERY_CALLER_MIN_MS ? new Error().stack : undefined;
   routerQueryTime.record(sql, elapsed, stack === undefined ? undefined : () => stack);
-  const site = callSiteFromStack(stack);
-  const at = site === null ? null : callSiteForLog(site);
+  // One checked and cut form for the warning and the error line (Codex review of 7664a3d8, B5).
+  const at = callSiteForLog(callSiteFromStack(stack));
   if (elapsed >= SLOW_QUERY_ERROR_MS) {
     log.error("very slow db query (possible lock contention)", {
       ms: elapsed,

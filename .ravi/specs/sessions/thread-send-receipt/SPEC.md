@@ -96,7 +96,8 @@ Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `
   redactor drops any value over 2,048). The daemon has no other log: PM2 writes that terminal line to its out file,
   and the JSON file log is never enabled; a nested object there would be cut at 80 characters. Every slow-query line
   names its `src/file.ts:line` call site (checked by structure: no `..` or `.` segment, no control or format
-  character; spaces, combining marks and `..` inside a name are kept; past 600 characters, `…` plus the tail) and time, at
+  character; spaces, combining marks and `..` inside a name are kept; past 600 characters, `…` plus the tail, cut on a
+  code point, never inside a surrogate pair; one function, `callSiteForLog`, checks and cuts it for both levels) and time, at
   warning and at error level; the SQL text itself is printed only below error level, normalized by a one-pass
   tokenizer that replaces every literal and quoted name and withholds the statement when a token never closes (`$` is
   code: SQLite has no dollar-quoting, `$a$` is a parameter). The tokenizer reads at most 65,536 UTF-8 bytes (a

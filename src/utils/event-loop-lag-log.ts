@@ -10,6 +10,7 @@
 
 import { type QueryTimeReport, type QueryTimeWindow, routerQueryTime } from "../db/query-time-window.js";
 import type { EventLoopLagMonitorOptions, EventLoopLagReport } from "./event-loop-lag.js";
+import { callSiteForLog } from "./logger.js";
 
 export const EVENT_LOOP_LAG_MESSAGE =
   "Daemon event loop is running late (in-flight work listed; not necessarily the cause)";
@@ -41,7 +42,9 @@ export function topSqlFields(report: QueryTimeReport): Record<string, string> {
     topSql: `${ms(report.totalMs)} in ${Math.round(report.windowMs / 1000)} s`,
   };
   report.top.forEach((entry, index) => {
-    const callers = entry.callers.map((caller) => `${caller.at} ${ms(caller.ms)}`).join(", ");
+    const callers = entry.callers
+      .map((caller) => `${callSiteForLog(caller.at) ?? "(unknown caller)"} ${ms(caller.ms)}`)
+      .join(", ");
     fields[`topSql${index + 1}`] = capField(
       `${ms(entry.totalMs)} x${entry.calls} max ${ms(entry.maxMs)} ${entry.sql}${callers ? ` from ${callers}` : ""}`,
     );
