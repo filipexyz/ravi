@@ -231,6 +231,38 @@ describe("runtime host hook crash recovery fences", () => {
     ]);
   });
 
+  it("hands the person behind the turn (actor or relay caller) to a plan and a spec exit, and nobody for a job", async () => {
+    const asked: Array<{ type: string; turnPersonContactId?: string }> = [];
+    const services = {
+      requestCascadingApproval: mock(async (request: { type: string; turnPersonContactId?: string }) => {
+        asked.push({ type: request.type, turnPersonContactId: request.turnPersonContactId });
+        return { approved: true, isDelegated: false };
+      }),
+    } as unknown as Partial<RuntimeHostHookApprovalServices>;
+    const actor = createHarness({
+      attemptId: "attempt-actor",
+      services,
+      turnMetadata: { actorPrincipal: "contact:person_1" },
+    });
+    await actor.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    await actor.hook("PreToolUse", "mcp__spec__exit_spec_mode")({ tool_input: { spec: "the spec" } });
+    const relay = createHarness({
+      attemptId: "attempt-relay",
+      services,
+      turnMetadata: { actorPrincipal: "agent:other", relayCallerContactId: "person_2" },
+    });
+    await relay.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    const job = createHarness({ attemptId: "attempt-job", services, turnMetadata: { actorPrincipal: "system:cron" } });
+    await job.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+
+    expect(asked).toEqual([
+      { type: "plan", turnPersonContactId: "person_1" },
+      { type: "spec", turnPersonContactId: "person_1" },
+      { type: "plan", turnPersonContactId: "person_2" },
+      { type: "plan", turnPersonContactId: undefined },
+    ]);
+  });
+
   it("gives the agent a refused exit as it is, and a decision somebody made with the rejection prefix", async () => {
     for (const reason of [APPROVAL_REFUSAL_REASON.exitNotOwner, APPROVAL_REFUSAL_REASON.exitOwnerUnreachable]) {
       const harness = createHarness({

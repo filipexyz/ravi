@@ -16,7 +16,7 @@ import { createPagesLinkGuardHook } from "../hooks/pages-link-guard.js";
 import { createAppToolBeforePreToolUseHook } from "./app-tool-before-hook.js";
 import { nats } from "../nats.js";
 import type { AgentConfig } from "../router/index.js";
-import { ownerContactOfTurn } from "../permissions/source/issued-marks.js";
+import { ownerContactOfTurn, personContactOfTurn } from "../permissions/source/issued-marks.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { getSpecState, isSpecModeActive } from "../spec/server.js";
 import { logger } from "../utils/logger.js";
@@ -441,6 +441,7 @@ function createExitPlanHook(options: {
       agentId: options.agent.id,
       text: planText,
       turnOwnerContactId: ownerContactOfTurn(options.getTurnContext?.()?.metadata),
+      turnPersonContactId: personContactOfTurn(options.getTurnContext?.()?.metadata),
       beforeExternalApproval: fence.beforeExternalApproval,
     });
 
@@ -586,6 +587,7 @@ function createExitSpecHook(options: {
       agentId: options.agent.id,
       text: spec,
       turnOwnerContactId: ownerContactOfTurn(options.getTurnContext?.()?.metadata),
+      turnPersonContactId: personContactOfTurn(options.getTurnContext?.()?.metadata),
       beforeExternalApproval: fence.beforeExternalApproval,
     });
 

@@ -41,7 +41,7 @@ normative: true
 A runtime turn that lacks a capability is refused at once and asks nobody
 (owner decision, 04/12/2026: "essas autorizações não podem mais chegar. ou
 passa, ou falha"; see `permissions/provider-runtime`): it never produces a
-permission card. Leaving plan or spec mode asks only the verified installation owner, in the owner's own private chat, and refuses every other turn with nothing posted (D-005); `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval, and they change in later PRs. The approvals that still use this mechanism MUST resolve
+permission card. Leaving plan or spec mode asks only the verified installation owner, in the owner's own private chat (even when the owner spoke in a group), and refuses every other turn with a code and nothing posted; a job with no chat and no person behind it passes, audited (D-005); `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval, and they change in later PRs. The approvals that still use this mechanism MUST resolve
 through authorized Block Kit Approve/Reject buttons, sent privately to the people
 who can grant the request and to nobody else. WhatsApp/Omni keep
 reaction/reply UX. Every channel MUST enforce the same server-side grantor

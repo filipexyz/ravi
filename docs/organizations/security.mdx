@@ -134,7 +134,7 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. That refusal posts no permission request in the chat, so nobody in a group, a Slack channel or a thread sees a capability prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026). A Console bridge turn keeps its own path: it may open an approval in the Console when its delegation permits it, never in a chat.
 
 - **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
-- Leaving plan or spec mode is asked of the verified owner alone, in their own private chat; any other turn is refused at once and nothing is posted in the chat. `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval.
+- Leaving plan or spec mode is asked of the verified owner alone, in their own private chat, even when the owner speaks in a group; a turn of anyone else, and an owner Ravi cannot reach privately, is refused at once with a code and nothing is posted in the chat (a job with no chat and no person behind it passes, and the audit says so). `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
 

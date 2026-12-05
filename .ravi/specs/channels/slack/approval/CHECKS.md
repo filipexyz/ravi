@@ -24,13 +24,22 @@
   and DM cards updated with `chat.update`; legacy single-message requests keep
   `chat.update`.
 - A click that decides nothing MUST get a private answer and MUST NOT grant.
-- The exit of a plan or a spec MUST be asked of the verified installation owner alone, in the owner's own private chat on the
-  turn's instance and never in the chat of the turn; a turn that is not the owner's and an owner with no provable private chat
-  MUST be refused at once with nothing delivered; a turn with no chat passes and the audit event `ravi.approval.exit` says so;
-  an answer is taken only from the installation owner, and on Slack the private cards go only to the owner's linked user. Each
-  of these rules has a mutant that fails `src/approval/exit-approval.test.ts` (the owner check, asking in the turn's chat, the
-  unreachable refusal, the decision gate, the Slack recipients, the no-source audit) and the hook hand-off of the turn's owner
-  and the refusal text are pinned by `src/runtime/host-hooks.test.ts`.
+- The exit of a plan or a spec MUST follow this table, and each row is pinned by `src/approval/exit-approval.test.ts` with a mutant:
+
+  | Turn | Result |
+  |---|---|
+  | The verified owner, with a direct chat Ravi proved (any channel) | asked in that chat alone, never in the chat of the turn, even when the owner spoke in a group |
+  | The verified owner on Slack, with no catalogued DM (a thread of the DM, a channel) | the private card (ephemeral or DM) goes to the owner's linked Slack user alone; the owner is resolved before any cap on recipients, so twenty other admins never displace them |
+  | The verified owner with no provable private chat (another channel) or no linked Slack user | refused `EXIT_OWNER_UNREACHABLE`, nothing delivered |
+  | Anyone else: a contact, a group member, another admin, a relay with a person who is not the owner behind it, with or without a chat | refused `EXIT_NOT_OWNER`, nothing delivered |
+  | A job or automation: no chat and no person behind the turn | passes, audited `auto_approved/no_source` |
+
+  An answer is taken only from the installation owner. The audit event `ravi.approval.exit` carries the hash of the text, a closed
+  outcome (`approved`, `rejected` only when the owner decided, `expired`, `undeliverable`, `refused`, `auto_approved`, `failed`)
+  with a closed cause and, when the owner decided, who; it never carries the text nor a person's own words. The hook hand-off of the
+  turn's owner and person and the refusal text are pinned by `src/runtime/host-hooks.test.ts`. Known limit, as a follow-up: the
+  request does not store which contact it was asked of, so the decision gate checks the installation owner and the delivery, not
+  that exact contact, when an installation has more than one owner.
 - An approval wait signalled to the runtime MUST extend the
   running tool's inactivity window and give it back when the wait ends
   (`src/runtime/tool-liveness.test.ts`).

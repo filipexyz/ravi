@@ -19,6 +19,19 @@ export function ownerContactOfTurn(metadata: MetadataLike): string | undefined {
   return typeof owner === "string" && owner.startsWith("contact:") ? owner.slice("contact:".length) : undefined;
 }
 
+/**
+ * The contact behind the turn, whoever they are: the resolved actor (`actorPrincipal: contact:<id>`) or, for a relay, the
+ * contact who asked (`relayCallerContactId`). Undefined when no person stands behind the turn (a job, an automation).
+ */
+export function personContactOfTurn(metadata: MetadataLike): string | undefined {
+  const actor = metadata?.actorPrincipal;
+  if (typeof actor === "string" && actor.startsWith("contact:") && actor.length > "contact:".length) {
+    return actor.slice("contact:".length);
+  }
+  const relay = metadata?.relayCallerContactId;
+  return typeof relay === "string" && relay.trim() ? relay.trim() : undefined;
+}
+
 /** The turn is a relay narrowed to its caller's capabilities (the lineage a revocation follows). */
 export function isNarrowedRelay(metadata: MetadataLike): boolean {
   return metadata?.relayNarrowing === true;

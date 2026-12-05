@@ -41,13 +41,16 @@ let stateDir: string | null = null;
 let delivered: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let inbound: Array<{ topic: string; data: Record<string, unknown> }> = [];
+let messageId = "msg_1";
+let failDelivery = false;
 
 function install(): void {
   const dependencies: Partial<ApprovalServiceDependencies> = {
     now: () => APPROVAL_TEST_NOW_MS,
     requestReply: (async <T>(topic: string, data: Record<string, unknown>) => {
+      if (failDelivery) throw new Error("transport down");
       delivered.push({ topic, data });
-      return { messageId: "msg_1", deliveries: [] } as T;
+      return { messageId, deliveries: [] } as T;
     }) satisfies ApprovalServiceDependencies["requestReply"],
     finalizeSlackApproval: async () => {},
     respondSlackInteraction: async () => {},
@@ -132,6 +135,8 @@ describe("exit of a plan or a spec (D-005)", () => {
     delivered = [];
     emitted = [];
     inbound = [];
+    messageId = "msg_1";
+    failDelivery = false;
     install();
   });
 
@@ -236,7 +241,88 @@ describe("exit of a plan or a spec (D-005)", () => {
     const result = await ask({ turnOwnerContactId: owner.id });
 
     expect(result.approved).toBe(false);
-    expect(exitAudit().at(-1)).toMatchObject({ outcome: "rejected" });
+    // Nobody who counts answered: it expired. It is not a refusal by the owner.
+    expect(exitAudit().at(-1)).toMatchObject({ outcome: "expired", reason: "timeout" });
+  });
+
+  it("an owner who rejects in their own words: the audit carries a closed cause and who decided, never the words", async () => {
+    const owner = seedOwner();
+    seedDm({ contactId: owner.id, userId: OWNER_PHONE, platformChatId: OWNER_DM });
+    for (const type of ["plan", "spec"] as const) {
+      emitted = [];
+      messageId = `msg_reject_${type}`;
+      inbound = [
+        {
+          topic: "ravi.inbound.reply",
+          data: { targetMessageId: messageId, senderId: OWNER_PHONE, text: "não: mudar o hook é arriscado" },
+        },
+      ];
+
+      const result = await ask({ type, turnOwnerContactId: owner.id });
+
+      // The agent gets the owner's words back (they are for it) ...
+      expect(result.approved).toBe(false);
+      expect(result.reason).toContain("mudar o hook");
+      // ... the audit event does not: a closed cause, the id of who decided, the hash of the document.
+      expect(exitAudit().at(-1)).toMatchObject({
+        type,
+        outcome: "rejected",
+        reason: "owner_rejected",
+        decidedBy: OWNER_PHONE,
+        ownerContactId: owner.id,
+      });
+      expect(JSON.stringify(exitAudit())).not.toContain("mudar o hook");
+    }
+  });
+
+  it("a delivery that fails is an undeliverable audit event, never a rejection by the owner", async () => {
+    const owner = seedOwner();
+    seedDm({ contactId: owner.id, userId: OWNER_PHONE, platformChatId: OWNER_DM });
+    for (const type of ["plan", "spec"] as const) {
+      emitted = [];
+      failDelivery = true;
+
+      const result = await ask({ type, turnOwnerContactId: owner.id });
+
+      expect(result.approved).toBe(false);
+      const audit = exitAudit().at(-1);
+      expect(audit).toMatchObject({
+        type,
+        outcome: "undeliverable",
+        reason: "delivery_failed",
+        ownerContactId: owner.id,
+      });
+      expect(audit).not.toHaveProperty("decidedBy");
+      expect(exitAudit().some((event) => event.outcome === "rejected")).toBe(false);
+    }
+  });
+
+  describe("a turn with no chat", () => {
+    it("passes when no person stands behind it (a job) and also for the owner's own turn", async () => {
+      const owner = seedOwner();
+      expect(await ask({}, null)).toEqual({ approved: true, isDelegated: false });
+      expect(await ask({ turnOwnerContactId: owner.id, turnPersonContactId: owner.id }, null)).toEqual({
+        approved: true,
+        isDelegated: false,
+      });
+      expect(delivered).toEqual([]);
+    });
+
+    it("is refused when the person behind it is not the owner (a relay of a contact's request): nothing passes by lacking a chat", async () => {
+      seedOwner();
+      const contact = seedApprovalContact({ phone: APPROVAL_TEST_FAMILY_PHONE, name: "Family", tags: [] });
+      for (const type of ["plan", "spec"] as const) {
+        const result = await ask({ type, turnPersonContactId: contact.id }, null);
+        expect(result).toEqual({ approved: false, reason: APPROVAL_REFUSAL_REASON.exitNotOwner, isDelegated: false });
+        expect(exitAudit().at(-1)).toMatchObject({ type, outcome: "refused", reason: "not_owner" });
+      }
+      expect(delivered).toEqual([]);
+    });
+  });
+
+  it("every refusal carries a stable code the agent can read", () => {
+    expect(APPROVAL_REFUSAL_REASON.exitNotOwner).toStartWith("[EXIT_NOT_OWNER]");
+    expect(APPROVAL_REFUSAL_REASON.exitOwnerUnreachable).toStartWith("[EXIT_OWNER_UNREACHABLE]");
   });
 
   describe("the decision gate", () => {
@@ -316,6 +402,91 @@ describe("exit of a plan or a spec (D-005)", () => {
       expect(delivered).toHaveLength(1);
       expect(delivered[0]?.data.to).toBe("D0OWNERDM");
       expect(delivered[0]?.data.privateTo).toEqual([APPROVAL_TEST_SLACK_OWNER_USER]);
+    });
+
+    function seedSlackOwner() {
+      return seedApprovalContact({
+        phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
+        name: "Slack Owner",
+        tags: ["permission.admin", "permission-owner"],
+        slack: { userId: APPROVAL_TEST_SLACK_OWNER_USER, instanceId: "main" },
+      });
+    }
+
+    it("reaches the owner whose only known conversation is a thread of their DM (no direct chat in the catalog), plan and spec", async () => {
+      const owner = seedSlackOwner();
+      dbUpsertChat({
+        channel: "slack",
+        instanceId: "main",
+        platformChatId: "D0OWNERDM#1700000000.000100",
+        chatType: "dm",
+      });
+      for (const type of ["plan", "spec"] as const) {
+        delivered = [];
+        await ask(
+          { type, turnOwnerContactId: owner.id },
+          { channel: "slack", accountId: "main", chatId: "D0OWNERDM", threadId: "1700000000.000100" },
+        );
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]?.data.privateTo).toEqual([APPROVAL_TEST_SLACK_OWNER_USER]);
+      }
+    });
+
+    it("an owner's turn in a Slack channel is asked privately of the owner alone, with no catalogued DM", async () => {
+      const owner = seedSlackOwner();
+      seedApprovalContact({
+        phone: APPROVAL_TEST_STRANGER_PHONE,
+        name: "Slack Admin",
+        tags: ["permission.admin"],
+        slack: { userId: APPROVAL_TEST_SLACK_STRANGER_USER, instanceId: "main" },
+      });
+
+      await ask({ turnOwnerContactId: owner.id }, { channel: "slack", accountId: "main", chatId: "C0TEAMCHAN" });
+
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.data.privateTo).toEqual([APPROVAL_TEST_SLACK_OWNER_USER]);
+    });
+
+    it("the owner still receives it behind twenty-one admins whose Slack ids sort first", async () => {
+      const owner = seedSlackOwner();
+      for (let n = 1; n <= 21; n += 1) {
+        seedApprovalContact({
+          phone: `5511987100${String(n).padStart(3, "0")}`,
+          name: `Admin ${n}`,
+          tags: ["permission.admin"],
+          slack: { userId: `UAAA${String(n).padStart(5, "0")}`, instanceId: "main" },
+        });
+      }
+      for (const type of ["plan", "spec"] as const) {
+        delivered = [];
+        await ask(
+          { type, turnOwnerContactId: owner.id },
+          { channel: "slack", accountId: "main", chatId: "C0TEAMCHAN" },
+        );
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]?.data.privateTo).toEqual([APPROVAL_TEST_SLACK_OWNER_USER]);
+      }
+    });
+
+    it("an owner with no linked Slack user is unreachable: refused, nothing delivered", async () => {
+      const owner = seedApprovalContact({
+        phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
+        name: "Slack Owner",
+        tags: ["permission.admin", "permission-owner"],
+      });
+
+      const result = await ask(
+        { turnOwnerContactId: owner.id },
+        { channel: "slack", accountId: "main", chatId: "C0TEAMCHAN" },
+      );
+
+      expect(result).toEqual({
+        approved: false,
+        reason: APPROVAL_REFUSAL_REASON.exitOwnerUnreachable,
+        isDelegated: false,
+      });
+      expect(delivered).toEqual([]);
+      expect(exitAudit().at(-1)).toMatchObject({ outcome: "refused", reason: "owner_unreachable" });
     });
   });
 });

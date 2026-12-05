@@ -50,6 +50,11 @@ export interface SlackApprovalGrantorsInput {
   readonly permission?: string | null;
   readonly objectType?: string | null;
   readonly objectId?: string | null;
+  /**
+   * Only this contact's Slack users are considered, and the filter runs BEFORE the cap of
+   * `MAX_SLACK_APPROVAL_GRANTORS`: a request meant for one person never loses them to twenty others who sort first.
+   */
+  readonly onlyContactId?: string | null;
 }
 
 /**
@@ -61,12 +66,14 @@ export interface SlackApprovalGrantorsInput {
 export function listSlackApprovalGrantorUserIds(input: SlackApprovalGrantorsInput): string[] {
   const config = readGrantorRouterConfig();
   const aliases = resolveSlackInstanceAliases(config, input.instanceId);
+  const onlyContactId = input.onlyContactId?.trim() || undefined;
   const candidates = new Set<string>();
   for (const identity of listOwnedPlatformIdentities({
     channel: "slack",
     instanceIds: [...aliases.scopedAliases, ""],
   })) {
     if (identity.ownerType !== "contact") continue;
+    if (onlyContactId && identity.ownerId !== onlyContactId) continue;
     if (!isSlackHumanUserId(identity.platformUserId)) continue;
     candidates.add(identity.platformUserId.trim().toUpperCase());
   }
