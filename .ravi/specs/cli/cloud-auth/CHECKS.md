@@ -23,8 +23,8 @@
   missing, a hidden and a forbidden project read as one sentence. Mutants that
   die: reason catalog replaced by a shape, field list replaced by a shape, the
   example taken from the Console, the marker lifted for a projected refusal,
-  issues inferred from the response message, the response message as title, and
-  the project copies split again, and treating an unknown reason as a local
+  issues inferred from the response message, the response message as the title
+  of a stamped refusal, and the project copies split again, and treating an unknown reason as a local
   validation. A refusal is proved through the real client
   and the gateway for the six refusal codes x 3 places x 8 reason shapes (a hyphen,
   camelCase, 64 and 65 characters, 129 letters outside the BMP, 300 characters, a
@@ -40,8 +40,9 @@
   the stamp kept as a control field or on a non-`true` value, the wrappers
   (`withTurnLinkFlow`, `withImportProgress`) dropping `consoleNamedReason` or
   `consoleCode` (each field has its own test), the Bases adapter putting the HTTP
-  message back as title, the Library conflict carrying the stamp over the Console's own
-  words, and a `details` of a Console response carrying the stamp. Surviving by design: none known.
+  message back as the title of a stamped refusal, the Library conflict (the one case
+  where the title is the Console's words, with no copy sentence on this side) carrying
+  the stamp, and a `details` of a Console response carrying the stamp. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

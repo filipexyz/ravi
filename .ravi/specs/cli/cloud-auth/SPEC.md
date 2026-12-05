@@ -395,9 +395,11 @@ gateway reads it exactly as it always did. When the reason has a copy sentence t
 the CLI's own and the stamp stays; when the Console message is not usable the title is the
 shared projection's and the stamp stays. The wrappers that rebuild a
 `CloudAuthError` keep `consoleNamedReason` and `consoleCode`. The message of the HTTP
-response decides nothing for a projected refusal: it is neither the title, nor a
-source of issues, nor a reason to omit the marker (a response message can start
-with any prefix the local sanitizer trusts, "Console request failed." included).
+response is never the title of a STAMPED refusal, nor a source of its issues, nor a
+reason to omit its marker (a response message can start with any prefix the local
+sanitizer trusts, "Console request failed." included). The one place where the
+Console's words are the title is the Library CONFLICT with no copy sentence on this
+side, described above, and that refusal carries no stamp.
 The issues carry the field (next to the structured issues the response carried)
 and the next step names the example or the role. An
 error built on this machine (no HTTP status) is never presented as a Console
