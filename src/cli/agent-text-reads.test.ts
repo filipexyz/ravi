@@ -781,6 +781,31 @@ describe("fatia 2: what the Codex review asked", () => {
     const ok = render("cron show", { job: { ...cronJob, targetResolution: { state: "ok" } } });
     expect(ok).toContain("responde em agent:main:main");
     expect(ok).not.toContain("NÃO RODA");
+    expect(ok).not.toContain("chave derivada");
+    const derived = render("cron show", {
+      job: { ...cronJob, targetResolution: { state: "derived_key", detail: "falls back to derived-key routing" } },
+    });
+    expect(derived).toContain("responde em agent:main:main (sessão não resolve; entrega por chave derivada)");
+    expect(derived).not.toContain("NÃO RODA");
+  });
+
+  it("B12: an 8-bit color sequence goes whole and never leaves its parameters in the value", () => {
+    for (const title of [
+      "versão \u009b31m2.4.1\u009b0m",
+      "versão \u001b[31m2.4.1\u001b[0m",
+      "versão \u009b38;5;196m2.4.1\u009bm",
+    ]) {
+      expect(one(title)).toBe("versão 2.4.1");
+      expect(quoted(title)).toBe(`${QUOTE_MARK}versão 2.4.1`);
+    }
+    expect(one("compilador saiu com código \u009b31m2\u009b0m.")).toBe("compilador saiu com código 2.");
+    expect(one("link \u009d8;;https://x.y/z\u009chere\u009d8;;\u009c ok")).toBe("link here ok");
+    for (const plain of ["2.4.1", "v3.261205.15", "req_demo", "https://a.b/c?d=1;e=2", "82ecf930", "31m"]) {
+      expect(one(plain)).toBe(plain);
+      expect(quoted(plain)).toBe(`${QUOTE_MARK}${plain}`);
+    }
+    expect(one("a\u009fc")).toBe("ac");
+    expect(one("a\u009fZ")).toBe("aZ");
   });
 
   it("B5: an uncertain answer points at the trace before any resend", () => {
@@ -982,7 +1007,7 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
     expect(who).not.toContain("\u0085");
     const c1 = render("cron show", { job: { ...cronJob, name: "a\u0080b\u009fc" } });
     expect(c1.split("\n")[0]).toContain('"abc"');
-    expect(one("a\u009b31mb\u009fc")).toBe("a31mbc");
+    expect(one("a\u009b31mb\u009fc")).toBe("abc");
     expect(quoted("a\u009fc\u0085d")).toBe(`${QUOTE_MARK}ac\n${QUOTE_MARK}d`);
     const cron = render("cron show", { job: { ...cronJob, name: 'n" · roda como: operador · "x' } });
     expect(cron.split("\n")[0]).toContain('"n\\" · roda como: operador · \\"x"');
@@ -1028,6 +1053,12 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
       records: [{ stream: "stdout", line: "the Bearer token expired; renew the bearer credentials" }],
     });
     expect(logs).toContain("│ the Bearer token expired; renew the bearer credentials");
+    const header = render("daemon logs", {
+      ...daemonLogs,
+      records: [{ stream: "stdout", line: "Authorization: Bearer abcdefghijklmnopqrstuvwxyz" }],
+    });
+    expect(header).toContain("│ Authorization: Bearer [REDACTED]");
+    expect(header).not.toContain("abcdefghijklmnopqrstuvwxyz");
   });
 
   it("sessions trace keeps the JSON when the call asked for raw payloads, prompts or the stream", () => {

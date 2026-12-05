@@ -332,6 +332,13 @@ describe("agent text per command", () => {
     });
   }
 
+  it("B12: a title with an 8-bit color sequence keeps its version number", () => {
+    for (const title of ["versão \u009b31m2.4.1\u009b0m", "versão \u001b[31m2.4.1\u001b[0m"]) {
+      const text = renderAgentSuccessText("sessions create-thread", JSON.stringify({ ...createThread, title }), {})!;
+      expect(text.split("\n")[0]).toBe('thread pedida "versão 2.4.1": slkthr_req_1 · recibo: queued');
+    }
+  });
+
   it("prints no idempotency key, even a valid 200-character one the caller passed (B1)", () => {
     const key = `k${"x".repeat(199)}`;
     const create = renderAgentSuccessText("sessions create-thread", JSON.stringify(createThread), {

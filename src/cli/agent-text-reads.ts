@@ -525,6 +525,11 @@ function cronProblem(job: Rec): string | null {
   return problems.length > 0 ? problems.join("; ") : null;
 }
 
+/** The reply session does not resolve, so delivery falls back to the derived key: it works, `doctor` warns (review N2). */
+function cronDerivedKey(job: Rec): boolean {
+  return isRec(job.targetResolution) && job.targetResolution.state === "derived_key";
+}
+
 function cronNextRun(job: Rec): string | null {
   if (job.enabled !== true) return null;
   const at = utcDateTime(job.nextRunAt);
@@ -577,7 +582,7 @@ const renderCronShow: Renderer = (p) => {
   const problem = cronProblem(job);
   const shell = job.executionType === "shell";
   lines.push(
-    `roda como: ${runsAs} · ${shell ? `shell (dono ${one(job.ownerAgentId ?? job.agentId ?? "?", 60)})` : `agente ${one(job.effectiveAgentId ?? job.agentId ?? "?", 60)}`}${!problem && !shell && str(job.replySession) ? ` · responde em ${one(job.replySession, 120)}` : ""}`,
+    `roda como: ${runsAs} · ${shell ? `shell (dono ${one(job.ownerAgentId ?? job.agentId ?? "?", 60)})` : `agente ${one(job.effectiveAgentId ?? job.agentId ?? "?", 60)}`}${!problem && !shell && str(job.replySession) ? ` · responde em ${one(job.replySession, 120)}${cronDerivedKey(job) ? " (sessão não resolve; entrega por chave derivada)" : ""}` : ""}`,
   );
   if (problem) lines.push(`NÃO RODA OU NÃO ENTREGA: ${problem}`);
   if (shell)

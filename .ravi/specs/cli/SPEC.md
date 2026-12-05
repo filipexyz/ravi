@@ -159,6 +159,14 @@ The canonical failure value is a `ContractError` and its envelope:
   remaining diagnostic reason and original stable code MUST stay readable.
   A new unrecognized credential encoding requires a corpus row and a shared
   redactor update, not a claim that a finite pattern set detects every secret.
+- Agent-turn text (the readable form of a read that `--json` returns whole) is
+  not diagnostic egress: its reader is the same agent that receives the same
+  bytes through `--json`. It redacts context keys, context ids, API tokens,
+  `Authorization: Bearer` header values and bearer tokens of 16+ characters
+  with a digit (`src/cli/redaction.ts`, `redactSecretsInText`) as defense in
+  depth. It MUST NOT run the diagnostic redactor over quoted content: that
+  redactor removes the rest of a line after the word "bearer" and every URL
+  query, which rewrites prose, skills and logs the agent asked to read.
 - CLI text, exported tools, gateway, remote relay and client error envelopes
   MUST retain normalized cause/context. Human text prints these after the
   headline. Permission denial retains its supplied operation and typed actor.

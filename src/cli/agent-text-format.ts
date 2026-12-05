@@ -29,10 +29,22 @@ export function one(value: unknown, max = 240): string {
   return cut(flatten(raw), max);
 }
 
+/** A complete 8-bit CSI (`U+009B` params intermediates final) or 8-bit OSC (`U+009D` … BEL/ST): dropped whole. */
+const C1_SEQUENCE =
+  /\u009b[\u0030-\u003f]*[\u0020-\u002f]*[\u0040-\u007e]|\u009d[^\u0007\u009c\u001b]*(?:\u0007|\u009c|\u001b\\)/g;
+
+/**
+ * Terminal controls out of a value, never the text between them. A well-formed 8-bit sequence (`U+009B 31m`) goes
+ * whole, so the `31m` never stays as text (review of #1383, B12: "versão 2.4.1" printed as "versão 31m2.4.10m");
+ * a lone C1 control goes alone before the VT stripper, which reads U+009F as an introducer and would eat the next
+ * character (`a\u009fc` keeps the `c`).
+ */
+export function stripControlSequences(raw: string): string {
+  return stripVTControlCharacters(raw.replace(C1_SEQUENCE, "").replace(/[\u0080-\u0084\u0086-\u009f]/g, ""));
+}
+
 function flatten(raw: string): string {
-  // C1 controls go before the VT stripper: it reads an 8-bit introducer (U+009B, U+009F) as the start of a sequence
-  // and eats the next character with it (`a\u009fc` lost the `c`).
-  return stripVTControlCharacters(raw.replace(/[\u0085]/g, " ").replace(/[\u0080-\u009f]/g, ""))
+  return stripControlSequences(raw.replace(/[\u0085]/g, " "))
     .replace(/[\t\n\u000b\u000c\r\u2028\u2029]/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
@@ -88,7 +100,7 @@ export const QUOTE_MARK = "│ ";
 export function quoted(value: string, empty = "(vazio)"): string {
   // Controls go before the redactor runs, so `rctx_AB\x1b[0mCD` is one token when it is redacted (review N2).
   const text = redactSecretsInText(
-    stripVTControlCharacters(value.replace(/\u0085/g, "\n").replace(/[\u0080-\u009f]/g, ""))
+    stripControlSequences(value.replace(/\u0085/g, "\n"))
       .replace(/\r\n?|[\u000b\u000c\u2028\u2029]/g, "\n")
       .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, ""),
   ).replace(/\n+$/, "");
