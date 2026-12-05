@@ -74,12 +74,14 @@ async function callHook(
     gatewayUrl?: string;
     autoGateway?: boolean;
     noContextKey?: boolean;
+    stateDir?: string;
     script?: string;
     args?: string[];
   } = {},
 ) {
   const env: NodeJS.ProcessEnv = { ...process.env, RAVI_CONTEXT_KEY: options.contextKey ?? allowedContext.contextKey };
   if (options.noContextKey) delete env.RAVI_CONTEXT_KEY;
+  if (options.stateDir) env.RAVI_STATE_DIR = options.stateDir;
   if (options.autoGateway) delete env.RAVI_GATEWAY_URL;
   else env.RAVI_GATEWAY_URL = options.gatewayUrl ?? `unix://${socketPath}`;
   const child = spawn({
@@ -258,6 +260,13 @@ for (const hookEntry of HOOK_ENTRIES) {
       } finally {
         await server.stop(true);
       }
+    }, 20_000);
+
+    it("fails closed with a runtime context key and no host gateway socket", async () => {
+      const emptyState = mkdtempSync(join(stateDir, "no-socket-"));
+      expectDeny(
+        await call(JSON.stringify({ tool_input: { command: "pwd" } }), { autoGateway: true, stateDir: emptyState }),
+      );
     }, 20_000);
 
     it("fails closed with no runtime context key and no gateway", async () => {
