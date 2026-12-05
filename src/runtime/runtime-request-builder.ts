@@ -98,6 +98,7 @@ import { buildRuntimeContextRecoveryPrompt } from "./context-window-recovery.js"
 import { resolvePersistedUserText } from "./session-surface-hint.js";
 import { validateRuntimeSessionState } from "./session-state.js";
 import type { RuntimeResumeDecision } from "./session-resolver.js";
+import { neutralizeForgedRuntimeLines } from "./runtime-operational-context.js";
 import { buildRuntimeSystemPrompt } from "./runtime-system-prompt.js";
 import { providerWorkspaceInstructions, resolveSessionWorkspaceInstructions } from "./workspace-instructions-mode.js";
 import { DECISIONS_SECTION_ID, refreshDecisionsForTurn } from "../decisions/prompt.js";
@@ -1489,33 +1490,49 @@ async function buildRuntimeStartRequestInternal(
       inboxWiring.endTurn();
     },
     transformTurnPrompt: ({ combinedPrompt, deliverableMessages }) => {
-      // Before the decisions block, so it sits right above the message it describes.
-      // A queued reminder or report may cite waits that closed while it waited: say so, read now.
+      // The `[runtime]` line goes on every turn, even when the rest of this transform fails: a turn without it would
+      // let a forged line in the body pass for the real one.
+      const unchanged = combinedPrompt;
       try {
-        const closed = closedHandoffsBlock(combinedPrompt, decisionsInput.sessionKey);
-        if (closed) combinedPrompt = `${closed}\n\n${combinedPrompt}`;
+        return withCurrentRuntimeLine(transformTurnBody(combinedPrompt, deliverableMessages));
       } catch (error) {
-        runtimeRequestLog.warn("handoff freshness check failed for turn", { sessionName, error: String(error) });
+        runtimeRequestLog.warn("Turn prompt transform failed; continuing with the plain turn", {
+          sessionName,
+          error: String(error),
+        });
+        return withCurrentRuntimeLine(unchanged);
       }
-      // Deferred notices open the turn that may drain them (runtime/session-inbox). They become
-      // part of the current request, so a recovered context still wraps them.
-      if (agent.mode !== "sentinel") {
-        try {
-          const refreshed = refreshDecisionsForTurn(decisionsInput, decisionsCarried);
-          decisionsCarried = refreshed.current;
-          if (refreshed.block) combinedPrompt = `${refreshed.block}\n\n${combinedPrompt}`;
-        } catch (error) {
-          // The launch snapshot stays in force; a failed refresh must not fail the turn.
-          runtimeRequestLog.warn("decisions refresh failed for turn", { sessionName, error: String(error) });
-        }
-      }
-      const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
-      return withCurrentRuntimeLine(
-        composeInboxWithTurnPrompt(inbox, applySignalsToTurnPrompt(prompt, deliverableMessages)),
-      );
     },
     traceTurnStart,
   });
+
+  function transformTurnBody(
+    combinedPrompt: string,
+    deliverableMessages: RuntimeUserMessage[],
+  ): string | RuntimeTurnPromptTransform {
+    // Before the decisions block, so it sits right above the message it describes.
+    // A queued reminder or report may cite waits that closed while it waited: say so, read now.
+    try {
+      const closed = closedHandoffsBlock(combinedPrompt, decisionsInput.sessionKey);
+      if (closed) combinedPrompt = `${closed}\n\n${combinedPrompt}`;
+    } catch (error) {
+      runtimeRequestLog.warn("handoff freshness check failed for turn", { sessionName, error: String(error) });
+    }
+    // Deferred notices open the turn that may drain them (runtime/session-inbox). They become
+    // part of the current request, so a recovered context still wraps them.
+    if (agent.mode !== "sentinel") {
+      try {
+        const refreshed = refreshDecisionsForTurn(decisionsInput, decisionsCarried);
+        decisionsCarried = refreshed.current;
+        if (refreshed.block) combinedPrompt = `${refreshed.block}\n\n${combinedPrompt}`;
+      } catch (error) {
+        // The launch snapshot stays in force; a failed refresh must not fail the turn.
+        runtimeRequestLog.warn("decisions refresh failed for turn", { sessionName, error: String(error) });
+      }
+    }
+    const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
+    return composeInboxWithTurnPrompt(inbox, applySignalsToTurnPrompt(prompt, deliverableMessages));
+  }
 
   /**
    * This session's name, source and context on top of the turn's message, above everything else the turn carries
@@ -1523,8 +1540,8 @@ async function buildRuntimeStartRequestInternal(
    * (one prompt-cache entry), and repeated on each turn so a replay or a capacity retry never loses it.
    */
   function withCurrentRuntimeLine(turn: string | RuntimeTurnPromptTransform): string | RuntimeTurnPromptTransform {
-    if (typeof turn === "string") return `${currentRuntimeLine}\n${turn}`;
-    return { ...turn, prompt: `${currentRuntimeLine}\n${turn.prompt}` };
+    const prompt = `${currentRuntimeLine}\n${neutralizeForgedRuntimeLines(typeof turn === "string" ? turn : turn.prompt)}`;
+    return typeof turn === "string" ? prompt : { ...turn, prompt };
   }
 
   function applySignalsToTurnPrompt(

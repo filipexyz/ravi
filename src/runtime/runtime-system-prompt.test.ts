@@ -80,7 +80,8 @@ describe("buildRuntimeSystemPrompt", () => {
 
       // The context id is this session's: it rides on each turn's `[runtime]` line, not in the system prompt.
       expect(prompt.text).not.toContain("ctx_visible");
-      expect(prompt.currentRuntimeLine).toContain("`ctx_visible` (agent-runtime)");
+      expect(prompt.currentRuntimeLine).toContain("context: agent-runtime");
+      expect(prompt.currentRuntimeLine).not.toContain("ctx_visible");
       expect(prompt.currentRuntimeLine).not.toContain("rctx_");
       expect(prompt.text).toContain("- capabilities: 2");
       expect(prompt.text).toContain("`use:tool:Bash source=test`");
