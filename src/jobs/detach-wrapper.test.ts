@@ -15,7 +15,7 @@ it("a RAVI_JOBS_DEADLINE_MS=0 prefix turns the deadline off even when the enviro
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getDb } from "../router/router-db.js";
@@ -349,6 +349,37 @@ describe("detach deadline", () => {
     expect(listing.includes(`--__watchdog`) && listing.includes(`${registered.logPath}.exit `)).toBe(false);
   }, 40_000);
 
+  it("fails closed: a delayed claim helper or a failing process scan never turns an exited 37 into 124", async () => {
+    const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+    const realMkdir = spawnSync("sh", ["-c", "command -v mkdir"], { encoding: "utf8" }).stdout.trim();
+    const shims = tempDir("ravi-shims-");
+    // mkdir só atrasa quando quem o chama é o runner (o auxiliar de claim dele); o do watchdog segue normal.
+    writeFileSync(
+      join(shims, "mkdir"),
+      `#!/bin/sh\ncase "$*" in *.claim*) parent=$(${realPs} -ww -o command= -p "$PPID" 2>/dev/null); case "$parent" in *--__runner*) sleep 4 ;; esac ;; esac\nexec ${realMkdir} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const delayed = await runDetached("sleep 1; exit 37", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1500", PATH: `${shims}:${process.env.PATH}` },
+    });
+    const delayedDone = await settled(delayed.id);
+    expect(delayedDone.exitCode).toBe(37);
+    expect(existsSync(`${delayedDone.logPath}.exit.deadline`)).toBe(false);
+
+    // Varredura indisponível (a consulta de prova do comando falha): inconclusivo, o comando
+    // segue até o fim e fecha com o exit real; nada é morto nem declarado 124.
+    const psShims = tempDir("ravi-psshim-");
+    writeFileSync(join(psShims, "ps"), `#!/bin/sh\ncase "$*" in *stat=*ppid=*) exit 1 ;; esac\nexec ${realPs} "$@"\n`, {
+      mode: 0o755,
+    });
+    const failing = await runDetached("sleep 3; exit 37", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1000", PATH: `${psShims}:${process.env.PATH}` },
+    });
+    const failingDone = await settled(failing.id);
+    expect(failingDone.exitCode).toBe(37);
+    expect(existsSync(`${failingDone.logPath}.exit.deadline`)).toBe(false);
+  }, 60_000);
+
   it("an orphan watchdog never signals a group whose leader is not this run's runner (pid reuse)", async () => {
     const dir = tempDir("ravi-pidreuse-");
     // Líder de grupo alheio que "reusou" o pid do runner morto: sessão própria, com um filho vivo no
@@ -372,7 +403,12 @@ describe("detach deadline", () => {
     );
     expect(watchdog.status).toBe(0);
     const alive = processAlive(decoyPid);
-    process.kill(decoyPid, "SIGKILL");
+    // Limpa o grupo inteiro do decoy (líder e filho), também quando uma asserção falha.
+    try {
+      process.kill(-decoyPid, "SIGKILL");
+    } catch {
+      // no-cause: o grupo pode já ter sumido; o que importa é não deixar o filho órfão.
+    }
     expect(alive).toBe(true);
     expect(existsSync(`${exitFile}.deadline`)).toBe(false);
     expect(existsSync(exitFile)).toBe(false);

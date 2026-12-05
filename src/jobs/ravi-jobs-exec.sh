@@ -93,16 +93,28 @@ if [ "${1:-}" = "--__watchdog" ]; then
   [ -s "$wd_exit" ] && exit 0
   wd_runner_ok || exit 0
 
-  # O prazo só vale com o comando VIVO no instante do prazo. O comando é o filho do
-  # runner que está no grupo do runner (o watchdog tem sessão própria): se ele já saiu
-  # (zumbi, ainda não colhido por um runner atrasado, ou já colhido), o exit natural é
-  # o que vale, mesmo que o runner ainda não o tenha gravado. Falha de `ps` não impede o prazo.
-  if wd_cmd_scan=$(ps -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null); then
-    if ! printf '%s\n' "$wd_cmd_scan" | awk -v r="$wd_runner_pid" '$2 == r && $3 == r && $4 !~ /^Z/ { f = 1 } END { exit !f }'; then
-      exit 0
-    fi
-  fi
+  # O prazo só vale com PROVA POSITIVA de que o comando está vivo neste instante: o pid
+  # publicado pelo runner existe, não é zumbi, é filho do runner e está no grupo dele. Falha
+  # de `ps`, pid ausente ou qualquer dúvida = inconclusivo: o watchdog NÃO age (nem mata, nem
+  # declara 124) e deixa o runner fechar com o exit real do comando.
+  wd_cmd_alive() {
+    wd_cp=$(cat "$wd_exit.cmdpid" 2>/dev/null) || return 1
+    case "$wd_cp" in '' | *[!0-9]*) return 1 ;; esac
+    wd_row=$(ps -o stat= -o ppid= -o pgid= -p "$wd_cp" 2>/dev/null) || return 1
+    case "$wd_row" in '') return 1 ;; esac
+    set -- $wd_row
+    case "$1" in Z* | '') return 1 ;; esac
+    [ "${2:-}" = "$wd_runner_pid" ] && [ "${3:-}" = "$wd_runner_pid" ] || return 1
+    kill -s 0 "$wd_cp" 2>/dev/null
+  }
+  wd_cmd_alive || exit 0
   mkdir "$wd_exit.claim" 2>/dev/null || exit 0
+  # Prova de novo logo depois de tomar o claim: se o comando saiu neste intervalo, devolve o
+  # claim e deixa o exit natural valer.
+  if ! wd_cmd_alive; then
+    rmdir "$wd_exit.claim" 2>/dev/null
+    exit 0
+  fi
   printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
 
   wd_group_alive() {
@@ -114,6 +126,7 @@ if [ "${1:-}" = "--__watchdog" ]; then
   # CPU dos processos vivos do grupo no instante do prazo (soma de `ps time`).
   ps -A -o pgid= -o time= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($2, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; t += s } END { printf "%.2f\n", t }' >"$wd_exit.cpu" 2>/dev/null
 
+  wd_runner_ok || exit 0
   kill -s TERM -- "-$wd_runner_pid" 2>/dev/null
   wd_start=$(date +%s)
   while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
@@ -205,7 +218,7 @@ if [ "${1:-}" = "--__runner" ]; then
   case "$detach_elapsed_ms" in
     '' | *[!0-9]*) detach_elapsed_ms=0 ;;
   esac
-  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.survivors" "$runner_exit.cpu" 2>/dev/null
+  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.survivors" "$runner_exit.cpu" "$runner_exit.cmdpid" 2>/dev/null
 
   wd_pid=''
   if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
@@ -221,6 +234,16 @@ if [ "${1:-}" = "--__runner" ]; then
       fi
       exit 126
     fi
+  fi
+
+  # O comando é filho direto do runner e seu pid é PUBLICADO (`<exit>.cmdpid`) antes de o
+  # watchdog existir: o prazo só vale com prova positiva de que ESSE pid está vivo.
+  sh -c "$runner_command" </dev/null &
+  runner_cmd=$!
+  printf '%s\n' "$runner_cmd" >"$runner_exit.cmdpid.part" 2>/dev/null &&
+    mv "$runner_exit.cmdpid.part" "$runner_exit.cmdpid" 2>/dev/null
+
+  if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
     total_ms=$((deadline_ms + detach_elapsed_ms))
     if command -v setsid >/dev/null 2>&1; then
       setsid "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_ms" </dev/null >/dev/null 2>&1 &
@@ -231,8 +254,14 @@ if [ "${1:-}" = "--__runner" ]; then
     wd_pid=$!
   fi
 
-  sh -c "$runner_command" </dev/null
+  # Espera o comando como o dev (em primeiro plano): TERM/INT capturado não interrompe a
+  # espera, o runner só segue quando o comando termina de fato.
+  wait "$runner_cmd"
   runner_code=$?
+  while kill -s 0 "$runner_cmd" 2>/dev/null; do
+    wait "$runner_cmd"
+    runner_code=$?
+  done
   [ "$runner_signal" -ne 0 ] && runner_code=$runner_signal
 
   # Disputa do desfecho com o prazo: quem toma o `claim` decide. Se o prazo ganhou
