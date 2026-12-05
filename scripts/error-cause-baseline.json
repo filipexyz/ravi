@@ -38,13 +38,6 @@
       "count": 2
     },
     {
-      "id": "src/approval/store.ts:ac1d131e8f2f6d84c0becd00",
-      "file": "src/approval/store.ts",
-      "boundary": "permissions",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/apps/import-cli.ts:a6b7f0a99cae3270e4ae02a8",
       "file": "src/apps/import-cli.ts",
       "boundary": "apps",
@@ -5653,11 +5646,11 @@
     }
   ],
   "totals": {
-    "violations": 846,
+    "violations": 845,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
-      "src/approval": 3,
+      "src/approval": 2,
       "src/apps": 7,
       "src/apps/youtube": 2,
       "src/artifacts": 4,

@@ -2,12 +2,18 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { setApprovalGrantorRouterConfigForTest } from "../channels/slack/grantors.js";
 import { answerSlackApprovalClick } from "./slack-click-feedback.js";
-import { SLACK_APPROVAL_ACTION_APPROVE } from "./slack-blocks.js";
+import {
+  SLACK_APPROVAL_ACTION_APPROVE,
+  SLACK_PERMISSION_GRANT_ACTION_EXACT,
+  SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+  SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+} from "./slack-blocks.js";
 import {
   attachApprovalRequestMessageId,
   claimApprovalDecision,
   createApprovalRequest,
   expireApprovalRequest,
+  getApprovalRequest,
   recordApprovalDeliveries,
 } from "./store.js";
 import {
@@ -119,6 +125,45 @@ describe("Slack approval click feedback", () => {
     claimApprovalDecision({ id: "req_1", decision: "approved", decidedBy: APPROVAL_TEST_SLACK_OWNER_USER, now });
     expect(await answerSlackApprovalClick(click(APPROVAL_TEST_SLACK_OWNER_USER), dependencies)).toBeNull();
     expect(responses).toEqual([]);
+  });
+
+  it("answers a grant button on an approval card as a retired card and decides nothing", async () => {
+    // Only a card posted before runtime denials stopped asking in the chat had
+    // these buttons on an approval request; nothing decides it any more.
+    for (const actionId of [
+      SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+      SLACK_PERMISSION_GRANT_ACTION_EXACT,
+      SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+    ]) {
+      responses = [];
+      expect(
+        await answerSlackApprovalClick(
+          click(APPROVAL_TEST_SLACK_OWNER_USER, { actionId, value: "req_1|chat" }),
+          dependencies,
+        ),
+      ).toBe("retired_card");
+      expect(responses[0]?.payload).toMatchObject({ replace_original: true });
+      expect(String(responses[0]?.payload.text)).toBe(
+        "This card has expired. This click made no changes to permissions.",
+      );
+    }
+    expect(getApprovalRequest("req_1")).toMatchObject({ status: "pending", decision: null });
+  });
+
+  it("does not tell a second clicker on an approved old card that nothing was granted", async () => {
+    // The request was approved (and its grant applied) before the cards were retired.
+    claimApprovalDecision({ id: "req_1", decision: "approved", decidedBy: APPROVAL_TEST_SLACK_OWNER_USER, now });
+    responses = [];
+    expect(
+      await answerSlackApprovalClick(
+        click(APPROVAL_TEST_SLACK_OWNER_USER, { actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT, value: "req_1|chat" }),
+        dependencies,
+      ),
+    ).toBe("retired_card");
+    const text = String(responses[0]?.payload.text);
+    expect(text).toContain("This click made no changes to permissions.");
+    expect(text).not.toContain("nothing was granted");
+    expect(getApprovalRequest("req_1")).toMatchObject({ status: "decided", decision: "approved" });
   });
 
   it("ignores interactions that are not approval buttons", async () => {

@@ -164,6 +164,8 @@ describe("runtime command approval on Slack", () => {
     expect(result).toMatchObject({ approved: false });
     expect((result as { reason?: string }).reason).toContain("curl");
     expect((result as { reason?: string }).reason).not.toContain("--set");
+    expect((result as { reason?: string }).reason).not.toContain("--idempotency-key");
+    expect((result as { reason?: string }).reason).not.toContain("example.com");
   });
 
   // A terminal-only command is refused outright: no card could make it an agent's to run.

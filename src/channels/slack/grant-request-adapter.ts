@@ -146,9 +146,7 @@ function buildGrantRequestCard(request: GrantRequestRecord, userId: string) {
     requestId: request.id,
     capabilityText: "admin:system:*",
     ...(request.requester.agentId ? { agentId: request.requester.agentId } : {}),
-    adminUserIds: [userId],
-    allowed: ["full-access"],
-    scopes: ["chat"],
+    recipientUserId: userId,
     explicit: isOwnerDescribedPlan(plan)
       ? {
           described: {

@@ -4361,7 +4361,7 @@ export class RaviClient {
   };
 
   readonly context = {
-    /** Check a capability on the current runtime context: refused when missing, nobody is asked */
+    /** Check a capability on the current runtime context: refused when missing, nobody is asked in a chat (a Console bridge turn may open a Console approval) */
     authorize: async (permission: string, objectType: string, objectId: string): Promise<ContextAuthorizeReturn> => {
       return this.transport.call({
         groupSegments: ["context"],

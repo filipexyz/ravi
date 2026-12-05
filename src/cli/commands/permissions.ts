@@ -2701,7 +2701,7 @@ function planPermissionTagOperation(input: {
 }): void {
   if (input.apply) {
     // Provider-owned profile upsert lives in src/permissions/apply-grant.ts so
-    // the CLI and the Slack grant card share one rule.
+    // the CLI and an approved `ravi permissions request` share one rule.
     const result = upsertPermissionProfileDefinition({
       profile: input.tagSlug,
       capabilities: input.capabilities,
@@ -2771,7 +2771,7 @@ function planContactProfileOperation(input: {
   }
   if (input.apply) {
     // Contact scoped grants live in src/permissions/apply-grant.ts: the CLI and
-    // the Slack grant card must not grow two versions of this rule.
+    // an approved `ravi permissions request` must not grow two versions of this rule.
     const result = grantContactProfile({
       contactId: input.contact.id,
       profile: input.tagSlug,

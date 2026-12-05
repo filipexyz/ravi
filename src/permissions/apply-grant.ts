@@ -8,8 +8,8 @@
  *   - the contact grant, scoped to one chat, to a chat tag, or globally;
  *   - the executor agent ceiling that the contact overlay is intersected with.
  *
- * `ravi permissions allow|resolve --apply` and the Slack permission-grant card
- * both call this module, so the rule lives here and nowhere else.
+ * `ravi permissions allow|resolve --apply` and an approved `ravi permissions
+ * request` (`applyPermissionGrant`) both call this module, so the rule lives here and nowhere else.
  */
 
 import { createHash } from "node:crypto";
@@ -107,31 +107,6 @@ export function formatGrantScopeValue(scope: PermissionGrantScopeRef): Permissio
   if (scope.type === "chat") return "chat";
   if (scope.type === "chat_tag") return `chat-tag:${scope.chatTag}`;
   return "contact";
-}
-
-/** Syntax check for a scope value coming from a click. Never trusts it alone. */
-export function isGrantScopeValueShape(value: string): boolean {
-  const normalized = value.trim();
-  if (normalized === "chat" || normalized === "contact" || normalized === "global") return true;
-  return normalized.startsWith("chat-tag:") && normalized.length > "chat-tag:".length;
-}
-
-/**
- * Turn a validated scope value into the ref the apply step needs. `chat` is
- * only meaningful with the request's canonical chat id.
- */
-export function resolveGrantScopeRef(value: string, chatId: string | null | undefined): PermissionGrantScopeRef | null {
-  const normalized = value.trim();
-  if (normalized === "chat") {
-    const id = chatId?.trim();
-    return id ? { type: "chat", chatId: id } : null;
-  }
-  if (normalized === "contact" || normalized === "global") return { type: "global" };
-  if (normalized.startsWith("chat-tag:")) {
-    const chatTag = normalized.slice("chat-tag:".length).trim();
-    return chatTag ? { type: "chat_tag", chatTag } : null;
-  }
-  return null;
 }
 
 export interface UpsertPermissionProfileInput {

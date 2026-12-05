@@ -1177,12 +1177,14 @@ describe("the subagent tool under both of its names", () => {
         expect(isDenied(await call(called, turnContext(withheld, overlay))), called).toBe(true);
     });
 
-    it("honours a grantor's approval under either name, past the agent's ceiling", async () => {
+    it("does not let a capability marked as approved in the chat pass the agent's ceiling", async () => {
+      // Runtime turns are no longer approved in a chat: a `source: "approval"`
+      // entry is a capability like any other, bounded by the agent's ceiling.
       holding("use:tool:Read");
       for (const approved of names) {
         const context = turnContext([{ ...grant("tool", approved), source: "approval" }]);
         for (const called of names) {
-          expect(isDenied(await call(called, context)), `${approved} → ${called}`).toBe(false);
+          expect(isDenied(await call(called, context)), `${approved} → ${called}`).toBe(true);
         }
       }
     });
@@ -1247,17 +1249,17 @@ describe("turn-runtime executor ceiling", () => {
     expect(decision.allowed).toBe(true);
   });
 
-  it("runs an executable a grantor approved for this turn, even outside the agent's ceiling", () => {
+  it("does not run an executable outside the agent's ceiling because the snapshot marks it as approved", () => {
     expect(evaluateBashPermission("curl https://example.com", whatsappTurn(bootstrapCaps)).allowed).toBe(false);
 
+    // No runtime turn is approved in a chat any more: the old `source: "approval"`
+    // mark opens nothing past the ceiling.
     const approved = whatsappTurn([
       ...bootstrapCaps,
       { permission: "execute", objectType: "executable", objectId: "curl", source: "approval" },
     ]);
-    expect(evaluateBashPermission("curl https://example.com", approved).allowed).toBe(true);
-    // The approval covers what was approved, nothing more.
-    expect(evaluateBashPermission("wget https://example.com", approved).allowed).toBe(false);
-    // A capability that merely sits in the snapshot is still bounded by the ceiling.
+    expect(evaluateBashPermission("curl https://example.com", approved).allowed).toBe(false);
+    // A capability that merely sits in the snapshot is bounded by the ceiling too.
     const unapproved = whatsappTurn([
       ...bootstrapCaps,
       { permission: "execute", objectType: "executable", objectId: "curl" },
