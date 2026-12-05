@@ -347,6 +347,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/person-failure-sentence.test.ts",
     "src/runtime/delivery-queue-pending-approval.test.ts",
     "src/runtime/agent-instructions.test.ts",
+    // Workspace instructions carried once per call for a runtime that would also read them (Claude Code).
+    "src/runtime/agent-instructions-carried.test.ts",
     "src/runtime/delivery-queue.test.ts",
     // A native background task cut off by a restart wakes its session once at boot.
     "src/runtime/restart-background-tasks.test.ts",
