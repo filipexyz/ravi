@@ -215,9 +215,9 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 
 - The approval card of a denial is no longer created: since 04/12/2026 a
   runtime turn without a capability is refused and nobody is asked
-  (`permissions/provider-runtime`). Its click handler
-  (`applyGrantForDecision` in `src/approval/service.ts`) only settles a card
-  posted before that change and is removed with the rest of that dead code.
+  (`permissions/provider-runtime`). Its click handler was removed with the
+  rest of that dead code (#1379); a click on a card posted before that change
+  is answered as expired.
 - The terminal is recognized by the absence of an agent identity in the process
   (`getScopeContext().agentId`, which falls back to `RAVI_AGENT_ID`). For an
   agent's Bash this holds because the Bash hook refuses unsetting `RAVI_*`.

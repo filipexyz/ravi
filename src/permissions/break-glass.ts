@@ -107,8 +107,8 @@ function definitionCapabilities(definition: TagDefinition): CapabilityLike[] {
 
 // The scope holds a token that is switched off when the approved body returns,
 // so a continuation the body scheduled never sees an open approval.
-// `kind` says what the owner approved: `grant` (a break-glass tag or grant, a
-// denial card) or `agent-contact-sandbox` (turning one agent's contact sandbox
+// `kind` says what the owner approved: `grant` (a break-glass tag or grant) or
+// `agent-contact-sandbox` (turning one agent's contact sandbox
 // to `agent`). It is set by the function that opens the scope, never read from
 // the approval id, so no id an outside caller supplies can widen the scope.
 type ApprovedScopeKind = "grant" | "agent-contact-sandbox";
@@ -122,7 +122,7 @@ function approvalOpen(): boolean {
  * Only a scope opened by `runApprovedAgentContactSandboxChange` (an
  * owner-approved `agent-contact-sandbox` request) lets the contact-sandbox
  * guard through. It reads the scope's typed `kind`, never the approval id: any
- * other approval (full access, a denial card), whatever its id, does not open it.
+ * other approval (full access, a grant), whatever its id, does not open it.
  */
 function contactSandboxApprovalOpen(): boolean {
   const store = approvedBreakGlassGrant.getStore();

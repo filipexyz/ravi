@@ -100,10 +100,13 @@ grant fails at once instead of holding the turn.
   not the requesting agent's inherited tool context. The delivery request MUST
   carry only approval/delivery ids; the host MUST derive the account, target,
   and message from the terminal approval and its recorded delivery.
-- A human approval and a successfully applied permission grant are distinct
-  facts. The executor MUST persist `applied` or `failed` before enqueueing grant
-  card finalization. Final DM cards MUST preserve the actual grant scope or the
-  grant failure; a missing grant outcome MUST NOT be rendered as success.
+- The runtime grant card is no longer posted (since 04/12/2026 a turn without
+  a capability is refused and nobody is asked). Its action ids
+  (`SLACK_PERMISSION_GRANT_ACTION_EXACT`, `SLACK_PERMISSION_GRANT_ACTION_SCOPE`
+  in `src/approval/slack-blocks.ts`) are read only to answer a click on a card
+  posted before that date as expired; no decision goes through them. A row of
+  such a card that is finalized again renders as a plain approval or rejection:
+  a grant applied before the change stays in the permission store.
 - Every click that decides nothing MUST be answered privately to the
   clicker through its `response_url`: missing permission (card kept),
   expired, already decided by someone else (naming who), or unknown request

@@ -1255,6 +1255,10 @@ describe("approval service", () => {
 
     expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
     expect(result.reason ?? "").toMatch(/not identified/);
+    // The way out is to link the identity; nothing is asked and no denial id is offered.
+    expect(result.reason ?? "").toContain("Link the actor's identity first.");
+    expect(result.reason ?? "").not.toMatch(/approv/i);
+    expect(result.reason ?? "").not.toContain("ravi permissions resolve");
     expect(deliveredRequests).toEqual([]);
     expect(emitted).toEqual([]);
     expect(externalOrder).toEqual([]);

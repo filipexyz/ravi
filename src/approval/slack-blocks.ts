@@ -20,7 +20,10 @@ export const SLACK_APPROVAL_CONTEXT_BLOCK_ID = "ravi.approval.v1.context";
 export const SLACK_APPROVAL_STATUS_BLOCK_ID = "ravi.approval.v1.status";
 export const SLACK_APPROVAL_SCOPE_BLOCK_ID = "ravi.approval.v1.scope";
 
-/** How a grant card click is read. `scope` is a select change, not a decision. */
+/**
+ * How a click on a runtime grant card is read. Those cards are no longer posted
+ * (since 04/12/2026); a click on one is only answered as expired.
+ */
 export type SlackPermissionGrantClick = PermissionGrantIntent | "ignore" | "scope";
 
 export interface SlackApprovalMessageInput {
@@ -38,8 +41,6 @@ export interface SlackApprovalFinalMessageInput {
   readonly reason?: string;
   /** Slack user id of who decided, shown as a mention. */
   readonly decidedBy?: string;
-  /** What actually happened, appended to the approved headline (e.g. the granted scope). */
-  readonly detail?: string;
 }
 
 /** Why a click did not decide anything, told privately to whoever clicked. */
@@ -340,7 +341,7 @@ export function buildSlackApprovalRequestMessage(input: SlackApprovalMessageInpu
 
 export function buildSlackApprovalFinalMessage(input: SlackApprovalFinalMessageInput): SlackBlockKitMessagePayload {
   const title = TITLE_BY_TYPE[input.type];
-  const status = compactApprovalStatus(input.outcome, input.reason, input.decidedBy, input.detail);
+  const status = compactApprovalStatus(input.outcome, input.reason, input.decidedBy);
   const payload = {
     text: `${title}: ${status}`,
     blocks: [
@@ -384,14 +385,9 @@ function compactApprovalStatus(
   outcome: ApprovalDecisionValue | "expired",
   reason?: string,
   decidedBy?: string,
-  detail?: string,
 ): string {
   const by = slackMention(decidedBy);
-  const extra = detail?.trim();
-  if (outcome === "approved") {
-    const approved = by ? `Approved by ${by}` : "Approved";
-    return extra ? `${approved}: ${extra}` : approved;
-  }
+  if (outcome === "approved") return by ? `Approved by ${by}` : "Approved";
   if (outcome === "expired") return "Expired — no decision in 5 minutes.";
   const reasonText = reason?.trim();
   const rejected = by ? `Rejected by ${by}` : "Rejected";

@@ -429,19 +429,6 @@ export function openApprovalRequestTypesForCaller(callerContextId: string, now: 
 
 const APPROVAL_CALLER_ANCESTRY_LIMIT = 8;
 
-/** Pending permission requests on one chat, newest first. Used for card dedupe. */
-export function listPendingApprovalRequestsForChat(chatId: string, now: number): ApprovalRequestRecord[] {
-  ensureApprovalRequestTable();
-  const rows = getDb()
-    .prepare(
-      `SELECT * FROM approval_requests
-        WHERE chat_id = ? AND type = 'permission' AND status = 'pending' AND expires_at > ?
-        ORDER BY created_at DESC`,
-    )
-    .all(chatId, now) as ApprovalRequestRow[];
-  return rows.map(rowToRecord);
-}
-
 /** Open requests of any type for one chat of one channel, newest first. */
 export function listOpenApprovalRequestsForChannelChat(
   channel: string,
