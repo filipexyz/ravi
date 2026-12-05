@@ -35,9 +35,13 @@ function diskProbe(freeGib: number) {
       free_bytes: freeGib * GIB,
       total_bytes: total,
     },
-    checkedAt: Date.now(),
+    checkedAt: FIXED_NOON,
   });
 }
+
+// The owner hears once per UTC day, so a test that steps a few minutes from the real clock
+// flips to a new day when it runs shortly before 00:00 UTC. Every test uses this fixed noon.
+const FIXED_NOON = Date.UTC(2026, 11, 2, 12, 0, 0);
 
 describe("disk owner alert with signals off", () => {
   it("tells the owner once per band per day, and again when the band gets worse", async () => {
@@ -128,7 +132,7 @@ describe("disk owner alert with signals off", () => {
     const sent: string[] = [];
     await runDiskOwnerAlert({
       execute: true,
-      now: Date.now(),
+      now: FIXED_NOON,
       probe: diskProbe(2) as never,
       notifyOwner: async (text: string) => {
         sent.push(text);
@@ -188,7 +192,7 @@ describe("disk owner alert with signals off", () => {
       if (!slackUp) throw new Error("slack unavailable");
       delivered.push(target.channel);
     };
-    const now = Date.now();
+    const now = FIXED_NOON;
     const input = {
       execute: true,
       probe: diskProbe(3) as never,
@@ -231,9 +235,9 @@ describe("disk owner alert with signals off", () => {
       deliver,
       measureUsage: noUsage,
     };
-    const first = await runDiskOwnerAlert({ ...input, now: Date.now() });
+    const first = await runDiskOwnerAlert({ ...input, now: FIXED_NOON });
     expect(first.notified).toBe(false);
-    const second = await runDiskOwnerAlert({ ...input, now: Date.now() + 300_000 });
+    const second = await runDiskOwnerAlert({ ...input, now: FIXED_NOON + 300_000 });
     expect(second.notified).toBe(true);
     expect(attempts).toBe(2);
   });
