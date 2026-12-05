@@ -3,7 +3,7 @@
 ## A process from a tool call is still running
 
 - `ps -A -o pid,pgid,etime,command | awk '$2 == <pgid>'` lists the call's group. A wrapped call's group id is its runner's pid; the runner's command line is `ravi-jobs-exec.sh --__runner <command> <log> <exit> …`, and after the main command returned with leftovers, the group holds `ravi-jobs-exec.sh --__holder <exit>`.
-- `<state>/jobs/reaped.log` has one line per group ended without its runner: `reason=leftover_deadline` (left by `cmd &` and ended at the call deadline), `leftover_runtime_ended` (left by a call whose runtime ended), `runtime_ended` (a foreground call ended when its runtime ended, exit 143), with the group, run id, session and `pid:executable` of the members (never the command text).
+- `<state>/jobs/reaped.log` has one line per group the watchdog ended for leftovers or for runtime end: `reason=leftover_deadline` (left by `cmd &` and ended at the call deadline), `leftover_runtime_ended` (left by a call whose runtime ended), `runtime_ended` (a foreground call ended when its runtime ended, exit 143), with the group, run id, session and `pid:executable` of the members (never the command text).
 - A running runtime's mark is `<state>/runtime-trees/<token>`; the token is in the call's environment as `RAVI_RUNTIME_TREE`. A call whose runtime mark exists is ended only at its deadline.
 
 ## Expected not to be ended

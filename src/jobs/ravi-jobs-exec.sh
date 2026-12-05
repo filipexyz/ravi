@@ -128,19 +128,26 @@ if [ "${1:-}" = "--__watchdog" ]; then
   # O wrapper cria antes de publicar o destaque; o watchdog, antes de encerrar por fim de runtime.
   # Diretório da run já removido = o wrapper voltou sem destacar (a chamada não é job).
   wd_rundir=${wd_exit%/*}
+  # Quem toma o `fate` grava o próprio pid em `fate/owner`: um watchdog que se reinicia (mesmo pid,
+  # `exec`) depois de não conseguir sinalizar reconhece o `fate` como seu.
   wd_take_fate() {
-    mkdir "$wd_rundir/fate" 2>/dev/null && return 0
+    if mkdir "$wd_rundir/fate" 2>/dev/null; then
+      printf '%s\n' "$$" >"$wd_rundir/fate/owner" 2>/dev/null
+      return 0
+    fi
+    [ "$(cat "$wd_rundir/fate/owner" 2>/dev/null)" = "$$" ] && return 0
     [ -d "$wd_rundir" ] && return 1
     return 0
   }
 
   # Registro de cada grupo encerrado: uma linha em `<estado>/jobs/reaped.log` (0600) com motivo,
-  # grupo, run, sessão e `pid:executável` dos membros. Nunca argv nem texto do comando: ali pode
+  # grupo, run, sessão e `pid:executável` dos membros (`ucomm`: o nome do executável; `comm` no
+  # macOS é o argv[0], que o processo pode reescrever). Nunca argv nem texto do comando: ali pode
   # haver segredo.
   wd_reaped_log=$wd_state/jobs/reaped.log
   wd_record_reap() {
     case "$wd_state" in /*) ;; *) return 0 ;; esac
-    wd_members=$(ps -A -o pgid= -o pid= -o comm= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($3, p, "/"); printf "%s:%s ", $2, p[n] }')
+    wd_members=$(ps -A -o pgid= -o pid= -o ucomm= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($3, p, "/"); printf "%s:%s ", $2, p[n] }')
     (
       umask 077
       mkdir -p "${wd_reaped_log%/*}" 2>/dev/null
@@ -164,14 +171,28 @@ if [ "${1:-}" = "--__watchdog" ]; then
     fi
     exit 0
   }
+  # Fim do runtime sem conseguir provar nem sinalizar (um `ps` instável): o watchdog não sai, porque
+  # com o `fate` tomado o wrapper não destaca mais a chamada e ela ficaria sem prazo. Recomeça (mesmo
+  # pid, `exec`) com o tempo que resta. Fora do fim de runtime, sai como antes.
+  wd_retry_or_exit() {
+    if [ "$wd_reason" = runtime_ended ] && [ "$wd_left_ms" -gt 0 ]; then
+      sleep 2
+      exec "$0" --__watchdog "$wd_runner_pid" "$wd_exit" "$wd_detach" "$wd_job_file" "$wd_deadline_ms" "$wd_left_ms"
+    fi
+    exit 0
+  }
   # O comando principal já voltou: espera o runner terminar de fechar (ele deixa o holder quando
-  # sobra processo) e só age sobre o holder provado.
+  # sobra processo) e só age sobre o holder provado. Se nada prova que o comando voltou (exit não
+  # gravado, run viva, sem holder), a leitura anterior foi instável: tenta de novo ou sai.
   wd_after_main() {
     i=0
     while wd_runner_ok && [ "$i" -lt 50 ]; do
       sleep 0.2
       i=$((i + 1))
     done
+    if [ ! -s "$wd_exit" ] && [ -d "$wd_rundir" ] && ! wd_holder_ok; then
+      wd_retry_or_exit
+    fi
     wd_end_held
   }
 
@@ -236,7 +257,7 @@ if [ "${1:-}" = "--__watchdog" ]; then
   if ! wd_runner_ok || ! kill -s TERM -- "-$wd_runner_pid" 2>/dev/null; then
     rm -f "$wd_exit.cpu" 2>/dev/null
     rmdir "$wd_exit.claim" 2>/dev/null
-    exit 0
+    wd_retry_or_exit
   fi
   # Prazo: `.deadline` (exit 124). Runtime encerrado: `.runtime_ended` (exit 143) e uma linha no registro.
   if [ "$wd_reason" = runtime_ended ]; then
@@ -633,9 +654,14 @@ fi
 # Destaque x fim do runtime: quem cria `fate` primeiro decide (o watchdog faz o mesmo antes de
 # encerrar a chamada por fim de runtime). Perdeu = o runtime acabou e a chamada está sendo
 # encerrada: não vira job; o desfecho é o do runner.
-# Só para teste (barreira determinística da corrida): espera o arquivo existir antes de decidir.
+# Só para teste (barreira determinística da corrida): espera o arquivo existir antes de decidir,
+# no máximo 30 s. Sem a variável (todo uso real), nada muda.
 if [ -n "${RAVI_JOBS_TEST_DETACH_BARRIER:-}" ]; then
-  while [ ! -e "$RAVI_JOBS_TEST_DETACH_BARRIER" ]; do sleep 0.05; done
+  barrier_left=600
+  while [ ! -e "$RAVI_JOBS_TEST_DETACH_BARRIER" ] && [ "$barrier_left" -gt 0 ]; do
+    sleep 0.05
+    barrier_left=$((barrier_left - 1))
+  done
 fi
 if ! mkdir "$run_dir/fate" 2>/dev/null; then
   wait "$child_pid"

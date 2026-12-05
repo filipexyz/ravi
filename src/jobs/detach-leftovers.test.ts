@@ -206,6 +206,128 @@ describe("tool call leftovers", () => {
     expect(ps.includes(`--__holder ${state}`)).toBe(false);
   }, 30_000);
 
+  // Each signal needs the holder proved at that instant, not only at the last 2 s slice. A `ps` shim
+  // hides the holder from the Nth holder query: 1 = the slice check, 2 = before the record, 3 =
+  // before TERM, 4 = before KILL. The leftover ignores TERM, so it is still there for the KILL step.
+  for (const [hideFrom, step] of [
+    [2, "record"],
+    [3, "TERM"],
+    [4, "KILL"],
+  ] as const) {
+    it(`a holder no longer proved right before the ${step} stops the watchdog there`, async () => {
+      const state = newState();
+      const script = scriptFor(state);
+      const shims = join(state, "shims");
+      mkdirSync(shims);
+      const counter = join(state, "holder-queries");
+      writeFileSync(
+        join(shims, "ps"),
+        `#!/bin/sh\ncase "$*" in "-A -ww -o pgid= -o stat= -o command=") n=$(cat '${counter}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '${counter}'; if [ "$n" -ge ${hideFrom} ]; then /bin/ps "$@" | grep -v -- '--__holder'; exit 0; fi ;; esac\nexec /bin/ps "$@"\n`,
+        { mode: 0o755 },
+      );
+      const pidFile = join(state, "stubborn");
+      const result = spawnSync(
+        script,
+        ["--", `(trap "" TERM; while :; do sleep 1; done) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`],
+        {
+          encoding: "utf8",
+          timeout: 15_000,
+          // Deadline 1,5 s + threshold 0,5 s = one 2 s slice, then the end steps.
+          env: envFor(state, {
+            RAVI_JOBS_DEADLINE_MS: "1500",
+            RAVI_JOBS_DETACH_AFTER_MS: "500",
+            PATH: `${shims}:${process.env.PATH}`,
+          }),
+        },
+      );
+      expect(result.status).toBe(0);
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      pidsToClean.push(pid);
+      const group = Number(spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim());
+      try {
+        // Past the deadline, the TERM wait (5 s) and the KILL step.
+        await new Promise((resolve) => setTimeout(resolve, 10_000));
+        expect(Number(readFileSync(counter, "utf8").trim())).toBeGreaterThanOrEqual(hideFrom);
+        expect(alive(pid)).toBe(true);
+        const log = join(state, "jobs", "reaped.log");
+        if (hideFrom === 2) expect(existsSync(log)).toBe(false);
+      } finally {
+        if (group > 0) {
+          try {
+            process.kill(-group, "SIGKILL");
+          } catch {
+            // no-cause: the group may already be gone.
+          }
+        }
+      }
+    }, 30_000);
+  }
+
+  it("when the main command exits while the watchdog holds the claim, the runner leaves the holder and the leftover still ends", async () => {
+    const state = newState();
+    const script = scriptFor(state);
+    const shims = join(state, "shims");
+    mkdirSync(shims);
+    const counter = join(state, "cmd-queries");
+    // The watchdog's second "is the command alive" query (right after it takes the claim) is slow
+    // and then answers "gone": meanwhile the command exits and the runner finds the claim taken.
+    writeFileSync(
+      join(shims, "ps"),
+      `#!/bin/sh\ncase "$*" in "-o stat= -o ppid= -o pgid= -p "*) n=$(cat '${counter}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '${counter}'; if [ "$n" = 2 ]; then sleep 6; exit 1; fi ;; esac\nexec /bin/ps "$@"\n`,
+      { mode: 0o755 },
+    );
+    const pidFile = join(state, "pid");
+    const child = spawn(script, ["--", `(sleep 120) >/dev/null 2>&1 & echo $! > '${pidFile}'; sleep 4`], {
+      env: envFor(state, {
+        RAVI_JOBS_DEADLINE_MS: "1500",
+        RAVI_JOBS_DETACH_AFTER_MS: "500",
+        PATH: `${shims}:${process.env.PATH}`,
+      }),
+      stdio: "ignore",
+    });
+    child.unref();
+    expect(await waitUntil(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", 10_000)).toBe(
+      true,
+    );
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    pidsToClean.push(pid);
+    expect(await waitUntil(() => !alive(pid), 25_000)).toBe(true);
+    expect(Number(readFileSync(counter, "utf8").trim())).toBeGreaterThanOrEqual(2);
+    expect(readFileSync(join(state, "jobs", "reaped.log"), "utf8")).toContain("reason=leftover_deadline");
+  }, 40_000);
+
+  it("a runtime end seen while ps fails does not drop the call: the watchdog retries and ends it with 143", async () => {
+    const state = newState();
+    const script = scriptFor(state);
+    const tree = token();
+    const mark = markRuntime(state, tree);
+    const shims = join(state, "shims");
+    mkdirSync(shims);
+    const flaky = join(state, "flaky");
+    // While `flaky` exists, every identity query of the runner fails.
+    writeFileSync(
+      join(shims, "ps"),
+      `#!/bin/sh\ncase "$*" in "-ww -o command= -p "*) [ -e '${flaky}' ] && exit 1 ;; esac\nexec /bin/ps "$@"\n`,
+      { mode: 0o755 },
+    );
+    const child = spawn(script, ["--", "sleep 60"], {
+      env: envFor(state, {
+        RAVI_JOBS_DEADLINE_MS: "600000",
+        RAVI_RUNTIME_TREE: tree,
+        PATH: `${shims}:${process.env.PATH}`,
+      }),
+      stdio: "ignore",
+    });
+    const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    writeFileSync(flaky, "1");
+    rmSync(mark);
+    await new Promise((resolve) => setTimeout(resolve, 6_000));
+    rmSync(flaky);
+    const code = await Promise.race([exited, new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 20_000))]);
+    expect(code).toBe(143);
+  }, 45_000);
+
   it("the record names the reason and the executables, never the command text (no secret persists), mode 0600", async () => {
     const state = newState();
     const script = scriptFor(state);
@@ -214,7 +336,8 @@ describe("tool call leftovers", () => {
     const pidFile = join(state, "pid");
     const result = spawnSync(
       script,
-      ["--", `(sleep 120; : ${secret}) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`],
+      // The leftover also rewrites its own argv[0] with the secret (`comm` on macOS would show it).
+      ["--", `perl -e '$0 = shift; sleep 120' '/x/${secret}' >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`],
       {
         encoding: "utf8",
         timeout: 15_000,
@@ -228,7 +351,7 @@ describe("tool call leftovers", () => {
     expect(await waitUntil(() => existsSync(log) && !alive(pid), 12_000)).toBe(true);
     const text = readFileSync(log, "utf8");
     expect(text).toContain("reason=leftover_deadline");
-    expect(text).toMatch(/members=.*:sleep/);
+    expect(text).toMatch(/members=.*:perl/);
     expect(text).not.toContain(secret);
     expect(text).not.toContain("sleep 120");
     expect(statSync(log).mode & 0o077).toBe(0);

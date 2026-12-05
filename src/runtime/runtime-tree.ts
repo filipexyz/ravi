@@ -41,6 +41,7 @@ export const RUNTIME_TREE_DIRNAME = "runtime-trees";
 
 /** Token shape the wrapper accepts: anything else is ignored there (no path traversal). */
 export const RUNTIME_TREE_TOKEN_PATTERN = /^rt_[0-9a-f]{32}$/;
+const RUNTIME_TREE_PARTIAL_PATTERN = /^rt_[0-9a-f]{32}\.partial-([0-9]+)$/;
 
 export interface RuntimeTreeMark {
   token: string;
@@ -140,6 +141,18 @@ export function reconcileRuntimeTreesAtBoot(
   let removed = 0;
   let kept = 0;
   for (const name of names) {
+    // A mark whose writer died between the write and the rename: removed when its writer is gone.
+    const partial = RUNTIME_TREE_PARTIAL_PATTERN.exec(name);
+    if (partial) {
+      const writerPid = Number(partial[1]);
+      if (writerPid !== currentPid && isAlive(writerPid)) {
+        kept++;
+      } else {
+        rmSync(join(dir, name), { force: true });
+        removed++;
+      }
+      continue;
+    }
     if (!RUNTIME_TREE_TOKEN_PATTERN.test(name)) continue;
     const path = join(dir, name);
     let daemonPid = 0;

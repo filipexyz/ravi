@@ -75,10 +75,24 @@ describe("runtime tree marks", () => {
     const self = mintRuntimeTree({ sessionName: "reused-pid" }, { env, daemonPid: 333 })!;
     writeFileSync(join(dir, `rt_${"a".repeat(32)}`), "not json");
     mkdirSync(join(dir, "unrelated"));
+    // Names the boot must leave alone: not a mark (an extra character, upper-case hex).
+    writeFileSync(join(dir, `rt_${"b".repeat(32)}x`), "{}");
+    writeFileSync(join(dir, `rt_${"C".repeat(32)}`), "{}");
+    // A partial mark of a dead writer goes; of a live writer stays.
+    writeFileSync(join(dir, `rt_${"c".repeat(32)}.partial-111`), "{");
+    writeFileSync(join(dir, `rt_${"d".repeat(32)}.partial-222`), "{");
     const result = reconcileRuntimeTreesAtBoot({ env, currentPid: 333, isAlive: (pid) => pid === 222 || pid === 333 });
-    expect(result).toEqual({ removed: 3, kept: 1 });
+    expect(result).toEqual({ removed: 4, kept: 2 });
     const left = readdirSync(dir).sort();
-    expect(left).toEqual([live.token, "unrelated"].sort());
+    expect(left).toEqual(
+      [
+        live.token,
+        "unrelated",
+        `rt_${"b".repeat(32)}x`,
+        `rt_${"C".repeat(32)}`,
+        `rt_${"d".repeat(32)}.partial-222`,
+      ].sort(),
+    );
     expect(left).not.toContain(gone.token);
     expect(left).not.toContain(self.token);
   });
