@@ -330,4 +330,10 @@ test identity and platform evidence, not only totals.
   file, the `# <name>` line that keeps the loaded-skill detection (tested through `markLoadedFromRaviSkillToolCall`),
   answers with uncertain delivery and the wait deadline in `sessions threads`, `closedAt`, `stale`, `envStale` and
   `matchesCli` in `daemon status`, the route pattern in `self whoami`, and a non-completed `apps run` answer keeping
-  the JSON.
+  the JSON; and (Codex review of `dac9e297`, script `reviews/mutants-1383-codex.sh` in the main workspace) `apps run`
+  never a repeatable read (also through the real CLI, with `--json` byte for byte), `skills show --raw` keeping the
+  bytes path, `--fields` keeping the JSON (also through the real CLI), the cron ownership error, the unresolved
+  target and the next run, the trace hint for uncertain answers, the source message id and the `--visibility`
+  catalog in `sessions read`, the new UTC day and the run key in the trace, the partial chat in `self whoami`, the
+  redaction of keys in quoted content and in the trace preview, one line per distinct `daemon status` warning, the
+  inventory totals, and the code-point cut.

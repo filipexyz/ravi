@@ -294,11 +294,25 @@ details and policy outcome:
   someone else MUST NOT produce a line of the frame (a message header, a
   label, the footer), and without terminal control sequences; `sessions read`
   names the chat each message came from. Every other
-  value stays one bounded line. The text MUST NOT print context ids or keys,
-  credential ids or fingerprints, runtime session parameters, trace payloads
-  and blobs, or process bundle paths, even when the JSON carries them. `apps
-  run` is a read only when the operation declares `mutating: false`; an
-  undeclared operation is worded as a write. A failed app operation reaches the
+  value stays one bounded line, cut on a code point. The text MUST NOT print
+  context ids or keys, credential ids or fingerprints, runtime session
+  parameters (except the skill catalog `sessions read --visibility` asked
+  for), trace payloads and blobs, or process bundle paths from a structured
+  field, even when the JSON carries them; free text (a message, a log line, a
+  trace preview) has context keys, bearer tokens and API tokens redacted. A
+  call with `--fields` keeps the JSON and `skills show --raw` keeps its bytes:
+  the text MUST NOT drop a column or frame raw bytes. `apps run` is never
+  worded as a repeatable read, whatever `mutating` says (an omitted
+  declaration reads as `false`): the text says the operation already ran and
+  to check its effect before any new call. `cron list|show` MUST say an
+  ownership error or an unresolved delivery target instead of presenting the
+  job as running or delivering, and give the next run; `cron show` of a shell
+  job points at `--json` for the command, error action and timeout. `sessions
+  read` names the source message id; `sessions trace` marks a new UTC day and
+  keeps each event's turn, run and message ids; `self whoami` with only the
+  turn's source says the chat is partial and names it; `daemon status`
+  prints each distinct warning once; `permissions inventory` without its
+  totals keeps the JSON. A failed app operation reaches the
   agent as an error envelope; any `apps run` answer that is not a completed one
   keeps the JSON. `skills show --file` prints the requested file, not the
   SKILL.md, under the `# <name>` and `Path:` lines the loaded-skill detection
