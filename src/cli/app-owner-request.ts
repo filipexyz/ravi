@@ -154,7 +154,7 @@ export async function sendOwnerRequest(
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       grantRequestCallHint(
-        result.request,
+        result,
         `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
       ),
     ],

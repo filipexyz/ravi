@@ -1589,7 +1589,7 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       grantRequestCallHint(
-        result.request,
+        result,
         `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
       ),
       `After approval, revoke with: ravi permissions deny ${FULL_ACCESS_PROFILE} --to contact:${contact.id} --chat ${chatScope.chatId} --apply`,
@@ -1697,7 +1697,7 @@ async function requestAgentFullAccessApproval(
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       grantRequestCallHint(
-        result.request,
+        result,
         `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
       ),
       // The stored capabilities and settings are kept by the raise, so naming the profile back restores the config.
@@ -1810,7 +1810,7 @@ async function requestAgentContactSandboxApproval(
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
       grantRequestCallHint(
-        result.request,
+        result,
         `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
       ),
       `After approval, turn it off with: ravi agents permissions ${agentId} --contact-sandbox restricted --execute`,

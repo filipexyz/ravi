@@ -403,8 +403,15 @@ export function grantRequestCallStatus(request: GrantRequestRecord): "pending" |
 }
 
 /** What the caller is told to do next, by that state. */
-export function grantRequestCallHint(request: GrantRequestRecord, pendingHint: string): string {
+export function grantRequestCallHint(
+  result: { readonly request: GrantRequestRecord; readonly deliveries: readonly unknown[] },
+  pendingHint: string,
+): string {
+  const request = result.request;
   const status = grantRequestCallStatus(request);
+  if (status === "pending" && result.deliveries.length === 0) {
+    return `The request is still being sent to the owner; nothing is granted until they approve. Check with: ravi permissions request-status ${request.id}`;
+  }
   if (status === "pending") return pendingHint;
   const via = request.decidedVia ? ` on ${request.decidedVia}` : "";
   return status === "approved"

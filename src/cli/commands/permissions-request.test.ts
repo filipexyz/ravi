@@ -28,6 +28,8 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { runWithContext } from "../context.js";
 import { getCommandAccessMetadata, getCommandsMetadata, getOptionsMetadata } from "../decorators.js";
 import { PermissionsCommands, requestFullAccessApproval } from "./permissions.js";
+import { sendOwnerRequest } from "../app-owner-request.js";
+import { registerOwnerCommand } from "../../permissions/grant-requests/owner-commands.js";
 import { AgentsCommands } from "./agents.js";
 
 let stateDir: string | null = null;
@@ -1018,6 +1020,133 @@ describe("permissions request: who may still decide, with two owners, and what t
     const replaced = await repeat;
     expect(replaced.status).toBeUndefined();
     expect(listOpenGrantRequests(Date.now())).toEqual([]);
+  });
+
+  const recorderChannel = (channel: string) => {
+    const sent: string[] = [];
+    registerGrantApprovalAdapter({
+      channel,
+      listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+      deliver: async ({ contactId }) => {
+        sent.push(contactId);
+        return { ref: { messageId: `${channel}-${contactId}` } };
+      },
+    });
+    return sent;
+  };
+
+  it("a request decided between two prompts sends no more prompts", async () => {
+    reachable = () => [ownerA.id];
+    // A is reached on three channels, in order: the first card, a second still sending, a third not yet tried.
+    const second = secondChannel();
+    const third = recorderChannel("third-channel");
+    const first = ask();
+    await tick();
+    const [request] = listOpenGrantRequests(Date.now());
+    expect(decideOnFirstCard(request.id, "reject")).toMatchObject({ kind: "decided" });
+    second.open();
+    expect(await first).toMatchObject({ requestId: request.id, status: "rejected" });
+    expect(third).toEqual([]);
+  });
+
+  it("every request command answers with the stored decision and counts approvers as people", async () => {
+    reachable = () => [ownerA.id];
+    dbUpdateAgent("plain", {
+      defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "restricted" } },
+    });
+    // One owner on two channels is one approver, in every plan.
+    recorderChannel("plan-channel");
+    for (const input of [
+      {},
+      { to: "agent:plain", agentId: undefined, chat: undefined },
+      { profile: "contact-sandbox", to: "agent:plain", agentId: undefined, chat: undefined },
+    ]) {
+      const plan = await ask({ ...input, execute: false });
+      expect((plan as { details: { plan: Record<string, unknown> } }).details.plan).toMatchObject({
+        approverMode: "owner",
+        approvers: 1,
+        channels: ["test-channel", "plan-channel"],
+      });
+    }
+    resetGrantApprovalAdaptersForTest();
+    registerGrantApprovalAdapter({
+      channel: "test-channel",
+      listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+      deliver: async ({ request, contactId }) => {
+        delivered.push({ contactId, requestId: request.id });
+        return { ref: { messageId: `m-${contactId}` } };
+      },
+    });
+
+    // Raising the agent, then lifting its contact sandbox: the owner rejects on the first card while
+    // the second channel is still sending; each call answers rejected.
+    for (const input of [
+      { to: "agent:plain", agentId: undefined, chat: undefined },
+      { profile: "contact-sandbox", to: "agent:plain", agentId: undefined, chat: undefined },
+    ]) {
+      const second = secondChannel();
+      const call = ask(input);
+      await tick();
+      const [request] = listOpenGrantRequests(Date.now());
+      expect(decideOnFirstCard(request.id, "reject")).toMatchObject({ kind: "decided" });
+      second.open();
+      expect(await call).toMatchObject({ requestId: request.id, status: "rejected" });
+      resetGrantApprovalAdaptersForTest();
+      registerGrantApprovalAdapter({
+        channel: "test-channel",
+        listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+        deliver: async ({ request: r, contactId }) => {
+          delivered.push({ contactId, requestId: r.id });
+          return { ref: { messageId: `m-${contactId}` } };
+        },
+      });
+    }
+
+    // An owner command (the shared path of apps and operator commands), and its plan.
+    registerOwnerCommand({
+      command: "test.owner-state",
+      describe: () => ({ title: "Test", lines: ["test"], scope: "test", applied: "done" }),
+      held: () => false,
+      apply: () => ({ changed: true }),
+    });
+    const ownerPlan = { profile: "owner-command" as const, command: "test.owner-state", target: "t1", pins: {} };
+    const runOwner = (execute: boolean) =>
+      runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
+        sendOwnerRequest("test owner-state", ownerPlan, { execute }),
+      ).catch((error: unknown) => error) as Promise<Record<string, any>>;
+    recorderChannel("plan-channel");
+    const ownerPreview = await runOwner(false);
+    expect(ownerPreview?.details?.plan).toMatchObject({ approvers: 1 });
+    resetGrantApprovalAdaptersForTest();
+    registerGrantApprovalAdapter({
+      channel: "test-channel",
+      listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+      deliver: async ({ request: r, contactId }) => {
+        delivered.push({ contactId, requestId: r.id });
+        return { ref: { messageId: `m-${contactId}` } };
+      },
+    });
+    const second = secondChannel();
+    const ownerCall = runOwner(true);
+    await tick();
+    const [ownerRequest] = listOpenGrantRequests(Date.now());
+    expect(decideOnFirstCard(ownerRequest.id, "reject")).toMatchObject({ kind: "decided" });
+    second.open();
+    expect(await ownerCall).toMatchObject({ requestId: ownerRequest.id, status: "rejected" });
+  });
+
+  it("a repeat while the prompt is still going out says so, instead of 'asked 0 approvers'", async () => {
+    reachable = () => [ownerA.id];
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    const repeat = await ask();
+    expect(repeat).toMatchObject({ status: "pending", reused: true, deliveries: [] });
+    expect(String(repeat.hints?.[0])).toContain("still being sent");
+    expect(String(repeat.hints?.[0])).not.toContain("Asked 0");
+    aGate.open();
+    await first;
   });
 
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
