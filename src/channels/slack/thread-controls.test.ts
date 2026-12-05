@@ -4,12 +4,12 @@ import {
   handleSlackRetiredControlTap,
   parseSlackRetiredControlTap,
   retiredControlAnswer,
-  SLACK_CLICK_COMMAND_NAME,
   SLACK_THREAD_CONTROLS_QUEUE_GROUP,
   SLACK_THREAD_CONTROLS_TOPIC,
   startSlackThreadControls,
   stopSlackThreadControls,
 } from "./thread-controls.js";
+import { SLACK_CLICK_COMMAND_NAME } from "./thread-shortcuts.js";
 
 const NOW = 1_800_000_000_000;
 
@@ -80,6 +80,11 @@ describe("which taps are a retired thread control", () => {
       action: "either",
     });
     expect(parseSlackRetiredControlTap(shortcut())).toMatchObject({ action: "stop" });
+    // A button answers on its own handle; a retired shortcut also names the private card in its thread.
+    expect(parseSlackRetiredControlTap(click())).not.toHaveProperty("privateTo");
+    expect(parseSlackRetiredControlTap(shortcut())).toMatchObject({
+      privateTo: { accountId: "ravi-slack", chatId: "C0CHAN", userId: "U0PERSON", threadTs: "1795189835.360089" },
+    });
     expect(parseSlackRetiredControlTap(shortcut({ callbackId: "ravi_close_thread" }))).toMatchObject({
       action: "close",
     });
@@ -117,6 +122,8 @@ describe("what a tap on a retired control is told", () => {
     expect(retiredControlAnswer("either")).toContain("close <thread>");
     expect(retiredControlAnswer("either")).toContain("stop <thread>");
     for (const answer of [close, stop, retiredControlAnswer("either")]) {
+      // Slack runs no command inside a thread, so the answer says where to type it.
+      expect(answer).toContain("No canal ou na DM");
       expect(answer).toContain("status <thread>");
       expect(answer).toContain("Nada foi feito agora");
     }
@@ -139,6 +146,47 @@ describe("what a tap on a retired control is told", () => {
         payload: { response_type: "ephemeral", replace_original: false, text: retiredControlAnswer("stop") },
       },
     ]);
+  });
+
+  it("answers a retired shortcut in the thread, privately, and not at channel level", async () => {
+    const cards: Array<{ target: unknown; card: { text: string } }> = [];
+    const responses: unknown[] = [];
+
+    const result = await handleSlackRetiredControlTap(shortcut(), {
+      deliverPrivate: async (target, card) => {
+        cards.push({ target, card });
+      },
+      respond: async (input) => {
+        responses.push(input);
+        return {};
+      },
+    });
+
+    expect(result).toEqual({ action: "stop", text: retiredControlAnswer("stop") });
+    expect(cards).toEqual([
+      {
+        target: { accountId: "ravi-slack", chatId: "C0CHAN", userId: "U0PERSON", threadTs: "1795189835.360089" },
+        card: expect.objectContaining({ text: retiredControlAnswer("stop") }),
+      },
+    ]);
+    // The response handle posts at channel level: it is only the way out when the card could not be sent.
+    expect(responses).toEqual([]);
+  });
+
+  it("falls back to the response handle, to the same person, when the private card could not be sent", async () => {
+    const responses: Array<{ responseUrlId: string }> = [];
+
+    await handleSlackRetiredControlTap(shortcut(), {
+      deliverPrivate: async () => {
+        throw new Error("Slack did not confirm the private card");
+      },
+      respond: async (input) => {
+        responses.push(input as never);
+        return {};
+      },
+    });
+
+    expect(responses).toMatchObject([{ responseUrlId: "handle-2" }]);
   });
 
   it("is not a tap of ours: returns null and answers nothing", async () => {

@@ -18,15 +18,13 @@ import { nats as runtimeNats } from "../../nats.js";
 import { logger } from "../../utils/logger.js";
 import { createEnvelopeDedupe } from "./envelope-dedupe.js";
 import { respondToSlackInteraction } from "./interactions.js";
+import { deliverSlackPrivateCard, type SlackPrivateCardTarget, type DeliverSlackPrivateCard } from "./private-card.js";
+import { SLACK_CLICK_COMMAND_NAME, SLACK_TS_PATTERN } from "./thread-shortcuts.js";
 
 const log = logger.child("channels:slack:thread-controls");
 
 export const SLACK_THREAD_CONTROLS_TOPIC = "ravi.inbound.interaction";
 export const SLACK_THREAD_CONTROLS_QUEUE_GROUP = "ravi-slack-thread-controls";
-/** The command a retired control points to, as the person types it. */
-export const SLACK_CLICK_COMMAND_NAME = "/ravi";
-/** Slack timestamps are digits, a dot and digits; anything else is not the root of a thread. */
-export const SLACK_TS_PATTERN = /^[0-9]{6,12}\.[0-9]{1,9}$/;
 
 /** Action ids of the buttons that were on the thread card and on the confirmation card of a shortcut. */
 const RETIRED_ACTION_IDS: ReadonlyMap<string, "close" | "stop" | "either"> = new Map([
@@ -46,6 +44,12 @@ export interface SlackRetiredControlTap {
   readonly action: "close" | "stop" | "either";
   readonly responseUrlId: string;
   readonly envelopeId?: string;
+  /**
+   * Where a private card in the thread would go, for a tap on a retired SHORTCUT: its own `response_url`
+   * posts at channel level, where a person looking at a thread does not see it. A button tap answers
+   * on its handle, which is where the person is.
+   */
+  readonly privateTo?: SlackPrivateCardTarget;
 }
 
 function text(value: unknown): string {
@@ -58,17 +62,25 @@ export function parseSlackRetiredControlTap(data: unknown): SlackRetiredControlT
   const record = data as Record<string, unknown>;
   if (record.provider !== "slack" || record.source !== "slack.socket_mode") return null;
   let action: SlackRetiredControlTap["action"] | undefined;
+  let privateTo: SlackPrivateCardTarget | undefined;
   if (record.interactionType === "block_actions") {
     action = RETIRED_ACTION_IDS.get(text(record.actionId));
   } else if (record.interactionType === "message_action") {
     action = RETIRED_CALLBACK_IDS.get(text(record.callbackId));
+    const accountId = text(record.accountId);
+    const chatId = text(record.channelId);
+    const userId = text(record.userId);
+    const threadTs = text(record.threadTs) || text(record.messageTs);
+    if (accountId && chatId && userId && SLACK_TS_PATTERN.test(threadTs)) {
+      privateTo = { accountId, chatId, userId, threadTs };
+    }
   }
   if (!action) return null;
   // Without a response handle there is nowhere to answer: the tap is dropped, never run.
   const responseUrlId = text(record.responseUrlId);
   if (!responseUrlId) return null;
   const envelopeId = text(record.envelopeId);
-  return { action, responseUrlId, ...(envelopeId ? { envelopeId } : {}) };
+  return { action, responseUrlId, ...(envelopeId ? { envelopeId } : {}), ...(privateTo ? { privateTo } : {}) };
 }
 
 /** What the person is told: the typed command that does what the control did. */
@@ -77,11 +89,12 @@ export function retiredControlAnswer(action: SlackRetiredControlTap["action"]): 
   const stop = `\`${SLACK_CLICK_COMMAND_NAME} stop <thread>\``;
   const status = `\`${SLACK_CLICK_COMMAND_NAME} status <thread>\``;
   const which = action === "close" ? close : action === "stop" ? stop : `${close} ou ${stop}`;
-  return `Os botões Fechar e Parar saíram. Use ${which}; ${status} mostra o estado. Nada foi feito agora.`;
+  return `Os botões Fechar e Parar saíram. No canal ou na DM (o Slack não aceita comandos dentro de uma thread), use ${which}; ${status} mostra o estado. Nada foi feito agora.`;
 }
 
 export interface SlackThreadControlsDeps {
   readonly respond?: typeof respondToSlackInteraction;
+  readonly deliverPrivate?: DeliverSlackPrivateCard;
 }
 
 /** One tap, start to answer. Returns what was said, or null for an interaction that is not ours. */
@@ -92,6 +105,20 @@ export async function handleSlackRetiredControlTap(
   const tap = parseSlackRetiredControlTap(data);
   if (!tap) return null;
   const answer = retiredControlAnswer(tap.action);
+  // A retired shortcut was picked in a thread: the answer goes there, as a card only the person sees.
+  if (tap.privateTo) {
+    try {
+      await (deps.deliverPrivate ?? deliverSlackPrivateCard)(tap.privateTo, {
+        text: answer,
+        blocks: [{ type: "section", text: { type: "mrkdwn", text: answer } }],
+      });
+      return { action: tap.action, text: answer };
+    } catch (error) {
+      log.warn("The answer to a retired shortcut was not delivered privately; using the response handle", {
+        error: error instanceof Error ? error.message : error,
+      });
+    }
+  }
   // Said out loud: on a button's `response_url` Slack replaces the message the button is on when the
   // field is missing, and the card must stay as it is.
   await (deps.respond ?? respondToSlackInteraction)({

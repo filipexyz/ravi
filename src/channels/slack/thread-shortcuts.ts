@@ -31,9 +31,13 @@ import {
   type SlackCommandDeps,
   type SlackCommandSource,
 } from "./slash-command-handler.js";
-import { SLACK_CLICK_COMMAND_NAME, SLACK_TS_PATTERN } from "./thread-controls.js";
 
 const log = logger.child("channels:slack:thread-shortcuts");
+
+/** The command a shortcut becomes, as the person types it. */
+export const SLACK_CLICK_COMMAND_NAME = "/ravi";
+/** Slack timestamps are digits, a dot and digits; anything else is not the root of a thread. */
+export const SLACK_TS_PATTERN = /^[0-9]{6,12}\.[0-9]{1,9}$/;
 
 export const SLACK_THREAD_SHORTCUTS_TOPIC = "ravi.inbound.interaction";
 export const SLACK_THREAD_SHORTCUTS_QUEUE_GROUP = "ravi-slack-thread-shortcuts";
