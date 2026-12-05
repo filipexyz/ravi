@@ -230,11 +230,13 @@ function grantsAccessToAnOwner(plan: GrantRequestPlan, owners: ReadonlySet<strin
   return isContactChatGrantPlan(plan) && owners.has(plan.contactId);
 }
 
-/** Whether this contact may decide this plan now: a deciding owner who is not the one who gets the access. */
+/**
+ * Whether this contact may decide this plan now: a deciding owner, on a plan
+ * that does not give an owner access. The grantee needs no check of its own:
+ * a grantee who could decide is an owner, and then nobody decides.
+ */
 function canDecideNow(plan: GrantRequestPlan, contactId: string, owners: ReadonlySet<string>): boolean {
-  if (!owners.has(contactId)) return false;
-  if (grantsAccessToAnOwner(plan, owners)) return false;
-  return !(isContactChatGrantPlan(plan) && contactId === plan.contactId);
+  return owners.has(contactId) && !grantsAccessToAnOwner(plan, owners);
 }
 
 /**
