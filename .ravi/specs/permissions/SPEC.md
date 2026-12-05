@@ -149,9 +149,9 @@ Agents MUST be guided toward explainable least-privilege requests.
   The reason names the missing capability and points to
   `ravi permissions resolve <denial-id>`. The rule reads no channel name.
   Other paths still ask for approval (the credential broker, leaving plan or
-  spec mode, `ravi permissions request`); they change in later PRs and are
-  documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in
-  the main workspace). This change does not alter any of them.
+  spec mode, `ravi permissions request`, and a write after a turn read
+  unapproved Knowledge content); they change in later PRs. This change does
+  not alter any of them.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,
   the command used for inspection, and whether the fallback is break-glass.

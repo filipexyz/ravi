@@ -294,7 +294,7 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); this change does not alter them. See [Permissions](/guides/permissions).
+Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them. See [Permissions](/guides/permissions).
 
 ## Control Ravi from Slack
 
