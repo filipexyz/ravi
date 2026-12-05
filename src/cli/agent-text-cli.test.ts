@@ -1,0 +1,334 @@
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startHostCliGateway, type HostCliGatewayHandle } from "./host-cli-gateway.js";
+
+// The real CLI process against a gateway socket it cannot tell from the daemon's. What an agent turn sees on stdout,
+// stderr and the exit code is the contract: text with the fact on the first line, `--json` byte for byte as before,
+// and never a silent exit 0 when the gateway did not give a result.
+
+const stateDir = mkdtempSync(join(tmpdir(), "ravi-agent-text-cli-"));
+const handles: HostCliGatewayHandle[] = [];
+afterEach(async () => {
+  while (handles.length > 0) await handles.pop()?.stop();
+});
+afterAll(() => rmSync(stateDir, { recursive: true, force: true }));
+
+let socketCounter = 0;
+async function gateway(answer: () => Response | Promise<Response>): Promise<string> {
+  const socketPath = join(stateDir, `gw-${socketCounter++}.sock`);
+  const handle = await startHostCliGateway({ socketPath, handleRequest: async () => answer() });
+  expect(handle).not.toBeNull();
+  handles.push(handle!);
+  return socketPath;
+}
+
+function runCli(args: string[], socketPath: string, extraEnv: Record<string, string> = {}) {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: stateDir, RAVI_STATE_DIR: stateDir };
+  for (const key of Object.keys(env)) if (key.startsWith("RAVI_") && key !== "RAVI_STATE_DIR") delete env[key];
+  Object.assign(env, {
+    RAVI_GATEWAY_URL: `unix://${socketPath}`,
+    RAVI_CONTEXT_KEY: "rctx_agent_text_cli_test",
+    RAVI_SESSION_NAME: "main",
+    ...extraEnv,
+  });
+  // Async spawn: the fake gateway runs in this process and must keep answering while the CLI waits.
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn("bun", ["src/cli/index.ts", ...args], { cwd: process.cwd(), env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+const ACK = { id: "hof_a", changed: true, status: "acknowledged" };
+
+describe("ravi CLI in an agent turn", () => {
+  it("prints text with the fact on the first line", async () => {
+    const socket = await gateway(() => Response.json(ACK));
+    const result = await runCli(["sessions", "handoff-ack", "hof_a"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toBe("espera hof_a: acknowledged (marcada agora)");
+  }, 60_000);
+
+  it("--json prints the gateway JSON exactly as before", async () => {
+    const socket = await gateway(() => Response.json(ACK));
+    const result = await runCli(["sessions", "handoff-ack", "hof_a", "--json"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${JSON.stringify(ACK, null, 2)}\n`);
+  }, 60_000);
+
+  it("RAVI_CLI_OUTPUT=json and a key without a runtime session keep the JSON", async () => {
+    const socket = await gateway(() => Response.json(ACK));
+    const forced = await runCli(["sessions", "handoff-ack", "hof_a"], socket, { RAVI_CLI_OUTPUT: "json" });
+    expect(forced.stdout).toBe(`${JSON.stringify(ACK, null, 2)}\n`);
+    const noSession = await runCli(["sessions", "handoff-ack", "hof_a"], socket, { RAVI_SESSION_NAME: "" });
+    expect(noSession.stdout).toBe(`${JSON.stringify(ACK, null, 2)}\n`);
+  }, 60_000);
+
+  it("an empty answer is never a silent success: exit 1, may have run, check first", async () => {
+    const socket = await gateway(
+      () => new Response("", { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const result = await runCli(["sessions", "thread-send", "main-t-1", "faz X"], socket);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    const lines = result.stderr.trim().split("\n");
+    expect(lines[0]).toStartWith("ERRO GATEWAY_EMPTY_RESPONSE");
+    expect(result.stderr).toContain("pode ter rodado");
+    expect(result.stderr).toContain("confira o estado");
+  }, 60_000);
+
+  it("a gateway that refuses with a contract error keeps its code, exit and next step in text", async () => {
+    const socket = await gateway(() =>
+      Response.json(
+        {
+          success: false,
+          op: "sessions handoff-ack",
+          error: {
+            code: "HANDOFF_NOT_FOUND",
+            message: "No handoff hof_zz.",
+            retryable: false,
+            exitCode: 1,
+            cause: "No handoff hof_zz.",
+            context: { operation: "sessions handoff-ack" },
+            suggestedAction: "List them with ravi sessions handoffs",
+          },
+          exitCode: 1,
+          outcome: "failed",
+        },
+        { status: 404 },
+      ),
+    );
+    const result = await runCli(["sessions", "handoff-ack", "hof_zz"], socket);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.split("\n")[0]).toStartWith("ERRO ");
+    expect(result.stderr).toContain("hof_zz");
+  }, 60_000);
+
+  it("a gateway that is not there fails with a code, not an empty exit 0", async () => {
+    const result = await runCli(["sessions", "handoffs"], join(stateDir, "missing.sock"));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr.split("\n")[0]).toStartWith("ERRO ");
+  }, 60_000);
+});
+
+// Review of #1377 @2c6dc1b (Codex): B1–B5 and N2, each through the real CLI process.
+const SHA = "a".repeat(40);
+const CREATE = {
+  status: "queued",
+  queued: true,
+  actionId: "thread.create",
+  executionMode: "durable",
+  requestId: "slkthr_req_1",
+  title: null,
+  idempotencyKey: "outbox-key",
+  publishedNow: true,
+  publishPending: false,
+  parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+  initiatorSession: { sessionKey: "agent:main:main", sessionName: "main" },
+  slack: { accountId: "a", instanceId: "i", channelId: "D1", canonicalChatId: "slack:D1" },
+  origin: null,
+  child: {
+    status: "pending_root_delivery",
+    modelOverride: null,
+    providerOverride: null,
+    effortOverride: null,
+    thinkingLevel: null,
+    cleanContext: false,
+    agentId: null,
+  },
+};
+
+describe("ravi CLI in an agent turn: review fixes", () => {
+  it("B1: create-thread never echoes the caller's idempotency key, even a valid 200-character one", async () => {
+    const key = `k${"y".repeat(199)}`;
+    const socket = await gateway(() => Response.json(CREATE));
+    const result = await runCli(["sessions", "create-thread", "faz X", "--idempotency-key", key], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toContain("slkthr_req_1");
+    expect(result.stdout).not.toContain(key.slice(0, 30));
+    expect(result.stdout).not.toContain("outbox-key");
+    expect(result.stdout).toContain("MESMA --idempotency-key desta chamada");
+  }, 60_000);
+
+  it("B2: thread-send states the dedupe window for a keyed send and what to check after it", async () => {
+    const socket = await gateway(() =>
+      Response.json({
+        status: "published",
+        actionId: "thread.send",
+        requestId: "slkthr_req_1",
+        messageId: "msg_1",
+        reopened: false,
+        thread: { requestId: "slkthr_req_1", childSessionName: "main-t-1", status: "open" },
+        receipt: {
+          state: "queued",
+          messageId: "msg_1",
+          deduplicatedBy: "key",
+          idempotencyKey: "k-1",
+          dedupeWindowSeconds: 60,
+        },
+      }),
+    );
+    const result = await runCli(["sessions", "thread-send", "main-t-1", "faz X", "--idempotency-key", "k-1"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("em até 60 s contados deste envio não entrega de novo");
+    expect(result.stdout).toContain("ravi sessions read main-t-1");
+    expect(result.stdout).not.toContain("k-1");
+  }, 60_000);
+
+  it("B3: a report is never told to be repeated to see its detail", async () => {
+    const socket = await gateway(() =>
+      Response.json({
+        status: "published",
+        actionId: "thread.report",
+        requestId: "slkthr_req_1",
+        messageId: "msg_7",
+        parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+        handoffError: "db busy",
+      }),
+    );
+    const result = await runCli(["sessions", "report", "feito"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("não reenvie o relato");
+    expect(result.stdout).not.toContain("repita com --json");
+    expect(result.stdout).toContain("passe --json na próxima chamada");
+  }, 60_000);
+
+  it("B4: a stop request on a running job is not reported as stopped", async () => {
+    const socket = await gateway(() => Response.json({ id: "job_1", status: "running", killed: true }));
+    const result = await runCli(["jobs", "kill", "job_1"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toContain("pedido de interrupção enviado");
+    expect(result.stdout).not.toMatch(/\bparado\b/);
+    expect(result.stdout).toContain("ravi jobs wait job_1");
+  }, 60_000);
+
+  it("B5: a partial pr publish answer says INCOMPLETA and prints the JSON, not a confirmation", async () => {
+    const partial = { pr: { url: "https://github.com/filipexyz/ravi/pull/9" }, localSha: SHA, follow: {}, checks: {} };
+    const socket = await gateway(() => Response.json(partial));
+    const result = await runCli(
+      ["pr", "publish", "--repo", "filipexyz/ravi", "--base", "dev", "--expect-sha", SHA, "--execute"],
+      socket,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toContain("INCOMPLETA");
+    expect(result.stdout).not.toContain("publicado e conferido");
+    expect(result.stdout).toContain(JSON.stringify(partial, null, 2));
+  }, 60_000);
+
+  it("N2: RAVI_CLI_OUTPUT=json also prints an error as the JSON envelope on stdout", async () => {
+    const envelope = {
+      success: false,
+      op: "sessions handoff-ack",
+      error: {
+        code: "HANDOFF_NOT_FOUND",
+        message: "No handoff hof_zz.",
+        retryable: false,
+        cause: "No handoff hof_zz.",
+        context: { operation: "sessions handoff-ack" },
+      },
+      exitCode: 1,
+      outcome: "failed",
+    };
+    const socket = await gateway(() => Response.json(envelope, { status: 404 }));
+    const result = await runCli(["sessions", "handoff-ack", "hof_zz"], socket, { RAVI_CLI_OUTPUT: "json" });
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).error.code).toBe("HANDOFF_NOT_FOUND");
+    expect(result.stderr).not.toContain("ERRO");
+  }, 60_000);
+
+  it("B2 (round 2): a duplicate receipt promises no window", async () => {
+    const socket = await gateway(() =>
+      Response.json({
+        status: "published",
+        actionId: "thread.send",
+        requestId: "slkthr_req_1",
+        messageId: "msg_1",
+        reopened: false,
+        thread: { requestId: "slkthr_req_1", childSessionName: "main-t-1", status: "open" },
+        receipt: {
+          state: "duplicate",
+          messageId: "msg_1",
+          deduplicatedBy: "key",
+          idempotencyKey: "k-1",
+          dedupeWindowSeconds: 60,
+        },
+      }),
+    );
+    const result = await runCli(["sessions", "thread-send", "main-t-1", "faz X", "--idempotency-key", "k-1"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("o prazo que resta da janela é desconhecido");
+    expect(result.stdout).not.toMatch(/em até \d+ s/);
+  }, 60_000);
+
+  const COMPLETE_PUBLISH = {
+    publicationId: "prpub_" + "c".repeat(24),
+    attemptId: "00000000-0000-4000-8000-000000000000",
+    repo: "filipexyz/ravi",
+    base: "dev",
+    head: "agent/x",
+    localSha: SHA,
+    remoteSha: SHA,
+    treeSha: "d".repeat(40),
+    pr: { number: 9, url: "https://github.com/filipexyz/ravi/pull/9", reused: false, ready: true },
+    follow: { watchId: "w", ciWatchId: "w", triggerId: "t1", replySession: "main", verifiedAt: "2026-12-05T00:00:00Z" },
+    checks: { state: "pending", count: 0 },
+  };
+  const publish = ["pr", "publish", "--repo", "filipexyz/ravi", "--base", "dev", "--expect-sha", SHA, "--execute"];
+
+  it("B5 (round 2): head 'unknown' equal on both sides is not conferido", async () => {
+    const socket = await gateway(() =>
+      Response.json({ ...COMPLETE_PUBLISH, localSha: "unknown", remoteSha: "unknown" }),
+    );
+    const result = await runCli(publish, socket);
+    expect(result.stdout).not.toContain("publicado e conferido");
+    expect(result.stdout.split("\n")[0]).toMatch(/NÃO conferido|INCOMPLETA/);
+  }, 60_000);
+
+  it("B5 (round 2): a valid head other than --expect-sha is NÃO conferido and names the head that came back", async () => {
+    const other = "b".repeat(40);
+    const socket = await gateway(() => Response.json({ ...COMPLETE_PUBLISH, localSha: other, remoteSha: other }));
+    const result = await runCli(publish, socket);
+    const first = result.stdout.split("\n")[0]!;
+    expect(first).toContain("NÃO conferido");
+    expect(first).toContain(other);
+    expect(result.stdout).not.toContain("publicado e conferido");
+  }, 60_000);
+
+  it("B5 (round 2): without pr.reused there is no 'PR aberta' claim", async () => {
+    const { reused: _reused, ...pr } = COMPLETE_PUBLISH.pr;
+    const socket = await gateway(() => Response.json({ ...COMPLETE_PUBLISH, pr }));
+    const result = await runCli(publish, socket);
+    expect(result.stdout.split("\n")[0]).toContain("INCOMPLETA");
+    expect(result.stdout).not.toContain("PR aberta");
+  }, 60_000);
+
+  it("B5 (round 2): the complete answer for the --expect-sha is conferido", async () => {
+    const socket = await gateway(() => Response.json(COMPLETE_PUBLISH));
+    const result = await runCli(publish, socket);
+    expect(result.stdout.split("\n")[0]).toContain("publicado e conferido");
+  }, 60_000);
+
+  it("B5 (round 3): --expect-sha passed empty or padded is NÃO conferido; omitted says it was not checked", async () => {
+    const other = "b".repeat(40);
+    const socket = await gateway(() => Response.json({ ...COMPLETE_PUBLISH, localSha: other, remoteSha: other }));
+    const base = ["pr", "publish", "--repo", "filipexyz/ravi", "--base", "dev", "--execute"];
+    for (const bad of ["", `  ${other}  `]) {
+      const result = await runCli([...base, "--expect-sha", bad], socket);
+      expect(result.status).toBe(0);
+      expect(result.stdout.split("\n")[0]).toContain("vazio ou mal formado");
+      expect(result.stdout).not.toContain("publicado e conferido");
+    }
+    const omitted = await runCli(base, socket);
+    const first = omitted.stdout.split("\n")[0]!;
+    expect(first).toContain(other);
+    expect(first).toContain("NÃO conferido contra um head esperado");
+    expect(omitted.stdout).not.toContain("publicado e conferido");
+  }, 90_000);
+});
