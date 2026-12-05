@@ -173,6 +173,37 @@ describe("what a tap on a retired control is told", () => {
     expect(responses).toEqual([]);
   });
 
+  it("answers a retired shortcut that came without a response handle by the private card alone", async () => {
+    const cards: unknown[] = [];
+
+    expect(parseSlackRetiredControlTap(shortcut({ responseUrlId: undefined }))).toMatchObject({ action: "stop" });
+    const result = await handleSlackRetiredControlTap(shortcut({ responseUrlId: undefined }), {
+      deliverPrivate: async (_target, card) => {
+        cards.push(card);
+      },
+    });
+
+    expect(result).toEqual({ action: "stop", text: retiredControlAnswer("stop") });
+    expect(cards).toHaveLength(1);
+  });
+
+  it("says nothing when a retired shortcut has neither a private card that can be sent nor a response handle", async () => {
+    const responses: unknown[] = [];
+
+    const result = await handleSlackRetiredControlTap(shortcut({ responseUrlId: undefined }), {
+      deliverPrivate: async () => {
+        throw new Error("Slack did not confirm the private card");
+      },
+      respond: async (input) => {
+        responses.push(input);
+        return {};
+      },
+    });
+
+    expect(result).toBeNull();
+    expect(responses).toEqual([]);
+  });
+
   it("falls back to the response handle, to the same person, when the private card could not be sent", async () => {
     const responses: Array<{ responseUrlId: string }> = [];
 

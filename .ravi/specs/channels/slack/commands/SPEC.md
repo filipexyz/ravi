@@ -207,9 +207,13 @@ values, never code.
   and the callbacks `ravi_close_thread` and `ravi_stop_thread`) with ONE private
   answer that names the typed command and says nothing was done, through the tap's
   `response_url` with `replace_original: false` (on a button's `response_url` Slack
-  replaces the message the button is on when the field is missing). It MUST NOT run
+  replaces the message the button is on when the field is missing); a retired shortcut
+  is answered first by a private card in the thread. It MUST NOT run
   any command, close or interrupt anything, or read the thread. A tap with no
-  `response_url` handle MUST be dropped. A tap Slack delivers twice (same envelope
+  `response_url` handle MUST be dropped, except a retired shortcut, which is still answered by
+  its private card in the thread (the response handle posts at channel level, where a person looking
+  at a thread does not see it, so it is only the way out when the card could not be sent); with
+  neither, nothing is sent. A tap Slack delivers twice (same envelope
   id) MUST be answered once. No other interaction MUST be touched. This consumer
   only guides: it can be deleted once no card of the old kind remains in a chat.
 

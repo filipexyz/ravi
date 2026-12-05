@@ -42,7 +42,8 @@ const RETIRED_CALLBACK_IDS: ReadonlyMap<string, "close" | "stop"> = new Map([
 
 export interface SlackRetiredControlTap {
   readonly action: "close" | "stop" | "either";
-  readonly responseUrlId: string;
+  /** The tap's own handle. A retired shortcut may come without one: its private card still answers it. */
+  readonly responseUrlId?: string;
   readonly envelopeId?: string;
   /**
    * Where a private card in the thread would go, for a tap on a retired SHORTCUT: its own `response_url`
@@ -78,9 +79,15 @@ export function parseSlackRetiredControlTap(data: unknown): SlackRetiredControlT
   if (!action) return null;
   // Without a response handle there is nowhere to answer: the tap is dropped, never run.
   const responseUrlId = text(record.responseUrlId);
-  if (!responseUrlId) return null;
+  // Nowhere to answer (no handle and no private card to send): the tap is dropped, never run.
+  if (!responseUrlId && !privateTo) return null;
   const envelopeId = text(record.envelopeId);
-  return { action, responseUrlId, ...(envelopeId ? { envelopeId } : {}), ...(privateTo ? { privateTo } : {}) };
+  return {
+    action,
+    ...(responseUrlId ? { responseUrlId } : {}),
+    ...(envelopeId ? { envelopeId } : {}),
+    ...(privateTo ? { privateTo } : {}),
+  };
 }
 
 /** What the person is told: the typed command that does what the control did. */
@@ -118,6 +125,10 @@ export async function handleSlackRetiredControlTap(
         error: error instanceof Error ? error.message : error,
       });
     }
+  }
+  if (!tap.responseUrlId) {
+    log.warn("A retired shortcut could not be answered: no private card and no response handle");
+    return null;
   }
   // Said out loud: on a button's `response_url` Slack replaces the message the button is on when the
   // field is missing, and the card must stay as it is.
