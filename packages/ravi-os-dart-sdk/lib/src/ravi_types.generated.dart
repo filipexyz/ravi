@@ -9246,11 +9246,11 @@ CloudSchedulesUpdateReturn cloudSchedulesUpdateReturnFromJson(Object? json) => C
 class CloudScopeClearOptions {
   const CloudScopeClearOptions({this.agent, this.console, this.global, this.session, this.workspace});
 
-  final RaviJson? agent;
+  final String? agent;
   final String? console;
   final bool? global;
-  final RaviJson? session;
-  final RaviJson? workspace;
+  final String? session;
+  final String? workspace;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (agent != null) {
@@ -9342,12 +9342,12 @@ CloudScopeExplainReturn cloudScopeExplainReturnFromJson(Object? json) => CloudSc
 class CloudScopeSetOptions {
   const CloudScopeSetOptions({this.agent, this.console, this.global, this.project, this.session, this.workspace});
 
-  final RaviJson? agent;
+  final String? agent;
   final String? console;
   final bool? global;
   final String? project;
-  final RaviJson? session;
-  final RaviJson? workspace;
+  final String? session;
+  final String? workspace;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (agent != null) {

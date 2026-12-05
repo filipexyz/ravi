@@ -2,7 +2,6 @@ import "reflect-metadata";
 import { describe, expect, it } from "bun:test";
 import type { ContextCapability, ContextRecord } from "../../router/router-db.js";
 import { buildRegistry } from "../../cli/registry-snapshot.js";
-import { CloudScopeCommands } from "../../cli/commands/cloud-scope.js";
 import { ProjectsCommands } from "../../cli/commands/projects.js";
 import { dispatch } from "./dispatcher.js";
 
@@ -11,7 +10,7 @@ import { dispatch } from "./dispatcher.js";
 // shape used to accept only a string, so the bare flag was refused at the gateway with USAGE_ERROR
 // ("expected string, received boolean") while the local CLI accepted it.
 
-const registry = buildRegistry([ProjectsCommands, CloudScopeCommands]);
+const registry = buildRegistry([ProjectsCommands]);
 
 function find(fullName: string) {
   const cmd = registry.commands.find((candidate) => candidate.fullName === fullName);
@@ -33,8 +32,6 @@ function context(capabilities: ContextCapability[], agentId: string | null = "op
 
 const ALL: ContextCapability[] = [
   { permission: "mutate", objectType: "projects", objectId: "create", source: "test" } as ContextCapability,
-  { permission: "mutate", objectType: "cloud.scope", objectId: "set", source: "test" } as ContextCapability,
-  { permission: "mutate", objectType: "cloud.scope", objectId: "clear", source: "test" } as ContextCapability,
 ];
 
 async function usageIssue(result: Awaited<ReturnType<typeof dispatch>>): Promise<string | null> {
@@ -42,7 +39,7 @@ async function usageIssue(result: Awaited<ReturnType<typeof dispatch>>): Promise
   return body.error?.code === "USAGE_ERROR" ? String(body.error.message ?? "USAGE_ERROR") : null;
 }
 
-describe("gateway input for options with an optional value", () => {
+describe("gateway input for projects create --default-page-site", () => {
   it("projects create --default-page-site: the bare flag (true) and a slug both pass the input schema", async () => {
     const cmd = find("projects.create");
     for (const value of [true, "demo"]) {
@@ -66,33 +63,6 @@ describe("gateway input for options with an optional value", () => {
         { contextRecord: context(ALL), emitAudit: () => {} },
       );
       expect(await usageIssue(result)).not.toBeNull();
-    }
-  });
-
-  it("cloud scope set: --session, --agent and --workspace accept the bare flag too (same class)", async () => {
-    const cmd = find("cloud.scope.set");
-    for (const field of ["session", "agent", "workspace"]) {
-      const result = await dispatch(
-        cmd,
-        { project: "p", [field]: true },
-        {},
-        { contextRecord: context(ALL), emitAudit: () => {} },
-      );
-      expect(await usageIssue(result)).toBeNull();
-    }
-  });
-
-  it("cloud scope set/clear: a bare --workspace through the gateway is refused with WORKSPACE_REQUIRED, never the daemon's directory", async () => {
-    for (const [name, body] of [
-      ["cloud.scope.clear", { workspace: true }],
-      ["cloud.scope.clear", { workspace: "" }],
-      ["cloud.scope.set", { project: "p", workspace: true }],
-    ] as const) {
-      const result = await dispatch(find(name), body, {}, { contextRecord: context(ALL), emitAudit: () => {} });
-      const text = await result.response.clone().text();
-      expect(text).toContain("WORKSPACE_REQUIRED");
-      expect(text).toContain("--workspace <path>");
-      expect(text).not.toContain(process.cwd());
     }
   });
 

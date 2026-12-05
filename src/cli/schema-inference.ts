@@ -16,7 +16,7 @@ import { extractOptionName } from "./utils.js";
  * - boolean         — bare flag, `--json`
  * - negated-boolean — `--no-color`; public `noColor` presence defaults to `false`
  * - required-value  — `--limit <n>`; commander always passes a string
- * - optional-value  — `--tag [name]`; value optional: a string when given, `true` when the flag comes bare
+ * - optional-value  — `--tag [name]`; value optional, still string when present
  * - variadic        — `--items <a...>` / `[a...]`; collected into an array
  */
 export type OptionFlagKind = "boolean" | "negated-boolean" | "required-value" | "optional-value" | "variadic";
@@ -92,7 +92,7 @@ export interface InferredOptionSchema {
  *   --no-color                              -> z.boolean().default(false)
  *   --limit <n>                             -> z.string().optional()
  *   --limit <n> defaultValue: "10"          -> z.string().default("10")
- *   --tag [name]                            -> z.union([z.string(), z.literal(true)]).optional()
+ *   --tag [name]                            -> z.string().optional()
  *   --items <a...>                          -> z.array(z.string()).optional()
  */
 export function inferOptionSchema(opt: OptionMetadata): InferredOptionSchema {
@@ -113,16 +113,9 @@ export function inferOptionSchema(opt: OptionMetadata): InferredOptionSchema {
       schema = opt.defaultValue !== undefined ? base.default(Boolean(opt.defaultValue)) : base.default(false);
       break;
     }
-    case "required-value": {
-      schema = opt.defaultValue !== undefined ? z.string().default(String(opt.defaultValue)) : z.string().optional();
-      break;
-    }
+    case "required-value":
     case "optional-value": {
-      // commander hands `true` (not a string) to `--tag [name]` when the flag is
-      // present without a value, so the input accepts a string or `true`. Only `true`:
-      // `false` is not a value the CLI can produce for this flag.
-      const value = z.union([z.string(), z.literal(true)]);
-      schema = opt.defaultValue !== undefined ? value.default(opt.defaultValue as string | true) : value.optional();
+      schema = opt.defaultValue !== undefined ? z.string().default(String(opt.defaultValue)) : z.string().optional();
       break;
     }
     case "variadic": {

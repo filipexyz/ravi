@@ -11071,13 +11071,13 @@ public struct CloudSchedulesUpdateReturn: Codable, Sendable {
 }
 
 public struct CloudScopeClearOptions: Codable, Sendable {
-  public var agent: RaviJSON?
+  public var agent: String?
   public var console: String?
   public var global: Bool?
-  public var session: RaviJSON?
-  public var workspace: RaviJSON?
+  public var session: String?
+  public var workspace: String?
 
-  public init(agent: RaviJSON? = nil, console: String? = nil, global: Bool? = nil, session: RaviJSON? = nil, workspace: RaviJSON? = nil) {
+  public init(agent: String? = nil, console: String? = nil, global: Bool? = nil, session: String? = nil, workspace: String? = nil) {
     self.agent = agent
     self.console = console
     self.global = global
@@ -11185,14 +11185,14 @@ public struct CloudScopeExplainReturn: Codable, Sendable {
 }
 
 public struct CloudScopeSetOptions: Codable, Sendable {
-  public var agent: RaviJSON?
+  public var agent: String?
   public var console: String?
   public var global: Bool?
   public var project: String?
-  public var session: RaviJSON?
-  public var workspace: RaviJSON?
+  public var session: String?
+  public var workspace: String?
 
-  public init(agent: RaviJSON? = nil, console: String? = nil, global: Bool? = nil, project: String? = nil, session: RaviJSON? = nil, workspace: RaviJSON? = nil) {
+  public init(agent: String? = nil, console: String? = nil, global: Bool? = nil, project: String? = nil, session: String? = nil, workspace: String? = nil) {
     self.agent = agent
     self.console = console
     self.global = global

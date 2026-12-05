@@ -3721,11 +3721,11 @@ export class RaviClient {
     scope: {
       /** Clear a default Console project for a session, agent, workspace, or install */
       clear: async (options?: {
-        agent?: string | true;
+        agent?: string;
         console?: string;
         global?: boolean;
-        session?: string | true;
-        workspace?: string | true;
+        session?: string;
+        workspace?: string;
       }): Promise<CloudScopeClearReturn> => {
         return this.transport.call({
           groupSegments: ["cloud","scope"],
@@ -3746,12 +3746,12 @@ export class RaviClient {
       },
       /** Set a default Console project for a session, agent, workspace, or install */
       set: async (options?: {
-        agent?: string | true;
+        agent?: string;
         console?: string;
         global?: boolean;
         project?: string;
-        session?: string | true;
-        workspace?: string | true;
+        session?: string;
+        workspace?: string;
       }): Promise<CloudScopeSetReturn> => {
         return this.transport.call({
           groupSegments: ["cloud","scope"],

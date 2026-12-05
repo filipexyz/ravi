@@ -1,8 +1,6 @@
 import "reflect-metadata";
 import { z } from "zod";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
-import { errorDiagnostic } from "../../utils/error-diagnostic.js";
-import { getContext } from "../context.js";
 import { ContractError } from "../agent-contract.js";
 import { jsonObjectSchema } from "../return-schemas.js";
 import { CloudAuthError, cloudAuthErrorFromUnknown } from "../../cloud-auth/errors.js";
@@ -90,7 +88,6 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      requireWorkspacePathThroughGateway(workspace);
       const target = defaultScopeTarget({ session, agent, workspace, global }, this.deps);
       const saved = await saveConsoleScopeDefault(
         {
@@ -129,7 +126,6 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      requireWorkspacePathThroughGateway(workspace);
       const target = defaultScopeTarget({ session, agent, workspace, global }, this.deps);
       const cleared = clearConsoleScopeDefault(target, consoleUrl, this.deps);
       const payload = { success: true as const, action: "clear" as const, target, cleared };
@@ -140,26 +136,6 @@ export class CloudScopeCommands {
       return payload;
     });
   }
-}
-
-/**
- * A bare `--workspace` means "the current directory". Through the gateway the
- * command runs in the daemon, whose directory is not the caller's, so the bare
- * form is refused instead of silently writing or clearing the daemon's
- * directory. The local CLI is unchanged.
- */
-function requireWorkspacePathThroughGateway(workspace: string | boolean | undefined): void {
-  if (getContext({ localOnly: true })?.transport !== "gateway") return;
-  if (workspace !== true && workspace !== "") return;
-  const message =
-    "A bare --workspace means the caller's current directory, which this call cannot know. Pass the workspace path: --workspace <path>.";
-  throw new ContractError(
-    "cloud scope",
-    "WORKSPACE_REQUIRED",
-    message,
-    2,
-    errorDiagnostic(message, { operation: "cloud scope" }),
-  );
 }
 
 function defaultCloudScopeDeps(): CloudScopeCommandDeps {

@@ -56860,16 +56860,8 @@ export const CloudScopeClearInputSchema = {
   "additionalProperties": false,
   "properties": {
     "agent": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "const": true,
-          "type": "boolean"
-        }
-      ],
-      "description": "Clear default for an agent; current agent when omitted"
+      "description": "Clear default for an agent; current agent when omitted",
+      "type": "string"
     },
     "console": {
       "description": "Console base URL",
@@ -56880,28 +56872,12 @@ export const CloudScopeClearInputSchema = {
       "type": "boolean"
     },
     "session": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "const": true,
-          "type": "boolean"
-        }
-      ],
-      "description": "Clear default for a Ravi session; current session when omitted"
+      "description": "Clear default for a Ravi session; current session when omitted",
+      "type": "string"
     },
     "workspace": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "const": true,
-          "type": "boolean"
-        }
-      ],
-      "description": "Clear default for a workspace; current cwd when omitted"
+      "description": "Clear default for a workspace; current cwd when omitted",
+      "type": "string"
     }
   },
   "type": "object"
@@ -57325,16 +57301,8 @@ export const CloudScopeSetInputSchema = {
   "additionalProperties": false,
   "properties": {
     "agent": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "const": true,
-          "type": "boolean"
-        }
-      ],
-      "description": "Set default for an agent; current agent when omitted"
+      "description": "Set default for an agent; current agent when omitted",
+      "type": "string"
     },
     "console": {
       "description": "Console base URL",
@@ -57349,28 +57317,12 @@ export const CloudScopeSetInputSchema = {
       "type": "string"
     },
     "session": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "const": true,
-          "type": "boolean"
-        }
-      ],
-      "description": "Set default for a Ravi session; current session when omitted"
+      "description": "Set default for a Ravi session; current session when omitted",
+      "type": "string"
     },
     "workspace": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "const": true,
-          "type": "boolean"
-        }
-      ],
-      "description": "Set default for a workspace; current cwd when omitted"
+      "description": "Set default for a workspace; current cwd when omitted",
+      "type": "string"
     }
   },
   "type": "object"

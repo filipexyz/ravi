@@ -10344,11 +10344,11 @@ export type CloudSchedulesUpdateReturn = {
 
 /** Input shape for `cloud.scope.clear`. */
 export type CloudScopeClearInput = {
-  agent?: string | true;
+  agent?: string;
   console?: string;
   global?: boolean;
-  session?: string | true;
-  workspace?: string | true;
+  session?: string;
+  workspace?: string;
 };
 
 /** Return shape for `cloud.scope.clear`. */
@@ -10418,12 +10418,12 @@ export type CloudScopeExplainReturn = {
 
 /** Input shape for `cloud.scope.set`. */
 export type CloudScopeSetInput = {
-  agent?: string | true;
+  agent?: string;
   console?: string;
   global?: boolean;
   project?: string;
-  session?: string | true;
-  workspace?: string | true;
+  session?: string;
+  workspace?: string;
 };
 
 /** Return shape for `cloud.scope.set`. */
