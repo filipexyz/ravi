@@ -214,7 +214,9 @@ describe("answer provenance comes from a person's stored message", () => {
     const answered = await runWithContext(caller(PARENT), () =>
       answerDecision(decision.id, "Sim", "luis", "1795720122.922989"),
     );
-    expect(answered.answeredBy).toBe(`${PARENT} (for luis [source contact:${OWNER} message:${msg.id}])`);
+    expect(answered.answeredBy).toBe(
+      `${PARENT} [answerer:parent] (for luis [source contact:${OWNER} message:${msg.id}])`,
+    );
     const sourceRow = getDb()
       .query("SELECT snapshot_json AS s FROM decision_history WHERE decision_id=? AND type='answer-source'")
       .get(decision.id) as { s: string };

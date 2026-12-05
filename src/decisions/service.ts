@@ -183,6 +183,57 @@ function assertNotWaitingWorker(origin: DecisionOrigin): void {
   }
 }
 
+/**
+ * In which role the caller answers a decision. Reaching the waiting session (a broad agent may modify every session)
+ * is not authority over its questions: a thread's decision is answered by its parent session, by its own human owner
+ * (verified card or a bound source message), or by the local operator. A free-text `--by` label is provenance only.
+ * A task's decision keeps the task's own authorization.
+ */
+export type DecisionAnswererRole = "parent" | "owner_card" | "owner_source" | "operator" | "task";
+
+function callerIsThreadParent(decision: Decision): boolean {
+  const record = getSlackThreadLifecycle(decision.origin.id);
+  if (!record?.parentSessionKey) return false;
+  const ctx = getScopeContext();
+  const parent = resolveSession(record.parentSessionKey);
+  return [record.parentSessionKey, parent?.sessionKey, parent?.name].some(
+    (ref) => ref && (ref === ctx?.sessionKey || ref === ctx?.sessionName),
+  );
+}
+
+function notDecisionAnswerer(decision: Decision): never {
+  const record = getSlackThreadLifecycle(decision.origin.id);
+  const parent = record?.parentSessionKey ? resolveSession(record.parentSessionKey) : null;
+  const parentName = parent?.name ?? record?.parentSessionName ?? record?.parentSessionKey ?? "unknown";
+  const thread = decision.origin.sessionKey
+    ? (resolveSession(decision.origin.sessionKey)?.name ?? decision.origin.sessionKey)
+    : decision.origin.id;
+  const owner = decision.ownerType === "human" && decision.ownerId ? `contact ${decision.ownerId}` : decision.ownerType;
+  throw new DecisionError(
+    "DECISION_ANSWERER_NOT_OWNER",
+    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). Only that parent session, the owner's own message (--source-message) or card, or the local operator answers it; reaching the session is not enough, and a --by label is not authority.`,
+    {
+      exitCode: 2,
+      suggestedAction: `Answer from session ${parentName}, or pass the owner's message as --source-message, or run it from the operator terminal.`,
+    },
+  );
+}
+
+export function decisionAnswererRole(
+  decision: Decision,
+  input: { source?: DecisionAnswerSource | null; verifiedOwner?: VerifiedOwnerAnswer } = {},
+): DecisionAnswererRole {
+  if (decision.origin.type === "task") return "task";
+  if (input.verifiedOwner) return "owner_card";
+  // The waiting worker is refused with its own, more specific code.
+  assertNotWaitingWorker(decision.origin);
+  if (isLocalOperatorCaller()) return "operator";
+  if (callerIsThreadParent(decision)) return "parent";
+  if (input.source && decision.ownerType === "human" && decision.ownerId && input.source.contactId === decision.ownerId)
+    return "owner_source";
+  return notDecisionAnswerer(decision);
+}
+
 export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
@@ -455,6 +506,8 @@ export function assertSupersedeAuthority(
   if (old.scope.type === "origin") {
     assertDecisionOriginAuthorized(old.origin, "answer", old);
     assertNotWaitingWorker(old.origin);
+    // Replacing an answer takes the same authority as giving it: the parent, the operator, or the owner's word.
+    if (old.origin.type === "thread" && !replacement.ownerSourced) decisionAnswererRole(old);
     return;
   }
   if (isLocalOperatorCaller()) return;
@@ -506,11 +559,18 @@ export function checkDecisionAnswer(
   sourceMessage: string | undefined,
   options: DecisionAnswerOptions = {},
   text?: string,
-): { source: DecisionAnswerSource | null; scope: DecisionScope; replaced: Decision | null } {
+): {
+  source: DecisionAnswerSource | null;
+  scope: DecisionScope;
+  replaced: Decision | null;
+  role: DecisionAnswererRole;
+} {
   if (options.verifiedOwner) return checkVerifiedOwnerAnswer(decision, sourceMessage, options, text);
   // A supplied source must resolve, even when blank: absence is valid, an unusable source is not.
   const source =
     sourceMessage !== undefined ? resolveDecisionAnswerSource(decision, sourceMessage, options.sourceQuote) : null;
+  // Who answers is checked first, so the preview fails the same way and nothing below is learned by an outsider.
+  const role = decisionAnswererRole(decision, { source });
   const scope = options.scope ?? decision.scope;
   assertDecisionScopeAuthority(scope, source, decision.id, text);
   if (scope.type !== "origin" && text !== undefined && text.trim().length > WIDE_DECISION_ANSWER_MAX)
@@ -531,7 +591,7 @@ export function checkDecisionAnswer(
       answeredAt: Date.now(),
     });
   }
-  return { source, scope, replaced };
+  return { source, scope, replaced, role };
 }
 
 /**
@@ -545,7 +605,7 @@ function checkVerifiedOwnerAnswer(
   sourceMessage: string | undefined,
   options: DecisionAnswerOptions,
   text?: string,
-): { source: null; scope: DecisionScope; replaced: null } {
+): { source: null; scope: DecisionScope; replaced: null; role: DecisionAnswererRole } {
   const owner = options.verifiedOwner!;
   if (sourceMessage !== undefined || options.sourceQuote !== undefined || options.supersedes !== undefined)
     throw new DecisionError("DECISION_INVALID_ANSWER", "A card answer carries no source message nor replacement.", {
@@ -574,7 +634,7 @@ function checkVerifiedOwnerAnswer(
       `An answer beyond its thread or task must fit ${WIDE_DECISION_ANSWER_MAX} characters: every turn in scope carries it whole.`,
       { exitCode: 2 },
     );
-  return { source: null, scope, replaced: null };
+  return { source: null, scope, replaced: null, role: "owner_card" };
 }
 
 export async function answerDecision(
@@ -589,6 +649,8 @@ export async function answerDecision(
   const who = options.verifiedOwner
     ? { actor: `card:${options.verifiedOwner.contactId}`, agentId: undefined, sessionName: undefined }
     : actor();
+  // Origin authorization first (an unauthorized caller learns nothing), then who answers, source and scope.
+  if (!options.verifiedOwner) validateDecisionMutation(decision.origin, "answer", decision);
   checkDecisionAnswer(decision, sourceMessage, options, text);
   const label = answerLabel(by);
   let closedWaits: Handoff[] = [];
@@ -597,7 +659,7 @@ export async function answerDecision(
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);
     // Rechecked against the decision this transaction commits: its owner or scope may have changed since.
-    const { source, scope, replaced } = checkDecisionAnswer(current, sourceMessage, options, text);
+    const { source, scope, replaced, role } = checkDecisionAnswer(current, sourceMessage, options, text);
     const owner = options.verifiedOwner;
     const subject = [
       label ? `for ${label}` : null,
@@ -606,7 +668,9 @@ export async function answerDecision(
     ]
       .filter(Boolean)
       .join(" ");
-    const provenance = subject ? `${who.actor} (${subject})` : who.actor;
+    // The role is computed from the verified caller, never from text; a `--by` label cannot carry brackets.
+    const answerer = role === "task" ? who.actor : `${who.actor} [answerer:${role}]`;
+    const provenance = subject ? `${answerer} (${subject})` : answerer;
     const finish = () => {
       if (source)
         recordDecisionAnswerSource(
@@ -640,7 +704,7 @@ export async function answerDecision(
     const deliveryId = `decision:${id}:answer:${answered.revision}`;
     const scopeContext = getScopeContext();
     const payload = {
-      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answeredBy: answered.answeredBy, scope: formatDecisionScope(answered) })}`,
+      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answeredBy: answered.answeredBy, answerer: { session: who.sessionName ?? null, role }, scope: formatDecisionScope(answered) })}`,
       source: {
         channel: "slack",
         accountId: record.accountId,
