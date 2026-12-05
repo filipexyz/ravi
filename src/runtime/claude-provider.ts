@@ -7,7 +7,17 @@ import {
   type SDKAssistantMessageError,
   type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -135,6 +145,7 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
         },
         systemPrompt: {
           mode: "append",
+          readsProjectInstructions: claudeCodeReadsProjectInstructionsHere(),
         },
         terminalEvents: {
           guarantee: "adapter",
@@ -698,6 +709,49 @@ export function resolveClaudeCodeExecutable(env: Record<string, string | undefin
   }
 
   return resolveExecutableFromPath("claude", env);
+}
+
+/**
+ * Native Claude Code package versions whose loading of `CLAUDE.md` (the Ravi bridge importing AGENTS.md) was proved on
+ * the effective prompt: main call and subagents got the file once (05/12, research/2026-12-05-c1-prova-prompt-efetivo.md
+ * in the main workspace). Another version, or an executable chosen by env or found on PATH, is not proof: Ravi keeps
+ * its own copy. Add a version here only after repeating that capture on it.
+ */
+export const CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS: ReadonlySet<string> = new Set(["0.3.323"]);
+
+/** Whether this process will run a Claude Code proved to load the project's instruction file (see above). */
+export function claudeCodeReadsProjectInstructionsHere(
+  env: Record<string, string | undefined> = process.env,
+  nativePackageVersion: string | null = resolveNativeClaudeCodePackageVersion() ?? null,
+): boolean {
+  if (CLAUDE_CODE_EXECUTABLE_ENV_KEYS.some((key) => env[key]?.trim())) return false;
+  return (
+    nativePackageVersion !== null && CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS.has(nativePackageVersion)
+  );
+}
+
+let nativePackageVersionMemo: { version: string | undefined } | undefined;
+
+/** The version of the native package whose executable {@link resolveNativeClaudeCodeExecutable} picks. */
+function resolveNativeClaudeCodePackageVersion(): string | undefined {
+  if (nativePackageVersionMemo) return nativePackageVersionMemo.version;
+  const executableName = process.platform === "win32" ? "claude.exe" : "claude";
+  let version: string | undefined;
+  for (const packageName of getNativePackagePreference()) {
+    try {
+      const candidate = nodeRequire.resolve(`${packageName}/${executableName}`);
+      if (!ensureExecutable(candidate)) continue;
+      const manifest = JSON.parse(readFileSync(nodeRequire.resolve(`${packageName}/package.json`), "utf8")) as {
+        version?: unknown;
+      };
+      version = typeof manifest.version === "string" ? manifest.version : undefined;
+      break;
+    } catch {
+      // no-cause: optional native packages are platform dependent; no version means no proof.
+    }
+  }
+  nativePackageVersionMemo = { version };
+  return version;
 }
 
 function resolveNativeClaudeCodeExecutable(): string | undefined {

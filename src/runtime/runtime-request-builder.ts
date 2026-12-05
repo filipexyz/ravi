@@ -955,6 +955,16 @@ async function buildRuntimeStartRequestInternal(
     runtimeContext,
     allowedSkills,
     workspaceSource,
+    // Ravi leaves its copy out only when it knows Claude Code reads the same file in this process: setting source
+    // `project` alone (with `user`, ~/.claude settings could exclude it), no model broker (it runs Claude Code with
+    // `user` settings) and no remote spawn (Claude Code runs on another machine, without `--setting-sources`, in
+    // another directory). Anything else keeps Ravi's copy: twice is allowed, zero is not.
+    runtimeReadsProjectInstructions:
+      runtimeCapabilities.systemPrompt.readsProjectInstructions === true &&
+      settingSources.length === 1 &&
+      settingSources[0] === "project" &&
+      !modelBroker &&
+      !remoteSpawn,
   });
   const systemPromptSectionMetadata = buildRuntimeTracePromptSectionMetadata(systemPromptSections);
   // What this runtime last carried of the decisions in force; live turns refresh it when it changes.

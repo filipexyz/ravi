@@ -382,6 +382,12 @@ export interface RuntimeToolCapabilities {
 
 export interface RuntimeSystemPromptCapabilities {
   mode: RuntimeSystemPromptMode;
+  /**
+   * With setting source `project`, the runtime reads the workspace's instruction file (CLAUDE.md and its `@` imports)
+   * on its own. When it reads the very file Ravi would carry, Ravi leaves its copy out of `systemPromptAppend`, so
+   * the model gets the instructions once (see `claudeCodeLoadsWorkspaceInstructions`).
+   */
+  readsProjectInstructions?: boolean;
 }
 
 export interface RuntimeTerminalEventCapabilities {
