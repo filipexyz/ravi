@@ -16,52 +16,109 @@ export interface RuntimeOperationalContextInput {
 const CAPABILITY_PREVIEW_LIMIT = 18;
 
 export function buildRuntimeOperationalContextContent(input: RuntimeOperationalContextInput): string {
-  const runtimeContext = input.runtimeContext ?? null;
-  const agentId = input.agentId ?? runtimeContext?.agentId ?? "-";
-  const sessionName = input.sessionName ?? runtimeContext?.sessionName ?? "-";
-  const cwd = input.cwd ?? "-";
-  const source = input.ctx
-    ? formatChannelSource(input.ctx)
-    : runtimeContext?.source
-      ? formatRuntimeSource(runtimeContext.source)
-      : "-";
-  const capabilities = runtimeContext?.capabilities ?? [];
-
+  const values = resolveCurrentRuntimeValues(input);
   return [
-    `This is the live operational contract for the current Ravi runtime. The same section is exposed by \`ravi --help\` so agents and operators can debug the runtime surface from the CLI.`,
+    OPERATIONAL_CONTEXT_INTRO,
     ``,
     `## Current Runtime`,
     ``,
-    `- agent: \`${agentId}\``,
-    `- session: \`${sessionName}\``,
-    `- cwd: \`${cwd}\``,
-    `- source: ${source}`,
-    `- context: ${runtimeContext ? `\`${runtimeContext.contextId}\` (${runtimeContext.kind})` : "direct CLI or unavailable"}`,
+    `- agent: \`${values.agentId}\``,
+    `- session: \`${values.sessionName}\``,
+    `- cwd: \`${values.cwd}\``,
+    `- source: ${values.source}`,
+    `- context: ${values.context}`,
     ``,
+    ...inspectYourselfLines(values.sessionName !== "-" ? values.sessionName : "<session>"),
+    ``,
+    ...permissionsSnapshotLines(input),
+    ``,
+    ...OPERATING_RULES_LINES,
+  ].join("\n");
+}
+
+/**
+ * The operational contract for a runtime's system prompt: the same as {@link buildRuntimeOperationalContextContent}
+ * without the values of one session (session name, source, context id). Those make the system prompt differ between
+ * sessions of the same agent, and Claude Code caches its preset and Ravi's appended prompt as one block: one byte that
+ * differs and no other session reuses the cache. They travel on every turn instead ({@link buildCurrentRuntimeLine}).
+ */
+export function buildRuntimeOperationalContextStableContent(input: RuntimeOperationalContextInput): string {
+  const values = resolveCurrentRuntimeValues(input);
+  return [
+    OPERATIONAL_CONTEXT_INTRO,
+    ``,
+    `## Current Runtime`,
+    ``,
+    `- agent: \`${values.agentId}\``,
+    `- cwd: \`${values.cwd}\``,
+    `- session, source and context: the \`[runtime]\` line at the top of each turn's message.`,
+    ``,
+    ...inspectYourselfLines("<session>"),
+    ``,
+    ...permissionsSnapshotLines(input),
+    ``,
+    ...OPERATING_RULES_LINES,
+  ].join("\n");
+}
+
+/** The per-session values that leave the system prompt, as one line on top of each turn's message. */
+export function buildCurrentRuntimeLine(input: RuntimeOperationalContextInput): string {
+  const values = resolveCurrentRuntimeValues(input);
+  return `[runtime] session: \`${values.sessionName}\` · source: ${values.source} · context: ${values.context}`;
+}
+
+const OPERATIONAL_CONTEXT_INTRO =
+  "This is the live operational contract for the current Ravi runtime. The same section is exposed by `ravi --help` so agents and operators can debug the runtime surface from the CLI.";
+
+const OPERATING_RULES_LINES = [
+  `## Operating Rules`,
+  ``,
+  `- Prefer command-specific \`--help\` before using an unfamiliar command.`,
+  `- Reuse command and context knowledge already available in this task; do not repeat discovery without a reason.`,
+  `- Batch independent read-only inspections and request bounded results. Keep dependent operations and mutations ordered, respecting authorization.`,
+  `- Retry a failed action only after a relevant condition changes or according to its documented retry policy.`,
+  `- Use \`--json\` only after choosing the command and needing structured output.`,
+  `- Treat \`--dry-run\` as the safe first path for risky or state-changing commands when available.`,
+  `- During prolonged human-requested work, give a short factual update in the originating conversation before extended tool work and at meaningful milestones; finish with the result or blocker. Avoid repeated acknowledgments and invented ETAs, and stop progress updates when done. Background work follows its configured delivery policy.`,
+  `- Do not expose context keys, credentials, tokens or raw secret env values.`,
+];
+
+function inspectYourselfLines(sessionRef: string): string[] {
+  return [
     `## How To Inspect Yourself`,
     ``,
     `- \`ravi --help\` — print this operational contract and the root CLI surface.`,
     `- \`ravi self whoami --json\` — inspect current agent, session, chat and route identity.`,
     `- \`ravi self context --json\` — inspect the full bounded self-context packet.`,
     `- \`ravi self permissions --json\` — inspect the full inherited capabilities/tool permissions.`,
-    `- \`ravi sessions trace ${sessionName !== "-" ? sessionName : "<session>"}\` — debug the runtime prompt, trace and recent turn history.`,
+    `- \`ravi sessions trace ${sessionRef}\` — debug the runtime prompt, trace and recent turn history.`,
     `- \`ravi sessions actions --json\` — inspect conversation actions available in this session.`,
-    ``,
-    `## Permissions Snapshot`,
-    ``,
-    ...formatCapabilities(capabilities),
-    ``,
-    `## Operating Rules`,
-    ``,
-    `- Prefer command-specific \`--help\` before using an unfamiliar command.`,
-    `- Reuse command and context knowledge already available in this task; do not repeat discovery without a reason.`,
-    `- Batch independent read-only inspections and request bounded results. Keep dependent operations and mutations ordered, respecting authorization.`,
-    `- Retry a failed action only after a relevant condition changes or according to its documented retry policy.`,
-    `- Use \`--json\` only after choosing the command and needing structured output.`,
-    `- Treat \`--dry-run\` as the safe first path for risky or state-changing commands when available.`,
-    `- During prolonged human-requested work, give a short factual update in the originating conversation before extended tool work and at meaningful milestones; finish with the result or blocker. Avoid repeated acknowledgments and invented ETAs, and stop progress updates when done. Background work follows its configured delivery policy.`,
-    `- Do not expose context keys, credentials, tokens or raw secret env values.`,
-  ].join("\n");
+  ];
+}
+
+function permissionsSnapshotLines(input: RuntimeOperationalContextInput): string[] {
+  return [`## Permissions Snapshot`, ``, ...formatCapabilities(input.runtimeContext?.capabilities ?? [])];
+}
+
+function resolveCurrentRuntimeValues(input: RuntimeOperationalContextInput): {
+  agentId: string;
+  sessionName: string;
+  cwd: string;
+  source: string;
+  context: string;
+} {
+  const runtimeContext = input.runtimeContext ?? null;
+  return {
+    agentId: input.agentId ?? runtimeContext?.agentId ?? "-",
+    sessionName: input.sessionName ?? runtimeContext?.sessionName ?? "-",
+    cwd: input.cwd ?? "-",
+    source: input.ctx
+      ? formatChannelSource(input.ctx)
+      : runtimeContext?.source
+        ? formatRuntimeSource(runtimeContext.source)
+        : "-",
+    context: runtimeContext ? `\`${runtimeContext.contextId}\` (${runtimeContext.kind})` : "direct CLI or unavailable",
+  };
 }
 
 export function buildRootOperationalHelp(env: NodeJS.ProcessEnv = process.env): string {

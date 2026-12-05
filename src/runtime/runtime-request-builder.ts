@@ -946,7 +946,11 @@ async function buildRuntimeStartRequestInternal(
   const workspaceSource = resolveSessionWorkspaceInstructions(dbSessionKey);
   const workspaceInstructions = providerWorkspaceInstructions(workspaceSource);
   const settingSources = agent.settingSources ?? ["project"];
-  const { text: systemPromptAppend, sections: systemPromptSections } = await buildRuntimeSystemPrompt({
+  const {
+    text: systemPromptAppend,
+    sections: systemPromptSections,
+    currentRuntimeLine,
+  } = await buildRuntimeSystemPrompt({
     agent,
     ctx: prompt.context,
     sessionName,
@@ -1506,10 +1510,22 @@ async function buildRuntimeStartRequestInternal(
         }
       }
       const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
-      return composeInboxWithTurnPrompt(inbox, applySignalsToTurnPrompt(prompt, deliverableMessages));
+      return withCurrentRuntimeLine(
+        composeInboxWithTurnPrompt(inbox, applySignalsToTurnPrompt(prompt, deliverableMessages)),
+      );
     },
     traceTurnStart,
   });
+
+  /**
+   * This session's name, source and context on top of the turn's message, above everything else the turn carries
+   * (recovered history included). Kept out of the system prompt so it stays the same for every session of the agent
+   * (one prompt-cache entry), and repeated on each turn so a replay or a capacity retry never loses it.
+   */
+  function withCurrentRuntimeLine(turn: string | RuntimeTurnPromptTransform): string | RuntimeTurnPromptTransform {
+    if (typeof turn === "string") return `${currentRuntimeLine}\n${turn}`;
+    return { ...turn, prompt: `${currentRuntimeLine}\n${turn.prompt}` };
+  }
 
   function applySignalsToTurnPrompt(
     combinedPrompt: string,

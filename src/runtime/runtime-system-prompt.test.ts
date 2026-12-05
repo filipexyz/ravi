@@ -37,7 +37,9 @@ describe("buildRuntimeSystemPrompt", () => {
       expect(prompt.sections.map((section) => section.id)).toContain("runtime.operational_context");
       expect(prompt.text).toContain("## Ravi Operational Context");
       expect(prompt.text).toContain("- agent: `main`");
-      expect(prompt.text).toContain("- session: `dev`");
+      // The session's own values ride on each turn, not in the system prompt (one cache entry per agent).
+      expect(prompt.text).not.toContain("- session: `dev`");
+      expect(prompt.currentRuntimeLine).toContain("session: `dev`");
       expect(prompt.text).toContain("`ravi self permissions --json`");
       expect(prompt.text).toContain("## Workspace Instructions");
       expect(prompt.text).toContain(`Workspace instructions loaded from ${join(cwd, "AGENTS.md")}`);
@@ -73,7 +75,10 @@ describe("buildRuntimeSystemPrompt", () => {
         },
       });
 
-      expect(prompt.text).toContain("`ctx_visible` (agent-runtime)");
+      // The context id is this session's: it rides on each turn's `[runtime]` line, not in the system prompt.
+      expect(prompt.text).not.toContain("ctx_visible");
+      expect(prompt.currentRuntimeLine).toContain("`ctx_visible` (agent-runtime)");
+      expect(prompt.currentRuntimeLine).not.toContain("rctx_");
       expect(prompt.text).toContain("- capabilities: 2");
       expect(prompt.text).toContain("`use:tool:Bash source=test`");
       expect(prompt.text).toContain("`execute:group:sessions source=test`");

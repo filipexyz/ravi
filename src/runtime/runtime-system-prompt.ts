@@ -11,7 +11,7 @@ import { loadAgentWorkspaceInstructions } from "./agent-instructions.js";
 import type { WorkspaceInstructionsSource } from "./workspace-instructions-mode.js";
 import { buildStickerPromptSection } from "../stickers/prompt.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
-import { buildRuntimeOperationalContextContent } from "./runtime-operational-context.js";
+import { buildCurrentRuntimeLine, buildRuntimeOperationalContextStableContent } from "./runtime-operational-context.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { buildSessionGoalPromptSection } from "./session-goals.js";
 import { DECISIONS_SECTION_ID, DECISIONS_SECTION_TITLE, buildDecisionsInForceSection } from "../decisions/prompt.js";
@@ -56,11 +56,19 @@ export interface RuntimeSystemPromptInput {
 export interface RuntimeSystemPrompt {
   text: string;
   sections: PromptContextSection[];
+  /**
+   * The values of this one session (name, source, context id), kept out of `text` so every session of the agent
+   * gets the same system prompt (and the provider's prompt cache serves them all). The runtime puts this line on
+   * top of each turn's message.
+   */
+  currentRuntimeLine: string;
 }
 
 export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput): Promise<RuntimeSystemPrompt> {
   const sections = [
-    ...buildSystemPromptSections(input.agent.id, input.ctx, undefined, input.sessionName, {
+    // No session name here: the sections then speak of "the current session" and `<session>`, and the name rides on
+    // each turn's `[runtime]` line, so every session of the agent shares one system prompt.
+    ...buildSystemPromptSections(input.agent.id, input.ctx, undefined, undefined, {
       agentMode: input.agent.mode,
       buildingSolutions: shouldMountBuildingSolutions(input),
       pagesLinks: shouldMountPagesLinks(input),
@@ -79,6 +87,7 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
   return {
     text: renderPromptSections(sections),
     sections,
+    currentRuntimeLine: buildCurrentRuntimeLine(operationalContextInput(input)),
   };
 }
 
@@ -175,13 +184,17 @@ function buildRuntimeOperationalContextSection(input: RuntimeSystemPromptInput):
     title: "Ravi Operational Context",
     priority: 24,
     source: "runtime",
-    content: buildRuntimeOperationalContextContent({
-      agentId: input.agent.id,
-      sessionName: input.sessionName,
-      cwd: input.cwd,
-      ctx: input.ctx,
-      runtimeContext: input.runtimeContext,
-    }),
+    content: buildRuntimeOperationalContextStableContent(operationalContextInput(input)),
+  };
+}
+
+function operationalContextInput(input: RuntimeSystemPromptInput) {
+  return {
+    agentId: input.agent.id,
+    sessionName: input.sessionName,
+    cwd: input.cwd,
+    ctx: input.ctx,
+    runtimeContext: input.runtimeContext,
   };
 }
 

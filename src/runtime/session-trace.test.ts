@@ -589,6 +589,11 @@ function makeRaceBrokerCredential(brokerId: string, turnId: string) {
   };
 }
 
+/** A turn's message without the `[runtime]` line the request builder puts on top (pinned by its own test). */
+function turnBody(content: unknown): string {
+  return String(content).replace(/^\[runtime\] [^\n]*\n/, "");
+}
+
 describe("runtime session trace instrumentation", () => {
   let natsEmitSpy: ReturnType<typeof spyOn> | undefined;
 
@@ -1100,7 +1105,7 @@ describe("runtime session trace instrumentation", () => {
             streaming.pendingMessages = [createQueuedRuntimeUserMessage({ prompt: "segundo turno" })];
             streaming.onTurnComplete?.();
             const second = await runtimeRequest.prompt.next();
-            expect(second.value!.message.content).toBe("segundo turno");
+            expect(turnBody(second.value!.message.content)).toBe("segundo turno");
           } finally {
             streaming.done = true;
             streaming.onTurnComplete?.();
@@ -1209,6 +1214,64 @@ describe("runtime session trace instrumentation", () => {
       });
     });
   }
+
+  it("two sessions of the same agent get the same system prompt; each turn carries its own [runtime] line", async () => {
+    const cwd = stateDir ?? "/tmp";
+    writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nStable instructions.\n");
+    const build = async (name: string, key: string) => {
+      getOrCreateSession(key, AGENT_ID, cwd);
+      const streaming = makeStreamingSession({
+        sessionKey: key,
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "oi", source })],
+      });
+      const provider: SessionRuntimeProvider = {
+        id: PROVIDER,
+        getCapabilities: () => capabilities,
+        startSession: () => makeRuntimeSession([]),
+      };
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: `run-prefix-${name}`,
+        sessionName: name,
+        prompt: { prompt: "oi", source },
+        session: { ...makeSession(), sessionKey: key, name },
+        agent: makeAgent({ settingSources: ["project"] }),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: provider,
+        runtimeCapabilities: capabilities,
+        sessionCwd: cwd,
+        dbSessionKey: key,
+        model: MODEL,
+        configModel: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+      const first = await runtimeRequest.prompt.next();
+      const content = String((first.value as { message: { content: unknown } }).message.content);
+      streaming.done = true;
+      streaming.onTurnComplete?.();
+      await runtimeRequest.prompt.return(undefined);
+      return { system: runtimeRequest.systemPromptAppend, content };
+    };
+
+    const one = await build("prefix-one", `${SESSION_KEY}:thread:1796297000.000201`);
+    const two = await build("prefix-two", `${SESSION_KEY}:thread:1796297000.000202`);
+
+    expect(one.system).toBe(two.system);
+    expect(one.system).not.toContain("prefix-one");
+    expect(one.content.split("\n")[0]).toStartWith("[runtime] session: `prefix-one`");
+    expect(two.content.split("\n")[0]).toStartWith("[runtime] session: `prefix-two`");
+    expect(one.content).toContain("oi");
+  });
 
   it("a thread asked for with --agent runs as that agent: its directory, instructions and identity, kept across prompts", async () => {
     const parentCwd = stateDir ?? "/tmp";
@@ -1393,7 +1456,7 @@ describe("runtime session trace instrumentation", () => {
     });
 
     const yielded = await runtimeRequest.prompt.next();
-    expect(yielded.value?.message.content).toBe("hello trace");
+    expect(turnBody(yielded.value?.message.content)).toBe("hello trace");
     const attemptId = streaming.currentCrashRecoveryAttemptId;
     expect(attemptId).toBeTruthy();
     expect(getRuntimeTurnAttempt(attemptId!)).toMatchObject({
@@ -1458,9 +1521,12 @@ describe("runtime session trace instrumentation", () => {
     expect(systemPrompt).toContain("Trace Ravi rule.");
     expect(systemPrompt).toContain("## Agent Instructions");
     expect(systemPrompt).toContain("Trace agent instruction.");
-    expect(getSessionTraceBlob(turn?.userPromptSha256 ?? "")?.contentText).toBe("hello trace");
+    // The traced user prompt is what the provider received: the `[runtime]` line on top of the text.
+    const tracedUserPrompt = getSessionTraceBlob(turn?.userPromptSha256 ?? "")?.contentText ?? "";
+    expect(tracedUserPrompt).toStartWith("[runtime] session: ");
+    expect(turnBody(tracedUserPrompt)).toBe("hello trace");
     expect(getSessionTraceBlob(turn?.requestBlobSha256 ?? "")?.contentJson).toMatchObject({
-      user_prompt_chars: "hello trace".length,
+      user_prompt_chars: tracedUserPrompt.length,
       system_prompt_sha256: turn?.systemPromptSha256,
       user_prompt_sha256: turn?.userPromptSha256,
       system_prompt_section_metadata: expect.arrayContaining([
@@ -1491,7 +1557,7 @@ describe("runtime session trace instrumentation", () => {
     streaming.turnActive = false;
     streaming.onTurnComplete?.();
     const sourceLessTurn = await runtimeRequest.prompt.next();
-    expect(sourceLessTurn.value?.message.content).toBe("source-less follow-up");
+    expect(turnBody(sourceLessTurn.value?.message.content)).toBe("source-less follow-up");
     expect(streaming.currentSource).toBeUndefined();
 
     streaming.done = true;
@@ -1636,14 +1702,14 @@ describe("runtime session trace instrumentation", () => {
       crashRecovery,
     });
 
-    expect((await runtimeRequest.prompt.next()).value?.message.content).toBe("from Slack");
+    expect(turnBody((await runtimeRequest.prompt.next()).value?.message.content)).toBe("from Slack");
     expect(streaming.currentSource?.canonicalChatId).toBe(slackChat.id);
     expect(streaming.currentReplyTarget?.canonicalChatId).toBe(slackChat.id);
 
     streaming.turnActive = false;
     streaming.onTurnComplete?.();
 
-    expect((await runtimeRequest.prompt.next()).value?.message.content).toBe("from WhatsApp");
+    expect(turnBody((await runtimeRequest.prompt.next()).value?.message.content)).toBe("from WhatsApp");
     expect(streaming.currentSource?.canonicalChatId).toBe(whatsappChat.id);
     expect(streaming.currentReplyTarget?.canonicalChatId).toBe(whatsappChat.id);
 
@@ -1739,7 +1805,7 @@ describe("runtime session trace instrumentation", () => {
         const next = await runtimeRequest.prompt.next();
         if (next.done) throw new Error("runtime prompt stream ended before the queued cross-surface turn");
         providerTurns.push({
-          prompt: next.value.message.content,
+          prompt: turnBody(next.value.message.content),
           sourceChatId: streaming.currentSource?.canonicalChatId,
           replyChatId: streaming.currentReplyTarget?.canonicalChatId,
         });
@@ -2059,7 +2125,7 @@ describe("runtime session trace instrumentation", () => {
     const readProviderTurn = async () => {
       const next = await runtimeRequest.prompt.next();
       if (next.done) throw new Error("runtime prompt stream ended before the queued overlapping send");
-      providerTurns.push(next.value.message.content);
+      providerTurns.push(turnBody(next.value.message.content));
     };
 
     let interruptCalls = 0;
@@ -2930,7 +2996,7 @@ describe("runtime session trace instrumentation", () => {
       expect(runtimeRequest.env?.CODEX_HOME).toContain("ravi-test-codex-home");
 
       const yielded = await runtimeRequest.prompt.next();
-      expect(yielded.value?.message.content).toBe("hello codex profile");
+      expect(turnBody(yielded.value?.message.content)).toBe("hello codex profile");
       streaming.done = true;
       streaming.onTurnComplete?.();
       await runtimeRequest.prompt.return?.(undefined);
@@ -7440,13 +7506,13 @@ describe("runtime session trace instrumentation", () => {
         // including a successor that independently needs a capacity retry.
         if (capacity) {
           const next = await runtimeRequest.prompt.next();
-          expect(next.value!.message.content).toBe("next request");
+          expect(turnBody(next.value!.message.content)).toBe("next request");
           successor.providerCapacityRetry = { startedAt: Date.now(), retries: 1 };
           streaming.interrupted = true;
           streaming.turnActive = false;
           streaming.onTurnComplete?.();
           const nextRetry = await runtimeRequest.prompt.next();
-          expect(nextRetry.value!.message.content).toBe("next request");
+          expect(turnBody(nextRetry.value!.message.content)).toBe("next request");
         }
       } finally {
         streaming.done = true;
