@@ -482,6 +482,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-services.approval.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
     "src/runtime/assistant-transcript.test.ts",
+    // Runtime tree marks: a Bash call's leftovers end with the runtime that started them.
+    "src/runtime/runtime-tree.test.ts",
   ],
   "src/jobs/": [
     "src/jobs/jobs.test.ts",
