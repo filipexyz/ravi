@@ -29,6 +29,7 @@ const {
   BasesChartsCommands,
   subscriptionEventTypes,
   subscriptionTriggerFilter,
+  withImportProgress,
 } = await import("./bases.js");
 const { ContractError } = await import("../agent-contract.js");
 const { getReturnsMetadata } = await import("../decorators.js");
@@ -498,6 +499,63 @@ describe("ravi bases rows import", () => {
     expect(error).toMatchObject({ code: "PAYLOAD_INVALID", exitCode: 2 });
     expect(JSON.parse(output).error.issues[0]).toMatchObject({ path: ["rows", 2, "amount"] });
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
+  });
+});
+
+describe("the import progress wrapper keeps what the Console said about the failure", () => {
+  it("keeps the named-reason fact and the Console's own code, and adds the progress", () => {
+    const original = new CloudAuthError("PAYLOAD_INVALID", "Batch rejected", {
+      status: 422,
+      consoleNamedReason: true,
+      consoleCode: "A_NEW_CONSOLE_CODE",
+    });
+    const wrapped = withImportProgress(original, { batch: 2 });
+    expect(wrapped.consoleNamedReason).toBe(true);
+    expect(wrapped.consoleCode).toBe("A_NEW_CONSOLE_CODE");
+    expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
+    expect(wrapped.status).toBe(422);
+  });
+});
+
+describe("ravi bases rows import: a refusal the Console named keeps the catalog title", () => {
+  const refuse = (details: { named: boolean }) =>
+    new CloudAuthError("PAYLOAD_INVALID", "Batch rejected by service", {
+      status: 422,
+      // The reason is named only as a fact (it sat outside `details`, in a shape the client does not copy there).
+      ...(details.named ? { consoleNamedReason: true } : {}),
+      issues: [{ path: ["name"], code: "taken", message: "Name unavailable" }],
+    });
+  const failWith = async (error: CloudAuthError) => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-bases-import-"));
+    tempDirs.push(dir);
+    const file = join(dir, "deals.csv");
+    writeFileSync(file, "Deal Name,Amount\nAcme,100\n");
+    const calls: Call[] = [];
+    const deps = makeDeps(calls, (call) => {
+      if (call.method === "GET") return baseDetail();
+      throw error;
+    });
+    return captureFailure(() =>
+      new BasesRowsCommands(deps).import("crm", file, undefined, undefined, "sales", undefined, true, true),
+    );
+  };
+
+  it("a named reason: the catalog title, the stamp, the issue beside it, the import progress kept", async () => {
+    const { error, output } = await failWith(refuse({ named: true }));
+    const envelope = JSON.parse(output).error;
+    expect(error).toMatchObject({ code: "PAYLOAD_INVALID" });
+    expect(envelope.message).toBe("Console refused the request for a reason this CLI version does not know.");
+    expect(envelope.message).not.toContain("Batch rejected");
+    expect(envelope.consoleRefusal).toBe(true);
+    expect(JSON.stringify(envelope.issues)).toContain("Name unavailable");
+    expect(envelope.importProgress).toBeDefined();
+  });
+
+  it("no reason named: nothing changes (the Console's own words, no stamp)", async () => {
+    const { output } = await failWith(refuse({ named: false }));
+    const envelope = JSON.parse(output).error;
+    expect(envelope.consoleRefusal).toBeUndefined();
+    expect(envelope.message).not.toBe("Console refused the request for a reason this CLI version does not know.");
   });
 });
 
