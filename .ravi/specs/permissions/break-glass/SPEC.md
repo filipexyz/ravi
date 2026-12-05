@@ -245,7 +245,7 @@ whose contacts already run in its own sandbox is refused with
 - `ravi permissions request contact-sandbox --to agent:<id> --execute` records a plan
   (without `--execute` it only shows the plan and notifies no one)
   `agent-contact-sandbox` (agent, sandbox mode when asked) and offers it only to
-  the owner (`planNeedsOwner`), checked again at the decision; another admin
+  the owner (`installationOwnerContactIds`), checked again at the decision; another admin
   cannot decide it. TTL, single use, cooldown after a rejection and the audit
   event (`intent: contact-sandbox`) are the ones of every grant request.
 - The write runs inside an approval scope of kind `agent-contact-sandbox`, a
@@ -270,7 +270,7 @@ and agents may run, so it follows the same owner request as raising an agent:
   [--allow <agents>] [--trust]` build plans `app-trust` and `app-install` in
   the grant-request core and return `pending`; from the operator's terminal
   they apply directly. Both need the owner
-  (`planNeedsOwner`). The plan pins what the owner reads: manifest path and
+  (`installationOwnerContactIds`). The plan pins what the owner reads: manifest path and
   SHA-256 (and what was trusted before); folder tree hash, version, the version
   it replaces, the grants added and dropped, the agents that will see it, and
   whether it is trusted.
