@@ -6,6 +6,8 @@ import { createContact } from "../../contacts.js";
 import { accessActorFromTurn } from "../../access/actor.js";
 import { resolveConnectorTurn } from "../../link/connector-turn.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
+import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
+import { markThreadParentReturn } from "./thread-parent-return.js";
 import { admitThreadAttention } from "./thread-attention-admission.js";
 import { classifyRuntimeSessionStartLane } from "../../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
@@ -229,6 +231,50 @@ describe("Slack thread lifecycle", () => {
     await tick();
     expect(sent).toHaveLength(2);
     expect(handle).toHaveBeenCalledTimes(1);
+  });
+
+  it("a thread that reported and was then woken by a silent job notice closes by itself", async () => {
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    const fixture = seedPendingCreation();
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const child = getSession(record.childSessionKey!)!;
+    const now = Date.now();
+    const seedTurn = (turnId: string, startedAt: number, origin: string, silent: boolean) => {
+      const context = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: child.agentId,
+        sessionKey: child.sessionKey,
+        sessionName: child.name,
+        capabilities: [],
+      });
+      upsertSessionTurn({ turnId, sessionKey: child.sessionKey, startedAt, updatedAt: startedAt, status: "running" });
+      recordSessionEvent({
+        sessionKey: child.sessionKey,
+        turnId,
+        eventType: "adapter.request",
+        eventGroup: "runtime",
+        timestamp: startedAt,
+        payloadJson: { context_id: context.contextId, turn_provenance: { origin } },
+      });
+      recordTerminalTurnTrace({
+        sessionKey: child.sessionKey,
+        sessionName: child.name,
+        turnId,
+        status: "complete",
+        eventType: "turn.complete",
+        outputState: silent ? "silent" : "final",
+        completedAt: startedAt + 3_000,
+      });
+    };
+    seedTurn("delivered-turn", now - 20 * 60_000, "agent", false);
+    markThreadParentReturn(fixture.requestId, now - 20 * 60_000 + 2_000);
+    seedTurn("job-wake-turn", now - 19 * 60_000, "background", true);
+
+    const result = await reconcileSlackThreadLifecycle({ ...deps, now: () => now });
+    expect(result.failures).toBe(0);
+    expect(getSlackThreadLifecycle(fixture.requestId)?.status).toBe("closed");
   });
 
   it("a review thread that never answers is retired, its parent told the real cause, and codex marked unhealthy", async () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { openHandoff } from "../../handoffs/store.js";
-import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { dbFinishJob, dbRegisterJob } from "../../jobs/store.js";
+import { closeSessionStore, getOrCreateSession, updateSessionName } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
@@ -12,6 +13,7 @@ import { markThreadParentReturn } from "./thread-parent-return.js";
 import {
   decideThreadStall,
   getThreadStallWatch,
+  threadHasLiveJob,
   THREAD_STALL_IDLE_MS,
   THREAD_STALL_NUDGE_TIMEOUT_MS,
   THREAD_STALL_WATCH_WINDOW_MS,
@@ -363,6 +365,24 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
     expect(threadStatus()).toBe("open");
   });
 
+  it("does nothing while a detached job of the thread's session is still running", async () => {
+    seedStoppedTurn("s3j", now - THREAD_STALL_IDLE_MS - 1_000);
+    dbRegisterJob({
+      id: "job_stall_live",
+      sessionName: childName,
+      command: "sleep 1",
+      logPath: "/tmp/job_stall_live.log",
+      pid: 1,
+    });
+    await tick();
+    expect(stallCalls()).toHaveLength(0);
+
+    // The job ends: the thread is now stalled.
+    dbFinishJob("job_stall_live", { status: "succeeded", exitCode: 0, signal: null });
+    await tick();
+    expect(stallCalls()).toHaveLength(1);
+  });
+
   it("does nothing while a background task of the thread is still running", async () => {
     seedStoppedTurn("s3", now - THREAD_STALL_IDLE_MS - 1_000);
     recordSessionEvent({
@@ -499,5 +519,82 @@ describe.each(["claude", "codex", "pi"])("stalled thread through the gateway rec
     markThreadParentReturn(requestId, now - THREAD_STALL_IDLE_MS - 2_000);
     await tick();
     expect(calls()).toHaveLength(0);
+  });
+});
+
+describe("threadHasLiveJob: what asks for the job and what fails closed", () => {
+  let stateDir: string | null = null;
+  const key = "agent:main:thread:live-job-1";
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-thread-live-job-");
+  });
+  afterEach(async () => {
+    closeSessionStore();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const live = (id: string, sessionName: string) =>
+    dbRegisterJob({ id, sessionName, command: "sleep 1", logPath: `/tmp/${id}.log`, pid: 1 });
+
+  it("asks the session's current name when the thread record still carries an old one", () => {
+    getOrCreateSession(key, "main", "/tmp/ravi", { name: "current-name" });
+    live("job_current", "current-name");
+    expect(threadHasLiveJob(key, "stale-record-name")).toBe(true);
+  });
+
+  it("asks the thread record's name when the session carries another one", () => {
+    getOrCreateSession(key, "main", "/tmp/ravi", { name: "session-name" });
+    live("job_record", "record-name");
+    expect(threadHasLiveJob(key, "record-name")).toBe(true);
+  });
+
+  it("asks the names the session's recent turns and events were recorded under", () => {
+    // A turn started under "old-name", renamed its own session and wrote a job from its context: the job holds the
+    // old name while the record and the session both say "new-name".
+    getOrCreateSession(key, "main", "/tmp/ravi", { name: "old-name" });
+    upsertSessionTurn({
+      turnId: "turn-rn",
+      sessionKey: key,
+      sessionName: "old-name",
+      status: "running",
+      startedAt: 1_000,
+      updatedAt: 1_000,
+    });
+    recordSessionEvent({
+      sessionKey: key,
+      sessionName: "old-name",
+      turnId: "turn-rn",
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: 1_000,
+      payloadJson: {},
+    });
+    updateSessionName(key, "new-name");
+    // The terminal write of that turn already carries the new name.
+    upsertSessionTurn({
+      turnId: "turn-rn",
+      sessionKey: key,
+      sessionName: "new-name",
+      status: "complete",
+      startedAt: 1_000,
+      completedAt: 2_000,
+      updatedAt: 2_000,
+    });
+    live("job_old_name", "old-name");
+    expect(threadHasLiveJob(key, "new-name")).toBe(true);
+  });
+
+  it("finds nothing alive for a session whose names have no pending job", () => {
+    getOrCreateSession(key, "main", "/tmp/ravi", { name: "idle-name" });
+    live("job_elsewhere", "someone-else");
+    expect(threadHasLiveJob(key, "idle-name")).toBe(false);
+  });
+
+  it("counts a thread whose session name cannot be resolved as having a live job (fail closed)", () => {
+    // No session under the key and no name on the record: nothing to ask, so nothing can be said to be idle.
+    expect(threadHasLiveJob("agent:main:thread:missing", undefined)).toBe(true);
+    expect(threadHasLiveJob("agent:main:thread:missing", null)).toBe(true);
   });
 });

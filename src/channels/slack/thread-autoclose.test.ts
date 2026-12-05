@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { askDecisionRecord } from "../../decisions/store.js";
+import { dbFinishJob, dbListPendingJobIdsForSession, dbRegisterJob } from "../../jobs/store.js";
 import { acknowledgeHandoff, listHandoffs, openHandoff } from "../../handoffs/store.js";
-import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { closeSessionStore, getOrCreateSession, renameSessionName } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
@@ -11,6 +12,8 @@ import {
   THREAD_AUTOCLOSE_CARD_NOTE,
   THREAD_AUTOCLOSE_IDLE_MS,
   THREAD_AUTOCLOSE_PER_TICK,
+  THREAD_AUTOCLOSE_LOOKBACK_TURNS,
+  type ThreadAutoCloseEarlierTurn,
   type ThreadAutoCloseInput,
 } from "../../threads/autoclose.js";
 import { dbCreateTrigger, dbGetTrigger } from "../../triggers/triggers-db.js";
@@ -32,6 +35,7 @@ function input(overrides: Partial<ThreadAutoCloseInput> = {}): ThreadAutoCloseIn
     decisionSince: () => false,
     wait: null,
     otherActiveTrigger: false,
+    liveJob: () => false,
     queuedPrompt: false,
     attention: false,
     ...overrides,
@@ -71,6 +75,7 @@ describe("decideThreadAutoClose", () => {
 
   it("never closes with another active trigger, a queued prompt or attention on the turn", () => {
     expect(decideThreadAutoClose(input({ otherActiveTrigger: true }))).toMatchObject({ reason: "trigger" });
+    expect(decideThreadAutoClose(input({ liveJob: () => true }))).toMatchObject({ reason: "job" });
     expect(decideThreadAutoClose(input({ queuedPrompt: true }))).toMatchObject({ reason: "queued" });
     expect(decideThreadAutoClose(input({ attention: true }))).toMatchObject({ reason: "attention" });
   });
@@ -91,6 +96,156 @@ describe("decideThreadAutoClose", () => {
     expect(decideThreadAutoClose(input({ threadOpen: false }))).toMatchObject({ reason: "closed" });
     expect(decideThreadAutoClose(input({ automationRun: true }))).toMatchObject({ reason: "automation_run" });
     expect(decideThreadAutoClose(input({ turn: null }))).toMatchObject({ reason: "no_turn" });
+  });
+
+  describe("a runtime wake after the delivery", () => {
+    const delivered = {
+      turnId: "t1",
+      status: "complete" as const,
+      startedAt: NOW - 10 * 60_000,
+      completedAt: NOW - 8 * 60_000,
+      outputState: "final" as const,
+    };
+    const wake = {
+      turnId: "t2",
+      status: "complete" as const,
+      startedAt: NOW - 7 * 60_000,
+      completedAt: NOW - 7 * 60_000 + 3_000,
+      outputState: "silent" as const,
+      emittedOutput: false,
+    };
+    const base = { turn: wake, turnOrigin: "background" as const, lastReturnAt: NOW - 8 * 60_000 - 5_000 };
+    const earlier =
+      (...turns: Array<{ turn: ThreadAutoCloseEarlierTurn["turn"]; origin: ThreadAutoCloseEarlierTurn["origin"] }>) =>
+      () =>
+        turns;
+    const deliveredTurn = { turn: delivered, origin: "agent" as const };
+
+    it("is seen through: the delivery before a silent background wake still closes the thread", () => {
+      // Without the earlier turns the latest turn is the only one read, as before.
+      expect(decideThreadAutoClose(input(base))).toMatchObject({ reason: "no_return" });
+      expect(decideThreadAutoClose(input({ ...base, earlierTurns: earlier(deliveredTurn) }))).toEqual({
+        kind: "close",
+        turnId: "t1",
+        deliveredAt: NOW - 7 * 60_000 + 3_000,
+      });
+      // The idle time runs from the end of the wake.
+      expect(
+        decideThreadAutoClose(input({ ...base, now: wake.completedAt + 1_000, earlierTurns: earlier(deliveredTurn) })),
+      ).toMatchObject({ reason: "idle" });
+      // Several wakes in a row.
+      const wake2 = { ...wake, turnId: "t3", startedAt: NOW - 6 * 60_000, completedAt: NOW - 6 * 60_000 + 2_000 };
+      expect(
+        decideThreadAutoClose(
+          input({ ...base, turn: wake2, earlierTurns: earlier({ turn: wake, origin: "background" }, deliveredTurn) }),
+        ),
+      ).toMatchObject({ kind: "close", turnId: "t1" });
+    });
+
+    it("judges a wake that reported or opened a decision itself on that wake, not on the turn before it", () => {
+      // The wake returned: it is the delivery, whatever came before it.
+      expect(
+        decideThreadAutoClose(
+          input({
+            ...base,
+            lastReturnAt: wake.startedAt + 1_000,
+            earlierTurns: earlier({ turn: delivered, origin: "human" }),
+          }),
+        ),
+      ).toMatchObject({ kind: "close", turnId: "t2" });
+      // The wake opened a decision: same.
+      expect(
+        decideThreadAutoClose(
+          input({
+            ...base,
+            lastReturnAt: null,
+            decisionSince: (since) => since >= wake.startedAt,
+            earlierTurns: earlier(deliveredTurn),
+          }),
+        ),
+      ).toMatchObject({ kind: "close", turnId: "t2" });
+    });
+
+    it("is read one earlier turn at a time and no further than the walk needs", () => {
+      let read = 0;
+      const lazy = function* () {
+        read++;
+        yield deliveredTurn;
+        read++;
+        yield { turn: { ...delivered, turnId: "t0" }, origin: "agent" as const };
+      };
+      decideThreadAutoClose(input({ ...base, earlierTurns: lazy }));
+      expect(read).toBe(1);
+    });
+
+    it("fails closed on anything that is not a silent background wake", () => {
+      const open = (overrides: Partial<ThreadAutoCloseInput>) =>
+        decideThreadAutoClose(input({ ...base, earlierTurns: earlier(deliveredTurn), ...overrides }));
+      // Origin unknown, missing, a person or the parent's instruction (`agent`): never a wake (a person without a
+      // linked contact is published as `unknown`).
+      for (const turnOrigin of ["unknown", null, "human", "agent"] as const) {
+        expect(open({ turnOrigin })).toMatchObject({ kind: "none" });
+      }
+      // The wake said something (a comment, media) before its final silence, or the trace cannot say.
+      expect(open({ turn: { ...wake, emittedOutput: true } })).toMatchObject({ kind: "none" });
+      expect(open({ turn: { ...wake, emittedOutput: undefined } })).toMatchObject({ kind: "none" });
+      // A final answer is not silence.
+      expect(open({ turn: { ...wake, outputState: "final" } })).toMatchObject({ kind: "none" });
+      // The turn before the wake failed, still runs, reported nothing or was a person's.
+      expect(
+        open({ earlierTurns: earlier({ turn: { ...delivered, status: "failed" }, origin: "agent" }) }),
+      ).toMatchObject({
+        reason: "turn_not_complete",
+      });
+      expect(
+        open({ earlierTurns: earlier({ turn: { ...delivered, completedAt: null }, origin: "agent" }) }),
+      ).toMatchObject({
+        reason: "turn_running",
+      });
+      expect(open({ lastReturnAt: null })).toMatchObject({ reason: "no_return" });
+      expect(open({ earlierTurns: earlier({ turn: delivered, origin: "human" }) })).toMatchObject({
+        reason: "person_turn",
+      });
+    });
+
+    it("stops at the parent's instruction: a continuation that did not deliver yet keeps the thread open", () => {
+      // delivered -> parent instruction (agent origin, silent, no return) -> background wake
+      const instruction = {
+        turn: {
+          ...delivered,
+          turnId: "t1b",
+          startedAt: NOW - 9 * 60_000 + 1_000,
+          completedAt: NOW - 8 * 60_000,
+          outputState: "silent" as const,
+          emittedOutput: false,
+        },
+        origin: "agent" as const,
+      };
+      const olderDelivery = {
+        turn: { ...delivered, turnId: "t0", startedAt: NOW - 20 * 60_000, completedAt: NOW - 18 * 60_000 },
+        origin: "agent" as const,
+      };
+      expect(
+        decideThreadAutoClose(
+          input({ ...base, lastReturnAt: NOW - 19 * 60_000, earlierTurns: earlier(instruction, olderDelivery) }),
+        ),
+      ).toMatchObject({ reason: "no_return" });
+    });
+
+    it("does not look past the lookback window", () => {
+      const wakes = Array.from({ length: THREAD_AUTOCLOSE_LOOKBACK_TURNS }, (_, i) => ({
+        turn: {
+          ...wake,
+          turnId: `w${i}`,
+          startedAt: wake.startedAt - (i + 1) * 1_000,
+          completedAt: wake.completedAt - (i + 1) * 1_000,
+        },
+        origin: "background" as const,
+      }));
+      expect(decideThreadAutoClose(input({ ...base, earlierTurns: earlier(...wakes, deliveredTurn) }))).toMatchObject({
+        kind: "none",
+      });
+    });
   });
 });
 
@@ -148,6 +303,12 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
       completedAt: number | null;
       origin?: string;
       failed?: boolean;
+      /** A turn that emitted nothing (a runtime wake: a finished background job, a notice). */
+      silent?: boolean;
+      /** The turn said something to a chat (a comment) before ending in silence. */
+      emitted?: boolean;
+      /** The delivery of that comment was recorded but the `response.emitted` write failed. */
+      deliveredOnly?: boolean;
     },
   ) {
     upsertSessionTurn({
@@ -178,23 +339,35 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
       payloadJson: { context_id: context.contextId, provider, turn_provenance: { origin: turn.origin ?? "agent" } },
     });
     if (turn.completedAt === null) return;
-    recordSessionEvent({
-      sessionKey: thread.childKey,
-      sessionName: thread.childName,
-      turnId: turn.turnId,
-      eventType: "response.emitted",
-      eventGroup: "response",
-      timestamp: turn.completedAt - 1,
-      payloadJson: { textLen: 5, mediaCount: 0, hasError: false },
-      preview: "Feito.",
-    });
+    if (turn.deliveredOnly) {
+      recordSessionEvent({
+        sessionKey: thread.childKey,
+        sessionName: thread.childName,
+        turnId: turn.turnId,
+        eventType: "delivery.delivered",
+        eventGroup: "delivery",
+        timestamp: turn.startedAt + 1_000,
+        payloadJson: { deliveryMessageId: "1.2", hasError: false, mediaCount: 0 },
+      });
+    }
+    if (!turn.silent || turn.emitted)
+      recordSessionEvent({
+        sessionKey: thread.childKey,
+        sessionName: thread.childName,
+        turnId: turn.turnId,
+        eventType: "response.emitted",
+        eventGroup: "response",
+        timestamp: turn.completedAt - 1,
+        payloadJson: { textLen: 5, mediaCount: 0, hasError: false },
+        preview: "Feito.",
+      });
     recordTerminalTurnTrace({
       sessionKey: thread.childKey,
       sessionName: thread.childName,
       turnId: turn.turnId,
       status: turn.failed ? "failed" : "complete",
       eventType: turn.failed ? "turn.failed" : "turn.complete",
-      outputState: turn.failed ? null : "final",
+      outputState: turn.failed ? null : turn.silent ? "silent" : "final",
       completedAt: turn.completedAt,
     });
   }
@@ -319,6 +492,148 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
     for (const thread of [decided, queued, silent, failed, person, running]) {
       expect(status(thread.requestId)).toBe("open");
     }
+  });
+
+  it("sees through silent background wakes after the delivery, and only those", async () => {
+    const at = (i: number) => ({
+      startedAt: now - 19 * 60_000 + i * 10_000,
+      completedAt: now - 19 * 60_000 + i * 10_000 + 3_000,
+    });
+    const wake = { origin: "background", silent: true } as const;
+    const scenario = (name: string, turns: Array<Record<string, unknown>>) => {
+      const thread = seedThread();
+      seedDelivered(thread, now - 20 * 60_000, `${name}-d`);
+      for (const [i, turn] of turns.entries()) {
+        seedTurn(thread, { turnId: `${name}-${i}`, ...at(i), ...turn } as never);
+      }
+      return thread;
+    };
+    const jobWake = scenario("job", [wake]);
+    const fiveWakes = scenario("five", [wake, wake, wake, wake, wake]);
+    const sixWakes = scenario("six", [wake, wake, wake, wake, wake, wake]);
+    // B1: a person without a linked contact is published as `unknown`.
+    const unlinkedPerson = scenario("unlinked", [{ origin: "unknown", silent: true }]);
+    const person = scenario("person", [{ origin: "human", silent: true }]);
+    // B2: the job said something before its final silence.
+    const commented = scenario("commented", [{ ...wake, emitted: true }]);
+    const answered = scenario("answered", [{ origin: "background" }]);
+    // B3: the parent's continuation (`thread-send --continue`) is an `agent` turn with nothing delivered yet.
+    const continued = scenario("continued", [{ origin: "agent", silent: true }, wake]);
+    const failed = scenario("failed", [{ ...wake, failed: true }]);
+    // B4: the comment was delivered but the write of its `response.emitted` failed: no record of silence.
+    const deliveredOnly = scenario("delivered-only", [{ ...wake, deliveredOnly: true }]);
+    // B5: another detached job of the session is still running when this one's wake ends in silence.
+    const otherJob = scenario("other-job", [wake]);
+    const lastJob = scenario("last-job", [wake]);
+    for (const [thread, id, running] of [
+      [otherJob, "job_other_done", false],
+      [otherJob, "job_other_live", true],
+      [lastJob, "job_last_done", false],
+    ] as const) {
+      dbRegisterJob({
+        id,
+        sessionName: thread.childName,
+        command: "sleep 1",
+        logPath: `/tmp/${id}.log`,
+        pid: 1,
+        ...(running ? {} : { exit: { status: "succeeded", exitCode: 0, signal: null } }),
+      });
+    }
+
+    await tick();
+    for (const thread of [jobWake, fiveWakes, lastJob]) expect(status(thread.requestId)).toBe("closed");
+    for (const thread of [
+      sixWakes,
+      unlinkedPerson,
+      person,
+      commented,
+      answered,
+      continued,
+      failed,
+      deliveredOnly,
+      otherJob,
+    ]) {
+      expect(status(thread.requestId)).toBe("open");
+    }
+  });
+
+  it("a detached job keeps the thread open whichever name it was written under, across a rename of the session", async () => {
+    const silentWake = (thread: ReturnType<typeof seedThread>, turnId: string) => {
+      seedDelivered(thread, now - 20 * 60_000, `${turnId}-d`);
+      seedTurn(thread, {
+        turnId,
+        startedAt: now - 19 * 60_000,
+        completedAt: now - 19 * 60_000 + 3_000,
+        origin: "background",
+        silent: true,
+      });
+    };
+    const job = (id: string, sessionName: string) =>
+      dbRegisterJob({ id, sessionName, command: "sleep 1", logPath: `/tmp/${id}.log`, pid: 1 });
+    // The job is written, then the session is renamed: the job stays under the name it was written with.
+    const jobThenRename = seedThread();
+    silentWake(jobThenRename, "rn-a");
+    job("job_rn_before", jobThenRename.childName);
+    renameSessionName(jobThenRename.childKey, `${jobThenRename.childName}-renamed`);
+    // The session is renamed, then the same turn writes a job from a context that still carries the old name.
+    const renameThenJob = seedThread();
+    silentWake(renameThenJob, "rn-b");
+    renameSessionName(renameThenJob.childKey, `${renameThenJob.childName}-renamed`);
+    job("job_rn_after", renameThenJob.childName);
+    // A job written under the current name after the rename.
+    const currentName = seedThread();
+    silentWake(currentName, "rn-c");
+    renameSessionName(currentName.childKey, `${currentName.childName}-renamed`);
+    job("job_rn_current", `${currentName.childName}-renamed`);
+    // The same names, but the job already ended: nothing alive is left.
+    const ended = seedThread();
+    silentWake(ended, "rn-d");
+    job("job_rn_ended", ended.childName);
+    dbFinishJob("job_rn_ended", { status: "succeeded", exitCode: 0, signal: null });
+    renameSessionName(ended.childKey, `${ended.childName}-renamed`);
+
+    await tick(now + 5 * 60_000);
+    for (const thread of [jobThenRename, renameThenJob, currentName]) expect(status(thread.requestId)).toBe("open");
+    expect(status(ended.requestId)).toBe("closed");
+    // Jobs and renames are left as they were: the job still holds the name it was written under.
+    expect(dbListPendingJobIdsForSession(jobThenRename.childName)).toEqual(["job_rn_before"]);
+
+    for (const id of ["job_rn_before", "job_rn_after", "job_rn_current"]) {
+      dbFinishJob(id, { status: "succeeded", exitCode: 0, signal: null });
+    }
+    await tick(now + 10 * 60_000);
+    for (const thread of [jobThenRename, renameThenJob, currentName]) expect(status(thread.requestId)).toBe("closed");
+  });
+
+  it("known limit: a name another session took after a rename keeps the delivered thread open until that session's job ends", async () => {
+    const delivered = seedThread();
+    seedDelivered(delivered, now - 20 * 60_000, "reuse-d");
+    seedTurn(delivered, {
+      turnId: "reuse-0",
+      startedAt: now - 19 * 60_000,
+      completedAt: now - 19 * 60_000 + 3_000,
+      origin: "background",
+      silent: true,
+    });
+    const oldName = delivered.childName;
+    renameSessionName(delivered.childKey, `${oldName}-renamed`);
+    // Another session takes the name the first one released and runs its own job under it.
+    getOrCreateSession(`${parentKey}:thread:reuse-other`, "main", "/tmp/ravi", { name: oldName });
+    dbRegisterJob({
+      id: "job_reuse_other",
+      sessionName: oldName,
+      command: "sleep 1",
+      logPath: "/tmp/job_reuse_other.log",
+      pid: 1,
+    });
+
+    // The guard asks by name, not by owner: the other session's job holds the first thread open (the safe side).
+    await tick(now + 5 * 60_000);
+    expect(status(delivered.requestId)).toBe("open");
+    // It lasts only as long as that job: once it ends, the first thread closes.
+    dbFinishJob("job_reuse_other", { status: "succeeded", exitCode: 0, signal: null });
+    await tick(now + 10 * 60_000);
+    expect(status(delivered.requestId)).toBe("closed");
   });
 
   it("closes the backlog of delivered threads in batches on the first ticks, without notices to the parent", async () => {
