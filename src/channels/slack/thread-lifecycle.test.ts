@@ -31,7 +31,11 @@ import {
   recordChannelOutboundFinalFailure,
   recordChannelOutboundSent,
 } from "../outbound-receipts.js";
-import { decideThreadCompletionDelivery, THREAD_COMPLETION_HELD_AFTER_MS } from "./thread-completion-delivery.js";
+import {
+  claimThreadCompletionNotice,
+  decideThreadCompletionDelivery,
+  THREAD_COMPLETION_HELD_AFTER_MS,
+} from "./thread-completion-delivery.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
   buildCompletionForAskingChat,
@@ -1172,6 +1176,9 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     await reconcileThreadCompletionDeliveries(dependencies);
     expect(completionOf()!.state).toBe("delivered");
     expect(noticesIn(jobs)).toHaveLength(0);
+    // The outcome of one close never stands for the next close of a reopened thread.
+    const record = getSlackThreadLifecycle("slack-thread:req-1")!;
+    expect(readSlackThreadCompletionDelivery({ ...record, closeSequence: (record.closeSequence ?? 0) + 1 })).toBeNull();
   });
 
   it("records a final refusal as failed with its cause and tells the operator once, in the Slack thread and the parent's inbox", async () => {
@@ -1196,6 +1203,16 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     );
     expect(inbox).toHaveLength(1);
     expect(inbox[0]!.body).toContain("invalid_args: too long");
+    // Two reconcilers that both saw the refusal before either told the operator: only one may claim the notice.
+    const told = completionOf()!;
+    expect(
+      claimThreadCompletionNotice({
+        requestId: told.requestId,
+        idempotencyKey: told.idempotencyKey,
+        state: "failed",
+        now: Date.now(),
+      }),
+    ).toBe(false);
   });
 
   it("reports a completion not confirmed in time as held, once, and still settles it when the channel sends it", async () => {
