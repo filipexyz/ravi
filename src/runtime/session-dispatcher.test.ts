@@ -1358,7 +1358,7 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
         session.onTurnComplete?.();
       }
       session.done = true;
-      session.pushMessage?.();
+      session.pushMessage?.(null);
       return delivered;
     };
     const count = (text: string) => text.split(RUNTIME_INTERRUPT_NOTICE_MARKER).length - 1;
@@ -6695,7 +6695,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     });
     const delivered = await generator.next();
     session.done = true;
-    session.pushMessage?.();
+    session.pushMessage?.(null);
     const content = String(delivered.value?.message.content ?? "");
     expect(content).toContain("mensagem do chat B");
     expect(content).not.toContain(RUNTIME_INTERRUPT_NOTICE_MARKER);

@@ -180,7 +180,7 @@ async function fixture() {
       stashedMessages: dispatcher.stashedMessages,
       safeEmit: async () => {},
       restartStashedSession: async (input) => {
-        restarts.push(input);
+        restarts.push({ sessionName: input.sessionName, reason: input.reason });
       },
       drainPendingStarts() {},
     });
