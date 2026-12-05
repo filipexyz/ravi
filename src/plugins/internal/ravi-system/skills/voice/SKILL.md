@@ -15,7 +15,7 @@ Uma chamada fica em cima de uma sessão que já existe. O que a pessoa fala vira
 ## Regras
 
 - Agentes não abrem chamadas nem falam nelas (`VOICE_AGENT_TURN_REFUSED`, exit 3). Quem fala é o operador, um aparelho pareado ou um convidado.
-- Aprovação é só por toque: `ravi voice calls approve <call> <approval> --version <n> --digest <d> --execute` (versão e digest vêm de `turn.approval_requested`). Por voz, só cancelar ou negar.
+- Hoje nada pede aprovação numa chamada: a saída de plano ou spec era o único pedido e é recusada na chamada (o dono sai do modo no chat privado dele). O fluxo de toque (`ravi voice calls approve <call> <approval> --version <n> --digest <d> --execute`, com versão e digest de `turn.approval_requested`) continua descrito, mas sem nenhum pedido que o alcance, até um follow-up removê-lo. Por voz, só cancelar ou negar.
 - `cancel-turn` cancela só o turno desta chamada; `end` encerra a chamada e o trabalho em andamento continua na sessão.
 - Chaves de aparelho aparecem uma vez. Nunca cole chave em chat.
 
