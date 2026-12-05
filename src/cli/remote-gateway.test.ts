@@ -3327,6 +3327,25 @@ describe("thread command remote relay", () => {
     },
   );
 
+  it.each([
+    ["no_owner", "has no owner", "ravi owner claim"],
+    ["home_not_owners", "belongs to the installation owner", "ravi link"],
+    ["connection_disabled", "disabled or has no credential", "ravi channels list"],
+    ["home_missing", "no Slack DM of the operator", "your own Slack DM"],
+    ["no_slack_chat", "this session has no Slack chat", "ravi sessions attach"],
+  ])("relays THREAD_NO_SLACK_SURFACE for %s with that cause and its own next step", async (reason, message, next) => {
+    const remote = await relay(
+      "sessions create-thread",
+      new ContractError("sessions create-thread", "THREAD_NO_SLACK_SURFACE", "Agent PRIVATE_AGENT_799 refused", 1, {
+        ...errorDiagnostic("Agent PRIVATE_AGENT_799 refused", { operation: "sessions create-thread" }),
+        refusalReason: reason,
+      }),
+    );
+    expect(remote?.message).toContain(message);
+    expect(remote?.details.suggestedAction).toContain(next);
+    expect(remote?.message).not.toContain("PRIVATE_AGENT_799");
+  });
+
   it("relays a reused idempotency key with local copy that says what to do instead", async () => {
     const remote = await relay(
       "sessions create-thread",

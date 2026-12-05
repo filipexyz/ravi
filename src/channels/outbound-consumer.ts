@@ -697,16 +697,23 @@ export async function processChannelOutboundJob(
       const message = errorMessage(error);
       const failure = classifyNativeOutboundFailure(job, message, error);
       logNativeOutboundSendFailure(job, failure, message);
+      // A refusal for good is acknowledged and never sent again: its claim is released together with the record that
+      // says it is final (a released claim alone looks like a send the runner will retry). When that write fails the
+      // job is kept (nak) instead of acknowledged, so the refusal is not lost as an endless "retrying".
+      let finalRefusalRecorded = failure.retryable;
       try {
-        receiptStore.releaseClaim({
-          idempotencyKey: receiptKey,
-          requestFingerprint,
-          owner: claimOwner,
-          error: message,
-        });
+        const claim = { idempotencyKey: receiptKey, requestFingerprint, owner: claimOwner, error: message };
+        if (!failure.retryable && receiptStore.releaseClaimAsFinal) {
+          receiptStore.releaseClaimAsFinal(claim);
+          finalRefusalRecorded = true;
+        } else {
+          receiptStore.releaseClaim(claim);
+          finalRefusalRecorded = true;
+        }
       } catch (releaseError) {
         log.warn("Failed to release native outbound claim after send error", {
           jobId: job.jobId,
+          retryable: failure.retryable,
           error: errorMessage(releaseError),
         });
       }
@@ -736,20 +743,8 @@ export async function processChannelOutboundJob(
           error: errorMessage(telemetryError),
         });
       }
-      if (!failure.retryable) {
-        // Acknowledged below and never sent again: say so durably, apart from the released claim (which looks the same
-        // for a send the runner will retry), so a caller waiting on this key can report a refusal instead of waiting.
-        try {
-          receiptStore.recordFinalFailure?.({ idempotencyKey: receiptKey, error: message });
-        } catch (recordError) {
-          log.warn("Failed to record the final refusal of a native outbound send", {
-            jobId: job.jobId,
-            error: errorMessage(recordError),
-          });
-        }
-      }
       return outboundProcessingFailure(error, {
-        disposition: failure.retryable ? "nak" : "ack",
+        disposition: failure.retryable || !finalRefusalRecorded ? "nak" : "ack",
         status: "failed",
         retryable: failure.retryable,
         phase: "send",

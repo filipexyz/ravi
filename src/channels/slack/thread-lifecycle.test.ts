@@ -23,7 +23,7 @@ import {
 import { runGhFollowMaintenance } from "../../hooks/gh-follow-sweep.js";
 import { askDecisionRecord } from "../../decisions/store.js";
 import { dbCreateAgent } from "../../router/router-db.js";
-import { dbSetSetting, dbUpsertChat } from "../../router/router-db.js";
+import { dbGetChat, dbSetSetting, dbUpsertChat } from "../../router/router-db.js";
 import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
 import { listInboxItems } from "../../session-inbox/store.js";
 import {
@@ -32,9 +32,11 @@ import {
   recordChannelOutboundSent,
 } from "../outbound-receipts.js";
 import {
-  claimThreadCompletionNotice,
   decideThreadCompletionDelivery,
-  recordThreadCompletionHandOff,
+  getThreadCompletionDelivery,
+  markThreadCompletionHandedOff,
+  markThreadCompletionNoticed,
+  prepareThreadCompletion,
   THREAD_COMPLETION_HELD_AFTER_MS,
 } from "./thread-completion-delivery.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -1204,28 +1206,127 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     );
     expect(inbox).toHaveLength(1);
     expect(inbox[0]!.body).toContain("invalid_args: too long");
-    // A repeated hand-off of the same close (a retried return) never reopens the outcome or the notice.
+    // A repeated preparation or hand-off of the same close (a retried return) keeps its text, outcome and notice.
     const settled = completionOf()!;
-    recordThreadCompletionHandOff({
+    prepareThreadCompletion({
       requestId: settled.requestId,
+      closeSequence: settled.closeSequence,
       idempotencyKey: settled.idempotencyKey,
+      text: "another text",
+      now: Date.now() + 1_000,
+    });
+    markThreadCompletionHandedOff({
+      requestId: settled.requestId,
+      closeSequence: settled.closeSequence,
       now: Date.now() + 1_000,
     });
     expect(completionOf()).toMatchObject({
+      text: settled.text,
       state: "failed",
       noticedState: "failed",
       handedOffAt: settled.handedOffAt,
     });
-    // Two reconcilers that both saw the refusal before either told the operator: only one may claim the notice.
-    const told = completionOf()!;
+    // Recording the notice again (a second reconciler) changes nothing.
     expect(
-      claimThreadCompletionNotice({
-        requestId: told.requestId,
-        idempotencyKey: told.idempotencyKey,
+      markThreadCompletionNoticed({
+        requestId: settled.requestId,
+        closeSequence: settled.closeSequence,
         state: "failed",
         now: Date.now(),
       }),
     ).toBe(false);
+  });
+
+  it("never loses the notice when the reconciler dies after publishing it and before recording it told", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+    // The Slack notice is handed off, then the process dies before the inbox item and the "told" mark.
+    const dying = {
+      ...dependencies,
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+        throw new Error("process died");
+      }),
+    };
+
+    await reconcileThreadCompletionDeliveries(dying);
+    expect(completionOf()).toMatchObject({ state: "failed", noticedState: null });
+
+    await reconcileThreadCompletionDeliveries(dependencies);
+    await reconcileThreadCompletionDeliveries(dependencies);
+    expect(completionOf()!.noticedState).toBe("failed");
+    // The repeat is the same outbox job (same key and text), which the outbox answers without a second post.
+    const notices = noticesIn(jobs);
+    expect(new Set(notices.map((job) => (job as any).request.idempotencyKey)).size).toBe(1);
+    expect(new Set(notices.map((job) => (job as any).request.content.text)).size).toBe(1);
+    expect(
+      listInboxItems({ targetSessionName: "ravi-parent" }).filter((item) => item.title.includes("não entregue")),
+    ).toHaveLength(1);
+  });
+
+  it("retries a completion with the text it first prepared, even after the Slack link got recorded", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    // The first hand-off is published, then lost before the return is recorded (a crash).
+    const lost = {
+      ...dependencies,
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+        return { ok: false };
+      }),
+    };
+    await closeSlackThread(child, "Trabalho pronto", lost);
+    const record = getSlackThreadLifecycle("slack-thread:req-1")!;
+    expect(record.parentNotifiedAt).toBeUndefined();
+    const root = dbGetChat(record.rootCanonicalChatId!)!;
+    dbUpsertChat({
+      channel: root.channel,
+      instanceId: root.instanceId,
+      platformChatId: root.platformChatId,
+      chatType: root.chatType,
+      title: "root",
+      rawProvenance: { source: "slack.socket_mode", teamId: "T0LATER" },
+    });
+    expect(buildCompletionForAskingChat(getSlackThreadLifecycle("slack-thread:req-1")!)).toContain("T0LATER");
+
+    expect(await deliverSlackThreadParentReturn("slack-thread:req-1", dependencies)).toBe(true);
+
+    const completions = jobs.filter((job) => textOf(job).includes("slack-thread-completion:"));
+    expect(completions).toHaveLength(2);
+    expect((completions[1] as any).request.content.text).toBe((completions[0] as any).request.content.text);
+    expect((completions[1] as any).request.content.text).toContain("Link indisponível");
+    expect(getSlackThreadLifecycle("slack-thread:req-1")?.parentNotifiedAt).toBeDefined();
+    expect(completionOf()?.handedOffAt).not.toBeNull();
+  });
+
+  it("keeps the refusal of an earlier close and tells it, after the thread was reopened and closed again", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Primeiro resultado", dependencies);
+    const first = completionOf()!;
+    recordChannelOutboundFinalFailure({ idempotencyKey: first.idempotencyKey, error: "invalid_args" });
+
+    const parent = getSession("ravi-parent")!;
+    const sent = await sendSlackThreadMessage(
+      { parentSession: parent, ref: child.name!, message: "Continua", continueRequested: true },
+      dependencies,
+    );
+    expect(sent.reopened).toBe(true);
+    await closeSlackThread(getSession(child.sessionKey)!, "Segundo resultado", dependencies);
+    const second = completionOf()!;
+    expect(second.closeSequence).toBe(first.closeSequence + 1);
+    receiptSent(second.idempotencyKey);
+
+    await reconcileThreadCompletionDeliveries(dependencies);
+
+    expect(getThreadCompletionDelivery(first.requestId, first.closeSequence)).toMatchObject({
+      state: "failed",
+      cause: "invalid_args",
+      noticedState: "failed",
+      text: expect.stringContaining("Primeiro resultado"),
+    });
+    expect(completionOf()).toMatchObject({ state: "delivered", text: expect.stringContaining("Segundo resultado") });
+    expect(noticesIn(jobs)).toHaveLength(1);
+    expect(textOf(noticesIn(jobs)[0]!)).toContain("invalid_args");
   });
 
   it("reports a completion not confirmed in time as held, once, and still settles it when the channel sends it", async () => {

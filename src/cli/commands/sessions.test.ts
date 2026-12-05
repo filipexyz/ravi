@@ -3134,12 +3134,16 @@ describe("SessionCommands attach hints", () => {
   });
 
   /** Adds a Slack DM chat to the main session (`output`: it becomes the main's output chat). */
-  function addMainSlackDm(chatId: string, platformChatId: string, options: { output?: boolean } = {}) {
+  function addMainSlackDm(
+    chatId: string,
+    platformChatId: string,
+    options: { output?: boolean; instanceId?: string } = {},
+  ) {
     chatRecords.set(chatId, {
       id: chatId,
       title: platformChatId,
       channel: "slack",
-      instanceId: "ravi-slack",
+      instanceId: options.instanceId ?? "ravi-slack",
       platformChatId,
       chatType: "dm",
     });
@@ -3192,6 +3196,49 @@ describe("SessionCommands attach hints", () => {
     const result = await createFromWhatsApp();
 
     expect(result).toMatchObject({ slack: { channelId: "D0C8BEV8QUR" } });
+  });
+
+  it("with several owners, opens in the operator's own DM even when another owner's DM comes first", async () => {
+    seedWhatsAppOnlySession();
+    addMainSlackDm("chat_slack_other_owner", "D0OTHEROWNR", { output: true });
+    slackDmContacts.set("D0OTHEROWNR", "other-owner");
+    ownerReading = { kind: "owner", ownerContactIds: ["other-owner", "luis"], blockedOwnerCount: 0 };
+    turnKind = "operator-dm";
+
+    const result = await createFromWhatsApp();
+
+    expect(result).toMatchObject({ slack: { channelId: "D0C8BEV8QUR" } });
+    expect(createdSlackThreadLifecycles).toHaveLength(1);
+  });
+
+  it("skips the operator's DM on a disabled Slack connection for the next one on a usable connection", async () => {
+    seedWhatsAppOnlySession();
+    (routerConfig as any).channels["slack-off"] = { name: "slack-off", provider: "slack", enabled: false };
+    addMainSlackDm("chat_slack_disabled", "D0OPDISABL", { output: true, instanceId: "slack-off" });
+    slackDmContacts.set("D0OPDISABL", "luis");
+    operatorLinkedSlackDms.add("D0OPDISABL");
+    turnKind = "operator-dm";
+
+    const result = await createFromWhatsApp();
+
+    expect(result).toMatchObject({ slack: { instanceId: "ravi-slack", channelId: "D0C8BEV8QUR" } });
+  });
+
+  it("says which cause refused the home (refusalReason), so the relay can give its own next step", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    ownerReading = { kind: "no_owner", blockedOwnerCount: 0 };
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      code: "THREAD_NO_SLACK_SURFACE",
+      details: { refusalReason: "no_owner" },
+      suggestedAction: expect.stringContaining("ravi owner claim"),
+    });
+
+    ownerReading = { kind: "owner", ownerContactIds: ["luis"], blockedOwnerCount: 0 };
+    (routerConfig as any).channels["ravi-slack"].enabled = false;
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      details: { refusalReason: "connection_disabled" },
+    });
   });
 
   it("refuses a Slack DM whose contact lost the owner tag, even if it is the operator's linked contact", async () => {

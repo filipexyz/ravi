@@ -140,8 +140,17 @@ export interface ChannelOutboundReceiptStore {
     failedAt?: number,
   ): ChannelOutboundReceipt | null;
   pruneExpired(cutoff: number, now?: number): number;
-  /** Records that the channel refused this send for good (non-retryable): the job is acknowledged, never resent. */
-  recordFinalFailure?(input: { idempotencyKey: string; error: string; failedAt?: number }): void;
+  /**
+   * Releases the claim of a send the channel refused for good AND records the refusal, in one write: either both
+   * land or neither does (the caller then keeps the job instead of acknowledging it).
+   */
+  releaseClaimAsFinal?(input: {
+    idempotencyKey: string;
+    requestFingerprint: string;
+    owner: string;
+    error: string;
+    releasedAt?: number;
+  }): ChannelOutboundReceipt;
 }
 
 export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
@@ -156,7 +165,7 @@ export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
   markTerminalError: markChannelOutboundReceiptTerminalError,
   recordError: recordChannelOutboundReceiptError,
   pruneExpired: pruneExpiredChannelOutboundReceipts,
-  recordFinalFailure: recordChannelOutboundFinalFailure,
+  releaseClaimAsFinal: releaseChannelOutboundReceiptClaimAsFinal,
 };
 
 export function getChannelOutboundReceipt(idempotencyKey: string): ChannelOutboundReceipt | null {
@@ -323,6 +332,29 @@ export function releaseChannelOutboundReceiptClaim(input: {
     );
   if (result.changes === 0) throw new Error(`Outbound receipt claim lost: ${idempotencyKey}`);
   return requireReceipt(idempotencyKey);
+}
+
+/**
+ * A send the channel refused for good: the claim is released (as for any send error) and the refusal recorded in the
+ * same transaction, so the outcome is never "released, retryable-looking" without the record that says it is final.
+ */
+export function releaseChannelOutboundReceiptClaimAsFinal(input: {
+  idempotencyKey: string;
+  requestFingerprint: string;
+  owner: string;
+  error: string;
+  releasedAt?: number;
+}): ChannelOutboundReceipt {
+  const releasedAt = finiteNumber(input.releasedAt) ?? Date.now();
+  return getDb().transaction(() => {
+    const receipt = releaseChannelOutboundReceiptClaim({ ...input, releasedAt });
+    recordChannelOutboundFinalFailure({
+      idempotencyKey: input.idempotencyKey,
+      error: input.error,
+      failedAt: releasedAt,
+    });
+    return receipt;
+  })();
 }
 
 export function recordChannelOutboundSent(input: {

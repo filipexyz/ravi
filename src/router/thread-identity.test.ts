@@ -13,7 +13,8 @@ import { assessSessionThreadIdentity, findOpenThreadIdentity } from "./thread-id
 import { claimThreadStallNudge, getThreadStallWatch } from "../channels/slack/thread-stall.js";
 import {
   getThreadCompletionDelivery,
-  recordThreadCompletionHandOff,
+  markThreadCompletionHandedOff,
+  prepareThreadCompletion,
 } from "../channels/slack/thread-completion-delivery.js";
 import { getChannelOutboundFinalFailure, recordChannelOutboundFinalFailure } from "../channels/outbound-receipts.js";
 
@@ -211,16 +212,27 @@ describe("thread parent return watch schema", () => {
 });
 
 describe("thread completion delivery schema", () => {
-  it("keeps one completion row per thread, and rejects unknown states", () => {
+  it("keeps one completion row per close, with its first text, and rejects unknown states", () => {
     const record = registerThread();
     const db = getDb();
-    recordThreadCompletionHandOff({ requestId: record.requestId, idempotencyKey: "k:1", now: 1_000 });
-    recordThreadCompletionHandOff({ requestId: record.requestId, idempotencyKey: "k:1", now: 2_000 });
-    expect(getThreadCompletionDelivery(record.requestId)).toMatchObject({ idempotencyKey: "k:1", handedOffAt: 1_000 });
-    // The next close of a reopened thread starts over under its own key.
-    recordThreadCompletionHandOff({ requestId: record.requestId, idempotencyKey: "k:2", now: 3_000 });
-    expect(getThreadCompletionDelivery(record.requestId)).toMatchObject({ idempotencyKey: "k:2", state: "pending" });
-    expect((db.prepare("SELECT COUNT(*) AS n FROM slack_thread_completion_delivery").get() as { n: number }).n).toBe(1);
+    const first = { requestId: record.requestId, closeSequence: 1, idempotencyKey: "k:1", text: "first", now: 1_000 };
+    prepareThreadCompletion(first);
+    prepareThreadCompletion({ ...first, text: "changed", now: 2_000 });
+    expect(getThreadCompletionDelivery(record.requestId, 1)).toMatchObject({ text: "first", handedOffAt: null });
+    markThreadCompletionHandedOff({ requestId: record.requestId, closeSequence: 1, now: 3_000 });
+    markThreadCompletionHandedOff({ requestId: record.requestId, closeSequence: 1, now: 4_000 });
+    expect(getThreadCompletionDelivery(record.requestId, 1)?.handedOffAt).toBe(3_000);
+    // The next close of a reopened thread has its own row; the first keeps its own.
+    prepareThreadCompletion({
+      requestId: record.requestId,
+      closeSequence: 2,
+      idempotencyKey: "k:2",
+      text: "second",
+      now: 5_000,
+    });
+    expect(getThreadCompletionDelivery(record.requestId, 1)?.idempotencyKey).toBe("k:1");
+    expect(getThreadCompletionDelivery(record.requestId, 2)?.idempotencyKey).toBe("k:2");
+    expect((db.prepare("SELECT COUNT(*) AS n FROM slack_thread_completion_delivery").get() as { n: number }).n).toBe(2);
     expect(() =>
       db
         .prepare("UPDATE slack_thread_completion_delivery SET state = 'sent' WHERE request_id = ?")

@@ -291,6 +291,45 @@ describe("channel outbound consumer", () => {
     expect(getChannelOutboundFinalFailure(retriedJob.request.idempotencyKey)).toBeNull();
   });
 
+  it("keeps the job (nak) when the final refusal cannot be recorded, and records it on the next attempt", async () => {
+    const refusing: NativeTextDelivery = {
+      channelId: "slack",
+      supports: () => true,
+      deliverText: mock(async () => {
+        throw new Error("Slack chat.postMessage failed: account_inactive");
+      }),
+    };
+    const job = withKey(makeJob(), "final-refusal-write-fails");
+    const brokenStore: ChannelOutboundReceiptStore = {
+      ...sqliteChannelOutboundReceiptStore,
+      releaseClaimAsFinal: () => {
+        throw new Error("database is locked");
+      },
+    };
+
+    const kept = await processChannelOutboundJob(job, {
+      deliveries: [refusing],
+      emitEvent: mock(async () => {}),
+      receiptStore: brokenStore,
+    });
+    // Never acknowledged as refused without the record: an acknowledged job with a released claim reads as "retrying".
+    expect(kept).toMatchObject({ disposition: "nak", status: "failed" });
+    expect(getChannelOutboundFinalFailure(job.request.idempotencyKey)).toBeNull();
+
+    // The claim it kept protects the send: inside the lease a redelivery does not send it again.
+    const inLease = await processChannelOutboundJob(job, { deliveries: [refusing], emitEvent: mock(async () => {}) });
+    expect(inLease).toMatchObject({ disposition: "nak", phase: "receipt_claim" });
+    expect(refusing.deliverText).toHaveBeenCalledTimes(1);
+    // After the lease, the next attempt sends once more (the platform refuses it again) and records the refusal.
+    const recorded = await processChannelOutboundJob(job, {
+      deliveries: [refusing],
+      emitEvent: mock(async () => {}),
+      now: () => Date.now() + 6 * 60_000,
+    });
+    expect(recorded).toMatchObject({ disposition: "ack", retryable: false });
+    expect(getChannelOutboundFinalFailure(job.request.idempotencyKey)?.error).toContain("account_inactive");
+  });
+
   it("acknowledges permanent Slack text authentication failures instead of redelivering forever", async () => {
     const emitEvent = mock(async () => {});
     const delivery: NativeTextDelivery = {

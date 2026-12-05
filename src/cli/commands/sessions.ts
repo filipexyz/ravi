@@ -1557,6 +1557,8 @@ export interface SlackThreadCreationTargetDeps {
   isOwnersSlackDm?: (chat: NonNullable<ReturnType<typeof dbGetChat>>, ownerContactIds: readonly string[]) => boolean;
   /** Reads a session by key (default: the CLI's visible sessions). */
   getSessionByKey?: (sessionKey: string) => SessionEntry | null;
+  /** Whether a Slack connection can post (default: enabled and with a credential). */
+  isSlackConnectionUsable?: (instanceId: string) => boolean;
 }
 
 function defaultIsOperatorDirectTurn(): boolean {
@@ -1594,44 +1596,97 @@ function slackChatsOfSession(session: SessionEntry): Array<NonNullable<ReturnTyp
  */
 type SlackHomeLookup =
   | { ok: true; session: SessionEntry; chat: NonNullable<ReturnType<typeof dbGetChat>> }
-  | { ok: false; cause: string };
+  | { ok: false; cause: string; reason: SlackSurfaceRefusalReason; next: string };
+
+/** Why no Slack surface was found: a stable class the remote gateway turns into the matching next step. */
+export type SlackSurfaceRefusalReason =
+  | "no_slack_chat"
+  | "home_missing"
+  | "home_in_channel"
+  | "no_owner"
+  | "owner_unreadable"
+  | "home_not_owners"
+  | "connection_disabled"
+  | "chat_incomplete";
+
+function noSlackSurface(message: string, suggestedAction: string, reason: SlackSurfaceRefusalReason): CliExpectedError {
+  return new CliExpectedError(message, "THREAD_NO_SLACK_SURFACE", 1, suggestedAction, { refusalReason: reason });
+}
 
 function operatorSlackHome(
   agentId: string,
   sessionsOfAgent: (agentId: string) => SessionEntry[],
   ownerPresence: () => OwnerReading,
   isOwnersSlackDm: (chat: NonNullable<ReturnType<typeof dbGetChat>>, ownerContactIds: readonly string[]) => boolean,
+  isSlackConnectionUsable: (instanceId: string) => boolean,
 ): SlackHomeLookup {
+  const talkOnce = `Talk to agent ${agentId} once in your own Slack DM (it becomes the main session's Slack chat), then ask again.`;
   const mainKey = `agent:${agentId}:main`;
   const main = sessionsOfAgent(agentId).find((candidate) => candidate.sessionKey === mainKey);
-  if (!main) return { ok: false, cause: `agent ${agentId} has no main session (${mainKey})` };
+  if (!main) {
+    return {
+      ok: false,
+      cause: `agent ${agentId} has no main session (${mainKey})`,
+      reason: "home_missing",
+      next: talkOnce,
+    };
+  }
   const slackChats = slackChatsOfSession(main);
-  if (slackChats.length === 0) return { ok: false, cause: `the main session of agent ${agentId} has no Slack chat` };
+  if (slackChats.length === 0) {
+    return {
+      ok: false,
+      cause: `the main session of agent ${agentId} has no Slack chat`,
+      reason: "home_missing",
+      next: talkOnce,
+    };
+  }
   const slackDms = slackChats.filter((chat) => chat.chatType === "dm");
   if (slackDms.length === 0) {
     return {
       ok: false,
       cause: `the main session of agent ${agentId} answers in a Slack channel, not the operator's DM`,
+      reason: "home_in_channel",
+      next: talkOnce,
     };
   }
   const presence = ownerPresence();
   if (presence.kind !== "owner") {
-    return {
-      ok: false,
-      cause:
-        presence.kind === "no_owner"
-          ? "this installation has no owner, so no Slack DM of the main session is proven to be the operator's"
-          : "the installation owner could not be read, so no Slack DM of the main session is proven to be the operator's",
-    };
+    return presence.kind === "no_owner"
+      ? {
+          ok: false,
+          cause: "this installation has no owner, so no Slack DM of the main session is proven to be the operator's",
+          reason: "no_owner",
+          next: "Claim the installation from the operator's terminal (ravi owner claim), then ask again.",
+        }
+      : {
+          ok: false,
+          cause:
+            "the installation owner could not be read, so no Slack DM of the main session is proven to be the operator's",
+          reason: "owner_unreadable",
+          next: "Check the installation with: ravi doctor; then ask again.",
+        };
   }
   // A Slack DM subscribed to the main session is not proven to be the owner's by the DM guard alone: a colleague's DM
   // subscribed before the guard (19/11) or during the no-owner grace period stays there. The DM's own contact has to be
   // an owner and the operator's linked contact (the same check personal connectors use).
-  const chat = slackDms.find((candidate) => isOwnersSlackDm(candidate, presence.ownerContactIds));
-  if (!chat) {
+  const ownersDms = slackDms.filter((candidate) => isOwnersSlackDm(candidate, presence.ownerContactIds));
+  if (ownersDms.length === 0) {
     return {
       ok: false,
       cause: `none of the ${slackDms.length} Slack DM(s) of the main session of agent ${agentId} belongs to the installation owner`,
+      reason: "home_not_owners",
+      next: `Talk to agent ${agentId} once from your own Slack DM, with your Slack account linked to your contact (ravi link), then ask again.`,
+    };
+  }
+  // Each of the operator's DMs is a candidate in order; one on a disabled connection never hides a usable one.
+  const chat = ownersDms.find((candidate) => isSlackConnectionUsable(candidate.instanceId));
+  if (!chat) {
+    const connections = [...new Set(ownersDms.map((candidate) => candidate.instanceId))].join(", ");
+    return {
+      ok: false,
+      cause: `the operator's Slack DM(s) are on a disabled Slack connection or one with no credential (${connections})`,
+      reason: "connection_disabled",
+      next: `Check and enable the Slack connection (ravi channels show ${ownersDms[0]!.instanceId}), then ask again.`,
     };
   }
   return { ok: true, session: main, chat };
@@ -1699,10 +1754,10 @@ export function resolveSlackThreadCreationTarget(
   if (!contextSource && (!selectedChat || selectedChat.channel.toLowerCase() !== "slack")) {
     const askedOutsideSlack = contextBelongsToSession && Boolean(context?.source?.channel);
     if (!askedOutsideSlack || parentSessionKey !== session.sessionKey) {
-      throw slackThreadError(
-        "THREAD_NO_SLACK_SURFACE",
+      throw noSlackSurface(
         "This session has no Slack chat to open the thread in: create-thread opens a native Slack thread.",
         "Ask for it from a Slack chat of this agent, or attach one to this session: ravi sessions attach <session> --chat <slack-chat-id>",
+        "no_slack_chat",
       );
     }
     const isOperatorDirectTurn = (deps.isOperatorDirectTurn ?? defaultIsOperatorDirectTurn)();
@@ -1721,13 +1776,10 @@ export function resolveSlackThreadCreationTarget(
       deps.sessionsOfAgent ?? getSessionsByAgent,
       deps.ownerPresence ?? readOwnerPresence,
       deps.isOwnersSlackDm ?? defaultIsOwnersSlackDm,
+      deps.isSlackConnectionUsable ?? ((instanceId) => slackCredentialConfigured(loadRouterConfig(), instanceId)),
     );
     if (!home.ok) {
-      throw slackThreadError(
-        "THREAD_NO_SLACK_SURFACE",
-        `No Slack DM of the operator to open the thread in: ${home.cause}.`,
-        `Talk to agent ${session.agentId} once in your own Slack DM (it becomes the main session's Slack chat), then ask again.`,
-      );
+      throw noSlackSurface(`No Slack DM of the operator to open the thread in: ${home.cause}.`, home.next, home.reason);
     }
     parentSession = home.session;
     selectedChat = home.chat;
@@ -1749,10 +1801,10 @@ export function resolveSlackThreadCreationTarget(
   // Slack outbound queue forever with no adapter for that account.
   accountId ||= instanceId;
   if (!platformChatId || !instanceId || !accountId) {
-    throw slackThreadError(
-      "THREAD_NO_SLACK_SURFACE",
+    throw noSlackSurface(
       "No executable Slack channel surface was found for this session: its Slack chat has no channel id or account.",
       "Check the chat with: ravi sessions subscriptions <session>",
+      "chat_incomplete",
     );
   }
 
@@ -1778,10 +1830,10 @@ export function resolveSlackThreadCreationTarget(
       },
     });
   if (!slackCredentialConfigured(loadRouterConfig(), instanceId)) {
-    throw slackThreadError(
-      "THREAD_NO_SLACK_SURFACE",
+    throw noSlackSurface(
       `The Slack connection ${instanceId} of this thread's chat is disabled or has no credential, so the thread cannot be posted.`,
       `Check and enable the Slack connection (ravi channels show ${instanceId}), or attach a chat of an enabled Slack connection, then ask again.`,
+      "connection_disabled",
     );
   }
 
