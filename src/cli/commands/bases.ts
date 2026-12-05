@@ -3108,9 +3108,12 @@ function basesContractError(op: string, error: CloudAuthError, deps: BasesComman
   const consoleError = typeof details.error === "string" ? details.error : undefined;
   // Bases messages are actionable: local validation text from this CLI, or Console
   // Bases API messages (sanitized). Other codes keep the generic cloud copy.
-  const message = CONSOLE_MESSAGE_CODES.has(error.code)
-    ? (sanitizePublicContractMessage(error.message) ?? base.message)
-    : base.message;
+  // A refusal the Console named keeps the title the shared projection wrote (the catalog's, never the HTTP message);
+  // the structured issues below name the field.
+  const message =
+    base.details.consoleRefusal !== true && CONSOLE_MESSAGE_CODES.has(error.code)
+      ? (sanitizePublicContractMessage(error.message) ?? base.message)
+      : base.message;
   const issues = mergeIssues(base.details.issues as PublicValidationIssue[] | undefined, details.fieldErrors);
   const missingScopes =
     error.code === "PROJECT_ACCESS_DENIED" || error.code === "ORG_ACCESS_DENIED"
