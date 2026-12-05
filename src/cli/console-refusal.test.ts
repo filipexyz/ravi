@@ -257,7 +257,10 @@ describe("the HTTP response's own message never decides what the agent reads or 
         issues: [{ path: ["name"], code: "too_short", message: "Name is required" }],
       },
     );
-    expect(envelope.issues?.map((issue) => issue.code)).toEqual(["too_short", "validation_failed"]);
+    expect((envelope.issues as Array<{ code: string }> | undefined)?.map((issue) => issue.code)).toEqual([
+      "too_short",
+      "validation_failed",
+    ]);
     expect(envelope.cause).toContain(MARK);
   });
 
