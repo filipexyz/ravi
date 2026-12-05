@@ -391,8 +391,8 @@ The router does not host an App RPC protocol.
 
 1. Ravi launches the app CLI with a child context.
 2. The app resolves itself with `ravi context whoami`.
-3. The app checks or requests authority with `ravi context check` or
-   `ravi context authorize`.
+3. The app checks authority with `ravi context check` or
+   `ravi context authorize`; a missing capability is refused, nobody is asked.
 4. The app invokes the public `ravi ...` command it needs.
 5. The app returns normal CLI output and exit status.
 

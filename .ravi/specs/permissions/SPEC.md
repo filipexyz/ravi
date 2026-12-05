@@ -140,20 +140,18 @@ Agents MUST be guided toward explainable least-privilege requests.
 - `full-access` MUST be described as break-glass in prompts, CLI hints, specs,
   and skills. It MUST NOT appear as the normal next step after creating an
   agent or diagnosing a denial.
-- Approval prompts for a single runtime capability MUST state that the grant is
-  scoped to the current context. Recurring access MUST be modeled as a
-  provider-owned profile/tag.
-- A runtime capability approval (`authorizeRuntimeContext`) MUST only be
-  shown where someone allowed to decide it can see it. A prompt posted into
-  the turn's own conversation, in a direct chat whose actor is a contact that
-  does not hold the requested capability (as the decision gate reads it), would
-  ask the requester to approve their own missing permission: the runtime MUST
-  refuse without sending it, with a reason that says nobody in that
-  conversation can approve and points an administrator to
-  `ravi permissions resolve <denial-id>`. Group chats keep
-  posting, because another participant may decide; a requester who can grant
-  keeps being asked. The rule reads the core's actor, surface and chat type,
-  never a channel name.
+- Recurring access MUST be modeled as a provider-owned profile/tag, granted
+  ahead of time.
+- A runtime turn that lacks a capability (`authorizeRuntimeContext`) MUST be
+  refused at once and MUST NOT ask anyone: no prompt in a group, a direct chat,
+  a Slack channel or thread, and nothing to the owner (owner decision,
+  04/12/2026: "essas autorizações não podem mais chegar. ou passa, ou falha").
+  The reason names the missing capability and points to
+  `ravi permissions resolve <denial-id>`. The rule reads no channel name.
+  Other paths still ask for approval (the credential broker, leaving plan or
+  spec mode, `ravi permissions request`, and a write after a turn read
+  unapproved Knowledge content); they change in later PRs. This change does
+  not alter any of them.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,
   the command used for inspection, and whether the fallback is break-glass.

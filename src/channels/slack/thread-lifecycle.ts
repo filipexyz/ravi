@@ -21,7 +21,7 @@ import { publishChannelSessionPrompt } from "../session-prompt.js";
 import { bindChildRunSession, isChildRunSurfaceRef, markChildRunLaunched } from "../../automation/child-runs.js";
 import { handOffClosingThreadFollows } from "../../triggers/follow-owner.js";
 import { clearTriggersRefreshPending, markTriggersRefreshPending } from "../../triggers/refresh-intent.js";
-import { prepareThreadAttentionNotice } from "./thread-attention-admission.js";
+import { frozenThreadAttentionCallerContextId, prepareThreadAttentionNotice } from "./thread-attention-admission.js";
 import { publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
 import { buildChannelChatActionJob, buildChannelTextOutboundJob, type ChannelOutboundJob } from "../outbound-stream.js";
 import { describeThreadOutcomeForPeople, type ThreadTurnOutcome } from "../../threads/outcome.js";
@@ -152,6 +152,7 @@ import {
   hasRecentThreadNoticeForCause,
   finishThreadTurnNotice,
   getThreadTurnHealth,
+  settleThreadTurnNotice,
   listThreadTurnHealthCandidates,
   saveThreadTurnHealth,
   type ThreadTurnHealth,
@@ -536,9 +537,63 @@ function buildReviewLivenessPorts(
   };
 }
 
-/** Resolve authority from this physical attempt, never the session's later active context. */
-function observedTurnCallerContextId(childSessionKey: string, turnId: string): string {
+export type ThreadAttentionAuthorityGap =
+  | "request_missing"
+  | "request_ambiguous"
+  | "request_other_session"
+  | "caller_missing"
+  | "caller_mismatch"
+  | "session_missing";
+
+/**
+ * The turn's own authority cannot be read, so nothing may be published under it (never the session's later context).
+ * It is permanent for that turn: the turn is over and its evidence does not come back (the usual case is a turn older
+ * than the session_events retention, whose `adapter.request` was pruned). The caller settles the notice for that
+ * turn instead of retrying it every pass; a new turn gets its own notice.
+ */
+export class ThreadAttentionAuthorityUnavailableError extends Error {
+  readonly code = "THREAD_ATTENTION_AUTHORITY_UNAVAILABLE";
+  readonly retryable = false;
+  constructor(
+    readonly turnId: string,
+    readonly gap: ThreadAttentionAuthorityGap,
+    readonly nextStep: string,
+  ) {
+    super(`Slack thread attention authority unavailable for turn: ${turnId} (${gap})`);
+    this.name = "ThreadAttentionAuthorityUnavailableError";
+  }
+}
+
+const AUTHORITY_GAP_CAUSE: Record<ThreadAttentionAuthorityGap, string> = {
+  request_missing:
+    "the turn has no adapter.request event: it never reached the provider, or session_events retention pruned it",
+  request_ambiguous: "the turn has more than one adapter.request event",
+  request_other_session: "the turn's adapter.request belongs to another session",
+  caller_missing: "the turn's caller context is not in the context registry",
+  caller_mismatch: "the turn's caller context is not this thread's turn-runtime context for its agent",
+  session_missing: "the thread's child session no longer exists",
+};
+
+function authorityUnavailable(
+  childSessionKey: string,
+  turnId: string,
+  gap: ThreadAttentionAuthorityGap,
+): ThreadAttentionAuthorityUnavailableError {
+  const thread = getSession(childSessionKey)?.name ?? childSessionKey;
+  return new ThreadAttentionAuthorityUnavailableError(
+    turnId,
+    gap,
+    `${AUTHORITY_GAP_CAUSE[gap]}. The parent is not told about this turn; if the thread is abandoned, close it with: ravi sessions close-thread --session ${shellArg(thread)} --return "<result>"`,
+  );
+}
+
+/**
+ * Resolve authority from this physical attempt, never the session's later active context.
+ * Exported for the gap contract tests; the reconciler is its only production reader.
+ */
+export function observedTurnCallerContextId(childSessionKey: string, turnId: string): string {
   const child = getSession(childSessionKey);
+  if (!child) throw authorityUnavailable(childSessionKey, turnId, "session_missing");
   const requests = getDb()
     .prepare(`
       SELECT session_key, json_extract(payload_json, '$.context_id') AS context_id
@@ -546,18 +601,15 @@ function observedTurnCallerContextId(childSessionKey: string, turnId: string): s
       ORDER BY seq ASC, id ASC LIMIT 2
     `)
     .all(turnId) as Array<{ session_key: string; context_id: unknown }>;
-  const request = requests.length === 1 ? requests[0] : undefined;
-  const caller = typeof request?.context_id === "string" ? dbGetContext(request.context_id) : null;
-  if (
-    !child ||
-    request?.session_key !== childSessionKey ||
-    !caller ||
-    caller.kind !== "turn-runtime" ||
-    caller.sessionKey !== childSessionKey ||
-    caller.agentId !== child.agentId
-  ) {
-    throw new Error(`Slack thread attention authority unavailable for turn: ${turnId}`);
-  }
+  if (requests.length === 0) throw authorityUnavailable(childSessionKey, turnId, "request_missing");
+  if (requests.length > 1) throw authorityUnavailable(childSessionKey, turnId, "request_ambiguous");
+  const request = requests[0]!;
+  if (request.session_key !== childSessionKey)
+    throw authorityUnavailable(childSessionKey, turnId, "request_other_session");
+  const caller = typeof request.context_id === "string" ? dbGetContext(request.context_id) : null;
+  if (!caller) throw authorityUnavailable(childSessionKey, turnId, "caller_missing");
+  if (caller.kind !== "turn-runtime" || caller.sessionKey !== childSessionKey || caller.agentId !== child.agentId)
+    throw authorityUnavailable(childSessionKey, turnId, "caller_mismatch");
   // A completed turn's revoked key still identifies its historical narrowing snapshot.
   // The existing relay resolver also applies later permission-profile revocations.
   return caller.contextId;
@@ -643,7 +695,11 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
           sessionName: parent.name ?? parent.sessionKey,
           action: "session.return",
           principal: resolveChannelLifecyclePrincipal("session.return", record.childSessionKey),
-          callerContextId: observedTurnCallerContextId(record.childSessionKey, health.turnId),
+          // A notice frozen by an earlier pass already carries the authority it was prepared under; republishing it
+          // must not need the turn's evidence again (session_events retention may have pruned it since).
+          callerContextId:
+            frozenThreadAttentionCallerContextId(requestId, health.turnId) ??
+            observedTurnCallerContextId(record.childSessionKey, health.turnId),
           payload: {
             prompt: buildSlackThreadParentNotice(record, "precisa de atenção.", "Estado", description),
             _agentId: parent.agentId,
@@ -677,6 +733,19 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       finishThreadTurnNotice(requestId, claimId, true, dependencies.now?.() ?? Date.now());
     } catch (error) {
       failures++;
+      if (error instanceof ThreadAttentionAuthorityUnavailableError && claimId) {
+        // Permanent for this turn: settle its notice so the next pass does not retry it (and log it) forever.
+        settleThreadTurnNotice(requestId, claimId, dependencies.now?.() ?? Date.now());
+        log.warn("Slack thread attention notice settled without publishing: the turn's authority is unavailable", {
+          requestId,
+          turnId: error.turnId,
+          code: error.code,
+          gap: error.gap,
+          retryable: error.retryable,
+          nextStep: error.nextStep,
+        });
+        continue;
+      }
       if (claimId) finishThreadTurnNotice(requestId, claimId, false, dependencies.now?.() ?? Date.now());
       log.warn("Failed to reconcile Slack thread turn health", { requestId, error: errorMessage(error) });
     }
@@ -2184,8 +2253,6 @@ export async function updateSlackThreadCard(
         status,
         // An open decision outranks any other wait: its question and Responder are what the card shows.
         ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
-        // The card of a Ravi thread keeps Fechar and Parar while the thread is not closed.
-        controls: true,
         ...(note?.trim() ? { note: note.trim() } : {}),
         updatedAt: Date.now(),
         ...(record.requestedBy ? { requestedBy: record.requestedBy } : {}),

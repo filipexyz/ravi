@@ -33,7 +33,7 @@ At [api.slack.com/apps](https://api.slack.com/apps), choose **Create New App**. 
 
 1. **Socket Mode:** turn it on and create the app-level token with the `connections:write` scope. Copy it (`xapp-...`). Create it in **Basic Information > App-Level Tokens**, with or without the manifest.
 2. **Event Subscriptions:** turn it on and subscribe to the bot events `message.im`, `message.channels`, `message.groups`, `message.mpim`, `app_mention` and `app_home_opened` (plus `reaction_added` for reaction triggers).
-3. **Interactivity & Shortcuts:** turn it on. Approval buttons and the thread buttons need it. To control a thread from the "..." menu of its messages, also create the three message shortcuts in [Control Ravi from Slack](#message-shortcuts-on-a-thread).
+3. **Interactivity & Shortcuts:** turn it on. Approval buttons and the Responder button on a thread card need it. To see the status of a thread from the "..." menu of its messages, also create the message shortcut in [Control Ravi from Slack](#message-shortcuts-on-a-thread).
 4. **Slash Commands:** create `/ravi` (or the name this app should have). With Socket Mode no Request URL is needed. [Control Ravi from Slack](#control-ravi-from-slack) says what it does.
 5. **App Home:** turn on the **Messages Tab** and allow users to send messages from it, or you cannot DM the app. Turn on the **Home Tab** too: Ravi fills it (see [The Home tab](#the-home-tab)).
 6. **OAuth & Permissions:** add the bot scopes below. Leave token rotation off: Ravi does not refresh tokens.
@@ -65,18 +65,6 @@ At [api.slack.com/apps](https://api.slack.com/apps), choose **Create New App**. 
         "type": "message",
         "callback_id": "ravi_status_thread",
         "description": "Shows the state of the thread this message is in"
-      },
-      {
-        "name": "Ravi: fechar a thread",
-        "type": "message",
-        "callback_id": "ravi_close_thread",
-        "description": "Closes the thread this message is in, after asking"
-      },
-      {
-        "name": "Ravi: parar a thread",
-        "type": "message",
-        "callback_id": "ravi_stop_thread",
-        "description": "Stops the turn running in the thread this message is in, after asking"
       }
     ]
   },
@@ -304,17 +292,9 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 ## Approvals
 
-When a turn asks for something the agent's ceiling does not cover and the request goes to approval, Ravi sends a card with **Approve** and **Reject** buttons privately to each person who can grant it: an ephemeral message in the chat the request came from, which only that person sees, or a message in their DM with the app when they are not in that chat. Nobody else sees the card. Only agents on the Pi and Grok providers ask. On Claude and Codex, a shell command outside the ceiling is refused at once, and on every provider a `ravi` command group outside it is refused without asking.
+When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-- A person can grant a request when their Slack user is linked to their contact on this instance and their capabilities cover it, or they have `admin:system:*` (your `permission-owner` tag).
-- When nobody can grant it, no card is sent and the request is refused at once, with that reason. Link your Slack user to your contact to receive the cards.
-- An approved command runs, and the approval lasts for that turn. For recurring access, add the executable to the agent's ceiling.
-- Only clicks count; reactions and text replies are ignored.
-- Every click gets a private answer: your card shows the decision, and a click on a card that someone else already decided, that expired, or that you lack the permission for says so.
-- No click within 5 minutes means not approved.
-- Buttons need **Interactivity** on. The daemon sends the cards, so it must read the tokens too (Keychain, or the Vault variables in `~/.ravi/.env`).
-
-At `full-access` few requests need approval. See [Permissions](/guides/permissions).
+Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them. See [Permissions](/guides/permissions).
 
 ## Control Ravi from Slack
 
@@ -332,8 +312,8 @@ At `full-access` few requests need approval. See [Permissions](/guides/permissio
 
 - The **owner** (`permission-owner`) can run all of them. Anyone else needs their Slack user linked to a contact, as for [approvals](#approvals), and the rights in the table. A Slack user with no contact is told so, and nothing runs.
 - A command acts on the session of the DM or channel it is typed in. Slack does not run an app's command inside a thread, so type it in the channel or the DM, and name the thread when it is one (`/ravi close <thread>`, `/ravi stop <thread>`).
-- The card a thread opens with carries **Fechar** and **Parar** buttons (they go away when the thread is closed). Each asks Slack's confirmation first, then does what `/ravi close <thread>` or `/ravi stop <thread>` does for that thread, with *your* authority, and answers only you. Nothing changes in the Slack app to turn them on: they use the same interactivity as the approval buttons. A card that was posted before this release gets them the next time Ravi updates it (a report, a close, a reopen).
-- The "..." menu of any message in a thread can carry three **message shortcuts**: status of the thread, close it, stop its turn (see [Message shortcuts on a thread](#message-shortcuts-on-a-thread)). Status answers at once. Close and stop ask first, on a card only you see, with Confirm and Cancel, and run only when you confirm, with *your* authority and the same rules as the command.
+- Closing and stopping a thread are these typed commands and nothing else: the card of a thread has no Fechar or Parar button, and the "..." menu has no close or stop shortcut. They were taken out because nobody used them. A card or shortcut that still shows one (Slack keeps what it already posted) answers a tap with the command to type, and changes nothing.
+- The "..." menu of any message in a thread can carry one **message shortcut**: the status of the thread (see [Message shortcuts on a thread](#message-shortcuts-on-a-thread)). It answers at once, on a card only you see, with *your* authority and the same rules as `/ravi status <thread>`.
 - `close` says why a thread did not close. The usual reason is a trigger still pointed at it: the answer names the triggers and the `ravi triggers set <id> replySession <channel-session>` that moves them.
 - A command that reaches Ravi more than a minute after it was typed is not run. Run it again.
 - Every command that reaches the daemon, the refused ones included, is written to the audit trail (`ravi events replay --subject ravi.audit.chat_command`), without what you typed. A command the runner refuses before publishing (another workspace, an origin it could not verify) shows only in the runner's log.
@@ -342,13 +322,13 @@ At `full-access` few requests need approval. See [Permissions](/guides/permissio
 
 The shortcuts are optional and need no Ravi setting, only the app. Once per Slack app, at **Interactivity & Shortcuts**:
 
-1. **Create New Shortcut**, **On messages**, three times, with these **Callback IDs** (the names are only what people read in the "..." menu): `ravi_status_thread` ("Ravi: status da thread"), `ravi_close_thread` ("Ravi: fechar a thread") and `ravi_stop_thread` ("Ravi: parar a thread").
+1. **Create New Shortcut**, **On messages**, once, with this **Callback ID** (the name is only what people read in the "..." menu): `ravi_status_thread` ("Ravi: status da thread"). Shortcuts you created before for closing and stopping a thread (`ravi_close_thread`, `ravi_stop_thread`) can be deleted: a tap on them now answers with `/ravi close <thread>` or `/ravi stop <thread>` and does nothing else.
 2. Reinstall the app when Slack asks.
 3. `ravi channels restart`.
 
-Then open the "..." menu of any message in a Ravi thread and pick **Ravi: status da thread**: a card only you see appears in the thread. Close and stop ask first; **Cancelar** changes nothing, and a confirmation left on screen for more than ten minutes expires. A person who is not linked to a contact, or who may not change the session, is told so and nothing runs, exactly as for the command.
+Then open the "..." menu of any message in a Ravi thread and pick **Ravi: status da thread**: a card only you see appears in the thread. A person who is not linked to a contact is told so and nothing runs, exactly as for the command.
 
-Slack shows a private card inside a thread only once the thread has replies. On the first message of a thread nobody has answered yet, use `/ravi status <thread>` or the buttons on the thread's card.
+Slack shows a private card inside a thread only once the thread has replies. On the first message of a thread nobody has answered yet, use `/ravi status <thread>`.
 
 ### Name the command per app
 
@@ -373,7 +353,7 @@ ravi channels status                               # health: ready ... connected
 1. **DM.** In the app's Messages tab, send `hi`; the agent answers. Ask it to run `ravi agents list`; it runs, because you are the owner.
 2. **Channel.** In the routed channel, send `@Ravi hi`. The answer appears at the channel root.
 3. **Thread.** Reply in a thread under that answer. The agent answers in the thread, and `ravi sessions list --agent main` shows a new session for the thread: its name contains `-t-` followed by the thread timestamp without the dot, and its key ends in `:thread:<ts>`.
-4. **Ceiling.** Lower the ceiling with `ravi agents permissions main bootstrap` (it applies at once) and ask the agent in the DM to run `uname -a`. The command is refused, because `uname` is outside `bootstrap` (on Pi or Grok, Ravi first sends you a private card with **Approve** and **Reject**; click **Reject**). Restore it with `ravi agents permissions main full-access --execute`.
+4. **Ceiling.** Lower the ceiling with `ravi agents permissions main bootstrap` (it applies at once) and ask the agent in the DM to run `uname -a`. The command is refused at once, because `uname` is outside `bootstrap`; no card is sent. Restore it with `ravi agents permissions main full-access --execute`.
 
 ## If it does not answer
 
@@ -386,6 +366,6 @@ ravi channels status                               # health: ready ... connected
 - **Approve does nothing:** Interactivity is off in the Slack app.
 - **`/ravi` fails in Slack or shows nothing:** the command is not registered on that app, the runner is not connected, or the command came from a workspace this instance does not serve. `ravi channels logs` names the refusal ([Control Ravi from Slack](#control-ravi-from-slack)).
 - **The Home tab stays empty or loading:** subscribe the `app_home_opened` event and turn on the Home Tab (step 1), reinstall the app, run `ravi channels restart`, then open the tab again.
-- **No approval card arrives and the request is refused:** nobody who can grant it has their Slack user linked to their contact on `slack-main`. Check with `ravi contacts check <your contact>` (see [Approvals](#approvals)).
+- **A command is refused with a reason that names a capability the agent does not hold:** the agent's ceiling does not cover it. Add the capability ahead of time (see [Approvals](#approvals)).
 
 More in [Troubleshooting](/guides/troubleshooting).

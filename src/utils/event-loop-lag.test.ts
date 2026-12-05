@@ -100,3 +100,44 @@ describe("daemon event-loop lag", () => {
     expect(loop.armed).toBe(false);
   });
 });
+
+describe("daemon event-loop lag attribution", () => {
+  it("carries what the caller names about the window, read only when a report is due", () => {
+    const loop = fakeLoop();
+    const reports: EventLoopLagReport[] = [];
+    let reads = 0;
+    startEventLoopLagMonitor({
+      ...loop,
+      intervalMs: 1_000,
+      thresholdMs: 500,
+      report: (r) => reports.push(r),
+      attribution: () => {
+        reads += 1;
+        return { topSql: [{ sql: "SELECT * FROM session_events", totalMs: 3_900 }] };
+      },
+    });
+    for (let i = 0; i < 5; i++) loop.tick(1_000, 100);
+    expect(reads).toBe(0);
+    loop.tick(1_000, 4_000);
+    expect(reads).toBe(1);
+    expect(reports[0]!.attribution).toEqual({ topSql: [{ sql: "SELECT * FROM session_events", totalMs: 3_900 }] });
+  });
+
+  it("still reports the lag when the attribution throws", () => {
+    const loop = fakeLoop();
+    const reports: EventLoopLagReport[] = [];
+    startEventLoopLagMonitor({
+      ...loop,
+      intervalMs: 1_000,
+      thresholdMs: 500,
+      report: (r) => reports.push(r),
+      attribution: () => {
+        throw new Error("database is closed");
+      },
+    });
+    loop.tick(1_000, 2_000);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.maxLagMs).toBe(2_000);
+    expect(reports[0]!.attribution).toEqual({ unavailable: "database is closed" });
+  });
+});

@@ -32,7 +32,6 @@ describe("Responder on the thread card", () => {
   it("is on a card waiting for a decision, carrying only the id and revision", () => {
     const card = buildSlackThreadCard("Decide\nBrief", {
       status: "waiting",
-      controls: true,
       note: "Sonnet ou Opus?",
       decisions: [{ id: "dec_abc123", revision: 2 }],
     });
@@ -44,10 +43,9 @@ describe("Responder on the thread card", () => {
   it("is not on a card that is not waiting, nor on one without a decision for a person", () => {
     const open = buildSlackThreadCard("Decide\nBrief", {
       status: "open",
-      controls: true,
       decisions: [{ id: "dec_x", revision: 1 }],
     });
-    const waiting = buildSlackThreadCard("Decide\nBrief", { status: "waiting", controls: true, note: "?" });
+    const waiting = buildSlackThreadCard("Decide\nBrief", { status: "waiting", note: "?" });
     for (const card of [open, waiting])
       expect(buttons(card.blocks).some((b) => b.action_id === SLACK_DECISION_ANSWER_ACTION_ID)).toBe(false);
   });

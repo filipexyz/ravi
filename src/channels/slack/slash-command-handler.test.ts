@@ -39,7 +39,7 @@ import {
   stopSlackCommandConsumer,
 } from "./slash-command-handler.js";
 import { buildSlackCommandEvent, readSlackCommandPayload } from "./slash-commands.js";
-import { registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import type { SlackThreadSummary } from "./thread-lifecycle.js";
 
 const NOW = 1_800_000_000_000;
@@ -781,6 +781,102 @@ describe("the chat a command was typed in", () => {
       code: "session_missing",
     });
     expect(text(missing.replies[0])).toContain("`ravi-voice`");
+  });
+});
+
+describe("a typed command names a thread only under the parent of the session of its own chat (reviews of #937 N2 and #941 N1)", () => {
+  const PARENT = "agent:main:main";
+  const OTHER_PARENT = "agent:other:main";
+  const CHILD_KEY = "agent:main:main:thread:1795189835.360089";
+  const ROOT_TS = "1795189835.360089";
+
+  /** One thread of the store: its parent, its names and the root `ts` Slack keeps for it. */
+  function register(parent: string, requestId = "req-card") {
+    const child = getOrCreateSession(CHILD_KEY, "main", "/tmp/main", { name: "main-t-card" });
+    registerInboundSlackThread({
+      requestId,
+      parentSessionKey: parent,
+      parentSessionName: "main",
+      childSessionKey: CHILD_KEY,
+      childSessionName: "main-t-card",
+      accountId: ACCOUNT,
+      instanceId: INSTANCE,
+      platformChatId: "C0CHAN",
+      threadCanonicalChatId: "chat-card",
+      providerThreadId: ROOT_TS,
+      seenAt: NOW - 3_600_000,
+    });
+    return child;
+  }
+
+  /** The real lookup and the real close: only what leaves the process is faked. */
+  function real(h: Harness, interrupted: string[] = []): SlackCommandDeps {
+    return {
+      ...h.deps,
+      findThread: undefined,
+      closeThread: undefined,
+      interrupt: async (target) => {
+        interrupted.push(target.sessionKey);
+        return { ok: true, operation: "turn.interrupt" } as RuntimeControlResult;
+      },
+    };
+  }
+
+  it("does not let a name, a key, a request id or a root ts reach the thread of another session", async () => {
+    register(OTHER_PARENT);
+    for (const ref of ["main-t-card", CHILD_KEY, "req-card", ROOT_TS]) {
+      for (const subcommand of ["close", "stop"]) {
+        const interrupted: string[] = [];
+        const h = harness();
+
+        const outcome = await handleSlackCommand(eventFor(`${subcommand} ${ref}`), real(h, interrupted));
+
+        expect(outcome).toEqual({ decision: "info", code: "thread_not_found" });
+        expect(interrupted).toEqual([]);
+        expect(getSlackThreadLifecycle("req-card")?.status).not.toBe("closed");
+      }
+    }
+  });
+
+  it("closes and interrupts the thread of the chat's own session by its name", async () => {
+    const child = register(PARENT);
+    const interrupted: string[] = [];
+    const h = harness();
+
+    expect(await handleSlackCommand(eventFor("stop main-t-card"), real(h, interrupted))).toEqual({
+      decision: "allowed",
+      code: "ok",
+    });
+    expect(interrupted).toEqual([child.sessionKey]);
+
+    expect(await handleSlackCommand(eventFor("close main-t-card"), real(h, interrupted))).toEqual({
+      decision: "allowed",
+      code: "ok",
+    });
+    expect(getSlackThreadLifecycle("req-card")?.status).toBe("closed");
+  });
+
+  it("finds the thread under its parent when the chat resolves to the thread's own session (`:thread:` key)", async () => {
+    const child = register(PARENT);
+    const interrupted: string[] = [];
+    const h = harness();
+    const deps: SlackCommandDeps = {
+      ...real(h, interrupted),
+      // The chat is attached to the thread's own session, whose key carries the `:thread:` suffix.
+      resolveSession: () => ({ kind: "session", session: child, agentId: "main" }),
+    };
+
+    // `stop` and `status` look the thread up (the lookup under the parent); `close` goes straight to the close.
+    expect(await handleSlackCommand(eventFor("stop main-t-card"), deps)).toEqual({
+      decision: "allowed",
+      code: "ok",
+    });
+    expect(interrupted).toEqual([child.sessionKey]);
+    expect(await handleSlackCommand(eventFor("close main-t-card"), deps)).toEqual({
+      decision: "allowed",
+      code: "ok",
+    });
+    expect(getSlackThreadLifecycle("req-card")?.status).toBe("closed");
   });
 });
 

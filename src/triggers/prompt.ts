@@ -1,4 +1,6 @@
 import { findTriggerTopicCatalogEntry } from "./topic-catalog.js";
+import { oneLineValue } from "./one-line.js";
+import { renderCatalogNotice } from "./notice-renderers.js";
 import { resolveTemplate } from "./template.js";
 import type { Trigger } from "./types.js";
 
@@ -57,23 +59,9 @@ function isWatchEnvelope(data: unknown): data is Record<string, unknown> & {
   );
 }
 
-/**
- * Every line break a reader could take for a new line (`\n`, `\r`, vertical tab,
- * form feed, NEL, U+2028, U+2029), with the blanks around it.
- */
-const LINE_BREAKS = /\s*[\n\r\v\f\u0085\u2028\u2029]+\s*/g;
-/** Other control characters: they carry nothing a reader needs and can redraw a terminal. */
-const OTHER_CONTROLS = /[\u0000-\u0008\u000e-\u001f\u007f]/g;
-
-/**
- * Text from the event on one line, cut at the value cap. Keys and values both
- * go through here: event data must never start a line of its own in the
- * prompt, where it could pass for a header such as `[System] ...`.
- */
+/** Text from the event on one line, cut at the value cap (see one-line.ts). */
 function compactScalar(value: unknown): string {
-  const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
-  const oneLine = text.replace(LINE_BREAKS, " ⏎ ").replace(OTHER_CONTROLS, "");
-  return oneLine.length > COMPACT_VALUE_MAX ? `${oneLine.slice(0, COMPACT_VALUE_MAX)}…` : oneLine;
+  return oneLineValue(value, COMPACT_VALUE_MAX);
 }
 
 function flattenLines(value: unknown, prefix: string, depth: number, out: string[]): void {
@@ -168,7 +156,12 @@ export function buildTriggerPrompt(
   }
 
   if (usesCatalogMessageTemplate(trigger) && !batched) {
-    return [...header, "", resolvedMessage].join("\n");
+    // A catalog notice with a renderer is rebuilt from the event at fire time,
+    // so a trigger saved with an older copy of the template still gets every
+    // field the event carries.
+    const templateId = trigger.messageTemplateId ?? findTriggerTopicCatalogEntry(trigger.topic)?.messageTemplate?.id;
+    const rendered = renderCatalogNotice(templateId, context.data);
+    return [...header, "", rendered ?? resolvedMessage].join("\n");
   }
   if (wantsFullEvent && !batched) {
     return [...header, "", resolvedMessage].join("\n");

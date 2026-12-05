@@ -15,7 +15,7 @@ This page describes `ravi.bot@next`. In `@latest` (3.260927.5) there is no `expl
 - Every permission is a **capability** string.
 - Each agent has a **ceiling**: a runtime profile plus an optional list of explicit capabilities.
 - Each turn gets its own authority, computed from the ceiling, who sent the message and which chat it came from.
-- When a turn lacks a capability, Ravi can ask a trusted person in the chat to **approve** it for that turn (on the Pi and Grok providers; see [Approvals](#approvals)).
+- When a turn lacks a capability, it is **refused** at once, on every provider; nobody is asked in the chat (see [Approvals](#approvals)).
 - Named-executable access uses a restricted shell syntax; arbitrary shell forms require effective `execute:executable:*` authority.
 - Every denial is published on `ravi.audit.denied`.
 
@@ -263,15 +263,12 @@ All `ravi permissions` subcommands accept `--json`.
 
 ## Approvals
 
-When a turn needs a capability it does not hold, Ravi can post an approval request in the chat the turn came from. Only agents on the Pi and Grok providers ask. On Claude and Codex, a shell command outside the ceiling is refused at once, and on every provider a `ravi` command group outside it is refused without asking.
+A turn never asks for a capability in the chat (owner decision, 04/12/2026). When it needs one it does not hold, on any provider and in any channel, it is refused at once with a reason that names the missing capability. Nothing is posted to the conversation, to the owner or to anyone else in the session: the action passes because the policy already grants it, or it fails.
 
-- **Who can approve:** a contact (or agent) that the clicker's or reactor's identity is linked to, and whose global capabilities include the requested capability or `admin:system:*`. An owner tagged `permission-owner` can approve anything. Chat-scoped grants do not make anyone an approver. Clicks or reactions from anyone else are ignored.
-- **Slack:** the card goes privately to the people who can approve (an ephemeral message in the chat, or their DM with the app when they are not in it), and they use its **Approve** or **Reject** button. When nobody linked to the workspace can approve, no card is sent and the request is refused at once. Reactions and replies are ignored.
-- **WhatsApp and other channels:** react with 👍 or ❤️ to approve. Any other reaction, or a reply to the request message, rejects it.
-- **Timeout:** after 5 minutes without a decision, the request is denied.
-- **Scope:** an approved capability lasts for that turn only. For recurring access, use `ravi permissions allow` or `resolve`.
-- **Shell commands:** an approved executable runs for the rest of that turn. To let the agent run it every time, add it to the agent's ceiling.
-- **No approvals in the terminal.** A turn started with `ravi sessions send` has no chat to ask in, so the request is denied at once. Terminal turns work with the agent's ceiling only. A `chat-only` agent's tool requests are denied without asking.
+- **To allow it:** grant the capability ahead of time. `ravi permissions resolve <denial-id>` shows the least-privilege plan for a denial; `ravi permissions allow` applies a recurring grant.
+- **Shell commands:** add the executable to the agent's ceiling to let the agent run it every time.
+- **Terminal turns** work with the agent's ceiling only, like every other turn. A `chat-only` agent's tool requests are denied.
+- Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them.
 
 ## The Bash check
 

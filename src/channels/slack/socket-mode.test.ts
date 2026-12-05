@@ -1235,8 +1235,7 @@ describe("Slack Socket Mode routing", () => {
       },
     });
 
-    // `thread.create` is a Ravi thread: its root card carries Fechar and Parar.
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open", controls: true, runtime });
+    const card = buildSlackThreadCard("Investigate this branch", { status: "open", runtime });
     expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         channel: "C123",
@@ -1281,7 +1280,7 @@ describe("Slack Socket Mode routing", () => {
     expect(postMessage).toHaveBeenCalledWith({
       channel: "C123",
       text: "Investigate this branch",
-      blocks: buildSlackThreadCard("Investigate this branch", { status: "open", controls: true }).blocks,
+      blocks: buildSlackThreadCard("Investigate this branch", { status: "open" }).blocks,
       clientMsgId: slackClientMessageId(idempotencyKey),
     });
     // A one-line brief fits the card: nothing more is posted in the thread.
@@ -1308,7 +1307,7 @@ describe("Slack Socket Mode routing", () => {
       action: { type: "chat_action", actionId: "thread.create", text: brief, requestedBy: "Luís" },
     });
 
-    const card = buildSlackThreadCard(brief, { status: "open", controls: true, requestedBy: "Luís" });
+    const card = buildSlackThreadCard(brief, { status: "open", requestedBy: "Luís" });
     expect(JSON.stringify(card.blocks)).toContain("pedido por Luís");
     expect(card.fullBrief).toBeDefined();
     expect(postMessage).toHaveBeenNthCalledWith(1, {
@@ -1344,7 +1343,7 @@ describe("Slack Socket Mode routing", () => {
       }),
     ).resolves.toMatchObject({ platformMessageId: "1713000000.000400" });
 
-    const card = buildSlackThreadCard("Investigate this branch", { status: "open", controls: true });
+    const card = buildSlackThreadCard("Investigate this branch", { status: "open" });
     expect(posted.map((input) => input.blocks)).toEqual([card.blocks, card.fallbackBlocks]);
     expect(posted[0]!.clientMsgId).toBe(posted[1]!.clientMsgId);
   });
@@ -1439,7 +1438,6 @@ describe("Slack Socket Mode routing", () => {
       text: "Look at this diff",
       blocks: buildSlackThreadCard("Look at **this** [diff](https://example.com/diff)", {
         status: "open",
-        controls: true,
       }).blocks,
       clientMsgId: slackClientMessageId("thread-md"),
     });
