@@ -287,7 +287,8 @@ export async function requestApproval(
       })
     : null;
   const deliveryText =
-    slackDelivery?.text ?? buildReactionApprovalText(type, text, options?.agentId, options?.delegated === true);
+    slackDelivery?.text ??
+    buildReactionApprovalText(type, text, options?.agentId, options?.delegated === true, options?.sessionName);
 
   const created = createApprovalRequest({
     id: requestId,
@@ -409,7 +410,7 @@ export const APPROVAL_REFUSAL_REASON = {
    * nothing are all in the text, because the agent reads it as the tool's answer.
    */
   exitNotOwner:
-    "[EXIT_NOT_OWNER] Saída de plano/spec recusada: só o dono verificado da instalação aprova, e este turno não é dele. Nada foi postado em nenhum chat. Repetir não muda isso. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato, para o dono decidir na própria conversa dele.",
+    "[EXIT_NOT_OWNER] Saída de plano/spec recusada: só o dono verificado da instalação aprova, e este turno não carrega a autoridade dele (quem falou não é o dono, ou o chat tem concessões de contato que limitam o turno). Nada foi postado em nenhum chat. Repetir não muda isso. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato, para o dono decidir na própria conversa dele.",
   /**
    * The owner's turn, but Ravi cannot prove a private chat of the owner on this turn's instance (no direct chat seen,
    * the chat is not the owner's alone, or the owner has no linked address there). The pedido is never posted in the
@@ -1155,8 +1156,13 @@ function buildReactionApprovalText(
   text: string,
   agentId: string | undefined,
   delegated: boolean,
+  sessionName?: string,
 ): string {
   const label = type === "plan" ? "Plano pendente" : type === "spec" ? "Spec pendente" : "Permissão solicitada";
+  // A plan or spec exit is asked in the owner's private chat, not in the chat where the turn runs: say whose it is.
+  if ((type === "plan" || type === "spec") && agentId && sessionName) {
+    return `📋 *${label}* (de _${agentId}_, sessão _${sessionName}_)\n\n${text}\n\n_Reaja com 👍 ou ❤️ pra aprovar, ou responda pra rejeitar._`;
+  }
   if (delegated) {
     return `📋 *${label}* (de _${agentId ?? "unknown"}_)\n\n${text}\n\n_Reaja com 👍 ou ❤️ pra aprovar, ou responda pra rejeitar._`;
   }

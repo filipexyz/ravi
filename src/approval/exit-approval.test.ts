@@ -160,6 +160,8 @@ describe("exit of a plan or a spec (D-005)", () => {
     expect(delivered).toHaveLength(1);
     expect(delivered[0]?.data.to).toBe(OWNER_DM);
     expect(delivered.some((event) => event.data.to === GROUP_JID)).toBe(false);
+    // The request says whose it is, since it no longer appears in the chat where the turn runs.
+    expect(String(delivered[0]?.data.text)).toContain("de _dev_, sessão _dev-main_");
     expect(exitAudit().at(-1)).toMatchObject({
       type: "plan",
       outcome: "approved",

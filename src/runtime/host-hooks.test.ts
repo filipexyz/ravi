@@ -13,7 +13,7 @@ import { startHttpFixture } from "../mcp/test-fixtures/servers.js";
 import { setMcpTraceSinksForTests } from "../mcp/trace.js";
 import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
 import { manifestFileSha256 } from "../apps/trust.js";
-import { APPROVAL_REFUSAL_REASON } from "../approval/service.js";
+import { APPROVAL_REFUSAL_REASON, setApprovalServiceDependenciesForTest } from "../approval/service.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -930,5 +930,62 @@ describe("gateway facades and the session's approval wait", () => {
     } finally {
       await fixture.close();
     }
+  });
+});
+
+describe("the exit hook as the runtime wires it (buildRuntimeHostAttachments)", () => {
+  let stateDir: string | null = null;
+  const audit: Array<Record<string, unknown>> = [];
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-exit-wiring-test-");
+    audit.length = 0;
+    setApprovalServiceDependenciesForTest({
+      nats: {
+        emit: async (topic: string, data: Record<string, unknown>) => {
+          if (topic === "ravi.approval.exit") audit.push(data);
+        },
+        subscribe: (() => (async function* () {})()) as never,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    setApprovalServiceDependenciesForTest();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  async function exitPlan(metadata: Record<string, unknown> | undefined) {
+    const attachments = buildRuntimeHostAttachments({
+      runtimeCapabilities: claudeLike,
+      agent: { id: GATE_AGENT_ID, cwd: `/tmp/${GATE_AGENT_ID}` },
+      sessionName: "wiring-session",
+      sessionCwd: `/tmp/${GATE_AGENT_ID}`,
+      streamingSession: { currentCrashRecoveryAttemptId: "attempt-wiring", currentTurnToolStarted: false },
+      crashRecovery: { markTurnAttemptSafety: () => undefined } as unknown as Pick<
+        RuntimeCrashRecoveryCoordinator,
+        "markTurnAttemptSafety"
+      >,
+      ...(metadata ? { getTurnContext: () => ({ contextId: "ctx", metadata }) as unknown as ContextRecord } : {}),
+    });
+    const entry = attachments.hooks?.PreToolUse?.find((candidate) => candidate.matcher === "ExitPlanMode");
+    const hook = entry?.hooks[0];
+    if (!hook) throw new Error("the session did not register the ExitPlanMode hook");
+    return hook({ hook_event_name: "PreToolUse", tool_name: "ExitPlanMode", tool_input: { plan: "p" } }, null, {
+      signal: new AbortController().signal,
+    });
+  }
+
+  it("reads the person behind the turn from the turn's context: a contact's turn with no chat is refused, a job's passes", async () => {
+    const refused = (await exitPlan({ actorPrincipal: "contact:someone" })) as {
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    expect(refused.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(refused.hookSpecificOutput?.permissionDecisionReason).toBe(APPROVAL_REFUSAL_REASON.exitNotOwner);
+    expect(audit.at(-1)).toMatchObject({ outcome: "refused", reason: "not_owner" });
+
+    expect(await exitPlan({ actorPrincipal: "system:cron" })).toEqual({});
+    expect(audit.at(-1)).toMatchObject({ outcome: "auto_approved", reason: "no_source" });
   });
 });

@@ -144,6 +144,11 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   (a callee on a phone call, a meeting participant). Guests MUST be opted in on the profile
   (`allowGuests`). A guest utterance is marked as such in the prompt, can never approve, deny,
   cancel or end, and is dropped when the profile does not allow guests.
+- **Plan and spec exit is not asked in a call.** Leaving plan or spec mode is asked of the verified owner alone, in the owner's
+  own private chat (WhatsApp or Slack), and a call has no such chat: the exit is refused at once (`EXIT_OWNER_UNREACHABLE`, nothing
+  posted, nothing shown in the call). The agent keeps the mode and hands the plan or spec over as an answer or an artifact; to let it
+  leave the mode the owner talks to the agent in their private chat. The Console path below stays as it was. (D-005, 05/12/2026,
+  accepted by the main.)
 - **Approvals are tap only in v1.** A spoken "yes" never approves. A spoken deny or cancel is
   allowed. `calls approve` MUST carry the approval's `--version` and `--digest` and `--execute`; it
   is accepted only from the paired person (operator or device), and is checked again by the approval
