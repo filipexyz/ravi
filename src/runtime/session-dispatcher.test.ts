@@ -14,13 +14,13 @@ import {
   canReuseLivePiSteerAuthority,
   canUseNativeRuntimeSteer,
   fenceRuntimeNativeSteerInput,
-  isSessionResetAbort,
   runtimeModelBrokerConfigurationRequiresRestart,
   runtimeModelBrokerRouteRequiresRestart,
   shouldQueuePromptOnLiveSession,
   stashPromptForStartingSession,
   runtimeRestartNotice,
 } from "./session-dispatcher.js";
+import { abortDropsRestartNotices } from "./abort-reasons.js";
 import {
   acknowledgeRuntimeRestartNotice,
   MAX_PENDING_RUNTIME_RESTART_NOTICES,
@@ -1643,30 +1643,66 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     expect(dispatcher.restartNotices.has("runtime-abort")).toBe(true);
   });
 
-  it("treats every reset reason the code produces as a reset that drops waiting restart notices", async () => {
-    // A reset reason missing from the list leaves a notice of the erased history for the new one (the TUI's
-    // `tui_reset` once was). Every `*_reset` abort reason written anywhere in src/ must be in it.
+  it("classifies every abort reason the code produces as keeping or dropping waiting restart notices", async () => {
+    // A reason missing from the lists leaves a notice where it does not belong: the TUI's reset kept a notice of
+    // the erased history, its stop kept one that called the operator's stop a runtime cut. Every reason written
+    // in a file that aborts a session must be classified in src/runtime/abort-reasons.ts.
     const { readdirSync, readFileSync, statSync } = await import("node:fs");
     const { join } = await import("node:path");
     const root = join(import.meta.dir, "..");
-    const produced = new Set<string>();
+    const produced = new Map<string, string>();
+    const reasons = (await import("./abort-reasons.js")) as unknown as Record<string, unknown>;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir)) {
         const path = join(dir, entry);
         if (statSync(path).isDirectory()) walk(path);
         else if (/\.tsx?$/.test(entry) && !/\.(test|fixture)\.tsx?$/.test(entry)) {
-          for (const match of readFileSync(path, "utf8").matchAll(/reason:\s*"([a-z_]*reset)"/g))
-            produced.add(match[1]!);
+          const text = readFileSync(path, "utf8");
+          if (!/abortSession\(|"ravi\.session\.abort"/.test(text)) continue;
+          for (const match of text.matchAll(/reason \?\? "([a-z_]+)"/g)) produced.set(match[1]!, path);
+          if (entry === "session-dispatcher.ts") {
+            // The dispatcher's other reason fields are trace payloads: read only what its own aborts pass.
+            for (const call of text.matchAll(/this\.abortSession\(/g)) {
+              const reason = text.slice(call.index!, call.index! + 400).match(/reason:\s*"([a-z_]+)"/);
+              if (reason) produced.set(reason[1]!, path);
+            }
+            continue;
+          }
+          for (const match of text.matchAll(/reason:\s*"([a-z_]+)"/g)) produced.set(match[1]!, path);
+          // A caller that uses a constant of abort-reasons.ts (the TUI) passes its value.
+          for (const match of text.matchAll(/reason:\s*([A-Z][A-Z_]+)\b/g)) {
+            const value = reasons[match[1]!];
+            expect({ constant: match[1], path, value: typeof value }).toEqual({
+              constant: match[1],
+              path,
+              value: "string",
+            });
+            produced.set(value as string, path);
+          }
         }
       }
     };
     walk(root);
-    expect([...produced].sort()).toEqual(
-      expect.arrayContaining(["cli_session_reset", "prompt_too_long_reset", "slash_reset", "tui_reset"]),
+    // Reason fields in those files that are not abort reasons (results of other operations).
+    const notAbortReasons = new Set(["already_permanent", "agent_deleted", "not_found", "silenced"]);
+    const { HISTORY_ENDING_ABORT_REASONS, PERSON_STOP_ABORT_REASONS, RUNTIME_SIDE_ABORT_REASONS } = await import(
+      "./abort-reasons.js"
     );
-    for (const reason of produced)
-      expect({ reason, reset: isSessionResetAbort(reason) }).toEqual({ reason, reset: true });
-    expect(isSessionResetAbort("tui_abort")).toBe(false);
+    const unclassified = [...produced.keys()].filter(
+      (reason) =>
+        !notAbortReasons.has(reason) &&
+        !HISTORY_ENDING_ABORT_REASONS.has(reason) &&
+        !PERSON_STOP_ABORT_REASONS.has(reason) &&
+        !RUNTIME_SIDE_ABORT_REASONS.has(reason),
+    );
+    expect(unclassified).toEqual([]);
+    expect([...produced.keys()]).toEqual(
+      expect.arrayContaining(["tui_abort", "tui_reset", "slash_reset", "cli_session_reset", "nats_abort_request"]),
+    );
+    expect(abortDropsRestartNotices("tui_abort")).toBe(true);
+    expect(abortDropsRestartNotices("tui_reset")).toBe(true);
+    expect(abortDropsRestartNotices("cli_session_delete")).toBe(true);
+    expect(abortDropsRestartNotices("task_terminal_release")).toBe(false);
   });
 
   it("neutralizes the runtime notice marker in linear time, whatever a contact sends", async () => {
@@ -7020,6 +7056,25 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     ab.push(queued("A de novo", "p-a2", chatA));
     expect(count(await ab.next())).toBe(0);
     ab.stop();
+
+    // A stuck turn with nothing queued is cut too: no restart now, but the notice waits for the chat's next turn.
+    const nowEmpty = Date.now();
+    dispatcher.streamingSessions.set(
+      "reclaim-empty",
+      createActiveSession({
+        lastActivity: nowEmpty - 120_000,
+        turnActive: true,
+        currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
+        currentToolName: "Bash",
+        pendingMessages: [],
+      }),
+    );
+    expect(dispatcher.reclaimNonServingRuntimeSessions(nowEmpty).stuckReleased).toEqual(["reclaim-empty"]);
+    expect(dispatcher.restartNotices.get("reclaim-empty")?.length).toBe(1);
+    const emptyBack = runtime("reclaim-empty");
+    emptyBack.push(queued("A depois do travamento", "p-e", chatA));
+    expect(count(await emptyBack.next())).toBe(1);
+    emptyBack.stop();
 
     // A cut turn with no chat (TUI, a relay with no external origin) is the internal surface: a chat that
     // waits does not get its notice (B3); the next turn with no chat does.

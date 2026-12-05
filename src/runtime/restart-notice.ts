@@ -384,13 +384,14 @@ export function acknowledgeRuntimeRestartNotice(session: {
 }
 
 /**
- * The events only a provider that took the turn's prompt emits: the turn started on the provider's side, or
- * the model produced something for it. Status, activity and raw events can come from the adapter while it
- * still prepares the send (a Pi context check, a transport opening), and a failure can be a rejection of the
- * prompt: none of them consumes the notice.
+ * The events only a provider that took the turn's prompt emits: the model produced something for it (text, a
+ * tool or approval event, an item, the turn's end). Status, activity and raw events can come from the adapter
+ * while it still prepares the send (a Pi context check, a transport opening); `turn.started` too (the Grok
+ * adapter emits it before its prompt RPC); and a failure can be a rejection of the prompt: none of them
+ * consumes the notice. A prompt the provider took but answered with nothing listed here keeps the notice,
+ * and the next turn repeats it: repeating it is preferred to losing it.
  */
 const TURN_TAKEN_EVENTS: ReadonlySet<string> = new Set([
-  "turn.started",
   "assistant.message",
   "text.delta",
   "tool.started",
@@ -407,18 +408,6 @@ const TURN_TAKEN_EVENTS: ReadonlySet<string> = new Set([
 export function runtimeEventAcknowledgesTurn(type: string): boolean {
   return TURN_TAKEN_EVENTS.has(type);
 }
-
-/**
- * Abort reasons where a person (or the parent session) stopped the turn. The provider writes the same cut
- * results for that stop, and the notice would call them a runtime cut: the session's waiting notices go.
- */
-export const PERSON_STOP_ABORT_REASONS: ReadonlySet<string> = new Set([
-  "user_interrupt",
-  "explicit_abort",
-  "nats_abort_request",
-  "channel_runtime_interrupt",
-  "voice_cancel_turn",
-]);
 
 /** A reset starts a history with no cut in it: every notice waiting for the session goes. */
 export function dropRuntimeRestartNotices(notices: RuntimeRestartNotices | undefined, sessionName: string): void {

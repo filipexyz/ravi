@@ -1999,8 +1999,10 @@ describe("RaviBot runtime guards", () => {
         const { value } = await request.prompt.next();
         prompts.push(String(value?.message.content ?? ""));
         if (failBeforeTaking > 0) {
-          // What an adapter does when its transport cannot take the prompt: the turn fails, nothing ran.
+          // What an adapter does when the provider does not take the prompt: the Grok adapter reports the turn
+          // started locally before its prompt RPC, then the RPC is rejected; nothing ran.
           failBeforeTaking--;
+          yield { type: "turn.started", turn: { id: "local", status: "running" } };
           yield { type: "turn.failed", error: "transport offline", recoverable: false, failureKind: "transport" };
           return;
         }
@@ -2039,7 +2041,7 @@ describe("RaviBot runtime guards", () => {
 
   // B10: the TUI's /reset and the CLI's reset drop the waiting notice, so the first turn of the new history gets
   // no notice of a cut in the old one (the automatic reset has its own test); a plain runtime-side abort keeps it.
-  for (const mode of ["tui reset", "cli reset", "plain abort"] as const)
+  for (const mode of ["tui reset", "cli reset", "tui stop", "cli delete", "plain abort"] as const)
     it(`restart notice after a waiting cut and a ${mode}`, async () => {
       const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
       const sessionKey = `agent:main:restart-notice-${mode.replace(" ", "-")}`;
@@ -2077,6 +2079,12 @@ describe("RaviBot runtime guards", () => {
         resetHistory();
       } else if (mode === "cli reset") {
         bot.abortSession(sessionKey, { source: "cli", action: "reset", reason: "cli_session_reset" });
+        resetHistory();
+      } else if (mode === "tui stop") {
+        // The operator's stop from the TUI: the provider writes the same cut results a runtime cut does.
+        bot.abortSession(sessionKey, { source: "tui", action: "abort", reason: "tui_abort", actor: "operator" });
+      } else if (mode === "cli delete") {
+        bot.abortSession(sessionKey, { source: "cli", action: "delete", reason: "cli_session_delete" });
         resetHistory();
       } else {
         bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });

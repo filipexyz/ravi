@@ -128,11 +128,11 @@ import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
   dropRuntimeRestartNotices,
   neutralizeForgedRuntimeNotice,
-  PERSON_STOP_ABORT_REASONS,
   pruneExpiredRuntimeRestartNotices,
   recordRuntimeRestartNotice,
   type RuntimeRestartNotices,
 } from "./restart-notice.js";
+import { abortDropsRestartNotices } from "./abort-reasons.js";
 import { isSameRuntimeTurnSurface } from "./turn-surface.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import {
@@ -750,7 +750,7 @@ export class RuntimeSessionDispatcher {
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
     // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
     // person's stop writes the same cut results a runtime cut does: a waiting notice would call it a runtime cut.
-    if (isSessionResetAbort(abortReason) || PERSON_STOP_ABORT_REASONS.has(abortReason)) {
+    if (abortDropsRestartNotices(abortReason)) {
       if (identity.sessionName) dropRuntimeRestartNotices(this.restartNotices, identity.sessionName);
       if (resolved) dropRuntimeRestartNotices(this.restartNotices, resolved.name);
     }
@@ -2833,6 +2833,18 @@ export class RuntimeSessionDispatcher {
               });
             })
             .finally(() => this.drainPendingStarts());
+        } else {
+          // Nothing waits, so nothing restarts now, but the turn was cut all the same: the session's next
+          // runtime resumes a history with the cut tool call in it, and its first turn of that chat says so.
+          recordRuntimeRestartNotice(
+            this.restartNotices,
+            sessionName,
+            STUCK_SESSION_RECLAIM_REASON,
+            session.currentSource,
+            {
+              cutToolName: session.currentToolName,
+            },
+          );
         }
       }
     }
@@ -3786,20 +3798,6 @@ export function runtimeModelBrokerRouteRequiresRestart(
     current.modelBrokerCompatibilityRevision !== plan.lease.compatibilityRevision ||
     current.fingerprint !== buildRuntimeModelBrokerPhysicalFingerprint(plan.selection, plan.lease)
   );
-}
-
-/** The abort reasons of a session reset: the history is gone, so is a notice waiting to describe it. */
-const SESSION_RESET_ABORT_REASONS: ReadonlySet<string> = new Set([
-  "slash_reset",
-  "tui_reset",
-  "cli_session_reset",
-  "cli_agent_session_reset",
-  "cli_interactive_session_reset",
-  "prompt_too_long_reset",
-]);
-
-export function isSessionResetAbort(reason: string): boolean {
-  return SESSION_RESET_ABORT_REASONS.has(reason);
 }
 
 export function fenceRuntimeNativeSteerInput(
