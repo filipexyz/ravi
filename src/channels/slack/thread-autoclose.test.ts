@@ -139,6 +139,30 @@ describe("decideThreadAutoClose", () => {
       ).toMatchObject({ kind: "close", turnId: "t1" });
     });
 
+    it("judges a wake that reported or opened a decision itself on that wake, not on the turn before it", () => {
+      // The wake returned: it is the delivery, whatever came before it.
+      expect(
+        decideThreadAutoClose(
+          input({
+            ...base,
+            lastReturnAt: wake.startedAt + 1_000,
+            earlierTurns: earlier({ turn: delivered, origin: "human" }),
+          }),
+        ),
+      ).toMatchObject({ kind: "close", turnId: "t2" });
+      // The wake opened a decision: same.
+      expect(
+        decideThreadAutoClose(
+          input({
+            ...base,
+            lastReturnAt: null,
+            decisionSince: (since) => since >= wake.startedAt,
+            earlierTurns: earlier(deliveredTurn),
+          }),
+        ),
+      ).toMatchObject({ kind: "close", turnId: "t2" });
+    });
+
     it("is read one earlier turn at a time and no further than the walk needs", () => {
       let read = 0;
       const lazy = function* () {

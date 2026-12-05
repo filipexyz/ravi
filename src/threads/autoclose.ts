@@ -10,7 +10,8 @@ import type { ThreadWait } from "./wait.js";
  * more) stayed "open" for hours: the person reading the Slack thread saw it still working, and the
  * parent had to close it by hand.
  *
- * The rule: an open thread closes by itself when its latest turn
+ * The rule: an open thread closes by itself when its latest turn (or, behind a silent runtime wake, the turn
+ * that delivered: see below)
  *   - ended (it is not running) and ended well (`complete`), and was not started by a person
  *     writing in the thread (that turn works for the person, who reads the reply there);
  *   - sent its parent a return (`sessions report`, or a decision) at or after the turn started;
@@ -20,7 +21,15 @@ import type { ThreadWait } from "./wait.js";
  *   - no other active trigger replying to it;
  *   - no prompt published to it that has not started a turn;
  *   - no turn-health attention on its latest turn (a failure the parent must hear about first);
- * for `THREAD_AUTOCLOSE_IDLE_MS` after the later of the turn's end and that return.
+ * for `THREAD_AUTOCLOSE_IDLE_MS` after the later of the end of the latest turn and that return.
+ *
+ * A silent runtime wake does not hide the delivery. A finished background task or detached job wakes the
+ * thread after its report; that turn says nothing and asks for nothing. When the latest turn is such a wake
+ * (`isSilentWake`: origin `background`, ended `complete` in silence, nothing emitted to any chat) the rule
+ * judges the turn before it, again while that one is also a wake with no return of its own, at most
+ * `THREAD_AUTOCLOSE_LOOKBACK_TURNS` turns back. Fail closed: any other turn stops the walk and the thread is
+ * judged on it as before (a person, including one with no linked contact, published as `unknown`; a parent's
+ * instruction, an `agent` turn; a wake that commented before its final silence; a turn whose output is unknown).
  *
  * A report that means "I still wait for you" says so with `--awaiting <kind>`; a report without it is
  * the thread's last word. The close sends nothing new to the parent (it already has the report) and
