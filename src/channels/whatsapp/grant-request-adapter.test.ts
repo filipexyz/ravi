@@ -106,6 +106,8 @@ describe("whatsapp grant request adapter", () => {
     sent = [];
     dbUpsertInstance({ name: "main", channel: "whatsapp" });
     admin = seedApprovalContact({ phone: APPROVAL_TEST_SLACK_OWNER_PHONE, name: "Admin", tags: ["permission.admin"] });
+    // Every grant request is offered to the installation owner only (04/12/2026).
+    addContactTag(admin.id, "permission-owner");
     grantee = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["lead"] });
     dm(admin.id, APPROVAL_TEST_SLACK_OWNER_PHONE);
     targetChatId = dbUpsertChat({
@@ -562,7 +564,7 @@ describe("whatsapp grant request adapter", () => {
       expect(await handleWhatsAppGrantRequestReply({ text: "aprovo" }, deps)).toEqual({ handled: false });
     });
 
-    it("only accepts an answer that quotes the prompt sent to that same admin", async () => {
+    it("sends no prompt to another admin, and refuses that admin quoting the owner's prompt", async () => {
       const second = seedApprovalContact({
         phone: APPROVAL_TEST_SUPERADMIN_PHONE,
         name: "Second admin",
@@ -572,7 +574,8 @@ describe("whatsapp grant request adapter", () => {
       const request = await open();
       const prompts = listGrantRequestDeliveries(request.id);
       const adminsPrompt = prompts.find((d) => d.contactId === admin.id);
-      expect(prompts).toHaveLength(2);
+      // Only the owner is offered the request; the other admin's DM gets nothing.
+      expect(prompts.map((d) => d.contactId)).toEqual([admin.id]);
 
       const crossed = await handleWhatsAppGrantRequestReply(
         reply(String(adminsPrompt?.ref.messageId), "aprovo", APPROVAL_TEST_SUPERADMIN_PHONE),

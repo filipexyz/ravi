@@ -40,6 +40,17 @@ import { PERMISSION_PROVIDER_IDS_SETTING } from "../provider-registry.js";
 import "./owner-check.js";
 
 const GOLDEN_PATH = join(import.meta.dir, "fixtures", "approval-decisions.golden.json");
+/**
+ * The second declared change (04/12/2026, the owner: no authorization reaches another person): a grant request is
+ * offered to the installation owner only, whatever the plan. Every row it moves is listed with what the code answered
+ * before and answers now: `offered` for a contact-chat plan goes from every admin to the owner, and a decision by
+ * anyone but the owner is `not_grantor`. None moves toward a decision by someone other than the owner.
+ */
+const OWNER_ONLY_CHANGES_PATH = join(import.meta.dir, "fixtures", "approval-decisions.owner-only.changes.json");
+const OWNER_ONLY_CHANGES = JSON.parse(readFileSync(OWNER_ONLY_CHANGES_PATH, "utf8")) as Record<
+  string,
+  { before: unknown; after: unknown }
+>;
 
 const cap = (permission: string, objectType: string, objectId: string): ContextCapability => ({
   permission,
@@ -172,6 +183,10 @@ function check(rows: Record<string, unknown>) {
       expect(next[key], key).toBe(change.after);
       refreshed[key] = change.before;
     }
+    for (const [key, change] of Object.entries(OWNER_ONLY_CHANGES)) {
+      expect(next[key], key).toEqual(change.after);
+      refreshed[key] = change.before;
+    }
     writeFileSync(GOLDEN_PATH, `${JSON.stringify(sorted(refreshed), null, 2)}\n`);
     return;
   }
@@ -180,6 +195,12 @@ function check(rows: Record<string, unknown>) {
   for (const [key, change] of Object.entries(DECLARED_CHANGES)) {
     expect(golden[key]).toBe(change.before);
     expect(next[key]).toBe(change.after);
+    delete golden[key];
+    delete next[key];
+  }
+  for (const [key, change] of Object.entries(OWNER_ONLY_CHANGES)) {
+    expect(golden[key], key).toEqual(change.before);
+    expect(next[key], key).toEqual(change.after);
     delete golden[key];
     delete next[key];
   }

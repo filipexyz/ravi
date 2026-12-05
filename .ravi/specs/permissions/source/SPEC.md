@@ -328,6 +328,10 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   approve). The only rows that differ are 17, declared in the test (`DECLARED_CHANGES`), all toward NO: a half-asked requirement
   that a wildcard used to cover is covered by nobody (15 rows), and a blocked or pending contact with the owner tag is no
   owner of an org decision (2 rows). The same 15 `covers` rows are declared in the golden of the automation and delegation checks (1e-1), which also asks the algebra.
+  A second declared change (04/12/2026, a grant request goes to the installation owner only) moves 42 more rows, listed with
+  what the code answered before and answers now in `fixtures/approval-decisions.owner-only.changes.json` (`OWNER_ONLY_CHANGES`):
+  who is offered a contact-chat plan shrinks to the owner, and a decision by anyone but the owner is `not_grantor`; none moves
+  toward a decision by someone other than the owner.
 - `authorizeRuntimeContext` (the approval service on a turn's context) is covered by its own golden,
   `approval-runtime-decisions.golden.json`, taken from the code before the move: 7 surfaces (a Slack turn; a direct chat of a
   requester who may grant, who may not, whose contact is blocked, whose actor is an agent or is unresolved; a group), 6

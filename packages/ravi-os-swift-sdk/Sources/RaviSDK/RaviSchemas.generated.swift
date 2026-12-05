@@ -9418,7 +9418,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           }
         },
@@ -10350,7 +10354,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -10474,7 +10482,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -11017,7 +11029,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -11166,7 +11182,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           }
         },
@@ -12954,7 +12974,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           }
         },
@@ -14093,7 +14117,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           }
         },
@@ -14768,7 +14796,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           }
         },
@@ -30925,7 +30957,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -31031,7 +31067,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -31145,7 +31185,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -73037,7 +73081,11 @@ public enum RaviSchemas {
             "type": "boolean"
           },
           "status": {
-            "const": "pending",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ],
             "type": "string"
           },
           "target": {
@@ -105457,7 +105505,11 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "status": {
-        "const": "pending",
+        "enum": [
+          "pending",
+          "approved",
+          "rejected"
+        ],
         "type": "string"
       }
     },
