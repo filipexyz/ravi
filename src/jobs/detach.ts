@@ -25,7 +25,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
 
@@ -46,7 +46,9 @@ export const DEADLINE_EXIT_CODE = 124;
 export const DEADLINE_MS_ENV = "RAVI_JOBS_DEADLINE_MS";
 
 /** Prazo estourado e CPU gasta, gravados pelo runner ao lado do arquivo de exit. */
-export function readJobDeadlineState(logPath: string): { deadlineMs: number; cpu: string | null } | null {
+export function readJobDeadlineState(
+  logPath: string,
+): { deadlineMs: number; cpu: string | null; survivors: boolean } | null {
   try {
     const raw = readFileSync(`${jobExitStatePath(logPath)}.deadline`, "utf8").trim();
     const deadlineMs = Number.parseInt(raw, 10);
@@ -58,7 +60,8 @@ export function readJobDeadlineState(logPath: string): { deadlineMs: number; cpu
       // no-cause: o runner pode não ter gravado a CPU; o desfecho segue sem ela.
       cpu = null;
     }
-    return { deadlineMs, cpu };
+    const survivors = existsSync(`${jobExitStatePath(logPath)}.survivors`);
+    return { deadlineMs, cpu, survivors };
   } catch {
     // no-cause: sem marcador não há prazo estourado; é o caso normal.
     return null;
