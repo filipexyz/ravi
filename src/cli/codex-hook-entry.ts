@@ -12,6 +12,7 @@
 // It never allows anything by itself: the only allow is the gateway's own `{}` validated by the return schema.
 // Arguments other than `context codex-bash-hook` (or the `codex-tool-hook` alias) are refused, so a wrong
 // hooks.json fails closed instead of authorizing something else.
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { codexHookTransportFailure, dispatchRemoteCodexBashHook } from "./codex-hook-transport.js";
 import { requiresRemoteGateway, resolveRemoteGatewayConfig } from "./remote-gateway.js";
 
@@ -29,14 +30,14 @@ export async function runCodexHookEntry(
     let config: Awaited<ReturnType<typeof resolveRemoteGatewayConfig>>;
     try {
       config = await resolveRemoteGatewayConfig(env, HOOK_OPERATION);
-    } catch {
-      return codexHookTransportFailure("invalid gateway configuration");
+    } catch (error) {
+      return codexHookTransportFailure(`invalid gateway configuration: ${errorDiagnostic(error).cause}`);
     }
     if (config) return await dispatchRemoteCodexBashHook(config, {});
     if (requiresRemoteGateway(env)) return codexHookTransportFailure("gateway unavailable");
     return codexHookTransportFailure("runtime context key is missing");
-  } catch {
-    return codexHookTransportFailure("hook entry failed");
+  } catch (error) {
+    return codexHookTransportFailure(`hook entry failed: ${errorDiagnostic(error).cause}`);
   }
 }
 
