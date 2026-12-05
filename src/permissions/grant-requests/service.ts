@@ -60,7 +60,6 @@ import {
   isOwnerDescribedPlan,
   isAppTrustGrantPlan,
   isContactChatGrantPlan,
-  planNeedsOwner,
 } from "./types.js";
 
 const log = logger.child("permissions:grant-requests");
@@ -109,17 +108,54 @@ export type GrantRequestErrorCode =
   | "no_adapter"
   | "no_eligible_grantor"
   | "undeliverable"
-  | "recently_rejected";
+  | "recently_rejected"
+  /** The request this call sent closed (expired, or nobody it went to can decide it) before the call answered. */
+  | "closed";
+
+/**
+ * Why nobody could be offered a request (`no_eligible_grantor`): the
+ * installation has no owner, the only owners are the contact who would get the
+ * access, or owners exist but no connected channel reaches them.
+ */
+export type NoEligibleGrantorCause = "no_owner" | "owner_is_grantee" | "owner_unreachable";
+
+/**
+ * Requests whose prompts are going out now, with the contacts not yet reached.
+ * Adapters are registered only in the process that delivers, so this is the
+ * whole truth for "still being delivered"; a process that dies mid-delivery
+ * leaves nothing here, and a repeat then closes the request and offers again.
+ */
+const deliveringRequests = new Map<string, Set<string>>();
+
+/**
+ * Which request replaced which: set when a repeat closes an open request and
+ * offers the plan again. The call that was still delivering the closed request
+ * follows this chain to the request that took its place, never a lookup by plan
+ * (another, unrelated request for the same plan must not be taken for it).
+ */
+const replacedBy = new Map<string, string>();
+
+/** The stored cause of a request closed because none of its deliveries was confirmed (a transport failure). */
+const NO_DELIVERY_CONFIRMED = "no delivery was confirmed";
 
 export class GrantRequestError extends Error {
   constructor(
     readonly code: GrantRequestErrorCode,
     message: string,
-    options?: { cause?: unknown },
+    options?: {
+      cause?: unknown;
+      /** What to do next, for this exact cause. */
+      readonly nextStep?: string;
+      readonly grantorCause?: NoEligibleGrantorCause;
+    },
   ) {
-    super(message, options);
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "GrantRequestError";
+    this.nextStep = options?.nextStep;
+    this.grantorCause = options?.grantorCause;
   }
+  readonly nextStep?: string;
+  readonly grantorCause?: NoEligibleGrantorCause;
 }
 
 // ---------------------------------------------------------------------------
@@ -136,8 +172,15 @@ export interface GrantRequestServiceDependencies {
   readonly emit?: (topic: string, data: Record<string, unknown>) => Promise<unknown>;
 }
 
+let grantRequestClock: () => number = Date.now;
+
+/** Drive the request clock from a test, through the real command path. Reset with no argument. */
+export function setGrantRequestClockForTest(clock?: () => number): void {
+  grantRequestClock = clock ?? Date.now;
+}
+
 const defaultDependencies: GrantRequestServiceDependencies = {
-  now: Date.now,
+  now: () => grantRequestClock(),
   adapters: listGrantApprovalAdapters,
   ttlMs: GRANT_REQUEST_TTL_MS,
   rejectionCooldownMs: GRANT_REQUEST_REJECTION_COOLDOWN_MS,
@@ -194,25 +237,50 @@ interface GrantorTarget {
   readonly contact: ReachableContact;
 }
 
+/** The owners who can decide a request now: tagged owner, allowed, holding admin. */
+function decidingOwnerContactIds(): Set<string> {
+  const owners = new Set<string>();
+  for (const contactId of installationOwnerContactIds()) {
+    if (contactHoldsAdmin(contactId)) owners.add(contactId);
+  }
+  return owners;
+}
+
 /**
- * Contacts that hold admin and that at least one adapter can reach. The grantee
- * is never a candidate: nobody grants themselves access.
+ * A request for an owner's own access is asked of nobody, even when the
+ * installation has another owner: only the person who asked or the verified
+ * operator is involved (owner decision, 04/12/2026), never a second person.
  */
-function resolveGrantorTargets(plan: GrantRequestPlan, candidates: readonly GrantApprovalChannelAdapter[]) {
+function grantsAccessToAnOwner(plan: GrantRequestPlan, owners: ReadonlySet<string>): boolean {
+  return isContactChatGrantPlan(plan) && owners.has(plan.contactId);
+}
+
+/**
+ * Whether this contact may decide this plan now: a deciding owner, on a plan
+ * that does not give an owner access. The grantee needs no check of its own:
+ * a grantee who could decide is an owner, and then nobody decides.
+ */
+function canDecideNow(plan: GrantRequestPlan, contactId: string, owners: ReadonlySet<string>): boolean {
+  return owners.has(contactId) && !grantsAccessToAnOwner(plan, owners);
+}
+
+/**
+ * The installation owners that hold admin and that at least one adapter can
+ * reach. Only the owner is ever asked, whatever the plan (owner decision,
+ * 04/12/2026: no authorization reaches another person); another admin is never
+ * a candidate. The grantee is never a candidate, and a request for an owner's
+ * own access has no candidate at all, even with a second owner.
+ */
+function resolveGrantorTargets(
+  plan: GrantRequestPlan,
+  candidates: readonly GrantApprovalChannelAdapter[],
+  owners: ReadonlySet<string> = decidingOwnerContactIds(),
+) {
   const targets: GrantorTarget[] = [];
-  const adminByContact = new Map<string, boolean>();
-  // Widening an agent reaches every chat it serves: only the installation owner is asked.
-  const owners = planNeedsOwner(plan) ? installationOwnerContactIds() : null;
+  if (grantsAccessToAnOwner(plan, owners)) return targets;
   for (const adapter of candidates) {
     for (const contact of adapter.listReachableContacts()) {
-      if (isContactChatGrantPlan(plan) && contact.contactId === plan.contactId) continue;
-      if (owners && !owners.has(contact.contactId)) continue;
-      let holdsAdmin = adminByContact.get(contact.contactId);
-      if (holdsAdmin === undefined) {
-        holdsAdmin = contactHoldsAdmin(contact.contactId);
-        adminByContact.set(contact.contactId, holdsAdmin);
-      }
-      if (holdsAdmin) targets.push({ adapter, contact });
+      if (canDecideNow(plan, contact.contactId, owners)) targets.push({ adapter, contact });
     }
   }
   return targets;
@@ -233,8 +301,9 @@ export function previewGrantRequest(
   if (planAlreadyHeld(plan)) throw alreadyHeldError(plan);
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
-  const targets = resolveGrantorTargets(plan, channelAdapters);
-  if (targets.length === 0) throw noEligibleGrantorError(plan);
+  const owners = decidingOwnerContactIds();
+  const targets = resolveGrantorTargets(plan, channelAdapters, owners);
+  if (targets.length === 0) throw noEligibleGrantorError(plan, owners);
   return {
     grantors: targets.map((target) => ({ contactId: target.contact.contactId, channel: target.adapter.channel })),
   };
@@ -292,21 +361,74 @@ function noAdapterError(): GrantRequestError {
   );
 }
 
-function noEligibleGrantorError(plan?: GrantRequestPlan): GrantRequestError {
-  if (plan && planNeedsOwner(plan)) {
+function planSubject(plan: GrantRequestPlan): string {
+  if (isOwnerCommandGrantPlan(plan)) return `Running ${plan.command} from a turn`;
+  if (isAppGrantPlan(plan)) return "Installing, updating, rolling back, trusting or showing an app to an agent";
+  if (isContactChatGrantPlan(plan)) return "Giving a contact access";
+  if (isAgentContactSandboxGrantPlan(plan)) return "Running an agent's contacts in its own sandbox";
+  return "Widening an agent";
+}
+
+function noEligibleGrantorError(plan: GrantRequestPlan, owners: ReadonlySet<string>): GrantRequestError {
+  const subject = planSubject(plan);
+  if (owners.size === 0) {
     return new GrantRequestError(
       "no_eligible_grantor",
-      plan && isOwnerCommandGrantPlan(plan)
-        ? `Running ${plan.command} from a turn is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked.`
-        : plan && isAppGrantPlan(plan)
-          ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
-          : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
+      `${subject} is approved only by the installation owner, and this installation has no owner (a contact tagged as owner, allowed, holding admin). No other admin is asked, so nobody was asked.`,
+      {
+        grantorCause: "no_owner",
+        nextStep:
+          "Nothing was requested. The operator makes the owner first, from a terminal on the host: `ravi owner claim --execute` (see the owner-claim runbook). Then ask again.",
+      },
+    );
+  }
+  if (grantsAccessToAnOwner(plan, owners)) {
+    return new GrantRequestError(
+      "no_eligible_grantor",
+      `${subject} is approved only by the installation owner, and the contact who would get it is an owner: nobody approves an owner's own access, not even another owner. Nobody was asked.`,
+      {
+        grantorCause: "owner_is_grantee",
+        nextStep:
+          "Nothing was requested. The owner makes this change themself, from a terminal on the host; no chat approval exists for an owner's own access.",
+      },
     );
   }
   return new GrantRequestError(
     "no_eligible_grantor",
-    "No contact that holds admin on this installation can be reached on any channel, so nobody could be asked.",
+    `${subject} is approved only by the installation owner, and no connected channel reaches an owner in a direct chat. No other admin is asked, so nobody was asked.`,
+    {
+      grantorCause: "owner_unreachable",
+      nextStep:
+        "Nothing was requested. Link a direct chat of the owner, on a channel connected to this runtime, to the owner's contact, then ask again.",
+    },
   );
+}
+
+/**
+ * The state a request call answers with: what is stored, never `pending` for a
+ * request the owner already decided while its prompts went out. A closed
+ * (failed or expired) request never reaches a caller as a result: the call
+ * answers with its replacement or fails.
+ */
+export function grantRequestCallStatus(request: GrantRequestRecord): "pending" | "approved" | "rejected" {
+  return request.status === "approved" || request.status === "rejected" ? request.status : "pending";
+}
+
+/** What the caller is told to do next, by that state. */
+export function grantRequestCallHint(
+  result: { readonly request: GrantRequestRecord; readonly deliveries: readonly unknown[] },
+  pendingHint: string,
+): string {
+  const request = result.request;
+  const status = grantRequestCallStatus(request);
+  if (status === "pending" && result.deliveries.length === 0) {
+    return `The request is still being sent to the owner; nothing is granted until they approve. Check with: ravi permissions request-status ${request.id}`;
+  }
+  if (status === "pending") return pendingHint;
+  const via = request.decidedVia ? ` on ${request.decidedVia}` : "";
+  return status === "approved"
+    ? `The owner already approved it${via} while the prompts went out. Check what was applied with: ravi permissions request-status ${request.id}`
+    : `The owner already rejected it${via} while the prompts went out. Nothing is granted. Check with: ravi permissions request-status ${request.id}`;
 }
 
 export interface RequestGrantResult {
@@ -336,14 +458,25 @@ export async function requestGrant(
     throw alreadyHeldError(input.plan, open !== null);
   }
 
+  const owners = decidingOwnerContactIds();
+  let superseded: string | null = null;
   const open = findOpenGrantRequest(input.plan, now);
   if (open) {
-    // An open request nobody can decide any more (its approvers lost the owner tag) is closed, not reused.
-    const owners = planNeedsOwner(open.plan) ? installationOwnerContactIds() : null;
-    if (!owners || open.grantorContactIds.some((contactId) => owners.has(contactId))) {
-      return { request: open, deliveries: listGrantRequestDeliveries(open.id), reused: true };
+    // Reused only while a prompt that went out is in the hands of someone who can decide it now.
+    // Offered is not enough: an owner whose delivery failed has no prompt, and an approver who lost
+    // the owner tag (or is now the grantee's fellow owner) can no longer answer it.
+    const live = listGrantRequestDeliveries(open.id).filter((delivery) =>
+      canDecideNow(open.plan, delivery.contactId, owners),
+    );
+    // A prompt still on its way to someone who can decide it now counts too: the same request, nothing
+    // reported as delivered. A prompt on its way only to people who can no longer decide does not.
+    const goingOut = [...(deliveringRequests.get(open.id) ?? [])].some((contactId) =>
+      canDecideNow(open.plan, contactId, owners),
+    );
+    if (live.length > 0 || goingOut) return { request: open, deliveries: live, reused: true };
+    if (failGrantRequest(open.id, "no prompt it sent is with someone who can still decide it", now)) {
+      superseded = open.id;
     }
-    failGrantRequest(open.id, "no approver it was offered to is still the owner", now);
   }
 
   const cooldownMs = dependencies.rejectionCooldownMs ?? GRANT_REQUEST_REJECTION_COOLDOWN_MS;
@@ -358,8 +491,8 @@ export async function requestGrant(
 
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
-  const targets = resolveGrantorTargets(input.plan, channelAdapters);
-  if (targets.length === 0) throw noEligibleGrantorError(input.plan);
+  const targets = resolveGrantorTargets(input.plan, channelAdapters, owners);
+  if (targets.length === 0) throw noEligibleGrantorError(input.plan, owners);
 
   const grantorContactIds = [...new Set(targets.map((target) => target.contact.contactId))];
   const request = createGrantRequest({
@@ -370,41 +503,157 @@ export async function requestGrant(
     createdAt: now,
     expiresAt: now + dependencies.ttlMs,
   });
+  if (superseded) replacedBy.set(superseded, request.id);
 
   const failures: string[] = [];
-  for (const target of targets) {
-    try {
-      const delivered = await target.adapter.deliver({
-        request,
-        contactId: target.contact.contactId,
-        address: target.contact.address,
-      });
-      recordGrantRequestDelivery({
-        requestId: request.id,
-        contactId: target.contact.contactId,
-        channel: target.adapter.channel,
-        ref: delivered.ref,
-        createdAt: dependencies.now(),
-      });
-    } catch (error) {
-      log.warn("Grant request could not be delivered", {
-        requestId: request.id,
-        channel: target.adapter.channel,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      failures.push(`${target.adapter.channel}: ${error instanceof Error ? error.message : String(error)}`);
+  // A target skipped because its person can no longer decide is not a transport failure.
+  let skippedForEligibility = false;
+  const pendingContacts = new Set(grantorContactIds);
+  deliveringRequests.set(request.id, pendingContacts);
+  try {
+    for (const [index, target] of targets.entries()) {
+      // Only a request still pending, and not past its window, sends another prompt: a repeat may have
+      // closed it, the owner may have decided it, or it may have expired while earlier prompts went out.
+      expireGrantRequests(dependencies.now());
+      if (getGrantRequest(request.id)?.status !== "pending") break;
+      // Who may decide is read again before every prompt: an earlier send may have waited long
+      // enough for this person to lose the owner tag (or for the grantee to become an owner).
+      if (!canDecideNow(request.plan, target.contact.contactId, decidingOwnerContactIds())) {
+        skippedForEligibility = true;
+        failures.push(`${target.adapter.channel}: ${target.contact.contactId} can no longer decide this request`);
+        if (!targets.slice(index + 1).some((next) => next.contact.contactId === target.contact.contactId)) {
+          pendingContacts.delete(target.contact.contactId);
+        }
+        continue;
+      }
+      try {
+        const delivered = await target.adapter.deliver({
+          request,
+          contactId: target.contact.contactId,
+          address: target.contact.address,
+        });
+        recordGrantRequestDelivery({
+          requestId: request.id,
+          contactId: target.contact.contactId,
+          channel: target.adapter.channel,
+          ref: delivered.ref,
+          createdAt: dependencies.now(),
+        });
+      } catch (error) {
+        log.warn("Grant request could not be delivered", {
+          requestId: request.id,
+          channel: target.adapter.channel,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        failures.push(`${target.adapter.channel}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // This contact is settled once none of its remaining targets is still to be tried.
+      const contactId = target.contact.contactId;
+      if (!targets.slice(index + 1).some((next) => next.contact.contactId === contactId)) {
+        pendingContacts.delete(contactId);
+      }
     }
+  } finally {
+    deliveringRequests.delete(request.id);
   }
 
-  const deliveries = listGrantRequestDeliveries(request.id);
-  if (deliveries.length === 0) {
-    failGrantRequest(request.id, "no approver could be reached", dependencies.now());
-    throw new GrantRequestError(
+  return answerFromStore(request.id, input.plan, false, failures, dependencies, new Set(), skippedForEligibility);
+}
+
+/**
+ * A request moves once, out of `pending`, by a compare-and-set in the store:
+ * `pending → approved | rejected` (`claimGrantRequest`), `pending → expired`
+ * (`expireGrantRequests`), `pending → failed` (`failGrantRequest`, a closed
+ * request). Whatever a call did, it answers with the state stored after its
+ * prompts went out:
+ * - `approved` or `rejected`: that decision, whoever is owner now;
+ * - `pending`: only while a prompt that went out, or one still going out, is
+ *   with someone who can decide it now; otherwise it is closed here;
+ * - closed (`failed` or `expired`): the request that replaced it, if that one
+ *   holds by the same test, or an error that names the stored state and cause.
+ */
+function answerFromStore(
+  requestId: string,
+  plan: GrantRequestPlan,
+  reused: boolean,
+  failures: readonly string[],
+  dependencies: GrantRequestServiceDependencies,
+  followed: ReadonlySet<string> = new Set(),
+  skippedForEligibility = false,
+): RequestGrantResult {
+  expireGrantRequests(dependencies.now());
+  let current = getGrantRequest(requestId);
+  if (!current) throw new GrantRequestError("closed", `Request ${requestId} is gone; nothing is pending.`);
+  const recorded = listGrantRequestDeliveries(requestId);
+  if (current.status === "pending") {
+    const owners = decidingOwnerContactIds();
+    const requestPlan = current.plan;
+    const live = recorded.filter((delivery) => canDecideNow(requestPlan, delivery.contactId, owners));
+    const goingOut = [...(deliveringRequests.get(requestId) ?? [])].some((contactId) =>
+      canDecideNow(requestPlan, contactId, owners),
+    );
+    if (live.length > 0 || goingOut) return { request: current, deliveries: live, reused };
+    // A transport failure only when nothing went out, nothing is still going out, and no target was
+    // skipped because its person lost the right to decide; otherwise the people it went to cannot decide.
+    const stillGoingOut = (deliveringRequests.get(requestId)?.size ?? 0) > 0;
+    const cause =
+      recorded.length === 0 && !stillGoingOut && !skippedForEligibility
+        ? NO_DELIVERY_CONFIRMED
+        : "nobody it was sent to can still decide it";
+    failGrantRequest(requestId, cause, dependencies.now());
+    // Lost to a concurrent decision, expiry or close: read what won.
+    current = getGrantRequest(requestId) ?? current;
+  }
+  if (current.status === "approved" || current.status === "rejected") {
+    return { request: current, deliveries: recorded, reused };
+  }
+  // Closed: the request that replaced it, followed to its own stored state, is the answer.
+  const next = replacedBy.get(requestId);
+  if (next && !followed.has(next)) {
+    return answerFromStore(next, plan, true, [], dependencies, new Set([...followed, requestId]));
+  }
+  // The answer comes from the stored cause, whoever closed it: a transport failure is reported as one
+  // (retryable), with this call's failures when they are the ones that closed it; any other close (a
+  // repeat, a lost owner, an expiry, a failed apply) is reported as closed.
+  throw closedRequestError(current, followed.size === 0 ? failures : []);
+}
+
+function closedRequestError(request: GrantRequestRecord, localFailures: readonly string[]): GrantRequestError {
+  if (request.status === "failed" && !request.decidedByContactId && request.reason === NO_DELIVERY_CONFIRMED) {
+    const detail = localFailures.length > 0 ? localFailures.join("; ") : "the channel did not confirm it";
+    return new GrantRequestError(
       "undeliverable",
-      `Eligible approvers exist but none could be reached (${failures.join("; ") || "no detail"}).`,
+      `The owner exists but no delivery was confirmed (${detail}); request ${request.id} is closed.`,
+      {
+        nextStep:
+          "The request is closed. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
+      },
     );
   }
-  return { request, deliveries, reused: false };
+  if (request.status === "expired") {
+    return new GrantRequestError(
+      "closed",
+      `Request ${request.id} expired before anyone decided it; nothing is pending and nothing was granted.`,
+      { nextStep: "Ask again: the new request goes to the owner who can decide it now." },
+    );
+  }
+  if (request.decidedByContactId) {
+    // Approved by the owner, then the apply failed (the plan moved since it was asked).
+    const via = request.decidedVia ? ` on ${request.decidedVia}` : "";
+    return new GrantRequestError(
+      "closed",
+      `The owner approved request ${request.id}${via}, but applying it failed (${request.reason ?? "no detail"}); nothing was granted.`,
+      { nextStep: "Read the reason: if what the plan changes moved since it was asked, ask again for what it is now." },
+    );
+  }
+  return new GrantRequestError(
+    "closed",
+    `Request ${request.id} was closed (${request.reason ?? request.status}): whoever it went to can no longer decide it. Nothing is pending and nothing was granted.`,
+    {
+      nextStep:
+        "Ask again: Ravi offers it to the owner who can decide it now, and says what to link if no owner can be reached.",
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -462,9 +711,9 @@ export function decideGrantRequest(
   if (input.deliveredTo !== approverContactId) {
     return { kind: "refused", reason: "not_grantor", request: record };
   }
-  // A plan that widens an agent is decided by the owner as they are NOW: a contact who lost the
-  // owner tag (or was blocked) since the request was offered no longer decides it.
-  if (planNeedsOwner(record.plan) && !installationOwnerContactIds().has(approverContactId)) {
+  // Every request is decided by the owner as they are NOW: a contact who lost the owner tag (or was
+  // blocked) since the request was offered no longer decides it, and another admin never does.
+  if (!canDecideNow(record.plan, approverContactId, decidingOwnerContactIds())) {
     return { kind: "refused", reason: "not_grantor", request: record };
   }
 

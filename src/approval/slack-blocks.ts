@@ -244,7 +244,7 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
         : explicit && isContactGrantTarget(explicit) && explicit.raiseExecutorCeiling
           ? "Approving grants the admin profile to that contact in that chat and admin to the executor in every chat it serves. Only the owner can approve it. Nothing changes until then."
           : explicit
-            ? "Approving grants the admin profile to that contact in that chat, nothing else: no agent's permissions change. Nothing changes until an admin approves."
+            ? "Approving grants the admin profile to that contact in that chat, nothing else: no agent's permissions change. Nothing changes until the installation owner approves."
             : input.allowed.includes("full-access")
               ? adminActivityHint(mentions.length)
               : "Full access is not offered here: it needs a Slack-linked admin contact.",

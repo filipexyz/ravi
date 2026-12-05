@@ -328,12 +328,6 @@ export function isContactChatGrantPlan(plan: GrantRequestPlan): plan is ContactC
   return plan.profile === "full-access";
 }
 
-/** Plans only the installation owner may approve: anything that widens an agent. */
-export function planNeedsOwner(plan: GrantRequestPlan): boolean {
-  if (!isContactChatGrantPlan(plan)) return true;
-  return plan.raiseExecutorCeiling === true;
-}
-
 export interface GrantRequestRecord {
   readonly id: string;
   readonly plan: GrantRequestPlan;
