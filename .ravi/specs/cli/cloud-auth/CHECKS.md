@@ -25,9 +25,13 @@
   example taken from the Console, the marker lifted for a projected refusal,
   issues inferred from the response message, the response message as title, and
   the project copies split again, and treating an unknown reason as a local
-  validation. An unknown reason (any of the three places a Console may put it)
-  is proved through the real client and the gateway: catalog title, no issue,
-  marker present. Surviving by design: none known.
+  validation. An unknown reason is proved
+  through the real client and the gateway for 5 reason shapes x 3 places x 5
+  messages x 3 client methods (225 responses): unknown-reason title, no issue,
+  marker present, nothing of the message or the reason in the envelope; a
+  structured issue does not replace the title after the gateway; a blank
+  reason, a code outside the list and a local error (no status) keep their own
+  copy. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

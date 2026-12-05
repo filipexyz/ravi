@@ -24,6 +24,7 @@ import {
   consoleRefusalNextStep,
   describeConsoleRefusal,
   projectConsoleRefusal,
+  UNKNOWN_REASON_TITLE,
   type ConsoleRefusal,
 } from "./console-refusal.js";
 
@@ -44,6 +45,7 @@ const REFUSAL_CODES: ReadonlySet<string> = new Set([
  */
 function consoleNamedAReason(error: CloudAuthError): boolean {
   if (error.status === undefined || !REFUSAL_CODES.has(error.code)) return false;
+  if (error.consoleNamedReason === true) return true;
   const reason = error.details?.reason;
   return typeof reason === "string" && reason.trim() !== "";
 }
@@ -88,7 +90,9 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
     turnLink?.message ??
     connectorTurn?.message ??
     (remoteRefusal && error.code === "PAYLOAD_INVALID"
-      ? "Console request input was invalid."
+      ? refusal
+        ? "Console request input was invalid."
+        : UNKNOWN_REASON_TITLE
       : publicMessage(error.code, error.message));
   const message = refusal ? `${headline} ${describeConsoleRefusal(refusal)}` : headline;
   return new ContractError(

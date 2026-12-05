@@ -58,6 +58,7 @@ import {
   runtimeControlCatalogCopy,
 } from "../runtime/runtime-control-errors.js";
 import { turnLinkContract } from "../identity-link/turn-link-copy.js";
+import { isConsoleRefusalMessage } from "./console-refusal.js";
 import { isSafeLocalPayloadMessage, looksLikeProviderDump } from "./payload-error-message.js";
 import { projectPublicIssues, sanitizePublicValue } from "./redaction.js";
 import { AUTOMATION_HOLD_SUGGESTED_ACTION, isAutomationHoldCause } from "../permissions/source/hold.js";
@@ -1335,6 +1336,11 @@ function remoteContractFailureMessage(
   remote?: Record<string, unknown>,
 ): string {
   if (outcome === "denied") return sanitizePublicContractMessage(sourceMessage) ?? "Remote gateway denied the command.";
+  // A Console refusal this CLI wrote keeps its title: a structured issue names the field, it does not replace the refusal.
+  if (code === "PAYLOAD_INVALID" && isConsoleRefusalMessage(sourceMessage)) {
+    const refusalTitle = sanitizePublicContractMessage(sourceMessage);
+    if (refusalTitle) return refusalTitle;
+  }
   if (outcome === "usage_error") return remoteValidationFailureMessage(issues, sourceMessage, true);
   if (op === PAGES_DOMAINS_OP && code === "DOMAIN_SETUP_REQUIRED" && sourceMessage) {
     return safeDomainSetupMessage(sourceMessage);

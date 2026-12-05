@@ -360,21 +360,28 @@ status and is PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED,
 PUBLISH_NOT_ALLOWED, CONFLICT or NOT_FOUND, `error.details` MAY carry a choice
 among values Ravi owns, each checked by `src/cli/console-refusal.ts`: `reason`
 MUST be a key of the reason catalog (any other reason drops the whole refusal
-and the code keeps its catalog copy, as it does for a Console that sends none),
+and the response reads as a refusal with no issue made from its message and the
+marker present, see below),
 `field` one of a closed list of input names, `requiredRole` one of a fixed list.
 A field or role outside its list is omitted and the reason stays. The example
 is NEVER read from the Console: Ravi writes it per reason. Prose from the
 Console (a `rule` sentence) NEVER crosses, and a missing project, one the caller
 may not see and a hidden one read as one sentence. A response that names a reason Ravi does not know
-(a newer Console) is still a refusal: it reads as the catalog copy of its code, with
-no issue made from its message and the marker present. The message of the HTTP
+(a newer Console) is still a refusal, wherever and however the Console writes the
+reason (`details.reason`, `error.reason` or at the top level, any shape up to 256
+characters; the client carries that fact as `consoleNamedReason`): it reads as the
+catalog copy of its code, or for PAYLOAD_INVALID as the unknown-reason title, with no
+issue made from its message and the marker present. The remote gateway reader keeps
+that title when the envelope also carries structured issues: an issue names the
+field, it never replaces the refusal. The message of the HTTP
 response decides nothing for a projected refusal: it is neither the title, nor a
 source of issues, nor a reason to omit the marker (a response message can start
 with any prefix the local sanitizer trusts, "Console request failed." included).
 The issues carry the field (next to the structured issues the response carried)
 and the next step names the example or the role. An
 error built on this machine (no HTTP status) is never presented as a Console
-refusal. A Console that sends no `details` keeps exactly the catalog copy; a
+refusal. A Console that names no reason keeps exactly today's copy (the catalog copy, or the
+sanitized PAYLOAD_INVALID message); a
 Console that already sends `details.reason` (such as `missing_scope`) gets the
 reason added to the message from the first install.
 

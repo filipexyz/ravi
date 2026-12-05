@@ -4,7 +4,12 @@ import { CloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
 import { remoteGatewayErrorToContractError } from "./remote-gateway.js";
 import { contractErrorResponse } from "../sdk/gateway/errors.js";
-import { consoleRefusalNextStep, describeConsoleRefusal, projectConsoleRefusal } from "./console-refusal.js";
+import {
+  consoleRefusalNextStep,
+  describeConsoleRefusal,
+  projectConsoleRefusal,
+  UNKNOWN_REASON_TITLE,
+} from "./console-refusal.js";
 
 const SLUG = { reason: "slug_unavailable", field: "slug", example: "luis-blog" };
 const MARK = "[redacted:provider.body]";
@@ -299,7 +304,7 @@ describe("the HTTP response's own message never decides what the agent reads or 
       const text = JSON.stringify(envelope);
       if (message) expect(text).not.toContain(message);
       expect(text).not.toContain("a_reason_from_a_newer_console");
-      expect(envelope.message).toBe("Console request input was invalid.");
+      expect(envelope.message).toBe(UNKNOWN_REASON_TITLE);
       expect(envelope.issues).toBeUndefined();
       expect(envelope.cause).toContain(MARK);
     }
@@ -338,10 +343,143 @@ describe("the HTTP response's own message never decides what the agent reads or 
       for (const envelope of [contract.envelope().error, reread!.envelope().error]) {
         expect(JSON.stringify(envelope)).not.toContain("Missing input");
         expect(JSON.stringify(envelope)).not.toContain("future_reason");
-        expect(envelope.message).toBe("Console request input was invalid.");
+        expect(envelope.message).toBe(UNKNOWN_REASON_TITLE);
         expect(envelope.issues).toBeUndefined();
         expect(envelope.cause).toContain(MARK);
       }
     }
   });
 });
+
+describe("an unknown reason is a refusal wherever and however the Console writes it", () => {
+  const REASONS = ["future_reason", "future-reason", "futureReason", `a${"b".repeat(63)}`, `a${"b".repeat(64)}`];
+  const MESSAGES: Array<string | undefined> = [
+    "Missing input",
+    "Sample input was incomplete.",
+    "",
+    undefined,
+    "Console request failed.",
+  ];
+  const place = (position: "details" | "error" | "top", reason: string, message: string | undefined) => {
+    const text = message === undefined ? {} : { message };
+    if (position === "details") return { error: { code: "PAYLOAD_INVALID", ...text, details: { reason } } };
+    if (position === "error") return { error: { code: "PAYLOAD_INVALID", ...text, reason } };
+    return { code: "PAYLOAD_INVALID", ...text, reason };
+  };
+  const call = (client: ConsoleApiClient, method: "json" | "bytes" | "authority") =>
+    (method === "json"
+      ? client.requestJson("POST", "/api/cli/x", {}, "token")
+      : method === "bytes"
+        ? client.requestBytes("/api/cli/x", "token")
+        : client.getAuthorityDocument("token")
+    ).catch((caught: unknown) => caught) as Promise<CloudAuthError>;
+  const reread = async (contract: ReturnType<typeof cloudErrorToContractError>) =>
+    remoteGatewayErrorToContractError("pages domains", {
+      status: 400,
+      ok: false,
+      body: await contractErrorResponse(contract).text(),
+      contentType: "application/json",
+    })!.envelope().error;
+
+  it("225 responses (5 shapes x 3 places x 5 messages x 3 methods): catalog title, no issue, the marker, before and after the gateway", async () => {
+    let calls = 0;
+    for (const reason of REASONS) {
+      for (const position of ["details", "error", "top"] as const) {
+        for (const message of MESSAGES) {
+          for (const method of ["json", "bytes", "authority"] as const) {
+            const client = new ConsoleApiClient({
+              consoleUrl: "https://console.test",
+              fetch: (async () =>
+                Response.json(place(position, reason, message), { status: 400 })) as unknown as typeof fetch,
+            });
+            const error = await call(client, method);
+            const contract = cloudErrorToContractError("pages domains", error);
+            for (const envelope of [contract.envelope().error, await reread(contract)]) {
+              const label = `${reason.slice(0, 12)} ${position} ${JSON.stringify(message)} ${method}`;
+              expect({ label, text: envelope.message }).toEqual({ label, text: UNKNOWN_REASON_TITLE });
+              expect({ label, issues: envelope.issues }).toEqual({ label, issues: undefined });
+              expect({ label, marked: String(envelope.cause).includes(MARK) }).toEqual({ label, marked: true });
+              expect(JSON.stringify(envelope)).not.toContain(reason);
+              if (message) expect(JSON.stringify(envelope)).not.toContain(message);
+            }
+            calls += 1;
+          }
+        }
+      }
+    }
+    expect(calls).toBe(225);
+  });
+
+  it("a structured issue never replaces the refusal's title after the gateway, known reason or not", async () => {
+    for (const reason of ["future_reason", "slug_unavailable"]) {
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.test",
+        fetch: (async () =>
+          Response.json(
+            {
+              error: {
+                code: "PAYLOAD_INVALID",
+                message: "Missing input",
+                details: { reason, ...(reason === "slug_unavailable" ? { field: "slug" } : {}) },
+                issues: [{ path: ["name"], code: "too_short", message: "Name required" }],
+              },
+            },
+            { status: 400 },
+          )) as unknown as typeof fetch,
+      });
+      const contract = cloudErrorToContractError("pages domains", await call(client, "json"));
+      for (const envelope of [contract.envelope().error, await reread(contract)]) {
+        expect(envelope.message).toContain(
+          reason === "slug_unavailable" ? "Console refused it: slug_unavailable" : UNKNOWN_REASON_TITLE,
+        );
+        expect(envelope.message).not.toContain("Name required");
+        expect((envelope.issues as Array<{ message: string }>).map((issue) => issue.message)).toContain(
+          "Name required",
+        );
+        expect(envelope.cause).toContain(MARK);
+      }
+    }
+  });
+
+  it("without a reason the old copy stays, and an ordinary structured issue still leads the remote title", async () => {
+    const contract = ConsoleErrOf("Missing input", undefined);
+    expect(contract.envelope().error.message).toContain("Missing input");
+    expect((await reread(contract)).message).not.toContain("Console refused");
+  });
+
+  it("a blank reason names nothing: today's copy, today's issue", () => {
+    const envelope = ConsoleErrOf("Missing input", { reason: "   " }).envelope().error;
+    expect(envelope.message).toContain("Missing input");
+    expect(envelope.issues).toHaveLength(1);
+    expect(String(envelope.cause)).not.toContain(MARK);
+  });
+
+  it("a code outside the list with a reason keeps its own projection (a domain setup is not a refusal)", () => {
+    const envelope = cloudErrorToContractError(
+      "pages domains",
+      new CloudAuthError("DOMAIN_SETUP_REQUIRED", "app.example.test (step 2 of 3: DNS): add the record", {
+        status: 400,
+        details: { reason: "future_reason", setups: [] },
+      }),
+    ).envelope().error;
+    expect(envelope.message).not.toContain("Console refused");
+    expect(envelope.message).not.toBe(UNKNOWN_REASON_TITLE);
+  });
+
+  it("a local error (no status) with a safe message and an unknown reason keeps its message and its issue, unmarked", () => {
+    const envelope = cloudErrorToContractError(
+      "projects create",
+      new CloudAuthError("PAYLOAD_INVALID", "Missing --slug. Pass one.", { details: { reason: "future_reason" } }),
+    ).envelope().error;
+    expect(envelope.message).toContain("Missing --slug. Pass one.");
+    expect(envelope.issues).toHaveLength(1);
+    expect(String(envelope.cause)).not.toContain(MARK);
+  });
+});
+
+function ConsoleErrOf(message: string, details: Record<string, unknown> | undefined) {
+  return cloudErrorToContractError(
+    "projects create",
+    new CloudAuthError("PAYLOAD_INVALID", message, { status: 400, ...(details ? { details } : {}) }),
+  );
+}

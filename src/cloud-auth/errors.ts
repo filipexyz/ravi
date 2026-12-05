@@ -128,6 +128,11 @@ export class CloudAuthError extends Error {
    * (such as `KIT_WIDGET_UNAUDITED`), so a caller can act on it. Never serialized.
    */
   readonly consoleCode?: string;
+  /**
+   * The Console response named a reason of its own, in any of the places it may put one and in any shape. That makes it a
+   * refusal, never a validation made on this machine, whether or not the reason is one this CLI knows. Never serialized.
+   */
+  readonly consoleNamedReason?: boolean;
   readonly exitCode: number;
 
   constructor(
@@ -143,6 +148,7 @@ export class CloudAuthError extends Error {
       details?: Record<string, unknown>;
       requestId?: string;
       consoleCode?: string;
+      consoleNamedReason?: boolean;
     } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -155,6 +161,7 @@ export class CloudAuthError extends Error {
     this.details = options.details;
     this.requestId = options.requestId;
     this.consoleCode = options.consoleCode;
+    this.consoleNamedReason = options.consoleNamedReason;
     this.exitCode = options.exitCode ?? defaultExitCode(code);
   }
 
