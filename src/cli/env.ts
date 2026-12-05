@@ -5,10 +5,9 @@ import { admitDaemonEntry, assertRuntimeMaintenanceInactive } from "../runtime-m
  */
 
 import { sleepSync } from "bun";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
-import { markRaviEnvFileSourced } from "../runtime/ravi-env-file-origin.js";
+import { applyRaviEnvFile } from "./env-file.js";
 
 import { captureRuntimeBootObservation } from "../runtime-process-identity.js";
 import { acquireDaemonSchemaOwnership } from "../db/daemon-schema-owner.js";
@@ -21,31 +20,7 @@ const isDaemon = process.argv[2] === "daemon" && process.argv[3] === "run";
 /** Same pause as a refused upgrade at the daemon entry (fence-adoption-live). */
 const DAEMON_REFUSAL_PAUSE_MS = 30_000;
 
-if (existsSync(envFile)) {
-  const content = readFileSync(envFile, "utf-8");
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    const eqIndex = trimmed.indexOf("=");
-    if (eqIndex === -1) continue;
-
-    const key = trimmed.slice(0, eqIndex).trim();
-    let value = trimmed.slice(eqIndex + 1).trim();
-
-    // Remove quotes if present
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-
-    // A runner restart must reload the managed file over PM2/updater inheritance.
-    // Ordinary CLI invocations keep the caller's environment precedence.
-    if (isChannelRunner || isDaemon || !process.env[key]) {
-      process.env[key] = value;
-      markRaviEnvFileSourced(process.env, key, value, envFile);
-    }
-  }
-}
+applyRaviEnvFile(process.env, envFile, isChannelRunner || isDaemon);
 
 // Before command authorization/config reads can lazily initialize a database.
 // A replacement stays PM2-supervised here without opening SQLite or NATS.
