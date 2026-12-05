@@ -1658,26 +1658,19 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
         if (statSync(path).isDirectory()) walk(path);
         else if (/\.tsx?$/.test(entry) && !/\.(test|fixture)\.tsx?$/.test(entry)) {
           const text = readFileSync(path, "utf8");
-          if (!/abortSession\(|"ravi\.session\.abort"/.test(text)) continue;
-          for (const match of text.matchAll(/reason \?\? "([a-z_]+)"/g)) produced.set(match[1]!, path);
-          if (entry === "session-dispatcher.ts") {
-            // The dispatcher's other reason fields are trace payloads: read only what its own aborts pass.
-            for (const call of text.matchAll(/this\.abortSession\(/g)) {
-              const reason = text.slice(call.index!, call.index! + 400).match(/reason:\s*"([a-z_]+)"/);
-              if (reason) produced.set(reason[1]!, path);
+          // Every call that aborts a session (abortSession, abortRuntimeSession, a publish on the abort bus):
+          // the reason it passes, a literal or a constant of abort-reasons.ts.
+          // The reason object may be built just before the call (`const request = { reason: ... }; emit(request)`).
+          for (const call of text.matchAll(/\babort\w*Session\??\.?\(|"ravi\.session\.abort"/g)) {
+            const around = text.slice(Math.max(0, call.index! - 600), call.index! + 500);
+            for (const reason of around.matchAll(/reason:\s*(?:"([a-z_]+)"|([A-Z][A-Z_]+)\b)/g)) {
+              const value = reason[1] ?? reasons[reason[2]!];
+              expect({ at: path, value: typeof value }).toEqual({ at: path, value: "string" });
+              produced.set(value as string, path);
             }
-            continue;
           }
-          for (const match of text.matchAll(/reason:\s*"([a-z_]+)"/g)) produced.set(match[1]!, path);
-          // A caller that uses a constant of abort-reasons.ts (the TUI) passes its value.
-          for (const match of text.matchAll(/reason:\s*([A-Z][A-Z_]+)\b/g)) {
-            const value = reasons[match[1]!];
-            expect({ constant: match[1], path, value: typeof value }).toEqual({
-              constant: match[1],
-              path,
-              value: "string",
-            });
-            produced.set(value as string, path);
+          for (const match of text.matchAll(/reason \?\? "([a-z_]+)"/g)) {
+            if (/abort/i.test(text.slice(Math.max(0, match.index! - 300), match.index!))) produced.set(match[1]!, path);
           }
         }
       }
@@ -1697,11 +1690,22 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     );
     expect(unclassified).toEqual([]);
     expect([...produced.keys()]).toEqual(
-      expect.arrayContaining(["tui_abort", "tui_reset", "slash_reset", "cli_session_reset", "nats_abort_request"]),
+      expect.arrayContaining([
+        "tui_abort",
+        "tui_reset",
+        "slash_reset",
+        "cli_session_reset",
+        "cli_agent_session_reset",
+        "nats_abort_request",
+        "message_edited_restart",
+      ]),
     );
     expect(abortDropsRestartNotices("tui_abort")).toBe(true);
     expect(abortDropsRestartNotices("tui_reset")).toBe(true);
     expect(abortDropsRestartNotices("cli_session_delete")).toBe(true);
+    expect(abortDropsRestartNotices("message_edited_restart")).toBe(true);
+    // A reason nobody classified (a new caller, a free reason on the abort bus) drops the notice.
+    expect(abortDropsRestartNotices("some_new_reason")).toBe(true);
     expect(abortDropsRestartNotices("task_terminal_release")).toBe(false);
   });
 

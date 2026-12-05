@@ -20,6 +20,8 @@ export const HISTORY_ENDING_ABORT_REASONS: ReadonlySet<string> = new Set([
   "cli_session_delete",
   "cli_session_prune_inactive",
   "ephemeral_session_expired",
+  // An edited message restarts the conversation from it: the session is reset right after the abort.
+  "message_edited_restart",
 ]);
 
 /**
@@ -46,7 +48,11 @@ export const RUNTIME_SIDE_ABORT_REASONS: ReadonlySet<string> = new Set([
   "supervised_restart",
 ]);
 
-/** Whether an abort drops the session's waiting restart notices. */
+/**
+ * Whether an abort drops the session's waiting restart notices. Only a reason known to keep the history and to
+ * come from the runtime keeps them: an unknown reason (a new caller, a free `reason` on the abort bus) drops
+ * them, so the notice never tells the model "nobody refused" after a stop or a reset it does not know.
+ */
 export function abortDropsRestartNotices(reason: string): boolean {
-  return HISTORY_ENDING_ABORT_REASONS.has(reason) || PERSON_STOP_ABORT_REASONS.has(reason);
+  return !RUNTIME_SIDE_ABORT_REASONS.has(reason);
 }

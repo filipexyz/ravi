@@ -121,13 +121,17 @@ and by its transport address on the other is the same chat.
 A waiting notice that is still valid is never pushed out by a newer one. It
 goes only when its turn is taken, when it is 24 hours old, when the history
 ends (a reset from the TUI, a channel, the CLI or the automatic one when the
-context overflows; a deleted, pruned or expired session), or when a person
+context overflows; a deleted, pruned or expired session; an edited message,
+which resets the session), or when a person
 stops a turn of the session (including the TUI's stop): the provider writes the
 same cut results for that stop, and a waiting notice would call it a runtime
 cut. Which abort reasons end the history, which are a person's stop and which
 keep the notice is decided in one place (`src/runtime/abort-reasons.ts`), and a
-test reads every abort reason written in the source and requires each one to be
-classified there.
+test reads the reason of every call that aborts a session in the source
+(`abortSession`, `abortRuntimeSession`, the abort bus) and requires each one to
+be classified there. Only a reason known to come from the runtime and to keep
+the history keeps the notice; an unknown reason (a new caller, a free reason on
+the abort bus) drops it.
 
 The notice is consumed when the provider takes the turn, and only then: on the
 turn's first event that only a provider holding the prompt emits (model output,
