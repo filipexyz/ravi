@@ -117,3 +117,129 @@ describe("ravi CLI in an agent turn", () => {
     expect(result.stderr.split("\n")[0]).toStartWith("ERRO ");
   }, 60_000);
 });
+
+// Review of #1377 @2c6dc1b (Codex): B1–B5 and N2, each through the real CLI process.
+const SHA = "a".repeat(40);
+const CREATE = {
+  status: "queued",
+  queued: true,
+  actionId: "thread.create",
+  executionMode: "durable",
+  requestId: "slkthr_req_1",
+  title: null,
+  idempotencyKey: "outbox-key",
+  publishedNow: true,
+  publishPending: false,
+  parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+  initiatorSession: { sessionKey: "agent:main:main", sessionName: "main" },
+  slack: { accountId: "a", instanceId: "i", channelId: "D1", canonicalChatId: "slack:D1" },
+  origin: null,
+  child: {
+    status: "pending_root_delivery",
+    modelOverride: null,
+    providerOverride: null,
+    effortOverride: null,
+    thinkingLevel: null,
+    cleanContext: false,
+    agentId: null,
+  },
+};
+
+describe("ravi CLI in an agent turn: review fixes", () => {
+  it("B1: create-thread never echoes the caller's idempotency key, even a valid 200-character one", async () => {
+    const key = `k${"y".repeat(199)}`;
+    const socket = await gateway(() => Response.json(CREATE));
+    const result = await runCli(["sessions", "create-thread", "faz X", "--idempotency-key", key], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toContain("slkthr_req_1");
+    expect(result.stdout).not.toContain(key.slice(0, 30));
+    expect(result.stdout).not.toContain("outbox-key");
+    expect(result.stdout).toContain("MESMA --idempotency-key desta chamada");
+  }, 60_000);
+
+  it("B2: thread-send states the dedupe window for a keyed send and what to check after it", async () => {
+    const socket = await gateway(() =>
+      Response.json({
+        status: "published",
+        actionId: "thread.send",
+        requestId: "slkthr_req_1",
+        messageId: "msg_1",
+        reopened: false,
+        thread: { requestId: "slkthr_req_1", childSessionName: "main-t-1", status: "open" },
+        receipt: {
+          state: "queued",
+          messageId: "msg_1",
+          deduplicatedBy: "key",
+          idempotencyKey: "k-1",
+          dedupeWindowSeconds: 60,
+        },
+      }),
+    );
+    const result = await runCli(["sessions", "thread-send", "main-t-1", "faz X", "--idempotency-key", "k-1"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("em até 60 s não entrega de novo");
+    expect(result.stdout).toContain("ravi sessions read main-t-1");
+    expect(result.stdout).not.toContain("k-1");
+  }, 60_000);
+
+  it("B3: a report is never told to be repeated to see its detail", async () => {
+    const socket = await gateway(() =>
+      Response.json({
+        status: "published",
+        actionId: "thread.report",
+        requestId: "slkthr_req_1",
+        messageId: "msg_7",
+        parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+        handoffError: "db busy",
+      }),
+    );
+    const result = await runCli(["sessions", "report", "feito"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("não reenvie o relato");
+    expect(result.stdout).not.toContain("repita com --json");
+    expect(result.stdout).toContain("passe --json na próxima chamada");
+  }, 60_000);
+
+  it("B4: a stop request on a running job is not reported as stopped", async () => {
+    const socket = await gateway(() => Response.json({ id: "job_1", status: "running", killed: true }));
+    const result = await runCli(["jobs", "kill", "job_1"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toContain("pedido de interrupção enviado");
+    expect(result.stdout).not.toMatch(/\bparado\b/);
+    expect(result.stdout).toContain("ravi jobs wait job_1");
+  }, 60_000);
+
+  it("B5: a partial pr publish answer says INCOMPLETA and prints the JSON, not a confirmation", async () => {
+    const partial = { pr: { url: "https://github.com/filipexyz/ravi/pull/9" }, localSha: SHA, follow: {}, checks: {} };
+    const socket = await gateway(() => Response.json(partial));
+    const result = await runCli(
+      ["pr", "publish", "--repo", "filipexyz/ravi", "--base", "dev", "--expect-sha", SHA, "--execute"],
+      socket,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toContain("INCOMPLETA");
+    expect(result.stdout).not.toContain("publicado e conferido");
+    expect(result.stdout).toContain(JSON.stringify(partial, null, 2));
+  }, 60_000);
+
+  it("N2: RAVI_CLI_OUTPUT=json also prints an error as the JSON envelope on stdout", async () => {
+    const envelope = {
+      success: false,
+      op: "sessions handoff-ack",
+      error: {
+        code: "HANDOFF_NOT_FOUND",
+        message: "No handoff hof_zz.",
+        retryable: false,
+        cause: "No handoff hof_zz.",
+        context: { operation: "sessions handoff-ack" },
+      },
+      exitCode: 1,
+      outcome: "failed",
+    };
+    const socket = await gateway(() => Response.json(envelope, { status: 404 }));
+    const result = await runCli(["sessions", "handoff-ack", "hof_zz"], socket, { RAVI_CLI_OUTPUT: "json" });
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).error.code).toBe("HANDOFF_NOT_FOUND");
+    expect(result.stderr).not.toContain("ERRO");
+  }, 60_000);
+});

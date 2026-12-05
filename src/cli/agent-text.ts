@@ -31,8 +31,18 @@ const AUTOMATION_PRINCIPAL_ENV = "RAVI_AUTOMATION_PRINCIPAL";
 /** Set to `json` to keep the JSON output inside an agent turn (a script that parses it without `--json`). */
 export const CLI_OUTPUT_ENV = "RAVI_CLI_OUTPUT";
 
-/** Where the full detail lives; printed under every text answer. */
-const FULL_DETAIL = "detalhe completo: repita com --json";
+/** Where the full detail lives. A read can be repeated to see it; a write must not be repeated for that. */
+const FULL_DETAIL_READ = "detalhe completo: repita com --json";
+const FULL_DETAIL_WRITE =
+  "detalhe completo: passe --json na próxima chamada; este comando muda estado, não o repita só para ver detalhes";
+
+/**
+ * `RAVI_CLI_OUTPUT=json` in a process that holds a runtime context key: behave as if `--json` was passed, for the
+ * result and for errors (the envelope on stdout). The operator's terminal (no context key) is not affected.
+ */
+export function isJsonForcedByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[CLI_OUTPUT_ENV]?.trim().toLowerCase() === "json" && !!env.RAVI_CONTEXT_KEY?.trim();
+}
 
 /** True when this CLI process runs a command for an agent turn (not the operator's terminal, an app or a cron). */
 export function isAgentTurnTextOutput(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -45,7 +55,12 @@ export function isAgentTurnTextOutput(env: NodeJS.ProcessEnv = process.env): boo
 }
 
 type Rec = Record<string, unknown>;
-type Renderer = (payload: Rec, input: Rec) => string[] | null;
+/**
+ * Lines to print, null to print the JSON as before, or `incomplete`: the answer lacks what the fact needs, so the
+ * text says so and what to check, and the JSON follows it unchanged (no claim from a partial answer, no fact lost).
+ */
+type RenderResult = string[] | null | { incomplete: string[] };
+type Renderer = (payload: Rec, input: Rec) => RenderResult;
 
 function isRec(value: unknown): value is Rec {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -85,7 +100,15 @@ function runtimeLabel(child: Rec): string | null {
 
 const renderCreateThread: Renderer = (p, input) => {
   const requestId = str(p.requestId);
-  if (!requestId || !isRec(p.child)) return null;
+  if (
+    !requestId ||
+    p.status !== "queued" ||
+    p.queued !== true ||
+    !isRec(p.child) ||
+    !str(p.child.status) ||
+    typeof p.publishPending !== "boolean"
+  )
+    return null;
   const replayed = p.replayed === true;
   const title = str(p.title) ? ` "${one(p.title, 120)}"` : "";
   const lines = [
@@ -93,13 +116,14 @@ const renderCreateThread: Renderer = (p, input) => {
       ? `thread já pedida${title}: ${requestId} · recibo: duplicate (nada novo foi criado)`
       : `thread pedida${title}: ${requestId} · recibo: queued`,
   ];
-  // The payload's own key names the outbox job: printed as --idempotency-key it would create a second thread.
-  const callerKey = str(input.idempotencyKey);
+  // Never print a key: the payload's own key names the outbox job, and the caller's key, shortened or retyped,
+  // names another request. Either one passed back as --idempotency-key creates a second thread.
+  const callerKey = typeof input.idempotencyKey === "string" && input.idempotencyKey.trim() !== "";
   if (!replayed) {
     lines.push(
       callerKey
-        ? `repetir com --idempotency-key ${one(callerKey, 120)} é seguro: devolve este pedido`
-        : "sem --idempotency-key: repetir a mesma mensagem só devolve este pedido por 2 min e enquanto ele está vivo; para repetir depois, passe --idempotency-key",
+        ? "repetir é seguro só com a MESMA --idempotency-key desta chamada, sem mudar nada: devolve este pedido"
+        : "sem --idempotency-key: repetir a mesma mensagem só devolve este pedido por 2 min e enquanto ele está vivo; depois disso confira com ravi sessions threads antes de repetir",
     );
   }
   const runtime = runtimeLabel(p.child);
@@ -113,26 +137,33 @@ const renderCreateThread: Renderer = (p, input) => {
 
 const renderThreadSend: Renderer = (p) => {
   const messageId = str(p.messageId);
-  if (!messageId || !isRec(p.thread)) return null;
+  if (!messageId || p.status !== "published" || !isRec(p.thread)) return null;
   const thread = p.thread;
   const target = str(thread.childSessionName) ?? str(thread.requestId) ?? str(p.requestId) ?? "thread";
-  const receipt = isRec(p.receipt) ? p.receipt : null;
-  const state = receipt && str(receipt.state) ? receipt.state : "published";
-  const first = [`instrução na fila da thread ${one(target, 120)} · recibo: ${state} · mensagem ${messageId}`];
+  const receipt =
+    isRec(p.receipt) && (p.receipt.state === "queued" || p.receipt.state === "duplicate") ? p.receipt : null;
+  const check = `ravi sessions read ${one(target, 120)} --count 3`;
+  const first = receipt
+    ? [`instrução na fila da thread ${one(target, 120)} · recibo: ${receipt.state} · mensagem ${messageId}`]
+    : // A daemon without the receipt only says it published: no queue receipt and no dedupe promise.
+      [`instrução publicada para a thread ${one(target, 120)} · mensagem ${messageId} · sem recibo de fila`];
   if (str(thread.status)) first.push(`thread ${thread.status}`);
   const lines = [first.join(" · ")];
   if (p.reopened === true) lines.push("a thread estava fechada e foi reaberta por esta mensagem");
   else if (p.continued === true) lines.push("a thread parada foi retomada por esta mensagem (--continue)");
   if (receipt) {
-    const key = str(receipt.idempotencyKey);
+    // The stream deduplicates keyed and unkeyed sends for the same window: past it a repeat delivers again.
+    const how = receipt.deduplicatedBy === "key" ? "com a MESMA --idempotency-key desta chamada" : "com o mesmo texto";
     const window = typeof receipt.dedupeWindowSeconds === "number" ? receipt.dedupeWindowSeconds : null;
     lines.push(
-      key
-        ? `repetir com --idempotency-key ${one(key, 120)} é seguro: não entrega de novo`
-        : `repetir o mesmo texto${window ? ` em até ${window} s` : ""} é seguro: não entrega de novo`,
+      window
+        ? `repetir ${how} em até ${window} s não entrega de novo; depois disso entrega de novo: confira com ${check} antes de repetir`
+        : `antes de repetir, confira com ${check}: o recibo não diz por quanto tempo a repetição é segura`,
     );
     if (receipt.confirmedAfterTimeout === true)
       lines.push("a primeira publicação demorou; a fila confirmou que a instrução entrou uma vez só");
+  } else {
+    lines.push(`antes de repetir, confira com ${check}: sem recibo não há garantia contra entrega duplicada`);
   }
   const decisions = Array.isArray(p.openDecisionWaits) ? p.openDecisionWaits.filter(isRec) : [];
   if (decisions.length > 0)
@@ -186,7 +217,7 @@ const renderHandoffAck: Renderer = (p) => {
 const renderReport: Renderer = (p) => {
   const messageId = str(p.messageId);
   const parent = sessionLabel(p.parentSession);
-  if (!messageId || !parent) return null;
+  if (!messageId || !parent || p.status !== "published") return null;
   if (str(p.runId))
     return [`relato entregue ao pai ${one(parent, 120)} · run ${one(p.runId, 80)} · mensagem ${messageId}`];
   const lines = [`relato entregue ao pai ${one(parent, 120)} · mensagem ${messageId}`];
@@ -229,7 +260,17 @@ const renderReport: Renderer = (p) => {
 const renderCloseThread: Renderer = (p) => {
   const child = sessionLabel(p.childSession);
   const parent = sessionLabel(p.parentSession);
-  if (!child || !parent || !isRec(p.parentReturn) || typeof p.changed !== "boolean") return null;
+  if (
+    !child ||
+    !parent ||
+    p.status !== "closed" ||
+    !isRec(p.parentReturn) ||
+    typeof p.parentReturn.requested !== "boolean" ||
+    typeof p.parentReturn.delivered !== "boolean" ||
+    typeof p.parentReturn.pending !== "boolean" ||
+    typeof p.changed !== "boolean"
+  )
+    return null;
   const ret = p.parentReturn;
   const returned =
     ret.requested !== true
@@ -248,13 +289,33 @@ const renderCloseThread: Renderer = (p) => {
 };
 
 const renderPrPublish: Renderer = (p) => {
-  if (!isRec(p.pr) || !isRec(p.follow) || !isRec(p.checks)) return null;
-  const url = str(p.pr.url);
+  const pr = isRec(p.pr) ? p.pr : {};
+  const follow = isRec(p.follow) ? p.follow : {};
+  const checks = isRec(p.checks) ? p.checks : {};
+  const url = str(pr.url);
   const localSha = str(p.localSha);
-  if (!url || !localSha) return null;
+  // Each claim needs its own evidence: the remote head equal to the local one, a ready PR, a verified follow.
+  const missing = [
+    url ? null : "pr.url",
+    typeof pr.number === "number" ? null : "pr.number",
+    pr.ready === true ? null : "pr.ready",
+    localSha ? null : "localSha",
+    localSha && str(p.remoteSha) === localSha ? null : "remoteSha igual ao localSha",
+    str(follow.triggerId) ? null : "follow.triggerId",
+    str(follow.replySession) ? null : "follow.replySession",
+    str(follow.verifiedAt) ? null : "follow.verifiedAt",
+    str(checks.state) ? null : "checks.state",
+  ].filter((field): field is string => !!field);
+  if (missing.length > 0)
+    return {
+      incomplete: [
+        `pr publish: resposta INCOMPLETA, não confirma publicação nem follow do CI; faltam: ${missing.join(", ")}`,
+        `confira antes de seguir: gh pr view ${typeof pr.number === "number" ? pr.number : "<branch>"} --json headRefOid,isDraft e ravi pr publish com a mesma --expect-sha --dry-run --json`,
+      ],
+    };
   return [
-    `PR ${p.pr.reused === true ? "atualizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido · pronta para revisão`,
-    `CI: ${one(p.checks.state, 20)} (${typeof p.checks.count === "number" ? p.checks.count : "?"} checks) · follow do CI verificado em ${one(p.follow.replySession, 120)} (trigger ${one(p.follow.triggerId, 80)})`,
+    `PR ${pr.reused === true ? "atualizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido · pronta para revisão`,
+    `CI: ${one(checks.state, 20)} (${typeof checks.count === "number" ? checks.count : "?"} checks) · follow do CI verificado em ${one(follow.replySession, 120)} (trigger ${one(follow.triggerId, 80)})`,
     `${one(p.repo, 120)}: ${one(p.head, 120)} → ${one(p.base, 120)} · publicação ${one(p.publicationId, 80)}`,
   ];
 };
@@ -313,7 +374,13 @@ const renderJobsWait: Renderer = (p) => {
 
 const renderJobsKill: Renderer = (p) => {
   if (!str(p.id) || !str(p.status) || typeof p.killed !== "boolean") return null;
-  return [`job ${one(p.id, 80)}: ${p.killed ? "parado" : "nada a parar"} (${one(p.status, 20)})`];
+  // `killed: true` means the stop request was sent to the process owner; `status` was read before it.
+  return p.killed
+    ? [
+        `job ${one(p.id, 80)}: pedido de interrupção enviado, ainda não confirmado (último status: ${one(p.status, 20)})`,
+        `confirme o fim com ravi jobs wait ${one(p.id, 80)} ou ravi jobs show ${one(p.id, 80)}`,
+      ]
+    : [`job ${one(p.id, 80)}: nada a parar, já terminou (${one(p.status, 20)})`];
 };
 
 /** Fatia 1: the commands agents call most. Keyed by `<group path> <command>` as in `commandOperation`. */
@@ -331,6 +398,9 @@ const RENDERERS: Record<string, Renderer> = {
   "jobs wait": renderJobsWait,
   "jobs kill": renderJobsKill,
 };
+
+/** Reads can be repeated with --json to see the detail; every other renderer is a write. */
+const READ_OPS = new Set(["sessions handoffs", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
 
 export function hasAgentTextRenderer(op: string): boolean {
   return Object.hasOwn(RENDERERS, op);
@@ -351,15 +421,17 @@ export function renderAgentSuccessText(op: string, body: string, input: Rec = {}
     return null;
   }
   if (!isRec(payload)) return null;
-  let lines: string[] | null;
+  let result: RenderResult;
   try {
-    lines = renderer(payload, input);
+    result = renderer(payload, input);
   } catch {
     // no-cause: A payload the renderer cannot read falls back to the JSON, which carries every field.
     return null;
   }
-  if (!lines || lines.length === 0 || !lines[0]?.trim()) return null;
-  return `${[...lines, FULL_DETAIL].join("\n")}\n`;
+  if (result && !Array.isArray(result))
+    return `${[...result.incomplete, JSON.stringify(payload, null, 2)].join("\n")}\n`;
+  if (!result || result.length === 0 || !result[0]?.trim()) return null;
+  return `${[...result, READ_OPS.has(op) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE].join("\n")}\n`;
 }
 
 /**

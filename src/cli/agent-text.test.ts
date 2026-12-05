@@ -232,7 +232,7 @@ const CASES: Array<{
     input: { idempotencyKey: "my-key" },
     first: ["slkthr_req_1", "recibo: queued"],
     anywhere: [
-      "--idempotency-key my-key",
+      "MESMA --idempotency-key desta chamada",
       "codex",
       "gpt-6.2-astra",
       "effort high",
@@ -244,7 +244,14 @@ const CASES: Array<{
     op: "sessions thread-send",
     payload: threadSend,
     first: ["main-t-1", "recibo: queued", "msg_42"],
-    anywhere: ["fix-1369", "dec_9", "decisions answer", "https://x.slack.com/archives/D1/p12"],
+    anywhere: [
+      "em até 60 s não entrega de novo",
+      "depois disso entrega de novo",
+      "ravi sessions read main-t-1",
+      "dec_9",
+      "decisions answer",
+      "https://x.slack.com/archives/D1/p12",
+    ],
   },
   {
     op: "sessions handoffs",
@@ -301,11 +308,13 @@ const CASES: Array<{
   },
   {
     op: "jobs kill",
-    payload: { id: "job_1", status: "killed", killed: true },
-    first: ["job_1", "parado"],
-    anywhere: [],
+    payload: { id: "job_1", status: "running", killed: true },
+    first: ["job_1", "pedido de interrupção enviado", "último status: running"],
+    anywhere: ["ravi jobs wait job_1"],
   },
 ];
+
+const READS = new Set(["sessions handoffs", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
 
 describe("agent text per command", () => {
   for (const testCase of CASES) {
@@ -316,9 +325,59 @@ describe("agent text per command", () => {
       const [first] = text!.split("\n");
       for (const fact of testCase.first) expect(first).toContain(fact);
       for (const fact of testCase.anywhere) expect(text).toContain(fact);
-      expect(text!.trimEnd().endsWith("--json")).toBe(true);
+      expect(text!.trimEnd().split("\n").at(-1)).toContain("--json");
+      // A write is never told to be repeated to read its detail (it would write again).
+      expect(text!.includes("repita com --json")).toBe(READS.has(testCase.op));
     });
   }
+
+  it("prints no idempotency key, even a valid 200-character one the caller passed (B1)", () => {
+    const key = `k${"x".repeat(199)}`;
+    const create = renderAgentSuccessText("sessions create-thread", JSON.stringify(createThread), {
+      idempotencyKey: key,
+    })!;
+    expect(create).not.toContain(key.slice(0, 40));
+    const send = renderAgentSuccessText("sessions thread-send", JSON.stringify(threadSend), { idempotencyKey: key })!;
+    expect(send).not.toContain("fix-1369");
+    expect(send).not.toContain(key.slice(0, 40));
+  });
+
+  it("a thread-send from a daemon without a receipt makes no receipt or dedupe claim (B5)", () => {
+    const { receipt: _receipt, ...old } = threadSend as Record<string, unknown>;
+    const text = renderAgentSuccessText("sessions thread-send", JSON.stringify(old))!;
+    expect(text).not.toContain("recibo:");
+    expect(text).toContain("sem recibo de fila");
+    expect(text).not.toContain("não entrega de novo");
+  });
+
+  it("a partial pr publish answer confirms nothing and keeps the JSON (B5)", () => {
+    const partial = { pr: { url: "https://github.com/filipexyz/ravi/pull/9" }, localSha: sha, follow: {}, checks: {} };
+    const text = renderAgentSuccessText("pr publish", JSON.stringify(partial))!;
+    expect(text.split("\n")[0]).toContain("INCOMPLETA");
+    expect(text).not.toContain("publicado e conferido");
+    expect(text).not.toContain("verificado");
+    expect(text).toContain("remoteSha igual ao localSha");
+    expect(text).toContain(JSON.stringify(partial, null, 2));
+    const mismatched = { ...prPublish, remoteSha: "d".repeat(40) };
+    expect(renderAgentSuccessText("pr publish", JSON.stringify(mismatched))!).toContain("INCOMPLETA");
+  });
+
+  it("a partial create-thread answer is not a queued receipt (B5)", () => {
+    expect(renderAgentSuccessText("sessions create-thread", JSON.stringify({ requestId: "r", child: {} }))).toBeNull();
+    expect(
+      renderAgentSuccessText("sessions create-thread", JSON.stringify({ ...createThread, status: "failed" })),
+    ).toBeNull();
+  });
+
+  it("a stop request is not reported as a stopped job; a finished job is nothing to stop (B4)", () => {
+    const sent = renderAgentSuccessText("jobs kill", JSON.stringify({ id: "job_1", status: "running", killed: true }))!;
+    expect(sent).not.toMatch(/\bparado\b/);
+    const done = renderAgentSuccessText(
+      "jobs kill",
+      JSON.stringify({ id: "job_1", status: "succeeded", killed: false }),
+    )!;
+    expect(done.split("\n")[0]).toContain("nada a parar");
+  });
 
   it("never prints the payload's outbox key as the caller's --idempotency-key", () => {
     const text = renderAgentSuccessText("sessions create-thread", JSON.stringify(createThread), {})!;

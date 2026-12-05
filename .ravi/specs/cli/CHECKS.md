@@ -297,4 +297,8 @@ test identity and platform evidence, not only totals.
   app, a shell cron, a key without a session and `RAVI_CLI_OUTPUT=json` keep JSON; an empty gateway answer exits
   non-zero saying it may have run; a secret in an error cause does not reach the text. Turning the gate off,
   ignoring `--json`, dropping the error text or the may-have-run line, or printing the outbox key as the caller's
-  `--idempotency-key` makes a test fail.
+  `--idempotency-key` makes a test fail. The same suites prove, through the real CLI process, that no idempotency
+  key is echoed (a valid 200-character one included), a keyed thread-send states its 60 s window and the read to
+  check after it, a write is never told to be repeated to see detail, a running job's stop request is not reported
+  as stopped, a partial `pr publish` answer says INCOMPLETA with the JSON, a thread-send without a receipt makes no
+  receipt claim, and `RAVI_CLI_OUTPUT=json` prints an error envelope on stdout; each guard has a killed mutant.

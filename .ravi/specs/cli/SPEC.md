@@ -268,10 +268,18 @@ details and policy outcome:
   makes a repeat safe and the next step. The text MUST NOT carry a field the
   JSON did not, a payload without the expected shape MUST fall back to the
   JSON, and an error prints its code first, then whether it may have run and
-  what to check before repeating, with the same exit code. `--json` output, the
-  gateway, the SDK and the OpenAPI do not change; `--json` stays the only
-  contract for scripts, crons and apps. The operator's terminal keeps its
-  output.
+  what to check before repeating, with the same exit code. A claim needs its
+  evidence in the answer (a remote head equal to the local one and a verified
+  follow for `pr publish`, a queue receipt for `thread-send`); a partial answer
+  says it is incomplete, what to check, and prints the JSON. The text MUST NOT
+  print an idempotency key (a shortened or retyped key names another request)
+  and MUST state a dedupe window when the receipt has one. Only reads say
+  "repeat with --json"; a write says to pass `--json` on the next call. A stop
+  request is not a stopped job. `--json` output, the gateway, the SDK and the
+  OpenAPI do not change; `--json` stays the only contract for scripts, crons
+  and apps. `RAVI_CLI_OUTPUT=json` in a process with a runtime context key
+  behaves as `--json` for the result and for errors. The operator's terminal
+  keeps its output.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution

@@ -62,7 +62,7 @@ import {
   type RemoteDispatchResult,
   type RemoteGatewayConfig,
 } from "./remote-gateway.js";
-import { isAgentTurnTextOutput, renderAgentSuccessText } from "./agent-text.js";
+import { isAgentTurnTextOutput, isJsonForcedByEnv, renderAgentSuccessText } from "./agent-text.js";
 
 type CommandClass = new () => object;
 
@@ -498,7 +498,7 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
   if (remoteError) {
     renderContractError(remoteError, input.input.json === true);
     // The agent text already carries the next step and the request id.
-    const next = input.input.json === true || agentText ? null : remoteNextStepLine(remoteError);
+    const next = input.input.json === true || agentText || isJsonForcedByEnv() ? null : remoteNextStepLine(remoteError);
     if (next) console.error(next);
     process.exit(remoteError.exitCode);
   }
