@@ -2626,8 +2626,7 @@ export class RuntimeSessionDispatcher {
 
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
-      const refreshedStash = withRuntimeRestartNotice(this.stashedMessages.get(sessionName) ?? [], reason);
-      if (refreshedStash.length > 0) this.stashedMessages.set(sessionName, refreshedStash);
+      const refreshedStash = this.stashedMessages.get(sessionName) ?? [];
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
       if (!refreshedPrompt) {
         return;
@@ -3987,17 +3986,16 @@ export function runtimeRestartNotice(reason: string): string | undefined {
 }
 
 /**
- * The stash a restart re-injects, with the runtime notice appended to the first
- * message the model will read. Idempotent, and a no-op for restarts that did not
- * cut a running turn.
+ * The stash a restart re-injects, every message marked with the runtime notice. The
+ * notice is not written into any one message: the generator may deliver a human message
+ * before an older background one (`prioritizeHumanRuntimeMessages`), so it is appended
+ * at delivery, once, to the first turn that actually reaches the model. A no-op for
+ * restarts that did not cut a running turn.
  */
 export function withRuntimeRestartNotice(messages: RuntimeUserMessage[], reason: string): RuntimeUserMessage[] {
   const notice = runtimeRestartNotice(reason);
-  const [first, ...rest] = messages;
-  if (!notice || !first) return messages;
-  const content = first.message.content;
-  if (typeof content !== "string" || content.includes(RUNTIME_INTERRUPT_NOTICE_MARKER)) return messages;
-  return [{ ...first, message: { ...first.message, content: `${content}\n\n${notice}` } }, ...rest];
+  if (!notice || messages.length === 0) return messages;
+  return messages.map((message) => ({ ...message, runtimeRestartNotice: notice }));
 }
 
 /** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */

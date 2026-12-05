@@ -1311,15 +1311,20 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     const recovery = dispatcher as unknown as {
       restartStashedSession(sessionName: string, reason: string): Promise<void>;
     };
-    const surfaced =
-      "[session surface] This turn came from a Slack chat. A normal reply returns there.\nluis: atualizar*";
-    const stash = (name: string) =>
-      dispatcher.stashedMessages.set(name, [
-        createQueuedRuntimeUserMessage({ prompt: surfaced, _agentId: "main" }),
-        createQueuedRuntimeUserMessage({ prompt: "segunda mensagem", _agentId: "main" }),
-      ]);
+    const human = () =>
+      createQueuedRuntimeUserMessage({
+        prompt: "[session surface] This turn came from a Slack chat. A normal reply returns there.\nluis: pode seguir",
+        _agentId: "main",
+        source: { channel: "slack", accountId: "ravi-slack", chatId: "D1", actorType: "contact", contactId: "c-luis" },
+      });
+    const background = () =>
+      createQueuedRuntimeUserMessage({
+        prompt: "[System] Inform: thread concluída",
+        _agentId: "main",
+        _heartbeat: true,
+      });
     // What the model actually reads: the generator re-injects the stash the restart left behind.
-    const firstDelivered = async (name: string): Promise<string> => {
+    const deliveredTurns = async (name: string, turns: number): Promise<string[]> => {
       const session = {
         sessionKey: `agent:main:${name}`,
         agentId: "main",
@@ -1344,41 +1349,66 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
         session,
         stashedMessages: dispatcher.stashedMessages,
       });
-      const next = await generator.next();
+      const delivered: string[] = [];
+      for (let turn = 0; turn < turns; turn++) {
+        const next = await generator.next();
+        const content = next.value?.message.content;
+        delivered.push(typeof content === "string" ? content : "");
+        session.onTurnComplete?.();
+      }
       session.done = true;
-      const content = next.value?.message.content;
-      return typeof content === "string" ? content : "";
+      session.pushMessage?.();
+      return delivered;
     };
+    const count = (text: string) => text.split(RUNTIME_INTERRUPT_NOTICE_MARKER).length - 1;
 
-    for (const reason of [
-      "recoverable_interrupt_failure",
-      "idle_gap_stuck",
-      "stuck_session_reclaim",
-      "provider_turn_inactive",
-    ]) {
-      const name = `cut-${reason}`;
-      stash(name);
-      await recovery.restartStashedSession(name, reason);
-      const delivered = await firstDelivered(name);
-      expect(delivered).toContain(RUNTIME_INTERRUPT_NOTICE_MARKER);
-      expect(delivered).toContain(runtimeRestartNotice(reason)!);
-      expect(delivered).toContain("luis: atualizar*");
-      // The surface line still opens the turn; the notice never displaces it.
-      expect(delivered.startsWith("[session surface]")).toBe(true);
-      expect(delivered.split(RUNTIME_INTERRUPT_NOTICE_MARKER).length - 1).toBe(1);
+    // The reason the model reads is the real one, pinned per reason.
+    const pinned: Record<string, string> = {
+      recoverable_interrupt_failure: "interrompida pelo runtime para entregar esta mensagem nova",
+      idle_gap_stuck: "parou de receber as mensagens da fila (idle_gap_stuck)",
+      stuck_session_reclaim: "porque ela travou (stuck_session_reclaim)",
+      provider_turn_inactive: "o provider ficou sem atividade (provider_turn_inactive)",
+    };
+    for (const [reason, phrase] of Object.entries(pinned)) {
+      expect(runtimeRestartNotice(reason)).toContain(phrase);
+      expect(runtimeRestartNotice(reason)).toContain("Ninguém recusou nada");
     }
 
-    // A restart that cut nothing (a model change) carries no notice.
-    stash("model-change");
-    await recovery.restartStashedSession("model-change", "model_change_restart");
-    expect(await firstDelivered("model-change")).not.toContain(RUNTIME_INTERRUPT_NOTICE_MARKER);
+    const shapes: Array<[string, () => RuntimeUserMessage[], number]> = [
+      // A background message first and a human one after: the human is delivered first.
+      ["background-then-human", () => [background(), human()], 2],
+      ["human-then-background", () => [human(), background()], 2],
+      ["only-background", () => [background()], 1],
+      ["only-human", () => [human()], 1],
+    ];
+    for (const reason of Object.keys(pinned)) {
+      for (const [shape, build, turns] of shapes) {
+        const name = `cut-${reason}-${shape}`;
+        dispatcher.stashedMessages.set(name, build());
+        await recovery.restartStashedSession(name, reason);
+        const delivered = await deliveredTurns(name, turns);
+        // The first turn that reaches the model carries the notice, with the surface line still first.
+        expect(count(delivered[0]!)).toBe(1);
+        expect(delivered[0]).toContain(pinned[reason]!);
+        expect(delivered[0]!.startsWith("[System]") || delivered[0]!.startsWith("[session surface]")).toBe(true);
+        // ... and no later turn repeats it.
+        for (const later of delivered.slice(1)) expect(count(later)).toBe(0);
+      }
+    }
 
-    // Idempotent across repeated restarts of the same stash.
-    const twice = withRuntimeRestartNotice(
-      withRuntimeRestartNotice([createQueuedRuntimeUserMessage({ prompt: "x", _agentId: "main" })], "idle_gap_stuck"),
-      "idle_gap_stuck",
-    );
-    expect(twice[0]?.message.content).toBe(`x\n\n${runtimeRestartNotice("idle_gap_stuck")}`);
+    // The case of the incident: the human message overtakes an older background one and still gets the notice.
+    dispatcher.stashedMessages.set("incident", [background(), human()]);
+    await recovery.restartStashedSession("incident", "idle_gap_stuck");
+    const [first] = await deliveredTurns("incident", 1);
+    expect(first).toContain("luis: pode seguir");
+    expect(first).not.toContain("thread concluída");
+    expect(count(first!)).toBe(1);
+
+    // A restart that cut nothing (a model change) carries no notice; an empty stash stays empty.
+    dispatcher.stashedMessages.set("model-change", [human()]);
+    await recovery.restartStashedSession("model-change", "model_change_restart");
+    expect(count((await deliveredTurns("model-change", 1))[0]!)).toBe(0);
+    expect(withRuntimeRestartNotice([], "idle_gap_stuck")).toEqual([]);
     expect(runtimeRestartNotice("model_change_restart")).toBeUndefined();
   });
 

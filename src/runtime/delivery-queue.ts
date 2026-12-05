@@ -959,6 +959,24 @@ export function getRuntimeMessagesAfterTurn(
   return session.pendingMessages.filter((message) => !message.pendingId || !yieldedIds.has(message.pendingId));
 }
 
+/**
+ * A restart that cut a running turn marks every message it re-injects. The first turn the
+ * generator actually delivers carries the notice, once, whatever message the priority order
+ * picked; the mark is then cleared from everything still queued, so no later turn repeats it.
+ */
+export function withDeliveredRuntimeRestartNotice(
+  session: Pick<RuntimeHostStreamingSession, "pendingMessages">,
+  deliverable: RuntimeUserMessage[],
+  combined: string,
+): string {
+  const notice =
+    deliverable.find((message) => message.runtimeRestartNotice)?.runtimeRestartNotice ??
+    session.pendingMessages.find((message) => message.runtimeRestartNotice)?.runtimeRestartNotice;
+  if (!notice) return combined;
+  for (const message of [...deliverable, ...session.pendingMessages]) delete message.runtimeRestartNotice;
+  return `${combined}\n\n${notice}`;
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
@@ -1096,7 +1114,11 @@ export async function* createRuntimeMessageGenerator({
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
     session.currentTurnYieldContinuationId = undefined;
-    const combined = combineSessionSurfacePromptContents(deliverable.map((message) => message.message.content));
+    const combined = withDeliveredRuntimeRestartNotice(
+      session,
+      deliverable,
+      combineSessionSurfacePromptContents(deliverable.map((message) => message.message.content)),
+    );
     log.info("Generator: yielding", {
       sessionName,
       count: deliverable.length,
