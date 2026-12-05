@@ -136,3 +136,16 @@ export function consoleRefusalNextStep(refusal: ConsoleRefusal): string | undefi
 
 /** The title of a refusal whose reason this CLI does not know (a newer Console). It never repeats the reason. */
 export const UNKNOWN_REASON_TITLE = "Console refused the request for a reason this CLI version does not know.";
+
+/**
+ * The codes a Console refusal can carry. The producer (`cloudErrorToContractError`) stamps only these and the reader of
+ * the envelope (the remote gateway) reads the stamp only on these: one list, so a stamp on any other code is ignored.
+ */
+export const CONSOLE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "PAYLOAD_INVALID",
+  "PROJECT_ACCESS_DENIED",
+  "ORG_ACCESS_DENIED",
+  "PUBLISH_NOT_ALLOWED",
+  "CONFLICT",
+  "NOT_FOUND",
+]);

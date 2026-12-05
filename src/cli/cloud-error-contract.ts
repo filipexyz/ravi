@@ -24,19 +24,10 @@ import {
   consoleRefusalNextStep,
   describeConsoleRefusal,
   projectConsoleRefusal,
+  CONSOLE_REFUSAL_CODES,
   UNKNOWN_REASON_TITLE,
   type ConsoleRefusal,
 } from "./console-refusal.js";
-
-/** Codes where the Console says which rule refused; the others keep their catalog copy. */
-const REFUSAL_CODES: ReadonlySet<string> = new Set([
-  "PAYLOAD_INVALID",
-  "PROJECT_ACCESS_DENIED",
-  "ORG_ACCESS_DENIED",
-  "PUBLISH_NOT_ALLOWED",
-  "CONFLICT",
-  "NOT_FOUND",
-]);
 
 /**
  * The Console answered with a reason of its own (a refusal), whether or not Ravi knows the reason. The response is then a
@@ -44,7 +35,7 @@ const REFUSAL_CODES: ReadonlySet<string> = new Set([
  * always marked as discarded.
  */
 function consoleNamedAReason(error: CloudAuthError): boolean {
-  if (error.status === undefined || !REFUSAL_CODES.has(error.code)) return false;
+  if (error.status === undefined || !CONSOLE_REFUSAL_CODES.has(error.code)) return false;
   if (error.consoleNamedReason === true) return true;
   const reason = error.details?.reason;
   return typeof reason === "string" && reason.trim() !== "";
@@ -54,7 +45,7 @@ function consoleNamedAReason(error: CloudAuthError): boolean {
 function consoleRefusalOf(error: CloudAuthError): ConsoleRefusal | undefined {
   // An error built on this machine (no HTTP status) never reached the Console: it is not "the Console refused it".
   if (error.status === undefined) return undefined;
-  return REFUSAL_CODES.has(error.code) ? projectConsoleRefusal(error.details) : undefined;
+  return CONSOLE_REFUSAL_CODES.has(error.code) ? projectConsoleRefusal(error.details) : undefined;
 }
 
 export function commandOperation(group: string, command: string): string {

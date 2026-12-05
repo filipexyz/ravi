@@ -4,6 +4,7 @@ import { CloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
 import { remoteGatewayErrorToContractError } from "./remote-gateway.js";
 import { contractErrorResponse } from "../sdk/gateway/errors.js";
+import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE } from "./agent-contract.js";
 import {
   consoleRefusalNextStep,
   describeConsoleRefusal,
@@ -544,7 +545,6 @@ describe("the Console's refusal is decided by a structured stamp, never by a phr
           for (const message of ["Missing input", ""]) {
             for (const issue of [false, true]) {
               for (const method of ["json", "bytes", "authority"] as const) {
-                if (method === "authority" && status === 404) continue; // the authority document reads 404 as its own thing
                 const error = await call(clientFor(place(position, code, reason, message, issue), status), method);
                 expect(error.consoleNamedReason).toBe(true);
                 const contract = cloudErrorToContractError("pages domains", error);
@@ -572,7 +572,7 @@ describe("the Console's refusal is decided by a structured stamp, never by a phr
         }
       }
     }
-    expect(calls).toBeGreaterThan(1400);
+    expect(calls).toBe(1728);
   });
 
   it("a phrase of the catalog quoted in an ordinary validation changes nothing: no stamp, no refusal", async () => {
@@ -630,5 +630,61 @@ describe("the Console's refusal is decided by a structured stamp, never by a phr
       new CloudAuthError("PAYLOAD_INVALID", "Missing --slug. Pass one.", { details: { reason: "future_reason" } }),
     ).envelope().error;
     expect(envelope.consoleRefusal).toBeUndefined();
+  });
+});
+
+describe("the stamp is read only on the six refusal codes, on both sides of the gateway", () => {
+  const OTHER_CODES = [
+    ["VALIDATION_ERROR", CONTRACT_EXIT_USAGE],
+    ["PERMISSION_DENIED", CONTRACT_EXIT_POLICY],
+    ["SERVER_UNAVAILABLE", CONTRACT_EXIT_ERROR],
+    ["RATE_LIMITED", CONTRACT_EXIT_ERROR],
+    ["AUTH_EXPIRED", CONTRACT_EXIT_ERROR],
+    ["DOMAIN_SETUP_REQUIRED", CONTRACT_EXIT_ERROR],
+    ["UNHANDLED_ERROR", CONTRACT_EXIT_ERROR],
+  ] as const;
+  const readBack = (code: string, exitCode: number, stamp: boolean) =>
+    remoteGatewayErrorToContractError("pages domains", {
+      status: 422,
+      ok: false,
+      body: JSON.stringify({
+        success: false,
+        op: "pages domains",
+        exitCode,
+        outcome: code === "PERMISSION_DENIED" ? "denied" : exitCode === CONTRACT_EXIT_USAGE ? "usage_error" : "failed",
+        error: {
+          code,
+          message: "Review fixture",
+          retryable: false,
+          issues: [{ path: ["name"], code: "too_short", message: "Name required" }],
+          ...(stamp ? { consoleRefusal: true } : {}),
+        },
+      }),
+      contentType: "application/json",
+    })!.envelope().error;
+
+  it("a stamp forged on any other code changes nothing: same title, same issues, no stamp relayed", () => {
+    for (const [code, exitCode] of OTHER_CODES) {
+      const plain = readBack(code, exitCode, false);
+      const forged = readBack(code, exitCode, true);
+      expect({ code, message: forged.message }).toEqual({ code, message: plain.message });
+      expect({ code, issues: forged.issues }).toEqual({ code, issues: plain.issues });
+      expect({ code, stamp: forged.consoleRefusal }).toEqual({ code, stamp: undefined });
+    }
+    expect(readBack("VALIDATION_ERROR", CONTRACT_EXIT_USAGE, true).message).toBe("name: Name required");
+  });
+
+  it("the producer stamps only the codes of the list", () => {
+    for (const code of ["SERVER_UNAVAILABLE", "RATE_LIMITED", "AUTH_EXPIRED", "DOMAIN_SETUP_REQUIRED"] as const) {
+      const envelope = cloudErrorToContractError(
+        "pages domains",
+        new CloudAuthError(code, "x", {
+          status: 400,
+          details: { reason: "future_reason" },
+          consoleNamedReason: true,
+        }),
+      ).envelope().error;
+      expect({ code, stamp: envelope.consoleRefusal }).toEqual({ code, stamp: undefined });
+    }
   });
 });
