@@ -117976,14 +117976,21 @@ class RaviSchemas {
           "additionalProperties": false,
           "properties": {
             "activity": {
+              "enum": [
+                "running",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "activityDetail": {
               "anyOf": [
                 {
                   "enum": [
                     "starting",
                     "turn",
                     "tool",
-                    "compacting",
-                    "resuming"
+                    "compacting"
                   ],
                   "type": "string"
                 },
@@ -117992,7 +117999,7 @@ class RaviSchemas {
                 }
               ]
             },
-            "ahead": {
+            "activitySince": {
               "anyOf": [
                 {
                   "type": "number"
@@ -118002,16 +118009,10 @@ class RaviSchemas {
                 }
               ]
             },
-            "heldMessages": {
-              "type": "number"
-            },
-            "liveKnown": {
-              "type": "boolean"
-            },
-            "position": {
+            "activityUnknownReason": {
               "anyOf": [
                 {
-                  "type": "number"
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -118038,6 +118039,195 @@ class RaviSchemas {
                 }
               ]
             },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "behindOwnTurn": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "noCredential": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "since": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "provider",
+                        "model"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendingStart": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lane": {
+                          "enum": [
+                            "interactive",
+                            "background"
+                          ],
+                          "type": "string"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lane",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "claimed": {
+                          "type": "number"
+                        },
+                        "closing": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "eligible": {
+                          "type": "number"
+                        },
+                        "lane": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "interactive",
+                                "background"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "oldestSince": {
+                          "type": "number"
+                        },
+                        "position": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "eligible",
+                        "claimed",
+                        "closing",
+                        "lane",
+                        "oldestSince",
+                        "position",
+                        "ahead"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "saved",
+                "pendingStart",
+                "noCredential",
+                "behindOwnTurn"
+              ],
+              "type": "object"
+            },
             "sessionName": {
               "type": "string"
             },
@@ -118063,7 +118253,8 @@ class RaviSchemas {
                 "running",
                 "queued",
                 "waiting",
-                "idle"
+                "idle",
+                "unknown"
               ],
               "type": "string"
             },
@@ -118080,20 +118271,55 @@ class RaviSchemas {
                 }
               ]
             },
-            "waitKind": {
+            "waiting": {
               "anyOf": [
                 {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "waitRef": {
-              "anyOf": [
-                {
-                  "type": "string"
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "no_slot",
+                        "no_credential",
+                        "behind_own_turn",
+                        "ci",
+                        "review",
+                        "decision",
+                        "parent",
+                        "task"
+                      ],
+                      "type": "string"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "kind",
+                    "ref",
+                    "since"
+                  ],
+                  "type": "object"
                 },
                 {
                   "type": "null"
@@ -118107,13 +118333,12 @@ class RaviSchemas {
             "reason",
             "since",
             "activity",
+            "activityDetail",
             "toolName",
-            "heldMessages",
-            "position",
-            "ahead",
-            "waitKind",
-            "waitRef",
-            "liveKnown",
+            "activitySince",
+            "activityUnknownReason",
+            "requests",
+            "waiting",
             "text",
             "source"
           ],
@@ -118186,25 +118411,67 @@ class RaviSchemas {
       ],
       "type": "object"
     },
+    "observedAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "readAt": {
       "type": "number"
     },
-    "retainedWaiting": {
-      "type": "number"
+    "retained": {
+      "additionalProperties": false,
+      "properties": {
+        "claimed": {
+          "type": "number"
+        },
+        "closing": {
+          "type": "number"
+        },
+        "eligible": {
+          "type": "number"
+        },
+        "open": {
+          "type": "number"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "open",
+        "eligible",
+        "claimed",
+        "closing",
+        "truncated"
+      ],
+      "type": "object"
     },
     "sessions": {
       "items": {
         "additionalProperties": false,
         "properties": {
           "activity": {
+            "enum": [
+              "running",
+              "idle",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "activityDetail": {
             "anyOf": [
               {
                 "enum": [
                   "starting",
                   "turn",
                   "tool",
-                  "compacting",
-                  "resuming"
+                  "compacting"
                 ],
                 "type": "string"
               },
@@ -118213,7 +118480,7 @@ class RaviSchemas {
               }
             ]
           },
-          "ahead": {
+          "activitySince": {
             "anyOf": [
               {
                 "type": "number"
@@ -118223,16 +118490,10 @@ class RaviSchemas {
               }
             ]
           },
-          "heldMessages": {
-            "type": "number"
-          },
-          "liveKnown": {
-            "type": "boolean"
-          },
-          "position": {
+          "activityUnknownReason": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -118259,6 +118520,195 @@ class RaviSchemas {
               }
             ]
           },
+          "requests": {
+            "additionalProperties": false,
+            "properties": {
+              "behindOwnTurn": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "count": {
+                        "type": "number"
+                      },
+                      "since": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "since"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "noCredential": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "model": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "provider": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "since": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "since",
+                      "provider",
+                      "model"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pendingStart": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lane": {
+                        "enum": [
+                          "interactive",
+                          "background"
+                        ],
+                        "type": "string"
+                      },
+                      "since": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "lane",
+                      "since"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "saved": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ahead": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "claimed": {
+                        "type": "number"
+                      },
+                      "closing": {
+                        "type": "number"
+                      },
+                      "count": {
+                        "type": "number"
+                      },
+                      "eligible": {
+                        "type": "number"
+                      },
+                      "lane": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "interactive",
+                              "background"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "oldestSince": {
+                        "type": "number"
+                      },
+                      "position": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "eligible",
+                      "claimed",
+                      "closing",
+                      "lane",
+                      "oldestSince",
+                      "position",
+                      "ahead"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "saved",
+              "pendingStart",
+              "noCredential",
+              "behindOwnTurn"
+            ],
+            "type": "object"
+          },
           "sessionName": {
             "type": "string"
           },
@@ -118277,7 +118727,8 @@ class RaviSchemas {
               "running",
               "queued",
               "waiting",
-              "idle"
+              "idle",
+              "unknown"
             ],
             "type": "string"
           },
@@ -118294,20 +118745,55 @@ class RaviSchemas {
               }
             ]
           },
-          "waitKind": {
+          "waiting": {
             "anyOf": [
               {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "waitRef": {
-            "anyOf": [
-              {
-                "type": "string"
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "no_slot",
+                      "no_credential",
+                      "behind_own_turn",
+                      "ci",
+                      "review",
+                      "decision",
+                      "parent",
+                      "task"
+                    ],
+                    "type": "string"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "reason",
+                  "kind",
+                  "ref",
+                  "since"
+                ],
+                "type": "object"
               },
               {
                 "type": "null"
@@ -118321,13 +118807,12 @@ class RaviSchemas {
           "reason",
           "since",
           "activity",
+          "activityDetail",
           "toolName",
-          "heldMessages",
-          "position",
-          "ahead",
-          "waitKind",
-          "waitRef",
-          "liveKnown",
+          "activitySince",
+          "activityUnknownReason",
+          "requests",
+          "waiting",
           "text"
         ],
         "type": "object"
@@ -118337,8 +118822,9 @@ class RaviSchemas {
   },
   "required": [
     "readAt",
+    "observedAt",
     "live",
-    "retainedWaiting",
+    "retained",
     "focus",
     "sessions",
     "hiddenSessions"
@@ -122397,14 +122883,21 @@ class RaviSchemas {
           "additionalProperties": false,
           "properties": {
             "activity": {
+              "enum": [
+                "running",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "activityDetail": {
               "anyOf": [
                 {
                   "enum": [
                     "starting",
                     "turn",
                     "tool",
-                    "compacting",
-                    "resuming"
+                    "compacting"
                   ],
                   "type": "string"
                 },
@@ -122413,7 +122906,7 @@ class RaviSchemas {
                 }
               ]
             },
-            "ahead": {
+            "activitySince": {
               "anyOf": [
                 {
                   "type": "number"
@@ -122423,16 +122916,10 @@ class RaviSchemas {
                 }
               ]
             },
-            "heldMessages": {
-              "type": "number"
-            },
-            "liveKnown": {
-              "type": "boolean"
-            },
-            "position": {
+            "activityUnknownReason": {
               "anyOf": [
                 {
-                  "type": "number"
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -122459,6 +122946,195 @@ class RaviSchemas {
                 }
               ]
             },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "behindOwnTurn": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "noCredential": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "since": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "provider",
+                        "model"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendingStart": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lane": {
+                          "enum": [
+                            "interactive",
+                            "background"
+                          ],
+                          "type": "string"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lane",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "claimed": {
+                          "type": "number"
+                        },
+                        "closing": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "eligible": {
+                          "type": "number"
+                        },
+                        "lane": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "interactive",
+                                "background"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "oldestSince": {
+                          "type": "number"
+                        },
+                        "position": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "eligible",
+                        "claimed",
+                        "closing",
+                        "lane",
+                        "oldestSince",
+                        "position",
+                        "ahead"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "saved",
+                "pendingStart",
+                "noCredential",
+                "behindOwnTurn"
+              ],
+              "type": "object"
+            },
             "sessionName": {
               "type": "string"
             },
@@ -122477,7 +123153,8 @@ class RaviSchemas {
                 "running",
                 "queued",
                 "waiting",
-                "idle"
+                "idle",
+                "unknown"
               ],
               "type": "string"
             },
@@ -122494,20 +123171,55 @@ class RaviSchemas {
                 }
               ]
             },
-            "waitKind": {
+            "waiting": {
               "anyOf": [
                 {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "waitRef": {
-              "anyOf": [
-                {
-                  "type": "string"
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "no_slot",
+                        "no_credential",
+                        "behind_own_turn",
+                        "ci",
+                        "review",
+                        "decision",
+                        "parent",
+                        "task"
+                      ],
+                      "type": "string"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "kind",
+                    "ref",
+                    "since"
+                  ],
+                  "type": "object"
                 },
                 {
                   "type": "null"
@@ -122521,13 +123233,12 @@ class RaviSchemas {
             "reason",
             "since",
             "activity",
+            "activityDetail",
             "toolName",
-            "heldMessages",
-            "position",
-            "ahead",
-            "waitKind",
-            "waitRef",
-            "liveKnown",
+            "activitySince",
+            "activityUnknownReason",
+            "requests",
+            "waiting",
             "text"
           ],
           "type": "object"
@@ -123103,14 +123814,21 @@ class RaviSchemas {
           "additionalProperties": false,
           "properties": {
             "activity": {
+              "enum": [
+                "running",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "activityDetail": {
               "anyOf": [
                 {
                   "enum": [
                     "starting",
                     "turn",
                     "tool",
-                    "compacting",
-                    "resuming"
+                    "compacting"
                   ],
                   "type": "string"
                 },
@@ -123119,7 +123837,7 @@ class RaviSchemas {
                 }
               ]
             },
-            "ahead": {
+            "activitySince": {
               "anyOf": [
                 {
                   "type": "number"
@@ -123129,16 +123847,10 @@ class RaviSchemas {
                 }
               ]
             },
-            "heldMessages": {
-              "type": "number"
-            },
-            "liveKnown": {
-              "type": "boolean"
-            },
-            "position": {
+            "activityUnknownReason": {
               "anyOf": [
                 {
-                  "type": "number"
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -123165,6 +123877,195 @@ class RaviSchemas {
                 }
               ]
             },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "behindOwnTurn": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "noCredential": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "since": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "provider",
+                        "model"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendingStart": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lane": {
+                          "enum": [
+                            "interactive",
+                            "background"
+                          ],
+                          "type": "string"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lane",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "claimed": {
+                          "type": "number"
+                        },
+                        "closing": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "eligible": {
+                          "type": "number"
+                        },
+                        "lane": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "interactive",
+                                "background"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "oldestSince": {
+                          "type": "number"
+                        },
+                        "position": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "eligible",
+                        "claimed",
+                        "closing",
+                        "lane",
+                        "oldestSince",
+                        "position",
+                        "ahead"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "saved",
+                "pendingStart",
+                "noCredential",
+                "behindOwnTurn"
+              ],
+              "type": "object"
+            },
             "sessionName": {
               "type": "string"
             },
@@ -123183,7 +124084,8 @@ class RaviSchemas {
                 "running",
                 "queued",
                 "waiting",
-                "idle"
+                "idle",
+                "unknown"
               ],
               "type": "string"
             },
@@ -123200,20 +124102,55 @@ class RaviSchemas {
                 }
               ]
             },
-            "waitKind": {
+            "waiting": {
               "anyOf": [
                 {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "waitRef": {
-              "anyOf": [
-                {
-                  "type": "string"
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "no_slot",
+                        "no_credential",
+                        "behind_own_turn",
+                        "ci",
+                        "review",
+                        "decision",
+                        "parent",
+                        "task"
+                      ],
+                      "type": "string"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "kind",
+                    "ref",
+                    "since"
+                  ],
+                  "type": "object"
                 },
                 {
                   "type": "null"
@@ -123227,13 +124164,12 @@ class RaviSchemas {
             "reason",
             "since",
             "activity",
+            "activityDetail",
             "toolName",
-            "heldMessages",
-            "position",
-            "ahead",
-            "waitKind",
-            "waitRef",
-            "liveKnown",
+            "activitySince",
+            "activityUnknownReason",
+            "requests",
+            "waiting",
             "text"
           ],
           "type": "object"
@@ -123685,14 +124621,21 @@ class RaviSchemas {
             "additionalProperties": false,
             "properties": {
               "activity": {
+                "enum": [
+                  "running",
+                  "idle",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "activityDetail": {
                 "anyOf": [
                   {
                     "enum": [
                       "starting",
                       "turn",
                       "tool",
-                      "compacting",
-                      "resuming"
+                      "compacting"
                     ],
                     "type": "string"
                   },
@@ -123701,7 +124644,7 @@ class RaviSchemas {
                   }
                 ]
               },
-              "ahead": {
+              "activitySince": {
                 "anyOf": [
                   {
                     "type": "number"
@@ -123711,16 +124654,10 @@ class RaviSchemas {
                   }
                 ]
               },
-              "heldMessages": {
-                "type": "number"
-              },
-              "liveKnown": {
-                "type": "boolean"
-              },
-              "position": {
+              "activityUnknownReason": {
                 "anyOf": [
                   {
-                    "type": "number"
+                    "type": "string"
                   },
                   {
                     "type": "null"
@@ -123747,6 +124684,195 @@ class RaviSchemas {
                   }
                 ]
               },
+              "requests": {
+                "additionalProperties": false,
+                "properties": {
+                  "behindOwnTurn": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "type": "number"
+                          },
+                          "since": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "since"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "noCredential": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "model": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "provider": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "since": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "since",
+                          "provider",
+                          "model"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "pendingStart": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "lane": {
+                            "enum": [
+                              "interactive",
+                              "background"
+                            ],
+                            "type": "string"
+                          },
+                          "since": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "lane",
+                          "since"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "saved": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "ahead": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "claimed": {
+                            "type": "number"
+                          },
+                          "closing": {
+                            "type": "number"
+                          },
+                          "count": {
+                            "type": "number"
+                          },
+                          "eligible": {
+                            "type": "number"
+                          },
+                          "lane": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "interactive",
+                                  "background"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "oldestSince": {
+                            "type": "number"
+                          },
+                          "position": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "eligible",
+                          "claimed",
+                          "closing",
+                          "lane",
+                          "oldestSince",
+                          "position",
+                          "ahead"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "saved",
+                  "pendingStart",
+                  "noCredential",
+                  "behindOwnTurn"
+                ],
+                "type": "object"
+              },
               "sessionName": {
                 "type": "string"
               },
@@ -123765,7 +124891,8 @@ class RaviSchemas {
                   "running",
                   "queued",
                   "waiting",
-                  "idle"
+                  "idle",
+                  "unknown"
                 ],
                 "type": "string"
               },
@@ -123782,20 +124909,55 @@ class RaviSchemas {
                   }
                 ]
               },
-              "waitKind": {
+              "waiting": {
                 "anyOf": [
                   {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "waitRef": {
-                "anyOf": [
-                  {
-                    "type": "string"
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "enum": [
+                          "no_slot",
+                          "no_credential",
+                          "behind_own_turn",
+                          "ci",
+                          "review",
+                          "decision",
+                          "parent",
+                          "task"
+                        ],
+                        "type": "string"
+                      },
+                      "ref": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "since": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "reason",
+                      "kind",
+                      "ref",
+                      "since"
+                    ],
+                    "type": "object"
                   },
                   {
                     "type": "null"
@@ -123809,13 +124971,12 @@ class RaviSchemas {
               "reason",
               "since",
               "activity",
+              "activityDetail",
               "toolName",
-              "heldMessages",
-              "position",
-              "ahead",
-              "waitKind",
-              "waitRef",
-              "liveKnown",
+              "activitySince",
+              "activityUnknownReason",
+              "requests",
+              "waiting",
               "text"
             ],
             "type": "object"

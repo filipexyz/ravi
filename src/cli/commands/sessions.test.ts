@@ -4852,7 +4852,12 @@ describe("SessionCommands attach hints", () => {
       pool: { active: 13, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
     });
     const byName = Object.fromEntries((payload.sessions as any[]).map((entry) => [entry.sessionName, entry]));
-    expect(byName["busy-thread"]).toMatchObject({ state: "running", activity: "tool", toolName: "Bash" });
+    expect(byName["busy-thread"]).toMatchObject({
+      state: "running",
+      activity: "running",
+      activityDetail: "tool",
+      toolName: "Bash",
+    });
     expect(byName["waiting-slot"]).toMatchObject({ state: "queued", reason: "no_slot" });
     expect(byName["no-cred"]).toMatchObject({ state: "queued", reason: "no_credential" });
     // Idle sessions are not listed.
@@ -4860,8 +4865,8 @@ describe("SessionCommands attach hints", () => {
     expectReturnShape(sessionQueueReturnSchema, payload);
 
     const human = await captureLogsAsync(() => new SessionCommands().queue());
-    expect(human).toContain("pool: 13/16 runtimes");
-    expect(human).toMatch(/waiting-slot: queued for \d+[sm]/);
+    expect(human).toContain("13/16 runtimes resident (idle warm ones included), 1 running");
+    expect(human).toMatch(/waiting-slot: idle; a start waiting for a slot for \d+[sm] \(no_slot\)/);
     expect(human).toContain("(no_credential)");
   });
 
@@ -4927,9 +4932,9 @@ describe("SessionCommands attach hints", () => {
     );
     expectReturnShape(sessionQueueReturnSchema, current);
     const human = await captureLogsAsync(() => new SessionCommands().queue());
-    expect(human).toContain("this session (dev-slack): queued");
-    expect(human).toMatch(/^\* dev-slack: queued/m);
-    expect(human).toMatch(/^ {2}other-thread: queued/m);
+    expect(human).toContain("this session (dev-slack): idle; a start waiting for a slot");
+    expect(human).toMatch(/^\* dev-slack: idle; a start waiting for a slot/m);
+    expect(human).toMatch(/^ {2}other-thread: idle; a start waiting for a slot/m);
 
     // An explicit session that is NOT the current one: the focus follows the argument, not the context.
     resolvedSessionsByRef = {
@@ -4963,7 +4968,7 @@ describe("SessionCommands attach hints", () => {
     resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = undefined;
     const payload = (await new SessionCommands().queue("quiet", true)) as Record<string, any>;
-    expect(payload.focus).toMatchObject({ source: "explicit", sessionName: "quiet", state: "idle", liveKnown: true });
+    expect(payload.focus).toMatchObject({ source: "explicit", sessionName: "quiet", state: "idle", activity: "idle" });
   });
 
   it("shows admission wait without an uncertainty cue while delivery is not uncertain", async () => {
@@ -4990,9 +4995,9 @@ describe("SessionCommands attach hints", () => {
         {
           ...fakeSlackThreadSummary,
           queue: expect.objectContaining({
-            state: "idle",
-            liveKnown: false,
-            text: "idle or unknown (runtime did not answer)",
+            state: "unknown",
+            activity: "unknown",
+            text: "activity unknown (runtime host answered without a snapshot)",
           }),
         },
       ],

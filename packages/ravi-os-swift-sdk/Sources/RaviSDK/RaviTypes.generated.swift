@@ -31640,16 +31640,18 @@ public struct SessionsQueueReturn: Codable, Sendable {
   public var focus: RaviJSON
   public var hiddenSessions: Double
   public var live: RaviJSON
+  public var observedAt: RaviJSON
   public var readAt: Double
-  public var retainedWaiting: Double
+  public var retained: RaviJSON
   public var sessions: [RaviJSON]
 
-  public init(focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, readAt: Double, retainedWaiting: Double, sessions: [RaviJSON]) {
+  public init(focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, observedAt: RaviJSON, readAt: Double, retained: RaviJSON, sessions: [RaviJSON]) {
     self.focus = focus
     self.hiddenSessions = hiddenSessions
     self.live = live
+    self.observedAt = observedAt
     self.readAt = readAt
-    self.retainedWaiting = retainedWaiting
+    self.retained = retained
     self.sessions = sessions
   }
 
@@ -31657,8 +31659,9 @@ public struct SessionsQueueReturn: Codable, Sendable {
     case focus = "focus"
     case hiddenSessions = "hiddenSessions"
     case live = "live"
+    case observedAt = "observedAt"
     case readAt = "readAt"
-    case retainedWaiting = "retainedWaiting"
+    case retained = "retained"
     case sessions = "sessions"
   }
 }

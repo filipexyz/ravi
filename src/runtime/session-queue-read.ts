@@ -12,7 +12,14 @@ import { readThreadWait } from "../threads/wait.js";
 import { dbListTriggers } from "../triggers/triggers-db.js";
 import { isGhFollowTriggerName } from "../triggers/follow-trigger-names.js";
 import { requestReply } from "../utils/request-reply.js";
-import { isRetainedStartClaimed, listRetainedStarts, retainedStartEnvelope } from "./start-admission-resume.js";
+import {
+  RETAINED_START_LIST_LIMIT,
+  classifyRetainedStart,
+  isRetainedStartClaimed,
+  listRetainedStarts,
+  promptLane,
+  retainedStartEnvelope,
+} from "./start-admission-resume.js";
 import {
   SESSION_QUEUE_SNAPSHOT_TIMEOUT_MS,
   SESSION_QUEUE_SNAPSHOT_TOPIC,
@@ -51,19 +58,40 @@ export async function requestSessionQueueLiveSnapshot(
   }
 }
 
-/** Open saved capacity refusals, in the order the resume pass reads them. */
-export function readRetainedStartsForQueue(): SessionQueueRetainedStart[] {
-  return listRetainedStarts().map((item) => {
-    const envelope = retainedStartEnvelope(item);
-    const metadata = (item.metadata ?? {}) as { sessionName?: unknown; sessionKey?: unknown };
-    return {
-      itemId: item.id,
-      sessionName: envelope?.sessionName ?? (typeof metadata.sessionName === "string" ? metadata.sessionName : "?"),
-      sessionKey: envelope?.sessionKey ?? (typeof metadata.sessionKey === "string" ? metadata.sessionKey : null),
-      refusedAt: item.occurredAt ?? item.createdAt,
-      claimed: isRetainedStartClaimed(item.id),
-    };
-  });
+export interface RetainedStartsForQueue {
+  items: SessionQueueRetainedStart[];
+  /** The listing hit its limit: more open requests exist than were read. */
+  truncated: boolean;
+}
+
+/**
+ * Open saved capacity refusals, in the order the resume pass reads them (oldest refusal first, then
+ * insertion), each classified the way the pass would: eligible, claimed (never run blindly: running or
+ * uncertain), or closing (expired, superseded, invalid). Read once per command, not per line.
+ */
+export function readRetainedStartsForQueue(now: number = Date.now()): RetainedStartsForQueue {
+  const items = listRetainedStarts();
+  return {
+    truncated: items.length >= RETAINED_START_LIST_LIMIT,
+    items: items.map((item) => {
+      const envelope = retainedStartEnvelope(item);
+      const metadata = (item.metadata ?? {}) as { sessionName?: unknown; sessionKey?: unknown };
+      const claimed = isRetainedStartClaimed(item.id);
+      const eligibility = claimed
+        ? ("claimed" as const)
+        : classifyRetainedStart(item, now).outcome === "resumed"
+          ? ("eligible" as const)
+          : ("closing" as const);
+      return {
+        itemId: item.id,
+        sessionName: envelope?.sessionName ?? (typeof metadata.sessionName === "string" ? metadata.sessionName : "?"),
+        sessionKey: envelope?.sessionKey ?? (typeof metadata.sessionKey === "string" ? metadata.sessionKey : null),
+        refusedAt: item.occurredAt ?? item.createdAt,
+        lane: envelope ? promptLane(envelope.prompt) : null,
+        eligibility,
+      };
+    }),
+  };
 }
 
 function sessionNameForKey(key: string): string {
@@ -97,8 +125,26 @@ export function readThreadWaitsForQueue(
 
 export interface SessionQueueReadResult extends SessionQueueLiveResult {
   readAt: number;
+  /** When the runtime host took the live snapshot, or null without one. */
+  observedAt: number | null;
   states: SessionQueueState[];
-  retainedWaiting: number;
+  retained: {
+    open: number;
+    eligible: number;
+    claimed: number;
+    closing: number;
+    truncated: boolean;
+  };
+}
+
+function summarizeRetained(retained: RetainedStartsForQueue): SessionQueueReadResult["retained"] {
+  return {
+    open: retained.items.length,
+    eligible: retained.items.filter((item) => item.eligibility === "eligible").length,
+    claimed: retained.items.filter((item) => item.eligibility === "claimed").length,
+    closing: retained.items.filter((item) => item.eligibility === "closing").length,
+    truncated: retained.truncated,
+  };
 }
 
 /** The whole picture: every session any source mentions. */
@@ -107,17 +153,19 @@ export async function readSessionQueue(
 ): Promise<SessionQueueReadResult> {
   const now = input.now ?? Date.now();
   const liveResult = input.live ?? (await requestSessionQueueLiveSnapshot());
-  const retained = readRetainedStartsForQueue();
+  const retained = readRetainedStartsForQueue(now);
   const sources: SessionQueueSources = {
     live: liveResult.live,
-    retained,
+    liveError: liveResult.liveError,
+    retained: retained.items,
     threadWaits: readThreadWaitsForQueue(now),
   };
   return {
     ...liveResult,
     readAt: now,
+    observedAt: liveResult.live?.takenAt ?? null,
     states: deriveSessionQueueStates(sources),
-    retainedWaiting: retained.filter((item) => !item.claimed).length,
+    retained: summarizeRetained(retained),
   };
 }
 
@@ -128,16 +176,17 @@ export async function readSessionQueue(
 export function deriveQueueStatesForSessions(
   sessions: { sessionName: string; wait: SessionQueueThreadWait | null }[],
   live: SessionQueueLiveResult,
-  retained: SessionQueueRetainedStart[] = readRetainedStartsForQueue(),
+  retained: RetainedStartsForQueue = readRetainedStartsForQueue(),
 ): Map<string, SessionQueueState> {
   const index = indexSessionQueueSources({
     live: live.live,
-    retained,
+    liveError: live.liveError,
+    retained: retained.items,
     threadWaits: sessions.flatMap((session) => (session.wait ? [session.wait] : [])),
   });
   const out = new Map<string, SessionQueueState>();
   for (const session of sessions) {
-    out.set(session.sessionName, deriveSessionQueueState(session.sessionName, index, live.live !== null));
+    out.set(session.sessionName, deriveSessionQueueState(session.sessionName, index));
   }
   return out;
 }

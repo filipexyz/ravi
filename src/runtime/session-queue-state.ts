@@ -1,26 +1,27 @@
 /**
- * Session queue state: one reader that tells, for each session, whether it is running, waiting for a
- * runtime slot, waiting for a credential, held behind its own turn, waiting on someone, or idle.
+ * Session queue state: one reader that tells, for each session, what it is doing (activity) and which
+ * of its requests are waiting, and why (request queues), plus what it waits on from someone else.
  *
- * Before this, the truth was spread over five places and no reader joined them: the live runtime pool
- * (daemon memory: running sessions, starts waiting for a slot, sessions held for a credential, messages
- * held behind the current turn), saved capacity refusals (`runtime_start_rejected` in the local inbox,
- * resumed oldest first every 60 s), and the thread wait (CI, review, merge, decision...). The operator
- * could not tell whether a thread was working, queued or forgotten.
+ * Before this, the truth was spread over places no reader joined: the live runtime pool (daemon memory:
+ * running sessions, messages held behind the current turn, sessions held for a credential), saved
+ * capacity refusals (`runtime_start_rejected` in the local inbox, resumed by a 60 s pass, the same list
+ * `ravi sessions retained list` shows), and the thread wait (CI, review, merge, decision...).
  *
- * The state is DERIVED on every read from those sources; nothing new is stored. This module is pure:
- * it takes the live snapshot (or `null` when the runtime did not answer) and the durable facts, and
- * returns the state. A missing live snapshot never turns into "idle": the reader reports the live part
- * as unknown.
+ * Activity and requests are reported SEPARATELY: a session can run one turn, hold two messages behind a
+ * tool, and still have a saved capacity refusal for another request. A single "state" would hide two of
+ * the three. The one-line summary (`state`, `reason`) is only a headline over the full record.
  *
- * Read-only by design. Priority and ordering are a separate change.
+ * Everything is DERIVED on each read from the existing sources; nothing new is stored. This module is
+ * pure. A missing live snapshot never turns into "idle": the activity is `unknown`, with the reason.
+ *
+ * Read-only. Priority and ordering are a separate change.
  */
 
 export const SESSION_QUEUE_SNAPSHOT_TOPIC = "ravi.session.queue.snapshot";
 /** The CLI waits this long for the runtime host to answer before reporting the live part as unknown. */
 export const SESSION_QUEUE_SNAPSHOT_TIMEOUT_MS = 3_000;
 
-export type SessionQueueStateKind = "running" | "queued" | "waiting" | "idle";
+export type SessionQueueStateKind = "running" | "queued" | "waiting" | "idle" | "unknown";
 export type SessionQueueReason =
   | "no_slot"
   | "no_credential"
@@ -31,8 +32,10 @@ export type SessionQueueReason =
   | "parent"
   | "task";
 
+export type SessionQueueActivityKind = "running" | "idle" | "unknown";
 /** What a running session is doing. */
-export type SessionQueueActivity = "starting" | "turn" | "tool" | "compacting" | "resuming";
+export type SessionQueueActivity = "starting" | "turn" | "tool" | "compacting";
+export type SessionQueueLane = "interactive" | "background";
 
 /** One session as the runtime host sees it, at the moment of the snapshot. */
 export interface SessionQueueLiveSession {
@@ -54,7 +57,7 @@ export interface SessionQueueLiveSession {
 
 export interface SessionQueuePendingStart {
   sessionName: string;
-  lane: "interactive" | "background";
+  lane: SessionQueueLane;
   since: number | null;
 }
 
@@ -80,14 +83,21 @@ export interface SessionQueueLiveSnapshot {
   credentialHolds: SessionQueueCredentialHold[];
 }
 
-/** A saved capacity refusal still open (`runtime_start_rejected`). */
+/**
+ * A saved capacity refusal still open (`runtime_start_rejected`), as the resume pass sees it:
+ * - `eligible`: the next pass would try it;
+ * - `claimed`: a resume run claimed it (running, or its outcome is uncertain after a crash): never run blindly;
+ * - `closing`: expired, superseded or invalid: the next pass closes it without running it.
+ */
+export type SessionQueueRetainedEligibility = "eligible" | "claimed" | "closing";
+
 export interface SessionQueueRetainedStart {
   itemId: string;
   sessionName: string;
   sessionKey: string | null;
   refusedAt: number;
-  /** Claimed by a resume run: it is starting, not waiting. */
-  claimed: boolean;
+  lane: SessionQueueLane | null;
+  eligibility: SessionQueueRetainedEligibility;
 }
 
 /** A thread wait, as `ravi sessions threads` reads it. */
@@ -98,25 +108,47 @@ export interface SessionQueueThreadWait {
   since: number | null;
 }
 
+export interface SessionQueueSavedRequests {
+  /** Open saved refusals of this session. */
+  count: number;
+  eligible: number;
+  claimed: number;
+  closing: number;
+  /** Lane of the oldest eligible request (the one placed). */
+  lane: SessionQueueLane | null;
+  /** Oldest open refusal of this session. */
+  oldestSince: number;
+  /** 1-based place of its oldest eligible request among the eligible requests of its lane, in pass order. */
+  position: number | null;
+  /** Eligible requests of the same lane ahead of it. */
+  ahead: number | null;
+}
+
+export interface SessionQueueRequests {
+  /** Saved capacity refusals (durable). */
+  saved: SessionQueueSavedRequests | null;
+  /** A start waiting for a slot in the host's memory, right now. */
+  pendingStart: { lane: SessionQueueLane; since: number | null } | null;
+  /** Held until a credential of its pool is usable. */
+  noCredential: { since: number; provider: string | null; model: string | null } | null;
+  /** Messages held for this session behind its own current turn. */
+  behindOwnTurn: { count: number; since: number | null } | null;
+}
+
 export interface SessionQueueState {
   sessionName: string;
+  /** Headline over the record below: running > queued > waiting > unknown > idle. */
   state: SessionQueueStateKind;
   reason: SessionQueueReason | null;
-  /** When the current state started, when the source knows it. */
   since: number | null;
-  activity: SessionQueueActivity | null;
+  activity: SessionQueueActivityKind;
+  activityDetail: SessionQueueActivity | null;
   toolName: string | null;
-  /** Messages held behind this session's own turn (also shown while it runs). */
-  heldMessages: number;
-  /** For `queued` / `no_slot` from a saved refusal: 1-based place in the next resume pass, oldest first. */
-  position: number | null;
-  /** For `queued` / `no_slot` from a saved refusal: saved requests ahead of this one. */
-  ahead: number | null;
-  /** Thread wait detail (`waiting`). */
-  waitKind: string | null;
-  waitRef: string | null;
-  /** False when the runtime host did not answer: running and held state are unknown, not absent. */
-  liveKnown: boolean;
+  activitySince: number | null;
+  /** Why the activity is unknown (the runtime host did not answer). */
+  activityUnknownReason: string | null;
+  requests: SessionQueueRequests;
+  waiting: { reason: SessionQueueReason; kind: string; ref: string | null; since: number | null } | null;
 }
 
 /** Thread wait kinds (src/threads/wait.ts) to the fixed reason vocabulary. */
@@ -138,21 +170,27 @@ export function threadWaitReason(kind: string): SessionQueueReason {
 
 export interface SessionQueueSources {
   live: SessionQueueLiveSnapshot | null;
+  /** Why `live` is null, when it is. */
+  liveError?: string | null;
+  /** In the order the resume pass reads them (oldest refusal first, then insertion). */
   retained: SessionQueueRetainedStart[];
   threadWaits: SessionQueueThreadWait[];
 }
 
-interface SessionQueueIndex {
+export interface SessionQueueIndex {
+  liveKnown: boolean;
+  liveError: string | null;
   live: Map<string, SessionQueueLiveSession>;
   pending: Map<string, SessionQueuePendingStart>;
   credential: Map<string, SessionQueueCredentialHold>;
-  retained: Map<string, { item: SessionQueueRetainedStart; position: number | null; ahead: number | null }>;
+  saved: Map<string, SessionQueueSavedRequests>;
   waits: Map<string, SessionQueueThreadWait>;
 }
 
 /**
- * Index the sources once. Retained requests keep the order of the resume pass: oldest refusal first,
- * claimed ones are not waiting. A session with several saved requests is placed by its oldest one.
+ * Index the sources once. Saved requests keep the resume pass order; a place is counted only among the
+ * eligible requests of the same lane (claimed, expired, superseded and invalid ones take no place). A
+ * session with several requests is placed by its oldest eligible one.
  */
 export function indexSessionQueueSources(sources: SessionQueueSources): SessionQueueIndex {
   const live = new Map<string, SessionQueueLiveSession>();
@@ -166,131 +204,138 @@ export function indexSessionQueueSources(sources: SessionQueueSources): SessionQ
     for (const hold of sources.live.credentialHolds) credential.set(hold.sessionName, hold);
   }
 
-  const retained = new Map<
-    string,
-    { item: SessionQueueRetainedStart; position: number | null; ahead: number | null }
-  >();
-  const waitingItems = sources.retained
-    .filter((item) => !item.claimed)
-    .sort((a, b) => a.refusedAt - b.refusedAt || a.itemId.localeCompare(b.itemId));
-  waitingItems.forEach((item, index) => {
-    if (!retained.has(item.sessionName)) {
-      retained.set(item.sessionName, { item, position: index + 1, ahead: index });
-    }
-  });
+  const saved = new Map<string, SessionQueueSavedRequests>();
+  const laneCounters = new Map<string, number>();
   for (const item of sources.retained) {
-    if (item.claimed && !retained.has(item.sessionName)) {
-      retained.set(item.sessionName, { item, position: null, ahead: null });
+    let entry = saved.get(item.sessionName);
+    if (!entry) {
+      entry = {
+        count: 0,
+        eligible: 0,
+        claimed: 0,
+        closing: 0,
+        lane: null,
+        oldestSince: item.refusedAt,
+        position: null,
+        ahead: null,
+      };
+      saved.set(item.sessionName, entry);
+    }
+    entry.count += 1;
+    entry.oldestSince = Math.min(entry.oldestSince, item.refusedAt);
+    if (item.eligibility === "claimed") entry.claimed += 1;
+    else if (item.eligibility === "closing") entry.closing += 1;
+    else {
+      const laneKey = item.lane ?? "background";
+      const index = laneCounters.get(laneKey) ?? 0;
+      laneCounters.set(laneKey, index + 1);
+      entry.eligible += 1;
+      if (entry.position === null) {
+        entry.position = index + 1;
+        entry.ahead = index;
+        entry.lane = item.lane;
+      }
     }
   }
 
   const waits = new Map<string, SessionQueueThreadWait>();
   for (const wait of sources.threadWaits) waits.set(wait.sessionName, wait);
-  return { live, pending, credential, retained, waits };
+  return {
+    liveKnown: sources.live !== null,
+    liveError: sources.live ? null : (sources.liveError ?? "no answer from the runtime host"),
+    live,
+    pending,
+    credential,
+    saved,
+    waits,
+  };
 }
 
-/**
- * Derive the state of one session. Precedence, first match wins:
- *   1. running  — live runtime starting / in a turn / in a tool / compacting, or a saved request being resumed
- *   2. queued no_slot — a start waiting for a pool slot (in memory), or a saved capacity refusal not yet resumed
- *   3. queued no_credential — held until a credential of its pool is usable
- *   4. queued behind_own_turn — live runtime between turns with messages still held for it
- *   5. waiting <reason> — a thread wait (CI, review, decision, the parent)
- *   6. idle
- * Without a live snapshot, 1, 3 and 4 cannot be known: the result carries `liveKnown: false` and only the
- * durable sources decide (a saved refusal still reads as queued, a thread wait as waiting).
- */
-export function deriveSessionQueueState(
-  sessionName: string,
-  index: SessionQueueIndex,
-  liveKnown: boolean,
-): SessionQueueState {
-  const base: SessionQueueState = {
+/** Derive the full record of one session. */
+export function deriveSessionQueueState(sessionName: string, index: SessionQueueIndex): SessionQueueState {
+  const live = index.live.get(sessionName);
+  const activity: SessionQueueActivityKind = !index.liveKnown ? "unknown" : live?.busy ? "running" : "idle";
+  const pending = index.pending.get(sessionName);
+  const credential = index.credential.get(sessionName);
+  const saved = index.saved.get(sessionName) ?? null;
+  const requests: SessionQueueRequests = {
+    saved,
+    pendingStart: pending ? { lane: pending.lane, since: pending.since } : null,
+    noCredential: credential
+      ? { since: credential.since, provider: credential.provider, model: credential.model }
+      : null,
+    behindOwnTurn: live && live.heldMessages > 0 ? { count: live.heldMessages, since: live.heldSince } : null,
+  };
+  const wait = index.waits.get(sessionName);
+  const waiting = wait
+    ? { reason: threadWaitReason(wait.kind), kind: wait.kind, ref: wait.ref, since: wait.since }
+    : null;
+
+  const record: SessionQueueState = {
     sessionName,
     state: "idle",
     reason: null,
     since: null,
-    activity: null,
-    toolName: null,
-    heldMessages: 0,
-    position: null,
-    ahead: null,
-    waitKind: null,
-    waitRef: null,
-    liveKnown,
+    activity,
+    activityDetail: activity === "running" ? (live?.activity ?? null) : null,
+    toolName: activity === "running" && live?.activity === "tool" ? live.toolName : null,
+    activitySince: activity === "running" && live?.activity === "tool" ? live.toolSince : null,
+    activityUnknownReason: activity === "unknown" ? index.liveError : null,
+    requests,
+    waiting,
   };
-  const live = index.live.get(sessionName);
-  if (live) base.heldMessages = live.heldMessages;
 
-  if (live?.busy) {
-    return {
-      ...base,
-      state: "running",
-      activity: live.activity,
-      toolName: live.toolName,
-      since: live.activity === "tool" ? live.toolSince : null,
-    };
+  // Headline, first match wins. The full record above is what tells the whole story.
+  if (activity === "running") return { ...record, state: "running", since: record.activitySince };
+  const savedWaiting = saved && saved.eligible + saved.claimed > 0 ? saved : null;
+  if (requests.pendingStart)
+    return { ...record, state: "queued", reason: "no_slot", since: requests.pendingStart.since };
+  if (savedWaiting) return { ...record, state: "queued", reason: "no_slot", since: savedWaiting.oldestSince };
+  if (requests.noCredential) {
+    return { ...record, state: "queued", reason: "no_credential", since: requests.noCredential.since };
   }
-  const retained = index.retained.get(sessionName);
-  if (retained?.item.claimed) {
-    return { ...base, state: "running", activity: "resuming", since: retained.item.refusedAt };
+  if (requests.behindOwnTurn) {
+    return { ...record, state: "queued", reason: "behind_own_turn", since: requests.behindOwnTurn.since };
   }
-  const pending = index.pending.get(sessionName);
-  if (pending) {
-    return { ...base, state: "queued", reason: "no_slot", since: pending.since };
-  }
-  if (retained) {
-    return {
-      ...base,
-      state: "queued",
-      reason: "no_slot",
-      since: retained.item.refusedAt,
-      position: retained.position,
-      ahead: retained.ahead,
-    };
-  }
-  const credential = index.credential.get(sessionName);
-  if (credential) {
-    return { ...base, state: "queued", reason: "no_credential", since: credential.since };
-  }
-  if (live && live.heldMessages > 0) {
-    return { ...base, state: "queued", reason: "behind_own_turn", since: live.heldSince };
-  }
-  const wait = index.waits.get(sessionName);
-  if (wait) {
-    return {
-      ...base,
-      state: "waiting",
-      reason: threadWaitReason(wait.kind),
-      since: wait.since,
-      waitKind: wait.kind,
-      waitRef: wait.ref,
-    };
-  }
-  return { ...base, since: live?.lastActivity ?? null };
+  if (waiting) return { ...record, state: "waiting", reason: waiting.reason, since: waiting.since };
+  if (activity === "unknown") return { ...record, state: "unknown" };
+  return { ...record, since: live?.lastActivity ?? null };
 }
 
-/** Every session any source mentions, with its state; idle sessions only when a source lists them. */
+/** Every session any source mentions. */
 export function deriveSessionQueueStates(sources: SessionQueueSources): SessionQueueState[] {
   const index = indexSessionQueueSources(sources);
   const names = new Set<string>([
     ...index.live.keys(),
     ...index.pending.keys(),
     ...index.credential.keys(),
-    ...index.retained.keys(),
+    ...index.saved.keys(),
     ...index.waits.keys(),
   ]);
-  const liveKnown = sources.live !== null;
-  return [...names].map((name) => deriveSessionQueueState(name, index, liveKnown));
+  return [...names].map((name) => deriveSessionQueueState(name, index));
 }
 
-/** Sort for display: running, queued, waiting, idle; inside a state, the longest first. */
+/** True when the session has nothing to show: idle, no request, no wait. */
+export function isQuietSessionQueueState(state: SessionQueueState): boolean {
+  return (
+    state.state === "idle" &&
+    !state.requests.saved &&
+    !state.requests.pendingStart &&
+    !state.requests.noCredential &&
+    !state.requests.behindOwnTurn &&
+    !state.waiting
+  );
+}
+
+const STATE_RANK: Record<SessionQueueStateKind, number> = { running: 0, queued: 1, waiting: 2, unknown: 3, idle: 4 };
+
+/** Sort for display: running, queued, waiting, unknown, idle; inside a state, by place then the longest first. */
 export function sortSessionQueueStates(states: SessionQueueState[]): SessionQueueState[] {
-  const rank: Record<SessionQueueStateKind, number> = { running: 0, queued: 1, waiting: 2, idle: 3 };
   return [...states].sort(
     (a, b) =>
-      rank[a.state] - rank[b.state] ||
-      (a.position ?? Number.MAX_SAFE_INTEGER) - (b.position ?? Number.MAX_SAFE_INTEGER) ||
+      STATE_RANK[a.state] - STATE_RANK[b.state] ||
+      (a.requests.saved?.position ?? Number.MAX_SAFE_INTEGER) -
+        (b.requests.saved?.position ?? Number.MAX_SAFE_INTEGER) ||
       (a.since ?? Number.MAX_SAFE_INTEGER) - (b.since ?? Number.MAX_SAFE_INTEGER) ||
       a.sessionName.localeCompare(b.sessionName),
   );
@@ -306,32 +351,53 @@ export function formatQueueDuration(ms: number): string {
   return `${hours}h${minutes % 60 ? `${minutes % 60}m` : ""}`;
 }
 
-/** One short English phrase, the same in `sessions queue` and `sessions threads`. */
+function forPart(since: number | null, now: number): string {
+  return since !== null ? ` for ${formatQueueDuration(now - since)}` : "";
+}
+
+/**
+ * One English line: the activity, then every request queue, then the wait. The same text in
+ * `sessions queue` and `sessions threads`. Only measured values: elapsed time since a known `since`,
+ * counts and places in the current pass; no forecast.
+ */
 export function describeSessionQueueState(state: SessionQueueState, now: number): string {
-  const forPart = state.since !== null ? ` for ${formatQueueDuration(now - state.since)}` : "";
-  const held = state.heldMessages > 0 ? `, ${state.heldMessages} held behind its turn` : "";
-  switch (state.state) {
-    case "running": {
-      const what =
-        state.activity === "tool" && state.toolName
-          ? `tool ${state.toolName}`
-          : state.activity === "resuming"
-            ? "resuming a saved request"
-            : (state.activity ?? "turn");
-      return `running (${what})${forPart}${held}`;
-    }
-    case "queued": {
-      const place =
-        state.reason === "no_slot" && state.position !== null
-          ? `, #${state.position} in the next resume pass, ${state.ahead} ahead`
-          : "";
-      return `queued${forPart} (${state.reason})${place}${held}`;
-    }
-    case "waiting": {
-      const ref = state.waitRef ? ` ${state.waitRef}` : "";
-      return `waiting${forPart} (${state.reason}${state.waitKind && state.waitKind !== state.reason ? `: ${state.waitKind}` : ""}${ref})`;
-    }
-    default:
-      return state.liveKnown ? "idle" : "idle or unknown (runtime did not answer)";
+  const parts: string[] = [];
+  if (state.activity === "running") {
+    const what =
+      state.activityDetail === "tool" && state.toolName ? `tool ${state.toolName}` : (state.activityDetail ?? "turn");
+    parts.push(`running (${what})${forPart(state.activitySince, now)}`);
+  } else if (state.activity === "unknown") {
+    parts.push(`activity unknown (${state.activityUnknownReason ?? "no answer from the runtime host"})`);
+  } else {
+    parts.push("idle");
   }
+  const { saved, pendingStart, noCredential, behindOwnTurn } = state.requests;
+  if (pendingStart) parts.push(`a start waiting for a slot${forPart(pendingStart.since, now)} (no_slot)`);
+  if (saved) {
+    const segments: string[] = [];
+    if (saved.eligible > 0) {
+      const place =
+        saved.position !== null
+          ? `, #${saved.position} of the eligible ${saved.lane ?? "background"} requests in the next resume pass (${saved.ahead} ahead)`
+          : "";
+      segments.push(
+        `${saved.eligible} saved request${saved.eligible === 1 ? "" : "s"} waiting${forPart(saved.oldestSince, now)} (no_slot)${place}`,
+      );
+    }
+    if (saved.claimed > 0) segments.push(`${saved.claimed} being resumed or with an uncertain outcome`);
+    if (saved.closing > 0) segments.push(`${saved.closing} expired or superseded, closing on the next pass`);
+    parts.push(segments.join(", "));
+  }
+  if (noCredential) parts.push(`held for a credential${forPart(noCredential.since, now)} (no_credential)`);
+  if (behindOwnTurn) {
+    parts.push(
+      `${behindOwnTurn.count} message${behindOwnTurn.count === 1 ? "" : "s"} behind its own turn${forPart(behindOwnTurn.since, now)} (behind_own_turn)`,
+    );
+  }
+  if (state.waiting) {
+    const ref = state.waiting.ref ? ` ${state.waiting.ref}` : "";
+    const kind = state.waiting.kind !== state.waiting.reason ? `: ${state.waiting.kind}` : "";
+    parts.push(`waiting${forPart(state.waiting.since, now)} (${state.waiting.reason}${kind}${ref})`);
+  }
+  return parts.join("; ");
 }

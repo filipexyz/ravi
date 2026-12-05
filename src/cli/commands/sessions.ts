@@ -214,7 +214,10 @@ import {
   requestSessionQueueLiveSnapshot,
 } from "../../runtime/session-queue-read.js";
 import {
+  deriveSessionQueueState,
   describeSessionQueueState,
+  indexSessionQueueSources,
+  isQuietSessionQueueState,
   sortSessionQueueStates,
   type SessionQueueState,
 } from "../../runtime/session-queue-state.js";
@@ -805,22 +808,52 @@ export const sessionCreateThreadReturnSchema = z
     }),
   })
   .strict();
+const sessionQueueLaneSchema = z.enum(["interactive", "background"]);
 const sessionQueueStateSchema = z
   .object({
     sessionName: z.string(),
-    state: z.enum(["running", "queued", "waiting", "idle"]),
+    state: z.enum(["running", "queued", "waiting", "idle", "unknown"]),
     reason: z
       .enum(["no_slot", "no_credential", "behind_own_turn", "ci", "review", "decision", "parent", "task"])
       .nullable(),
     since: z.number().nullable(),
-    activity: z.enum(["starting", "turn", "tool", "compacting", "resuming"]).nullable(),
+    activity: z.enum(["running", "idle", "unknown"]),
+    activityDetail: z.enum(["starting", "turn", "tool", "compacting"]).nullable(),
     toolName: z.string().nullable(),
-    heldMessages: z.number(),
-    position: z.number().nullable(),
-    ahead: z.number().nullable(),
-    waitKind: z.string().nullable(),
-    waitRef: z.string().nullable(),
-    liveKnown: z.boolean(),
+    activitySince: z.number().nullable(),
+    activityUnknownReason: z.string().nullable(),
+    requests: z
+      .object({
+        saved: z
+          .object({
+            count: z.number(),
+            eligible: z.number(),
+            claimed: z.number(),
+            closing: z.number(),
+            lane: sessionQueueLaneSchema.nullable(),
+            oldestSince: z.number(),
+            position: z.number().nullable(),
+            ahead: z.number().nullable(),
+          })
+          .strict()
+          .nullable(),
+        pendingStart: z.object({ lane: sessionQueueLaneSchema, since: z.number().nullable() }).strict().nullable(),
+        noCredential: z
+          .object({ since: z.number(), provider: z.string().nullable(), model: z.string().nullable() })
+          .strict()
+          .nullable(),
+        behindOwnTurn: z.object({ count: z.number(), since: z.number().nullable() }).strict().nullable(),
+      })
+      .strict(),
+    waiting: z
+      .object({
+        reason: z.enum(["no_slot", "no_credential", "behind_own_turn", "ci", "review", "decision", "parent", "task"]),
+        kind: z.string(),
+        ref: z.string().nullable(),
+        since: z.number().nullable(),
+      })
+      .strict()
+      .nullable(),
     text: z.string(),
   })
   .strict();
@@ -894,6 +927,8 @@ const slackThreadSummarySchema = z
 export const sessionQueueReturnSchema = z
   .object({
     readAt: z.number(),
+    // When the runtime host took the live snapshot; null when it did not answer.
+    observedAt: z.number().nullable(),
     live: z
       .object({
         known: z.boolean(),
@@ -910,7 +945,15 @@ export const sessionQueueReturnSchema = z
           .nullable(),
       })
       .strict(),
-    retainedWaiting: z.number(),
+    retained: z
+      .object({
+        open: z.number(),
+        eligible: z.number(),
+        claimed: z.number(),
+        closing: z.number(),
+        truncated: z.boolean(),
+      })
+      .strict(),
     focus: sessionQueueStateSchema
       .extend({ source: z.enum(["explicit", "current"]) })
       .strict()
@@ -1175,23 +1218,6 @@ const automationRunReportReturnSchema = z
 
 export const sessionCloseThreadReturnSchema = z.union([slackThreadCloseReturnSchema, automationRunCloseReturnSchema]);
 export const sessionReportReturnSchema = z.union([slackThreadReportReturnSchema, automationRunReportReturnSchema]);
-
-function idleQueueState(sessionName: string, liveKnown: boolean): SessionQueueState {
-  return {
-    sessionName,
-    state: "idle",
-    reason: null,
-    since: null,
-    activity: null,
-    toolName: null,
-    heldMessages: 0,
-    position: null,
-    ahead: null,
-    waitKind: null,
-    waitRef: null,
-    liveKnown,
-  };
-}
 
 function queueStatePayload(state: SessionQueueState, now: number) {
   return { ...state, text: describeSessionQueueState(state, now) };
@@ -9193,22 +9219,29 @@ export class SessionCommands {
     // A caller sees only the sessions it may read; the pool numbers are aggregate.
     const visible = sortSessionQueueStates(
       result.states.filter((state) => !enforced || canAccessSession(scopeCtx, state.sessionName)),
-    ).filter((state) => state.state !== "idle");
+    ).filter((state) => !isQuietSessionQueueState(state));
     const hiddenSessions = enforced
-      ? result.states.filter((state) => state.state !== "idle" && !canAccessSession(scopeCtx, state.sessionName)).length
+      ? result.states.filter(
+          (state) => !isQuietSessionQueueState(state) && !canAccessSession(scopeCtx, state.sessionName),
+        ).length
       : 0;
     const focusState = focusName
       ? (result.states.find((state) => state.sessionName === focusName) ??
-        idleQueueState(focusName, result.live !== null))
+        // In no source: derived from an empty view of it (idle when the host answered, unknown when not).
+        deriveSessionQueueState(
+          focusName,
+          indexSessionQueueSources({ live: result.live, liveError: result.liveError, retained: [], threadWaits: [] }),
+        ))
       : null;
     const payload = {
       readAt: result.readAt,
+      observedAt: result.observedAt,
       live: {
         known: result.live !== null,
         error: result.liveError,
         pool: result.live?.pool ?? null,
       },
-      retainedWaiting: result.retainedWaiting,
+      retained: result.retained,
       // `explicit`: the session asked for; `current`: the session this command runs in; null without either.
       focus: focusState
         ? {
@@ -9224,17 +9257,20 @@ export class SessionCommands {
       return payload;
     }
     const pool = result.live?.pool;
+    const running = result.states.filter((state) => state.activity === "running").length;
     if (pool) {
-      const backgroundUsed = Math.min(pool.active, pool.backgroundLimit);
       console.log(
-        `pool: ${pool.active}/${pool.limit} runtimes (background up to ${pool.backgroundLimit}, ${pool.interactiveReserved} reserved for people); ${backgroundUsed}/${pool.backgroundLimit} background in use; ${pool.pendingStarts} starts waiting for a slot; ${result.retainedWaiting} saved requests waiting`,
+        `pool (observed ${new Date(result.observedAt ?? result.readAt).toISOString().slice(11, 19)}Z): ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} running; background limit ${pool.backgroundLimit}, ${pool.interactiveReserved} reserved for people`,
       );
     } else {
       console.log(
-        `live state unknown: ${result.liveError ?? "no answer from the runtime host"}; showing saved requests and thread waits only (running and credential waits are not visible)`,
+        `live state unknown: ${result.liveError ?? "no answer from the runtime host"}. Shown: saved requests and thread waits only; activity, credential holds and messages behind a turn are unknown`,
       );
-      console.log(`${result.retainedWaiting} saved requests waiting for a slot`);
     }
+    const retained = result.retained;
+    console.log(
+      `saved requests (no_slot): ${retained.eligible} eligible for the next resume pass, ${retained.claimed} being resumed or uncertain, ${retained.closing} closing${retained.truncated ? "; the listing hit its limit, more exist" : ""}`,
+    );
     if (explicit && focusState) {
       console.log(`${focusState.sessionName}: ${describeSessionQueueState(focusState, result.readAt)}`);
       return payload;
@@ -9242,7 +9278,7 @@ export class SessionCommands {
     if (focusState) {
       console.log(`this session (${focusState.sessionName}): ${describeSessionQueueState(focusState, result.readAt)}`);
     }
-    if (visible.length === 0) console.log("no session is running, queued or waiting");
+    if (visible.length === 0) console.log("no session is running, has a request waiting or waits on someone");
     for (const state of visible) {
       const marker = state.sessionName === focusName ? "* " : "  ";
       console.log(`${marker}${state.sessionName}: ${describeSessionQueueState(state, result.readAt)}`);
