@@ -393,8 +393,13 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   let last = clampFutureStamps(loaded.last, sampleNow);
   let dbRev = loaded.dbRev;
   const now = trustedNow(sampleNow, last);
-  if (last && loaded.unsaved && input.execute) {
-    // The write the last sweep could not do: try again, and build on what was saved.
+  // A clamp that changed a stamp is only worth anything once it is in the database: kept in memory it
+  // would be redone (and lost) on every sweep, while the stamp from the future stayed saved.
+  const stamps = (state: DiskOwnerNoticeState | null) => JSON.stringify([state?.notified, state?.seenAt]);
+  const clamped = stamps(last) !== stamps(loaded.last);
+  if (last && (loaded.unsaved || clamped) && input.execute) {
+    // The write the last sweep could not do, or the clamp of a stamp from the future: save it now
+    // and build on what was saved.
     ({ state: last, dbRev } = saveNoticeState(last, dbRev, now));
   }
   if (band === "ok") {

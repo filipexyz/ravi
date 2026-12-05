@@ -736,6 +736,75 @@ describe("disk owner alert with signals off", () => {
     expect(sent).toHaveLength(4);
   });
 
+  it("a clock ahead for two sweeps with the disk standing still: the clamp is saved and the reminders resume (review B1, round 6)", async () => {
+    const sent: number[] = [];
+    const day = 86_400_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    const marker = () =>
+      JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { notified: { critical?: number } };
+    await tick(start);
+    // Two sweeps with the clock 30 days ahead: the second one saves the minimum with the future stamp.
+    await tick(start + 30 * day);
+    await tick(start + 30 * day + 10 * min);
+    expect(sent).toHaveLength(2);
+    // The clock is right again and the disk does not move: no new minimum to save, only the clamp.
+    for (let at = start + 20 * min; at <= start + 3 * day; at += 10 * min) await tick(at);
+    expect(sent.slice(2).map((at) => at - start)).toEqual([day + 20 * min, 2 * day + 20 * min]);
+    expect(marker().notified.critical).toBeLessThanOrEqual(start + 3 * day);
+  });
+
+  it("a pending state saved again in a sweep, then a final save that fails, gives one reminder (review N1, round 6)", async () => {
+    const sent: number[] = [];
+    const day = 86_400_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(gib) as never,
+        notifyOwner: async () => {
+          sent.push(at);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    await tick(start, 14);
+    const real = routerDb.dbSetSetting;
+    let failAll = true;
+    let writes = 0;
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation((key: string, value: string) => {
+      writes += 1;
+      if (failAll || writes > 1) throw new Error("SQLITE_FULL: database or disk is full");
+      real(key, value);
+    });
+    try {
+      // The tracking write fails: a pending state. A day later the retry works, the reminder goes out
+      // and the final write fails: the pending state must be built on the rev the retry saved.
+      await tick(start + 10 * min, 14);
+      failAll = false;
+      writes = 0;
+      await tick(start + day + 10 * min, 14);
+    } finally {
+      spy.mockRestore();
+    }
+    await tick(start + day + 20 * min, 14);
+    await tick(start + day + 30 * min, 14);
+    expect(sent).toHaveLength(2);
+  });
+
   it("still warns the owner when the marker cannot be written", async () => {
     const sent: string[] = [];
     const at = Date.UTC(2026, 11, 5, 8, 0, 0);
