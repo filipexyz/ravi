@@ -1607,12 +1607,6 @@ function operatorSlackHome(
       cause: `the main session of agent ${agentId} answers in a Slack channel, not the operator's DM`,
     };
   }
-  if (!slackCredentialConfigured(loadRouterConfig(), chat.instanceId)) {
-    return {
-      ok: false,
-      cause: `the operator's Slack DM is on the Slack connection ${chat.instanceId}, which is disabled or has no credential`,
-    };
-  }
   const presence = ownerPresence();
   if (presence.kind !== "owner") {
     return {
