@@ -6,7 +6,6 @@ import { z } from "zod";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination } from "../pagination.js";
 import { nats } from "../../nats.js";
-import { getSession } from "../../router/sessions.js";
 import { getRaviStateDir } from "../../utils/paths.js";
 import { getContext } from "../context.js";
 import { canAccessResource, canModifySession, getScopeContext, isScopeEnforced } from "../../permissions/scope.js";
@@ -129,33 +128,13 @@ function serializeJob(job: JobRecord) {
   };
 }
 
-/**
- * The name a job is written under. A job holds the session NAME, and the name in a turn's context was fixed when
- * the context was issued: a session renamed since then would get its next job under the old name, where nothing
- * (its thread's close guard, the outcome wake) looks for it. So the name comes from the context's session key,
- * read when the job is written; an explicit name that is only the context's stale name for the same session
- * resolves to the current one too. Any other explicit name is taken as given.
- */
-export function resolveSessionName(explicit?: string): string | null {
-  let contextKey: string | undefined;
-  let contextName: string | undefined;
+function resolveSessionName(explicit?: string): string | null {
+  if (explicit) return explicit;
   try {
-    const context = getContext();
-    contextKey = context?.sessionKey;
-    contextName = context?.sessionName;
+    return getContext()?.sessionName ?? null;
   } catch {
-    // no-cause: Without a readable context only an explicit name can name the session; the job is then written without one.
+    return null;
   }
-  let current: string | undefined;
-  if (contextKey) {
-    try {
-      current = getSession(contextKey)?.name;
-    } catch {
-      // no-cause: An unreadable session store only means the name falls back to the one the context carries.
-    }
-  }
-  if (explicit) return current && contextName && explicit === contextName ? current : explicit;
-  return current ?? contextName ?? null;
 }
 
 function resolveAgentId(explicit?: string): string | null {

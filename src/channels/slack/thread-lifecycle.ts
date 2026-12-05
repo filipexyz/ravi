@@ -940,7 +940,7 @@ async function reconcileThreadAutoClose(
     }),
     otherActiveTrigger: threadHasOtherActiveTrigger(childSessionKey, record.childSessionName),
     // Any detached job of the session still alive keeps it open, not only the one that woke the thread.
-    liveJob: threadHasLiveJob(childSessionKey, record.childSessionName),
+    liveJob: () => threadHasLiveJob(childSessionKey, record.childSessionName),
     queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
     attention: health?.state === "attention" && health.turnId === turn?.turnId,
   });

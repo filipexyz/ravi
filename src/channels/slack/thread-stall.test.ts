@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { openHandoff } from "../../handoffs/store.js";
 import { dbFinishJob, dbRegisterJob } from "../../jobs/store.js";
-import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { closeSessionStore, getOrCreateSession, updateSessionName } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
@@ -548,6 +548,42 @@ describe("threadHasLiveJob: what asks for the job and what fails closed", () => 
     getOrCreateSession(key, "main", "/tmp/ravi", { name: "session-name" });
     live("job_record", "record-name");
     expect(threadHasLiveJob(key, "record-name")).toBe(true);
+  });
+
+  it("asks the names the session's recent turns and events were recorded under", () => {
+    // A turn started under "old-name", renamed its own session and wrote a job from its context: the job holds the
+    // old name while the record and the session both say "new-name".
+    getOrCreateSession(key, "main", "/tmp/ravi", { name: "old-name" });
+    upsertSessionTurn({
+      turnId: "turn-rn",
+      sessionKey: key,
+      sessionName: "old-name",
+      status: "running",
+      startedAt: 1_000,
+      updatedAt: 1_000,
+    });
+    recordSessionEvent({
+      sessionKey: key,
+      sessionName: "old-name",
+      turnId: "turn-rn",
+      eventType: "adapter.request",
+      eventGroup: "runtime",
+      timestamp: 1_000,
+      payloadJson: {},
+    });
+    updateSessionName(key, "new-name");
+    // The terminal write of that turn already carries the new name.
+    upsertSessionTurn({
+      turnId: "turn-rn",
+      sessionKey: key,
+      sessionName: "new-name",
+      status: "complete",
+      startedAt: 1_000,
+      completedAt: 2_000,
+      updatedAt: 2_000,
+    });
+    live("job_old_name", "old-name");
+    expect(threadHasLiveJob(key, "new-name")).toBe(true);
   });
 
   it("finds nothing alive for a session whose names have no pending job", () => {

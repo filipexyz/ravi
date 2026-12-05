@@ -90,8 +90,11 @@ export interface ThreadAutoCloseInput {
   wait: ThreadWait | null;
   /** An active trigger other than a PR follow replies to the thread. */
   otherActiveTrigger: boolean;
-  /** A detached job of the thread's session is still pending or running (not only the one that woke it). */
-  liveJob: boolean;
+  /**
+   * A detached job of the thread's session is still pending or running (not only the one that woke it). Asked last,
+   * only for a thread the other checks would close: it reads the session's names and its jobs.
+   */
+  liveJob: () => boolean;
   /** A prompt was published to the thread after its latest turn started and has not started a turn yet. */
   queuedPrompt: boolean;
   /** Turn health raised attention on the latest turn (failed, no signal, owner lost). */
@@ -175,11 +178,12 @@ export function decideThreadAutoClose(input: ThreadAutoCloseInput): ThreadAutoCl
   if (!returnedInTurn && !input.decisionSince(turn.startedAt)) return none("no_return");
   if (input.wait) return none("waiting");
   if (input.otherActiveTrigger) return none("trigger");
-  if (input.liveJob) return none("job");
   if (input.queuedPrompt) return none("queued");
   if (input.attention) return none("attention");
   // The idle time runs from the end of the latest turn, wakes included.
   const deliveredAt = Math.max(latest.completedAt, returnedInTurn ? input.lastReturnAt! : latest.completedAt);
   if (input.now - deliveredAt < THREAD_AUTOCLOSE_IDLE_MS) return none("idle");
+  // Last, and only for a thread everything else would close: it reads the session's names and its jobs.
+  if (input.liveJob()) return none("job");
   return { kind: "close", turnId: turn.turnId, deliveredAt };
 }

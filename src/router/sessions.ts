@@ -1262,13 +1262,6 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inbox'").get()) {
         db.query("UPDATE session_inbox SET target_session_name=? WHERE target_session_name=?").run(newName, oldName);
       }
-      // Detached jobs of the session hold its name too: a job still running follows the rename, or its outcome
-      // wake would go to the old name and the thread's close guard would no longer see it (#1376).
-      if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").get()) {
-        db.query(
-          "UPDATE jobs SET session_name=?, updated_at=? WHERE session_name=? AND status IN ('pending','running')",
-        ).run(newName, Date.now(), oldName);
-      }
       if (!oldName) return 0;
       const forcing = dbListRoutesBySessionName(oldName);
       const own = forcing.filter((route) => routeResolvesToSession(route, sessionKey));
