@@ -71,6 +71,7 @@ const APP_REQUEST_ERROR_CODES: Record<GrantRequestError["code"], string> = {
   no_adapter: "APP_APPROVAL_UNAVAILABLE",
   no_eligible_grantor: "APP_APPROVER_UNAVAILABLE",
   undeliverable: "APP_APPROVER_UNREACHABLE",
+  closed: "APP_REQUEST_CLOSED",
 };
 
 const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
@@ -82,6 +83,7 @@ const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
   no_eligible_grantor:
     "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run the command from a terminal.",
   undeliverable: "Nothing was requested. The owner exists but the message did not go out; retry in a minute.",
+  closed: "The request closed before anyone decided it; nothing is pending. Ask again.",
 };
 
 /** Offer an app plan to the owner (or show the plan without --execute). */

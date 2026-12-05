@@ -1530,7 +1530,9 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
         : error.code === "no_eligible_grantor"
           ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
-          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+          : error.code === "closed"
+            ? "FULL_ACCESS_REQUEST_CLOSED"
+            : "FULL_ACCESS_APPROVER_UNREACHABLE";
     return policy(
       code,
       error.message,
@@ -1644,7 +1646,9 @@ async function requestAgentFullAccessApproval(
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
         : error.code === "no_eligible_grantor"
           ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
-          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+          : error.code === "closed"
+            ? "FULL_ACCESS_REQUEST_CLOSED"
+            : "FULL_ACCESS_APPROVER_UNREACHABLE";
     return fail.policy(
       code,
       error.message,
@@ -1755,7 +1759,9 @@ async function requestAgentContactSandboxApproval(
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
         : error.code === "no_eligible_grantor"
           ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
-          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+          : error.code === "closed"
+            ? "FULL_ACCESS_REQUEST_CLOSED"
+            : "FULL_ACCESS_APPROVER_UNREACHABLE";
     return fail.policy(
       code,
       error.message,

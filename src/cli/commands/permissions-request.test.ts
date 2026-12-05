@@ -19,6 +19,7 @@ import {
   decideGrantRequest,
   registerGrantApprovalAdapter,
   resetGrantApprovalAdaptersForTest,
+  setGrantRequestClockForTest,
 } from "../../permissions/grant-requests/service.js";
 import type { GrantApprovalChannelAdapter } from "../../permissions/grant-requests/types.js";
 import { getGrantRequest, listOpenGrantRequests } from "../../permissions/grant-requests/store.js";
@@ -700,6 +701,7 @@ describe("permissions request: who may still decide, with two owners, and what t
   });
 
   afterEach(async () => {
+    setGrantRequestClockForTest();
     setPermissionAuditPublisherForTest();
     resetGrantApprovalAdaptersForTest();
     await cleanupIsolatedRaviState(stateDir);
@@ -860,7 +862,8 @@ describe("permissions request: who may still decide, with two owners, and what t
     // The first prompt was out before the change; the second channel never got one.
     expect(second).toEqual([]);
     // Nobody who got a prompt can decide it: the request is closed with that cause, nothing pending.
-    expect(answer).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    expect(answer).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED", exitCode: 3 });
+    expect(String(answer.message)).toContain("can no longer decide it");
     expect(listOpenGrantRequests(Date.now())).toEqual([]);
   });
 
@@ -919,6 +922,103 @@ describe("permissions request: who may still decide, with two owners, and what t
       expect(String(answer.hints?.[0])).toContain(`already ${stored?.status}`);
     });
   }
+
+  // One state machine: a request leaves `pending` once (approved, rejected, expired, failed) and a call
+  // answers with the stored state after its prompts went out, whoever is owner by then.
+  const secondChannel = () => {
+    const sent: string[] = [];
+    const held = gate();
+    registerGrantApprovalAdapter({
+      channel: "second-channel",
+      listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+      deliver: async ({ contactId }) => {
+        await held.promise;
+        sent.push(contactId);
+        return { ref: { messageId: `s-${contactId}` } };
+      },
+    });
+    return { sent, open: held.open };
+  };
+  const decideOnFirstCard = (requestId: string, decision: "approve" | "reject") =>
+    decideGrantRequest({
+      requestId,
+      decision,
+      deliveredTo: ownerA.id,
+      actor: { channel: "test-channel", senderId: APPROVAL_TEST_WA_OWNER_PHONE },
+    });
+
+  for (const decision of ["approve", "reject"] as const) {
+    it(`a decision stands when the owner changes after it (${decision}), and a repeat reads it`, async () => {
+      const second = secondChannel();
+      reachable = () => [ownerA.id];
+      const first = ask();
+      await tick();
+      const [request] = listOpenGrantRequests(Date.now());
+      expect(decideOnFirstCard(request.id, decision)).toMatchObject({ kind: "decided" });
+      // The owner changes after the decision, before the call answers.
+      removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+      second.open();
+      const answer = await first;
+      const stored = getGrantRequest(request.id)?.status;
+      expect(stored).toBe(decision === "approve" ? "approved" : "rejected");
+      expect(answer).toMatchObject({ requestId: request.id, status: stored });
+      // The second prompt had already started before the decision; it is the last one.
+      expect(second.sent).toEqual([ownerA.id]);
+      // A repeat reads what was decided: already in place, or rejected moments ago.
+      expect(await ask()).toMatchObject({
+        code: decision === "approve" ? "FULL_ACCESS_ALREADY_HELD" : "FULL_ACCESS_REQUEST_RECENTLY_REJECTED",
+      });
+    });
+  }
+
+  it("a request that expires while its prompts go out sends no more and answers closed; a repeat asks again", async () => {
+    let now = Date.now();
+    setGrantRequestClockForTest(() => now);
+    const second = secondChannel();
+    reachable = () => [ownerA.id];
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    const [request] = listOpenGrantRequests(now);
+    now = request.expiresAt + 1_000;
+    aGate.open();
+    second.open();
+    const answer = await first;
+    expect(answer).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED", exitCode: 3 });
+    expect(String(answer.message)).toContain("expired");
+    expect(getGrantRequest(request.id)?.status).toBe("expired");
+    expect(second.sent).toEqual([]);
+    holdFor.clear();
+    const again = await ask();
+    expect(again).toMatchObject({ status: "pending", reused: false });
+    expect(again.requestId).not.toBe(request.id);
+  });
+
+  it("a replacement nobody can decide is closed too: no call answers pending without an owner", async () => {
+    reachable = () => [ownerA.id];
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    // A loses the tag; B is the owner and the repeat sends B a prompt, still going out.
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    reachable = () => [ownerB.id];
+    const bGate = gate();
+    holdFor.set(ownerB.id, bGate.promise);
+    const repeat = ask();
+    await tick();
+    // B loses the tag too, while its prompt is still going out.
+    removeContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+    aGate.open();
+    const original = await first;
+    expect(original.status).toBeUndefined();
+    expect(original).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED" });
+    bGate.open();
+    const replaced = await repeat;
+    expect(replaced.status).toBeUndefined();
+    expect(listOpenGrantRequests(Date.now())).toEqual([]);
+  });
 
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
     // A is the grantee; the executor lacks admin, so the plan is not already in place.

@@ -108,7 +108,9 @@ export type GrantRequestErrorCode =
   | "no_adapter"
   | "no_eligible_grantor"
   | "undeliverable"
-  | "recently_rejected";
+  | "recently_rejected"
+  /** The request this call sent closed (expired, or nobody it went to can decide it) before the call answered. */
+  | "closed";
 
 /**
  * Why nobody could be offered a request (`no_eligible_grantor`): the
@@ -159,8 +161,15 @@ export interface GrantRequestServiceDependencies {
   readonly emit?: (topic: string, data: Record<string, unknown>) => Promise<unknown>;
 }
 
+let grantRequestClock: () => number = Date.now;
+
+/** Drive the request clock from a test, through the real command path. Reset with no argument. */
+export function setGrantRequestClockForTest(clock?: () => number): void {
+  grantRequestClock = clock ?? Date.now;
+}
+
 const defaultDependencies: GrantRequestServiceDependencies = {
-  now: Date.now,
+  now: () => grantRequestClock(),
   adapters: listGrantApprovalAdapters,
   ttlMs: GRANT_REQUEST_TTL_MS,
   rejectionCooldownMs: GRANT_REQUEST_REJECTION_COOLDOWN_MS,
@@ -478,7 +487,9 @@ export async function requestGrant(
   deliveringRequests.set(request.id, pendingContacts);
   try {
     for (const [index, target] of targets.entries()) {
-      // A repeat may have closed this request while earlier prompts went out: send no more of it.
+      // Only a request still pending, and not past its window, sends another prompt: a repeat may have
+      // closed it, the owner may have decided it, or it may have expired while earlier prompts went out.
+      expireGrantRequests(dependencies.now());
       if (getGrantRequest(request.id)?.status !== "pending") break;
       // Who may decide is read again before every prompt: an earlier send may have waited long
       // enough for this person to lose the owner tag (or for the grantee to become an owner).
@@ -520,48 +531,91 @@ export async function requestGrant(
     deliveringRequests.delete(request.id);
   }
 
-  // Answer from what is stored now, not from the record created before the prompts went out.
-  const current = getGrantRequest(request.id) ?? request;
-  if (current.status === "failed" || current.status === "expired") {
-    // A repeat closed it while it was being delivered and offered the plan again: that request is the answer.
-    const replacement = findOpenGrantRequest(input.plan, dependencies.now());
-    if (replacement && replacement.id !== request.id) {
-      return {
-        request: replacement,
-        deliveries: listGrantRequestDeliveries(replacement.id).filter((delivery) =>
-          canDecideNow(replacement.plan, delivery.contactId, decidingOwnerContactIds()),
-        ),
-        reused: true,
-      };
-    }
-    throw new GrantRequestError(
-      "undeliverable",
-      `Request ${request.id} was closed (${current.status}) while its prompts went out, and no other request is open for this plan.`,
-      { nextStep: "Nothing is pending. Ask again." },
-    );
-  }
+  return answerFromStore(request.id, input.plan, false, failures, dependencies);
+}
 
-  const deliveries = listGrantRequestDeliveries(request.id);
-  if (deliveries.length === 0) {
-    failGrantRequest(request.id, "no approver could be reached", dependencies.now());
-    throw new GrantRequestError(
+/**
+ * A request moves once, out of `pending`, by a compare-and-set in the store:
+ * `pending → approved | rejected` (`claimGrantRequest`), `pending → expired`
+ * (`expireGrantRequests`), `pending → failed` (`failGrantRequest`, a closed
+ * request). Whatever a call did, it answers with the state stored after its
+ * prompts went out:
+ * - `approved` or `rejected`: that decision, whoever is owner now;
+ * - `pending`: only while a prompt that went out, or one still going out, is
+ *   with someone who can decide it now; otherwise it is closed here;
+ * - closed (`failed` or `expired`): the request that replaced it, if that one
+ *   holds by the same test, or an error that names the stored state and cause.
+ */
+function answerFromStore(
+  requestId: string,
+  plan: GrantRequestPlan,
+  reused: boolean,
+  failures: readonly string[],
+  dependencies: GrantRequestServiceDependencies,
+  replacementOf?: string,
+): RequestGrantResult {
+  expireGrantRequests(dependencies.now());
+  let current = getGrantRequest(requestId);
+  if (!current) throw new GrantRequestError("closed", `Request ${requestId} is gone; nothing is pending.`);
+  const recorded = listGrantRequestDeliveries(requestId);
+  if (current.status === "pending") {
+    const owners = decidingOwnerContactIds();
+    const requestPlan = current.plan;
+    const live = recorded.filter((delivery) => canDecideNow(requestPlan, delivery.contactId, owners));
+    const goingOut = [...(deliveringRequests.get(requestId) ?? [])].some((contactId) =>
+      canDecideNow(requestPlan, contactId, owners),
+    );
+    if (live.length > 0 || goingOut) return { request: current, deliveries: live, reused };
+    failGrantRequest(
+      requestId,
+      recorded.length === 0 ? "no delivery was confirmed" : "nobody it was sent to can still decide it",
+      dependencies.now(),
+    );
+    // Lost to a concurrent decision or expiry: read what won.
+    current = getGrantRequest(requestId) ?? current;
+  }
+  if (current.status === "approved" || current.status === "rejected") {
+    return { request: current, deliveries: recorded, reused };
+  }
+  if (!replacementOf) {
+    const replacement = findOpenGrantRequest(plan, dependencies.now());
+    if (replacement && replacement.id !== requestId) {
+      return answerFromStore(replacement.id, plan, true, [], dependencies, requestId);
+    }
+  }
+  throw closedRequestError(current, recorded.length, failures);
+}
+
+function closedRequestError(
+  request: GrantRequestRecord,
+  deliveredCount: number,
+  failures: readonly string[],
+): GrantRequestError {
+  if (deliveredCount === 0 && failures.length > 0 && request.status === "failed") {
+    return new GrantRequestError(
       "undeliverable",
-      `The owner exists but no delivery was confirmed (${failures.join("; ") || "no detail"}); the request is closed.`,
+      `The owner exists but no delivery was confirmed (${failures.join("; ")}); request ${request.id} is closed.`,
       {
         nextStep:
           "The request is closed. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
       },
     );
   }
-  // Only prompts with someone who can decide now count: if who may decide changed while the
-  // prompts went out and none is left, the request is closed with that cause.
-  const ownersNow = decidingOwnerContactIds();
-  const live = deliveries.filter((delivery) => canDecideNow(current.plan, delivery.contactId, ownersNow));
-  if (live.length === 0) {
-    failGrantRequest(request.id, "nobody it was sent to can still decide it", dependencies.now());
-    throw noEligibleGrantorError(input.plan, ownersNow);
+  if (request.status === "expired") {
+    return new GrantRequestError(
+      "closed",
+      `Request ${request.id} expired before anyone decided it; nothing is pending and nothing was granted.`,
+      { nextStep: "Ask again: the new request goes to the owner who can decide it now." },
+    );
   }
-  return { request: current, deliveries: live, reused: false };
+  return new GrantRequestError(
+    "closed",
+    `Request ${request.id} was closed (${request.reason ?? request.status}): whoever it went to can no longer decide it. Nothing is pending and nothing was granted.`,
+    {
+      nextStep:
+        "Ask again: Ravi offers it to the owner who can decide it now, and says what to link if no owner can be reached.",
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
