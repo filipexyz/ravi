@@ -8,7 +8,7 @@ import {
   eventLoopLagLogFields,
   topSqlFields,
 } from "./event-loop-lag-log.js";
-import { logger } from "./logger.js";
+import { CALL_SITE_LOG_LIMIT, callSiteForLog, logger } from "./logger.js";
 
 describe("the daemon's lag line, through the real logger", () => {
   let stderrSpy: ReturnType<typeof spyOn>;
@@ -290,6 +290,31 @@ describe("comment markers inside strings, through the real logger (security revi
     try {
       logger.error("slow db query", { ms: 6000, method: "get", at: "src/../../etc/passwd.ts:1" });
       expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).not.toContain("passwd");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
+
+describe("long call sites at error level (Codex review of a9135ca9, B2)", () => {
+  it("print whole up to the limit and with a declared cut past it, never dropped", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      const deep = `src/${"a-valid-directory-name/".repeat(19)}lookup.ts:3`;
+      expect(deep.length).toBeGreaterThan(400);
+      expect(deep.length).toBeLessThanOrEqual(CALL_SITE_LOG_LIMIT);
+      logger.error("very slow db query", { ms: 6000, method: "get", at: deep });
+      expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).toContain(`at=${deep}`);
+      const deeper = `src/${"a-valid-directory-name/".repeat(40)}lookup.ts:3`;
+      logger.error("very slow db query", { ms: 6000, method: "get", at: callSiteForLog(deeper) });
+      const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+      expect(line).toContain("at=…");
+      expect(line).toContain("lookup.ts:3");
+      expect(callSiteForLog(deeper).length).toBe(CALL_SITE_LOG_LIMIT);
+      logger.error("very slow db query", { ms: 6000, method: "get", at: "src/dir with space/x.ts:9" });
+      expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).toContain("at=src/dir with space/x.ts:9");
     } finally {
       stderr.mockRestore();
     }

@@ -224,8 +224,9 @@ describe("query time window, review of 859379e8", () => {
     expect(normalizeSql("SELECT 'never closes")).toBe(UNSHOWN_SQL);
     expect(normalizeSql("SELECT 1 -- it's here\nFROM t")).toBe("SELECT ? FROM t");
     expect(normalizeSql("SELECT 1 /* it's here */ FROM t /* and 'here")).toBe(UNSHOWN_SQL);
-    // A quote inside a backtick name stays in the name, and a name holding a quote is never printed.
-    expect(normalizeSql("SELECT `a'b` FROM secret_table")).toBe(UNSHOWN_SQL);
+    // A quoted name may be an alias carrying a value: it becomes ? like a literal.
+    expect(normalizeSql("SELECT `a'b` FROM secret_table")).toBe("SELECT ? FROM secret_table");
+    expect(normalizeSql("SELECT 1 AS `fixture_alias`, 2 AS [other alias] FROM t")).toBe("SELECT ? AS ?, ? AS ? FROM t");
     expect(normalizeSql("SELECT \"a\" || 'b'")).not.toMatch(/['"]/);
     expect(UNSHOWN_SQL).toBe("(statement not shown)");
   });
@@ -243,5 +244,14 @@ describe("escaped quotes inside a string", () => {
   it("are part of the string, so it is one literal", () => {
     expect(normalizeSql("SELECT 'it''s' FROM t")).toBe("SELECT ? FROM t");
     expect(normalizeSql('SELECT "a""b" FROM t')).toBe("SELECT ? FROM t");
+  });
+});
+
+describe("call sites with spaces and odd function names", () => {
+  it("reads a path with spaces and a function named (anonymous)", () => {
+    const stack =
+      "Error\n    at a (/opt/ravi/src/router/router-db.ts:1:1)\n    at async (anonymous) (/opt/ravi/src/dir with space/x.ts:7:2)";
+    expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/dir with space/x.ts:7");
+    expect(callSiteFromStack("Error\n    at /opt/ravi/src/top level.ts:4:1", "/opt/ravi")).toBe("src/top level.ts:4");
   });
 });

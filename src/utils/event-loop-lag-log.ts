@@ -4,8 +4,8 @@
  * The daemon has one log: the terminal line, which PM2 writes to `~/.pm2/logs/ravi-out.log` (the JSON file log of
  * `logger.enableFileLogging` is never turned on). That line cuts every value to 80 characters except a short list of
  * keys, so a nested `attribution` object loses the time and the call site of each statement before they are printed.
- * Here each part of the attribution becomes its own field, and the statements are one compact string under `topSql`,
- * which the logger prints in full.
+ * Here each part of the attribution becomes its own field: `topSql` is the total, `topSql1`..`topSql3` one statement
+ * each, capped below the redactor's limit with a declared cut.
  */
 
 import { type QueryTimeReport, type QueryTimeWindow, routerQueryTime } from "../db/query-time-window.js";

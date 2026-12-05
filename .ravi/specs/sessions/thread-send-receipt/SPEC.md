@@ -91,10 +91,13 @@ Under load (02/12, daemon at 96% CPU) the stream's ack did not arrive in time, `
   what kept it busy. The in-flight list is what was running, not proof of what blocked.
 - The same line carries `topSql`: the router database time of the current and the previous whole minute and its top three
   statements (normalized SQL, calls, total and worst time, and the `src/file.ts:line` call sites of the calls of
-  50 ms or more), as one string the terminal log prints in full. The daemon has no other log: PM2 writes that
-  terminal line to its out file, and the JSON file log is never enabled. A nested object there would be cut at 80
-  characters before its times and callers. Every slow-query line names its `src/file.ts:line` call site and time, at
-  warning and at error level; the SQL text itself is printed only below error level.
+  50 ms or more), as flat fields: `topSql` is the window total, `topSql1`..`topSql3` one statement each, each
+  printed whole up to 1,800 characters and past that cut with the marker `…(cut at 1800 chars)` (the diagnostic
+  redactor drops any value over 2,048). The daemon has no other log: PM2 writes that terminal line to its out file,
+  and the JSON file log is never enabled; a nested object there would be cut at 80 characters. Every slow-query line
+  names its `src/file.ts:line` call site (spaces allowed; past 600 characters, `…` plus the tail) and time, at
+  warning and at error level; the SQL text itself is printed only below error level, normalized by a one-pass
+  tokenizer that replaces every literal and quoted name and withholds the statement when a token never closes.
 
 ## create-thread receipt
 

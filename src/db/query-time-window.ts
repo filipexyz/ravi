@@ -112,7 +112,8 @@ export function normalizeSql(sql: string): string {
     } else if (char === "[" || char === "`") {
       const end = char === "[" ? sql.indexOf("]", i + 1) : closingQuote(sql, i, "`") - 1;
       if (end < 0) return UNSHOWN_SQL;
-      code += sql.slice(i, end + 1);
+      // A quoted name may be an alias that carries data (Codex review of a9135ca9): never print it.
+      code += "?";
       i = end + 1;
     } else {
       code += char;
@@ -146,7 +147,10 @@ export function callSiteFromStack(stack: string | undefined, root: string = QUER
   if (!stack) return null;
   const own = `${root.replace(/\\/g, "/").replace(/\/+$/, "")}/src/`;
   for (const line of stack.split("\n").slice(1)) {
-    const match = /([^\s()]+\.[cm]?[jt]s):(\d+)(?::\d+)?\)?\s*$/.exec(line.trim());
+    // `at fn (/path:line:col)` or `at /path:line:col`; a path may hold spaces.
+    const trimmed = line.trim();
+    const match =
+      /\(([^()]+\.[cm]?[jt]s):(\d+)(?::\d+)?\)$/.exec(trimmed) ?? /^at (.+\.[cm]?[jt]s):(\d+)(?::\d+)?$/.exec(trimmed);
     if (!match) continue;
     const path = match[1]!.replace(/\\/g, "/");
     if (!path.startsWith(own)) continue;

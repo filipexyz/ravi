@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { normalizeSql, routerQueryTime } from "../db/query-time-window.js";
+import { topSqlFields } from "../utils/event-loop-lag-log.js";
 import { logger } from "../utils/logger.js";
 import { closeRouterDb, getDb } from "./router-db.js";
 
@@ -65,5 +66,33 @@ describe("router statement timing", () => {
   it("marks the router window as recording once the database is open", () => {
     getDb();
     expect(routerQueryTime.report(1).recording).toBe(true);
+  });
+});
+
+describe("a valid SQLite literal after a comment marker inside another string (Codex review of a9135ca9, B3)", () => {
+  it("never reaches the warning line, the error line or the lag fields", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    try {
+      routerQueryTime.reset();
+      for (const step of [400, 6_000]) {
+        let reads = 0;
+        const base = realNow();
+        Date.now = () => base + step * reads++;
+        getDb().exec("SELECT 'a--b' AS x,\n'fixturecherry' AS y");
+        Date.now = realNow;
+        const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+        expect(line).toContain("slow db query");
+        expect(line).not.toContain("fixturecherry");
+      }
+      const fields = topSqlFields(routerQueryTime.report(3));
+      expect(JSON.stringify(fields)).not.toContain("fixturecherry");
+      expect(JSON.stringify(fields)).toContain("SELECT ? AS x, ? AS y");
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+    }
   });
 });

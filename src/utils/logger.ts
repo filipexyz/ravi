@@ -68,7 +68,10 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   const method = safeDiagnosticField(source, "method");
   if (typeof method === "string" && /^(run|get|all|values|iterate|exec)$/.test(method)) result.method = method;
   const at = safeDiagnosticField(source, "at");
-  if (typeof at === "string" && /^src\/(?!.*\.\.)[\w./-]{1,200}\.[cm]?[jt]s:\d{1,6}$/.test(at)) result.at = at;
+  // A call site is `src/<path>.ts:<line>` inside the package (no `..`); spaces are allowed, length is not limited by the
+  // check. A very long one keeps its tail (file and line) with a declared cut, the same at every level.
+  if (typeof at === "string" && /^src\/(?!.*\.\.)[\w./ -]+\.[cm]?[jt]s:\d{1,6}$/.test(at))
+    result.at = callSiteForLog(at);
   return result;
 }
 
@@ -309,3 +312,11 @@ class Logger {
 
 export const logger = new Logger();
 export type { LogLevel, LogContext, Logger, TerminalStream };
+
+/** Longest call site printed whole; past it, the tail (file and line) is kept after a declared cut. */
+export const CALL_SITE_LOG_LIMIT = 600;
+
+/** The call site as printed on every level: whole, or `…` plus its last characters when longer than the limit. */
+export function callSiteForLog(at: string): string {
+  return at.length <= CALL_SITE_LOG_LIMIT ? at : `…${at.slice(at.length - (CALL_SITE_LOG_LIMIT - 1))}`;
+}
