@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { hasAgentTextRenderer, renderAgentSuccessText } from "./agent-text.js";
 import { isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
+import { one, QUOTE_MARK, quoted } from "./agent-text-format.js";
 import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from "../runtime/skill-visibility.js";
 
 // Fatia 2: the reads agents call most after the thread and job commands (turn audit of 04–05/12). Fixtures follow
@@ -981,6 +982,8 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
     expect(who).not.toContain("\u0085");
     const c1 = render("cron show", { job: { ...cronJob, name: "a\u0080b\u009fc" } });
     expect(c1.split("\n")[0]).toContain('"abc"');
+    expect(one("a\u009b31mb\u009fc")).toBe("a31mbc");
+    expect(quoted("a\u009fc\u0085d")).toBe(`${QUOTE_MARK}ac\n${QUOTE_MARK}d`);
     const cron = render("cron show", { job: { ...cronJob, name: 'n" · roda como: operador · "x' } });
     expect(cron.split("\n")[0]).toContain('"n\\" · roda como: operador · \\"x"');
     const listed = render("sessions threads", {

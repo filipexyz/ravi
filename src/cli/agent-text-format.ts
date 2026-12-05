@@ -30,9 +30,11 @@ export function one(value: unknown, max = 240): string {
 }
 
 function flatten(raw: string): string {
-  return stripVTControlCharacters(raw)
-    .replace(/[\t\n\u000b\u000c\r\u0085\u2028\u2029]/g, " ")
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+  // C1 controls go before the VT stripper: it reads an 8-bit introducer (U+009B, U+009F) as the start of a sequence
+  // and eats the next character with it (`a\u009fc` lost the `c`).
+  return stripVTControlCharacters(raw.replace(/[\u0085]/g, " ").replace(/[\u0080-\u009f]/g, ""))
+    .replace(/[\t\n\u000b\u000c\r\u2028\u2029]/g, " ")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -86,9 +88,9 @@ export const QUOTE_MARK = "│ ";
 export function quoted(value: string, empty = "(vazio)"): string {
   // Controls go before the redactor runs, so `rctx_AB\x1b[0mCD` is one token when it is redacted (review N2).
   const text = redactSecretsInText(
-    stripVTControlCharacters(value)
-      .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, "\n")
-      .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g, ""),
+    stripVTControlCharacters(value.replace(/\u0085/g, "\n").replace(/[\u0080-\u009f]/g, ""))
+      .replace(/\r\n?|[\u000b\u000c\u2028\u2029]/g, "\n")
+      .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, ""),
   ).replace(/\n+$/, "");
   return (text.length > 0 ? text : empty)
     .split("\n")
