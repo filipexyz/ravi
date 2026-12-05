@@ -1,6 +1,6 @@
 # Runbook
 
-## Inspect a pending approval
+## Inspect recent approval requests
 
 ```bash
 sqlite3 ~/.ravi/ravi.db "SELECT id, channel, message_id, status, permission, object_type, object_id, expires_at FROM approval_requests ORDER BY created_at DESC LIMIT 5;"
@@ -8,9 +8,11 @@ sqlite3 ~/.ravi/ravi.db "SELECT id, channel, message_id, status, permission, obj
 
 ## Confirm Slack delivery used buttons
 
-Approval outbound payloads on Slack MUST include `blocks` with
+Approval cards of this mechanism on Slack (plans, specs and the other approval
+requests of this table) MUST include `blocks` with
 `ravi.approval.v1.approve` / `ravi.approval.v1.reject` and MUST NOT include
-“Reaja com 👍”.
+“Reaja com 👍”. The card of `ravi permissions request` is built elsewhere,
+with its own buttons.
 
 ## Confirm no runtime turn from a click
 
@@ -32,19 +34,25 @@ sqlite3 ~/.ravi/ravi.db "SELECT id, status, reason FROM approval_requests WHERE 
 sqlite3 ~/.ravi/ravi.db "SELECT user_id, kind, chat_id FROM approval_request_deliveries WHERE request_id = '<request-id>';"
 ```
 
-A runtime turn that lacks a capability never creates a request
+A runtime turn that lacks a capability never creates a Slack approval request
 (`permissions/provider-runtime`). A request is created `pending` before its
-cards are sent, so it can have no cards while they are going out. A reason
-that says nobody on this Slack can approve it means no linked person holds the
-permission; a reason that says the request could not be delivered means the
-send failed. Other reasons (an expired or revoked caller, a timeout, a typed
-rejection) mean what they say.
+cards are sent, so it can have no cards while they are going out.
+
+When the reason says nobody on this Slack can approve it, Ravi could not
+identify an eligible linked approver for this request: check the approver's
+identity link, their effective permission, and whether the permission source
+answered (a source that cannot answer counts as no approver). When the reason
+says the request could not be delivered, delivery was not confirmed to the
+caller: a card may still have reached someone, so check the gateway result and
+the delivery rows for this request id before retrying. Other reasons (an
+expired or revoked caller, a timeout, a typed rejection) mean what they say.
 
 ## Confirm grantor failure
 
 If someone without the permission clicks Approve, they get a private
 "you don't have the permission" answer and the row stays `pending` until an
-authorized grantor decides or the 5-minute window expires.
+authorized grantor decides or the request window ends (5 minutes by default;
+a shorter caller lifetime ends it sooner, and revoking the caller expires it).
 
 ## Validation commands
 
