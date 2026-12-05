@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
-  authorizeRuntimeContext,
+  requestApproval,
   setApprovalServiceDependenciesForTest,
   type ApprovalServiceDependencies,
 } from "../../approval/service.js";
@@ -217,20 +217,18 @@ describe("native Slack reaction_added", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
-      context,
+    // A runtime turn never asks (it passes or fails); the card machinery broker and plan flows use is what
+    // a Slack reaction must not resolve.
+    const result = await requestApproval({ channel: "slack", accountId: "ravi-slack", chatId: "C123" }, "request", {
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+      callerContextId: context.contextId,
       permission: "execute",
       objectType: "group",
       objectId: "daemon",
-      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
     });
 
     expect(published[0]?.topic).toBe("ravi.inbound.reaction");
-    expect(result).toMatchObject({
-      allowed: false,
-      approved: false,
-      inherited: false,
-    });
+    expect(result).toMatchObject({ approved: false });
     expect(result.reason ?? "").toMatch(/Timeout/);
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
   });
