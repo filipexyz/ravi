@@ -4,7 +4,7 @@
   "families": {
     "capability-evaluation": {
       "src/apps/restricted-turn.ts": 2,
-      "src/bash/hook.ts": 8,
+      "src/bash/hook.ts": 7,
       "src/bot.live.fixture.ts": 2,
       "src/bot.runtime-guards.fixture.ts": 2,
       "src/cli/caller-cwd.ts": 2,
