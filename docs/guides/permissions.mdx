@@ -268,7 +268,7 @@ A turn never asks for a capability in the chat (owner decision, 04/12/2026). Whe
 - **To allow it:** grant the capability ahead of time. `ravi permissions resolve <denial-id>` shows the least-privilege plan for a denial; `ravi permissions allow` applies a recurring grant. A credential write is different: from an agent turn it fails even with the capability granted, and the operator runs it from their own terminal.
 - **Shell commands:** add the executable to the agent's ceiling to let the agent run it every time.
 - **Terminal turns** work with the agent's ceiling only, like every other turn. A `chat-only` agent's tool requests are denied.
-- Leaving plan or spec mode is asked of the verified owner alone, in their own private chat, even when the owner speaks in a group; a turn of anyone else, and an owner Ravi cannot reach privately, is refused at once with a code and nothing is posted in the chat (a job with no chat and no person behind it passes, and the audit says so). `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval.
+- Leaving plan or spec mode is asked of the verified owner alone, in their own private chat (on Slack, a card only the owner sees: in their DM when Ravi knows it, otherwise in the channel they spoke in, visible to nobody else), even when the owner speaks in a group; a turn of anyone else, and an owner Ravi cannot reach privately, is refused at once with a code and nothing is posted in the chat (a job with no chat and no person behind it passes, and the audit says so). `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval.
 
 ## The Bash check
 

@@ -294,7 +294,7 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-Leaving plan or spec mode is asked of the verified owner alone, in their own private chat, even when the owner speaks in a channel; a turn of anyone else, and an owner Ravi cannot reach privately, is refused at once with a code and nothing is posted in the chat (a job with no chat and no person behind it passes, and the audit says so). `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval. See [Permissions](/guides/permissions).
+Leaving plan or spec mode is asked of the verified owner alone, in their own private chat (a card only the owner sees: in their DM when Ravi knows it, otherwise in the channel they spoke in, visible to nobody else), even when the owner speaks in a channel; a turn of anyone else, and an owner Ravi cannot reach privately, is refused at once with a code and nothing is posted in the chat (a job with no chat and no person behind it passes, and the audit says so). `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval. See [Permissions](/guides/permissions).
 
 ## Control Ravi from Slack
 

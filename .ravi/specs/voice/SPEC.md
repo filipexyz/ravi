@@ -145,10 +145,15 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   (`allowGuests`). A guest utterance is marked as such in the prompt, can never approve, deny,
   cancel or end, and is dropped when the profile does not allow guests.
 - **Plan and spec exit is not asked in a call.** Leaving plan or spec mode is asked of the verified owner alone, in the owner's
-  own private chat (WhatsApp or Slack), and a call has no such chat: the exit is refused at once (`EXIT_OWNER_UNREACHABLE`, nothing
-  posted, nothing shown in the call). The agent keeps the mode and hands the plan or spec over as an answer or an artifact; to let it
-  leave the mode the owner talks to the agent in their private chat. The Console path below stays as it was. (D-005, 05/12/2026,
-  accepted by the main.)
+  own private chat (WhatsApp or Slack), and a call has no such chat: the exit is refused at once, with nothing posted and nothing
+  shown in the call. A call turn does not carry the installation owner's authority (an operator call is a relay with no contact, a
+  paired device is a person credential that never lends it), so the refusal the agent reads is `EXIT_NOT_OWNER`; a turn that does carry
+  it and has no private chat gets `EXIT_OWNER_UNREACHABLE`. The agent keeps the mode and hands the plan or spec over as an answer
+  or an artifact; to let it leave the mode the owner talks to the agent in their private chat. (D-005, 05/12/2026, accepted by
+  the main.)
+- **The tap approval of a call has no producer today.** Plan and spec exits were the only requests asked of a person from a turn, and
+  a call never asks them now, so nothing reaches `turn.approval_requested` or `calls approve`. The path stays described below until a
+  follow-up removes it; do not rely on it.
 - **Approvals are tap only in v1.** A spoken "yes" never approves. A spoken deny or cancel is
   allowed. `calls approve` MUST carry the approval's `--version` and `--digest` and `--execute`; it
   is accepted only from the paired person (operator or device), and is checked again by the approval

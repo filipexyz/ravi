@@ -322,6 +322,75 @@ describe("exit of a plan or a spec (D-005)", () => {
     });
   });
 
+  describe("every refusal ends with the terminal ravi.approval.response, as every request always did", () => {
+    const responses = () =>
+      emitted.filter((event) => event.topic === "ravi.approval.response").map((event) => event.data);
+
+    it("owner unreachable in a group with no private chat, and a turn that is not the owner's: one response each, plan and spec", async () => {
+      const owner = seedOwner();
+      for (const type of ["plan", "spec"] as const) {
+        emitted = [];
+        await ask({ type, turnOwnerContactId: owner.id });
+        await ask({ type });
+        expect(responses()).toHaveLength(2);
+        expect(responses()[0]).toMatchObject({
+          type,
+          sessionName: "dev-main",
+          agentId: "dev",
+          approved: false,
+          reason: APPROVAL_REFUSAL_REASON.exitOwnerUnreachable,
+        });
+        expect(responses()[1]).toMatchObject({ type, approved: false, reason: APPROVAL_REFUSAL_REASON.exitNotOwner });
+        // Each refusal is its own message: the bus drops a repeated emit id.
+        expect(responses()[0]?._emitId).not.toBe(responses()[1]?._emitId);
+        // One audit event per refusal, and nothing was delivered.
+        expect(exitAudit().filter((event) => event.outcome === "refused")).toHaveLength(2);
+        expect(delivered).toEqual([]);
+      }
+    });
+
+    it("a Slack owner with no linked Slack user: the stream sees the request and then the refusal, never only the request", async () => {
+      const owner = seedApprovalContact({
+        phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
+        name: "Slack Owner",
+        tags: ["permission.admin", "permission-owner"],
+      });
+      for (const type of ["plan", "spec"] as const) {
+        emitted = [];
+        await ask(
+          { type, turnOwnerContactId: owner.id },
+          { channel: "slack", accountId: "main", chatId: "C0TEAMCHAN" },
+        );
+        const sequence = emitted
+          .filter((event) => event.topic.startsWith("ravi.approval."))
+          .map((event) => event.topic);
+        expect(sequence).toEqual(["ravi.approval.request", "ravi.approval.exit", "ravi.approval.response"]);
+        expect(responses().at(-1)).toMatchObject({
+          approved: false,
+          reason: APPROVAL_REFUSAL_REASON.exitOwnerUnreachable,
+        });
+      }
+    });
+
+    it("a person's turn with no chat is refused with its response too", async () => {
+      seedOwner();
+      const contact = seedApprovalContact({ phone: APPROVAL_TEST_FAMILY_PHONE, name: "Family", tags: [] });
+      await ask({ turnPersonContactId: contact.id }, null);
+      expect(responses()).toHaveLength(1);
+      expect(responses()[0]).toMatchObject({ approved: false, reason: APPROVAL_REFUSAL_REASON.exitNotOwner });
+    });
+  });
+
+  it("a turn that ended before the ask is audited as failed/caller_ended, not as a wait that broke", async () => {
+    const owner = seedOwner();
+    seedDm({ contactId: owner.id, userId: OWNER_PHONE, platformChatId: OWNER_DM });
+
+    const result = await ask({ turnOwnerContactId: owner.id, callerContextId: "ctx_that_does_not_exist" });
+
+    expect(result.approved).toBe(false);
+    expect(exitAudit().at(-1)).toMatchObject({ outcome: "failed", reason: "caller_ended" });
+  });
+
   it("every refusal carries a stable code the agent can read", () => {
     expect(APPROVAL_REFUSAL_REASON.exitNotOwner).toStartWith("[EXIT_NOT_OWNER]");
     expect(APPROVAL_REFUSAL_REASON.exitOwnerUnreachable).toStartWith("[EXIT_OWNER_UNREACHABLE]");

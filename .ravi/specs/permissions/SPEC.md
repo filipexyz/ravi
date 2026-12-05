@@ -152,7 +152,7 @@ Agents MUST be guided toward explainable least-privilege requests.
   refused earlier with its own reason (link the identity). The rule reads no
   channel name. A Console bridge turn keeps its own path (`bridge`).
   Leaving plan or spec mode is asked of the verified installation owner alone, in the
-  owner's own private chat (even when the owner spoke in a group), and every other turn is
+  owner's own private chat (on Slack, a card only the owner sees, in their DM or ephemeral in the channel; even when the owner spoke in a group), and every other turn is
   refused with a code and nothing posted; a job with no chat and no person behind it passes,
   audited (D-005);
   `ravi permissions request` and a write after a turn read unapproved Knowledge content

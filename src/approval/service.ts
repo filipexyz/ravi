@@ -410,7 +410,7 @@ export const APPROVAL_REFUSAL_REASON = {
    * nothing are all in the text, because the agent reads it as the tool's answer.
    */
   exitNotOwner:
-    "[EXIT_NOT_OWNER] Saída de plano/spec recusada: só o dono verificado da instalação aprova, e este turno não carrega a autoridade dele (quem falou não é o dono, ou o chat tem concessões de contato que limitam o turno). Nada foi postado em nenhum chat. Repetir não muda isso. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato, para o dono decidir na própria conversa dele.",
+    "[EXIT_NOT_OWNER] Saída de plano/spec recusada: só o dono verificado da instalação aprova, e este turno não carrega a autoridade dele (quem falou não é o dono, o turno veio de uma chamada ou de um aparelho pareado, ou o chat tem concessões de contato que limitam o turno). Nada foi postado em nenhum chat. Repetir não muda isso. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato, para o dono decidir na própria conversa dele.",
   /**
    * The owner's turn, but Ravi cannot prove a private chat of the owner on this turn's instance (no direct chat seen,
    * the chat is not the owner's alone, or the owner has no linked address there). The pedido is never posted in the
@@ -879,8 +879,7 @@ export async function requestCascadingApproval(
     // No chat to ask in. A job or automation has no person behind it and passes; a turn a person who is not the owner
     // stands behind (a relay of a contact's request, say) does not get the pass the lack of a chat would give.
     if (exitAsk && !ownerVerified && opts.turnPersonContactId?.trim()) {
-      emitExitApprovalAudit(opts, "refused", { reason: "not_owner" });
-      return { approved: false, reason: APPROVAL_REFUSAL_REASON.exitNotOwner, isDelegated };
+      return refuseExit(opts, "not_owner", isDelegated);
     }
     log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
     if (exitAsk) emitExitApprovalAudit(opts, "auto_approved", { reason: "no_source" });
@@ -891,8 +890,7 @@ export async function requestCascadingApproval(
   let onlyContactId: string | undefined;
   if (exitAsk) {
     if (!ownerVerified || !ownerContactId) {
-      emitExitApprovalAudit(opts, "refused", { reason: "not_owner" });
-      return { approved: false, reason: APPROVAL_REFUSAL_REASON.exitNotOwner, isDelegated };
+      return refuseExit(opts, "not_owner", isDelegated);
     }
     const privateChat = resolvePersonDirectChatTarget({
       channel: targetSource.channel,
@@ -906,8 +904,7 @@ export async function requestCascadingApproval(
     if (privateChat) {
       askSource = privateChat;
     } else if (!isSlackChannel(targetSource.channel)) {
-      emitExitApprovalAudit(opts, "refused", { reason: "owner_unreachable", ownerContactId });
-      return { approved: false, reason: APPROVAL_REFUSAL_REASON.exitOwnerUnreachable, isDelegated };
+      return refuseExit(opts, "owner_unreachable", isDelegated, ownerContactId);
     }
     onlyContactId = ownerContactId;
   }
@@ -943,8 +940,7 @@ export async function requestCascadingApproval(
 
   // Nobody on Slack could be asked: the owner has no linked, able Slack user here. Same refusal as an unreachable owner.
   if (exitAsk && result.settlement === "no_recipient") {
-    emitExitApprovalAudit(opts, "refused", { reason: "owner_unreachable", ownerContactId: onlyContactId });
-    return { approved: false, reason: APPROVAL_REFUSAL_REASON.exitOwnerUnreachable, isDelegated };
+    return refuseExit(opts, "owner_unreachable", isDelegated, onlyContactId);
   }
 
   await emitApprovalResponseOnce({
@@ -971,6 +967,43 @@ export async function requestCascadingApproval(
   }
 
   return { approved: result.approved, ...(result.reason ? { reason: result.reason } : {}), isDelegated };
+}
+
+/**
+ * A plan or spec exit refused before anybody was asked: the audit event, and the terminal `ravi.approval.response` that
+ * whoever follows the session (the stream, a trigger on `ravi.approval.response`) has always received when a request
+ * ended. A refusal is its own terminal and does not go through the once-per-request guard: two refusals in one session
+ * are two answers.
+ */
+async function refuseExit(
+  opts: CascadingApprovalOptions,
+  cause: "not_owner" | "owner_unreachable",
+  isDelegated: boolean,
+  ownerContactId?: string,
+): Promise<{ approved: false; reason: string; isDelegated: boolean }> {
+  const reason =
+    cause === "not_owner" ? APPROVAL_REFUSAL_REASON.exitNotOwner : APPROVAL_REFUSAL_REASON.exitOwnerUnreachable;
+  emitExitApprovalAudit(opts, "refused", { reason: cause, ...(ownerContactId ? { ownerContactId } : {}) });
+  try {
+    await approvalServiceDependencies.nats.emit("ravi.approval.response", {
+      type: opts.type,
+      sessionName: opts.sessionName,
+      agentId: opts.agentId,
+      approved: false,
+      reason,
+      ...(opts.eventData ?? {}),
+      _emitId: `approval-refused-${randomUUID()}`,
+      timestamp: Date.now(),
+    });
+  } catch (error) {
+    // The refusal already stands for the agent; a lost response event is named in the log with its cause.
+    log.warn("Exit refusal response event was not published", {
+      type: opts.type,
+      sessionName: opts.sessionName,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return { approved: false, reason, isDelegated };
 }
 
 /**
