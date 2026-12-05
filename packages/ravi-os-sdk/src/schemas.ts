@@ -9352,7 +9352,11 @@ export const AppsAllowReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         }
       },
@@ -10274,7 +10278,11 @@ export const AppsHooksOffReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -10396,7 +10404,11 @@ export const AppsHooksOnReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -10935,7 +10947,11 @@ export const AppsIndexSignReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -11082,7 +11098,11 @@ export const AppsInstallReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         }
       },
@@ -12860,7 +12880,11 @@ export const AppsRollbackReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         }
       },
@@ -13989,7 +14013,11 @@ export const AppsTrustReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         }
       },
@@ -14658,7 +14686,11 @@ export const AppsUpdateReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         }
       },
@@ -30681,7 +30713,11 @@ export const BridgeEnrollReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -30785,7 +30821,11 @@ export const BridgeInitReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -30897,7 +30937,11 @@ export const BridgeRevokeReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -72335,7 +72379,11 @@ export const DbPruneReturnSchema = {
           "type": "boolean"
         },
         "status": {
-          "const": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
           "type": "string"
         },
         "target": {
@@ -104343,7 +104391,11 @@ export const PermissionsRequestReturnSchema = {
       "type": "boolean"
     },
     "status": {
-      "const": "pending",
+      "enum": [
+        "pending",
+        "approved",
+        "rejected"
+      ],
       "type": "string"
     }
   },

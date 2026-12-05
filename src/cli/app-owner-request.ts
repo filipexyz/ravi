@@ -6,7 +6,13 @@
  */
 import { z } from "zod";
 import { AppRequestPlanError } from "../apps/owner-request.js";
-import { GrantRequestError, previewGrantRequest, requestGrant } from "../permissions/grant-requests/service.js";
+import {
+  GrantRequestError,
+  grantRequestCallHint,
+  grantRequestCallStatus,
+  previewGrantRequest,
+  requestGrant,
+} from "../permissions/grant-requests/service.js";
 import type {
   AppAllowGrantPlan,
   AppInstallGrantPlan,
@@ -27,7 +33,7 @@ function printJson(payload: unknown): void {
 }
 
 export const appsOwnerRequestReturnSchema = z.object({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "approved", "rejected"]),
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
@@ -39,7 +45,7 @@ export const appsOwnerRequestReturnSchema = z.object({
 
 /** A pending owner request for an operator command (`bridge enroll`, `apps index sign`, ...). */
 export const ownerCommandRequestReturnSchema = z.object({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "approved", "rejected"]),
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
@@ -65,6 +71,7 @@ const APP_REQUEST_ERROR_CODES: Record<GrantRequestError["code"], string> = {
   no_adapter: "APP_APPROVAL_UNAVAILABLE",
   no_eligible_grantor: "APP_APPROVER_UNAVAILABLE",
   undeliverable: "APP_APPROVER_UNREACHABLE",
+  closed: "APP_REQUEST_CLOSED",
 };
 
 const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
@@ -76,6 +83,7 @@ const APP_REQUEST_NEXT_STEP: Record<GrantRequestError["code"], string> = {
   no_eligible_grantor:
     "Nothing was requested. The installation needs an owner (a contact tagged permission-owner that holds admin) reachable on a connected channel; the operator can still run the command from a terminal.",
   undeliverable: "Nothing was requested. The owner exists but the message did not go out; retry in a minute.",
+  closed: "The request closed before anyone decided it; nothing is pending. Ask again.",
 };
 
 /** Offer an app plan to the owner (or show the plan without --execute). */
@@ -105,7 +113,7 @@ export async function sendOwnerRequest(
       exitCode: error.code === "undeliverable" ? 1 : CONTRACT_EXIT_POLICY,
       diagnostic: errorDiagnostic(error, { operation: op }),
       details: {
-        suggestedAction: APP_REQUEST_NEXT_STEP[error.code],
+        suggestedAction: error.nextStep ?? APP_REQUEST_NEXT_STEP[error.code],
         retryable: error.code === "undeliverable",
       },
     });
@@ -122,7 +130,7 @@ export async function sendOwnerRequest(
       {
         ...plan,
         approverMode: "owner",
-        approvers: preview.grantors.length,
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect:
           "The owner is asked on the channel where they can be reached (a card on Slack, a reply 'aprovo' on WhatsApp). Nothing changes unless they approve this exact plan, once, within 10 minutes.",
@@ -137,7 +145,7 @@ export async function sendOwnerRequest(
     return mapError(error);
   }
   const payload = {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -145,7 +153,10 @@ export async function sendOwnerRequest(
     ...(plan.profile === "owner-command" ? { command: plan.command, target: plan.target } : { app: plan.appId }),
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result,
+        `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
     ],
   };
   if (options.asJson) printJson(payload);

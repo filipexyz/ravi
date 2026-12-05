@@ -21,11 +21,24 @@ capability: profiles
   --apply` MUST fail with `FULL_ACCESS_APPROVAL_REQUIRED` before any profile,
   contact grant or agent-ceiling write while verified approval consumption is
   unavailable. The dry-run MUST NOT suggest that blocked apply command.
+- `bun test src/cli/commands/permissions-request.test.ts` covers, through the
+  command, who may still decide: with two owners, an open request is reused
+  only while a delivered prompt is with someone who can decide it now (an
+  offered owner whose delivery failed does not keep it pending; the stale one
+  is closed and a new prompt goes to the owner who can decide); a request still
+  being delivered is returned with no delivery reported; an owner's own access
+  is asked of nobody, not the other owner, in the plan and on execute, and a
+  request opened before its grantee became an owner is refused to the other
+  owner; each refusal says its cause and next step (no owner: `ravi owner
+  claim`; unreachable owner: link a direct chat; failed delivery: the
+  transport's cause).
 - `bun test src/permissions/grant-requests/` covers the core with fake adapters
-  on two channels: a request is offered to every admin on every reachable channel
-  and to nobody else (not the grantee, not an ordinary contact); it works from any
+  on two channels: a request is offered to the installation owner on every
+  reachable channel and to nobody else (not another admin, not the grantee, not
+  an ordinary contact); with only another admin reachable, or the owner as the
+  grantee, it fails closed and asks nobody; it works from any
   turn channel and reuses an identical open request; no adapter, no eligible
-  grantor or a failed delivery fails closed with nothing pending; an admin's
+  grantor or a failed delivery fails closed with nothing pending; the owner's
   answer applies the grant for the target chat only and writes no agent
   permission; asked on one channel and answered on another works; a non-admin, an
   unknown sender, the grantee, an agent that holds admin (even with an id equal to
@@ -60,9 +73,10 @@ capability: profiles
   a DM with no route or a sentinel DM, and a message that quotes nothing announces
   nothing.
 - `bun test src/channels/grant-request-cross-channel.test.ts` covers both real
-  adapters together: asked from a Slack turn and answered by an admin reachable only
-  on WhatsApp, asked from a WhatsApp turn and answered by an admin reachable only on
-  Slack, and a non-admin or a late answer refused on both.
+  adapters together: asked from a Slack turn and answered by the owner on WhatsApp
+  while another admin gets nothing, asked from a WhatsApp turn and answered by the
+  owner on Slack while another admin is refused, and a non-admin or a late answer
+  refused on both.
 - `bun test src/approval/grantor.test.ts` covers the channel-free gate: it asks the
   resolver registered for the channel and uses the generic lookup for the rest.
 - `bun test src/cli/commands/permissions-request.test.ts` covers the command: it
