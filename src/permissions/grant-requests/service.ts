@@ -362,6 +362,7 @@ function planSubject(plan: GrantRequestPlan): string {
   if (isOwnerCommandGrantPlan(plan)) return `Running ${plan.command} from a turn`;
   if (isAppGrantPlan(plan)) return "Installing, updating, rolling back, trusting or showing an app to an agent";
   if (isContactChatGrantPlan(plan)) return "Giving a contact access";
+  if (isAgentContactSandboxGrantPlan(plan)) return "Running an agent's contacts in its own sandbox";
   return "Widening an agent";
 }
 

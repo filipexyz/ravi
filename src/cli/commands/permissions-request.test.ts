@@ -1212,6 +1212,35 @@ describe("permissions request: who may still decide, with two owners, and what t
     });
   }
 
+  it("an approval whose apply fails while the prompts go out is reported as approved and failed, not as closed for want of an owner", async () => {
+    reachable = () => [ownerA.id];
+    const second = secondChannel();
+    const call = ask({ to: "agent:plain", agentId: undefined, chat: undefined });
+    await tick();
+    const [request] = listOpenGrantRequests(Date.now());
+    // The agent's profile moves after the request: the approved plan no longer applies.
+    dbUpdateAgent("plain", { defaults: { runtimePermissions: { profile: "chat-only" } } });
+    expect(decideOnFirstCard(request.id, "approve")).toMatchObject({ kind: "decided" });
+    second.open();
+    const answer = await call;
+    expect(getGrantRequest(request.id)?.status).toBe("failed");
+    expect(answer).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED" });
+    expect(String(answer.message)).toContain("The owner approved");
+    expect(String(answer.message)).toContain("applying it failed");
+    expect(String(answer.message)).not.toContain("can no longer decide");
+  });
+
+  it("a contact-sandbox request with no owner names what it asks for", async () => {
+    dbUpdateAgent("plain", {
+      defaults: { runtimePermissions: { profile: "bootstrap", contactSandbox: "restricted" } },
+    });
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    removeContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+    const refused = await ask({ profile: "contact-sandbox", to: "agent:plain", agentId: undefined, chat: undefined });
+    expect(refused).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE" });
+    expect(String(refused.message)).toContain("Running an agent's contacts in its own sandbox");
+  });
+
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
     // A is the grantee; the executor lacks admin, so the plan is not already in place.
     const own = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });

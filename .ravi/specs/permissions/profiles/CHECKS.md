@@ -38,7 +38,7 @@ capability: profiles
   an ordinary contact); with only another admin reachable, or the owner as the
   grantee, it fails closed and asks nobody; it works from any
   turn channel and reuses an identical open request; no adapter, no eligible
-  grantor or a failed delivery fails closed with nothing pending; an admin's
+  grantor or a failed delivery fails closed with nothing pending; the owner's
   answer applies the grant for the target chat only and writes no agent
   permission; asked on one channel and answered on another works; a non-admin, an
   unknown sender, the grantee, an agent that holds admin (even with an id equal to
@@ -73,9 +73,10 @@ capability: profiles
   a DM with no route or a sentinel DM, and a message that quotes nothing announces
   nothing.
 - `bun test src/channels/grant-request-cross-channel.test.ts` covers both real
-  adapters together: asked from a Slack turn and answered by an admin reachable only
-  on WhatsApp, asked from a WhatsApp turn and answered by an admin reachable only on
-  Slack, and a non-admin or a late answer refused on both.
+  adapters together: asked from a Slack turn and answered by the owner on WhatsApp
+  while another admin gets nothing, asked from a WhatsApp turn and answered by the
+  owner on Slack while another admin is refused, and a non-admin or a late answer
+  refused on both.
 - `bun test src/approval/grantor.test.ts` covers the channel-free gate: it asks the
   resolver registered for the channel and uses the generic lookup for the rest.
 - `bun test src/cli/commands/permissions-request.test.ts` covers the command: it
