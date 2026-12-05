@@ -34,6 +34,8 @@ export interface OpsMachineHealth {
   uptimeSeconds: number;
   diskFreeBytes: number | null;
   diskTotalBytes: number | null;
+  /** Why the disk could not be measured, when it could not. */
+  diskError?: string | null;
 }
 
 export interface OpsQueuedStart {
@@ -143,12 +145,14 @@ export function readMachineHealth(): OpsMachineHealth {
   const [load1 = 0, load5 = 0, load15 = 0] = os.loadavg();
   let diskFreeBytes: number | null = null;
   let diskTotalBytes: number | null = null;
+  let diskError: string | null = null;
   try {
     const stat = statfsSync(getRaviStateDir());
     diskFreeBytes = Number(stat.bavail) * Number(stat.bsize);
     diskTotalBytes = Number(stat.blocks) * Number(stat.bsize);
-  } catch {
-    // The disk is reported as unmeasured (null), never as zero bytes free.
+  } catch (error) {
+    // The disk is reported as unmeasured with its cause, never as zero bytes free.
+    diskError = error instanceof Error ? error.message : String(error);
   }
   return {
     load1,
@@ -160,6 +164,7 @@ export function readMachineHealth(): OpsMachineHealth {
     uptimeSeconds: os.uptime(),
     diskFreeBytes,
     diskTotalBytes,
+    diskError,
   };
 }
 

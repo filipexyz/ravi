@@ -112,7 +112,7 @@ function machineText(snapshot: OpsHealthSnapshot): string {
   const memUsed = machine.memTotalBytes - machine.memFreeBytes;
   const disk =
     machine.diskFreeBytes === null
-      ? "não medido"
+      ? `não medido${machine.diskError ? `: ${escape(cut(machine.diskError, 120))}` : ""}`
       : `${formatBytes(machine.diskFreeBytes)} livres${
           machine.diskTotalBytes ? ` de ${formatBytes(machine.diskTotalBytes)}` : ""
         }`;
