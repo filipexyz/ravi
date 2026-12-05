@@ -137,8 +137,9 @@ export const DISK_OWNER_FUTURE_TOLERANCE_MS = 10 * 60_000;
  * cycle). A clock that merely went back a few minutes (inside the tolerance, 10 min) is kept as it is;
  * a stamp that is only a few minutes behind (or ahead) at a restart whose earlier save was refused is
  * kept and reads as "told then". Known ceiling: with a refused save until a restart and a clock that
- * had been ahead by between 10 min and 24 h, the next reminder can wait up to 48 h from the last
- * delivery (pinned by a test); the base repeated the notice on every cycle in that situation.
+ * had been ahead by between 10 min and 24 h 30 min, the next reminder can wait up to 48 h 10 min from the last
+ * delivery; and with a clock that steps back about 20 min, one refused save and a restart, up to 24 h 20 min
+ * (all pinned by tests); the base repeated the notice on every cycle in those situations.
  */
 export function dropFutureStamps(last: DiskOwnerNoticeState | null, sampleNow: number): DiskOwnerNoticeState | null {
   if (!last) return null;

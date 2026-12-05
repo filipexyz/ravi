@@ -970,7 +970,11 @@ describe("disk owner alert with signals off", () => {
     expect(sent).toEqual([fixed, fixed + 24 * hour]);
   });
 
-  it("known ceiling: a refused save until a restart and a clock that was 24 h 15 min ahead hold the reminder to 48 h (review B1, round 8)", async () => {
+  // The ceiling of a stamp from a clock that was ahead, with a save refused until a restart at the due time:
+  // the stamp is S = (the correction) + (the jump) - 20 min, and the restart (24 h after the correction) keeps
+  // it only if it is at most 10 min ahead. So the next reminder is at S + 24 h: at most 24 h + 24 h + 10 min.
+  // A bigger jump is dropped at the restart and delivered then. Returns the delivery times since the correction.
+  async function ceilingDeliveries(aheadMin: number): Promise<number[]> {
     const sent: number[] = [];
     const hour = 3_600_000;
     const min = 60_000;
@@ -986,7 +990,7 @@ describe("disk owner alert with signals off", () => {
         },
         measureDiskUsage: noUsage,
       });
-    const ahead = 24 * hour + 15 * min;
+    const ahead = aheadMin * min;
     await tick(start);
     await tick(start + ahead);
     await tick(start + ahead + 10 * min);
@@ -1000,13 +1004,23 @@ describe("disk owner alert with signals off", () => {
     } finally {
       spy.mockRestore();
     }
-    // The restart comes when the stamp from the jump is already 5 minutes in the past: nothing drops it, it
-    // reads as "told then", and the next reminder waits for it. This is the documented ceiling (48 h from
-    // the last delivery, not 24 h + 10 min): it needs a refused save, a clock error between 10 min and
-    // 24 h, and a restart, and the base repeated the notice on every cycle in the same situation.
     resetDiskOwnerAlertProcessState();
     for (let at = fixed + 24 * hour; at <= fixed + 50 * hour; at += 10 * min) await tick(at);
-    expect(sent.map((at) => (at - fixed) / hour)).toEqual([0, 48]);
+    return sent.map((at) => (at - fixed) / min);
+  }
+
+  it("known ceiling: a refused save until a restart and a clock that was 24 h 15 min ahead hold the reminder to 48 h (review B1, round 8)", async () => {
+    expect(await ceilingDeliveries(24 * 60 + 15)).toEqual([0, 48 * 60]);
+  });
+
+  it("the ceiling is 48 h 10 min, at a jump of 24 h 30 min, and a bigger jump is dropped at the restart (review B8, round 10)", async () => {
+    // 24 h 30 min: the stamp is exactly 10 min ahead at the restart, so it is kept: 2890 min between deliveries.
+    expect(await ceilingDeliveries(24 * 60 + 30)).toEqual([0, 48 * 60 + 10]);
+  });
+
+  it("a jump of 24 h 35 min (above 24 h 30 min) is dropped at the restart and delivered then, never past the ceiling (review B8, round 10)", async () => {
+    // Delivered at the restart (24 h after the correction), then every 24 h.
+    expect(await ceilingDeliveries(24 * 60 + 35)).toEqual([0, 24 * 60, 48 * 60]);
   });
 
   it("known ceiling: a clock that steps back 20 min with one refused save and a restart hold the reminder to 24 h 20 min (review B6, round 9)", async () => {
