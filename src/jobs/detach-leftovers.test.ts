@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDetachScript } from "./detach-script.js";
@@ -173,6 +182,116 @@ describe("tool call leftovers", () => {
     expect(existsSync(join(state, "jobs", "reaped.log"))).toBe(false);
   }, 30_000);
 
+  it("a leftover that ignores TERM is ended by KILL at the deadline, while the holder proves the group", async () => {
+    const state = newState();
+    const script = scriptFor(state);
+    const pidFile = join(state, "stubborn");
+    const result = spawnSync(
+      script,
+      ["--", `(trap "" TERM; while :; do sleep 1; done) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: envFor(state, { RAVI_JOBS_DEADLINE_MS: "1500", RAVI_JOBS_DETACH_AFTER_MS: "500" }),
+      },
+    );
+    expect(result.status).toBe(0);
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    pidsToClean.push(pid);
+    expect(alive(pid)).toBe(true);
+    // Deadline ~2 s, TERM ignored for 5 s, then KILL.
+    expect(await waitUntil(() => !alive(pid), 15_000)).toBe(true);
+    // The holder left with the group: nothing of this run remains.
+    const ps = spawnSync("ps", ["-A", "-ww", "-o", "command="], { encoding: "utf8" }).stdout;
+    expect(ps.includes(`--__holder ${state}`)).toBe(false);
+  }, 30_000);
+
+  it("the record names the reason and the executables, never the command text (no secret persists), mode 0600", async () => {
+    const state = newState();
+    const script = scriptFor(state);
+    // A fixture secret assembled at run time; it is in the call's command text only.
+    const secret = ["sk", "live", "f1xture", String(Date.now())].join("-");
+    const pidFile = join(state, "pid");
+    const result = spawnSync(
+      script,
+      ["--", `(sleep 120; : ${secret}) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`],
+      {
+        encoding: "utf8",
+        timeout: 15_000,
+        env: envFor(state, { RAVI_JOBS_DEADLINE_MS: "1500", RAVI_JOBS_DETACH_AFTER_MS: "500" }),
+      },
+    );
+    expect(result.status).toBe(0);
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    pidsToClean.push(pid);
+    const log = join(state, "jobs", "reaped.log");
+    expect(await waitUntil(() => existsSync(log) && !alive(pid), 12_000)).toBe(true);
+    const text = readFileSync(log, "utf8");
+    expect(text).toContain("reason=leftover_deadline");
+    expect(text).toMatch(/members=.*:sleep/);
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain("sleep 120");
+    expect(statSync(log).mode & 0o077).toBe(0);
+  }, 30_000);
+
+  it("a token outside hex (rt_ + 32 non-hex) or a missing marks directory is never read as an ended runtime", async () => {
+    const state = newState();
+    const script = scriptFor(state);
+    mkdirSync(join(state, "runtime-trees"), { recursive: true });
+    const nonHex = runLeavingSleep(
+      script,
+      envFor(state, { RAVI_JOBS_DEADLINE_MS: "600000", RAVI_RUNTIME_TREE: `rt_${"g".repeat(32)}` }),
+      join(state, "a"),
+    );
+    const otherState = newState();
+    const otherScript = scriptFor(otherState);
+    // A well-formed token whose marks directory does not exist.
+    const noDir = runLeavingSleep(
+      otherScript,
+      envFor(otherState, { RAVI_JOBS_DEADLINE_MS: "600000", RAVI_RUNTIME_TREE: token() }),
+      join(otherState, "b"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    expect(alive(nonHex)).toBe(true);
+    expect(alive(noDir)).toBe(true);
+  }, 30_000);
+
+  it("detach and runtime end race: when the watchdog decides first, the wrapper does not turn the call into a job", async () => {
+    const state = newState();
+    const script = scriptFor(state);
+    const tree = token();
+    const mark = markRuntime(state, tree);
+    const barrier = join(state, "barrier");
+    const child = spawn(script, ["--", "sleep 60"], {
+      env: envFor(state, {
+        RAVI_JOBS_DEADLINE_MS: "600000",
+        RAVI_JOBS_DETACH_AFTER_MS: "500",
+        RAVI_RUNTIME_TREE: tree,
+        RAVI_JOBS_TEST_DETACH_BARRIER: barrier,
+      }),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    child.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+    // The wrapper reached the detach decision and waits at the barrier; the runtime ends now.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    rmSync(mark);
+    const runs = join(state, "jobs", "runs");
+    const fateTaken = await waitUntil(
+      () => existsSync(runs) && readdirSync(runs).some((run) => existsSync(join(runs, run, "fate"))),
+      8_000,
+    );
+    expect(fateTaken).toBe(true);
+    writeFileSync(barrier, "go");
+    const code = await Promise.race([exited, new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 15_000))]);
+    expect(code).toBe(143);
+    expect(stdout).not.toContain("job_");
+    expect(readFileSync(join(state, "jobs", "reaped.log"), "utf8")).toContain("reason=runtime_ended");
+  }, 40_000);
+
   it("a call that leaves nothing behind keeps the fast path: no watchdog stays, nothing is recorded", async () => {
     const state = newState();
     const script = scriptFor(state);
@@ -186,7 +305,7 @@ describe("tool call leftovers", () => {
     const watchdogs = await waitUntil(() => {
       const ps = spawnSync("ps", ["-A", "-ww", "-o", "command="], { encoding: "utf8" }).stdout;
       return !ps.split("\n").some((line) => line.includes("--__watchdog") && line.includes(state));
-    }, 5_000);
+    }, 1_000);
     expect(watchdogs).toBe(true);
     expect(existsSync(join(state, "jobs", "reaped.log"))).toBe(false);
   }, 30_000);

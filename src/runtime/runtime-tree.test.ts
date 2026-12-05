@@ -16,7 +16,10 @@ import {
   reconcileRuntimeTreesAtBoot,
   RUNTIME_TREE_DIRNAME,
   RUNTIME_TREE_TOKEN_PATTERN,
+  RUNTIME_TREE_ENV,
 } from "./runtime-tree.js";
+import { buildRuntimeRequestEnv } from "./runtime-request-context.js";
+import type { RuntimeCapabilities } from "./types.js";
 
 const dirs: string[] = [];
 function stateEnv(): NodeJS.ProcessEnv {
@@ -82,5 +85,34 @@ describe("runtime tree marks", () => {
 
   it("boot with no mark directory is a no-op", () => {
     expect(reconcileRuntimeTreesAtBoot({ env: stateEnv() })).toEqual({ removed: 0, kept: 0 });
+  });
+});
+
+describe("runtime tree wiring", () => {
+  it("the token in the Ravi env reaches the provider env (Claude, pi and Codex)", () => {
+    const token = `rt_${"0a".repeat(16)}`;
+    for (const provider of ["claude", "pi", "codex"] as const) {
+      const env = buildRuntimeRequestEnv({
+        raviEnv: { RAVI_CONTEXT_KEY: "rctx_turn", [RUNTIME_TREE_ENV]: token },
+        runtimeCapabilities: { supportsToolHooks: true } as RuntimeCapabilities,
+        runtimeProviderId: provider,
+      });
+      expect({ provider, value: env[RUNTIME_TREE_ENV] }).toEqual({ provider, value: token });
+    }
+  });
+
+  it("the builder puts the token in the Ravi env before any env is built, and the launcher mints and releases it", () => {
+    const builder = readFileSync(join(import.meta.dir, "runtime-request-builder.ts"), "utf8");
+    const set = builder.indexOf("if (options.runtimeTreeToken) raviEnv[RUNTIME_TREE_ENV] = options.runtimeTreeToken;");
+    const firstEnv = builder.indexOf("buildRuntimeRequestEnv({");
+    expect(set).toBeGreaterThan(0);
+    expect(set).toBeLessThan(firstEnv);
+
+    const launcher = readFileSync(join(import.meta.dir, "session-launcher.ts"), "utf8");
+    expect(launcher).toContain("runtimeTree = mintRuntimeTree({ sessionName, provider: runtimeProviderId });");
+    expect(launcher).toContain("...(runtimeTree ? { runtimeTreeToken: runtimeTree.token } : {}),");
+    // Released when the event loop ends (finally) and when the start fails (catch).
+    expect(launcher).toMatch(/\.finally\(\(\) => \{[\s\S]{0,400}runtimeTree\?\.release\("runtime_ended"\);/);
+    expect(launcher).toContain('runtimeTree?.release("runtime_start_failed");');
   });
 });
