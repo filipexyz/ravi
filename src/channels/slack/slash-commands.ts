@@ -127,7 +127,7 @@ export function slackCommandHelpMessage(
     `• \`${name} close idle [12h]\`: close threads with no activity for more than N hours, no turn running and no open question`,
     `• \`${name} stop [thread]\`: interrupt the turn running in this session, or in that thread's own (the queue goes on)`,
     `• \`${name} clone <name>\`: copy this session into a new private channel with that name: same agent, new session that starts from the recent messages`,
-    "Only you see the replies. Slack does not accept commands inside a thread: use the channel or the DM, or the Fechar and Parar buttons on a thread's card.",
+    `Only you see the replies. Slack does not accept commands inside a thread: use the channel or the DM, and name the thread (\`${name} close <thread>\`, \`${name} stop <thread>\`).`,
   );
   return slackCommandMessage(lines.join("\n"));
 }
