@@ -753,6 +753,11 @@ export class RuntimeSessionDispatcher {
     if (abortDropsRestartNotices(abortReason)) {
       if (identity.sessionName) dropRuntimeRestartNotices(this.restartNotices, identity.sessionName);
       if (resolved) dropRuntimeRestartNotices(this.restartNotices, resolved.name);
+      // An abort that names only the session key, for a session with no live runtime: its notices are by name.
+      if (identity.sessionKey && !identity.sessionName && !resolved) {
+        const keyedName = getSession(identity.sessionKey)?.name;
+        if (keyedName) dropRuntimeRestartNotices(this.restartNotices, keyedName);
+      }
     }
     const allNames = [...this.streamingSessions.keys()];
     log.info("abortSession called", {

@@ -7080,6 +7080,29 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     expect(count(await emptyBack.next())).toBe(1);
     emptyBack.stop();
 
+    // The same reclaim with nothing queued, then the person edits a message: the channel aborts with
+    // `message_edited_restart` and resets the session, so the edited message starts a history with no notice.
+    dispatcher.streamingSessions.set(
+      "reclaim-then-edit",
+      createActiveSession({
+        lastActivity: nowEmpty - 120_000,
+        turnActive: true,
+        currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
+        currentToolName: "Read",
+        pendingMessages: [],
+      }),
+    );
+    expect(dispatcher.reclaimNonServingRuntimeSessions(nowEmpty).stuckReleased).toEqual(["reclaim-then-edit"]);
+    expect(dispatcher.restartNotices.get("reclaim-then-edit")?.length).toBe(1);
+    dispatcher.abortSession("reclaim-then-edit", { source: "omni", reason: "message_edited_restart" });
+    expect(dispatcher.restartNotices.has("reclaim-then-edit")).toBe(false);
+    const edited = runtime("reclaim-then-edit");
+    edited.push(queued("mensagem editada", "p-ed", chatA));
+    const editedTurn = await edited.next();
+    expect(editedTurn).toContain("mensagem editada");
+    expect(count(editedTurn)).toBe(0);
+    edited.stop();
+
     // A cut turn with no chat (TUI, a relay with no external origin) is the internal surface: a chat that
     // waits does not get its notice (B3); the next turn with no chat does.
     reclaim("internal-reclaim", undefined, queued("mensagem do chat B", "p-b", chatB));

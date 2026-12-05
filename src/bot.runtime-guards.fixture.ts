@@ -2041,7 +2041,15 @@ describe("RaviBot runtime guards", () => {
 
   // B10: the TUI's /reset and the CLI's reset drop the waiting notice, so the first turn of the new history gets
   // no notice of a cut in the old one (the automatic reset has its own test); a plain runtime-side abort keeps it.
-  for (const mode of ["tui reset", "cli reset", "tui stop", "cli delete", "message edit", "plain abort"] as const)
+  for (const mode of [
+    "tui reset",
+    "tui reset by key",
+    "cli reset",
+    "tui stop",
+    "cli delete",
+    "message edit",
+    "plain abort",
+  ] as const)
     it(`restart notice after a waiting cut and a ${mode}`, async () => {
       const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
       const sessionKey = `agent:main:restart-notice-${mode.replace(" ", "-")}`;
@@ -2083,6 +2091,10 @@ describe("RaviBot runtime guards", () => {
       } else if (mode === "tui stop") {
         // The operator's stop from the TUI: the provider writes the same cut results a runtime cut does.
         bot.abortSession(sessionKey, { source: "tui", action: "abort", reason: "tui_abort", actor: "operator" });
+      } else if (mode === "tui reset by key") {
+        // An abort on the bus that names only the session key, after the runtime is gone.
+        host.abortSession({ sessionKey }, { source: "tui", action: "reset", reason: "tui_reset" });
+        resetHistory();
       } else if (mode === "message edit") {
         // A contact edits a message: the channel aborts the session and resets it (inbound-dispatch.ts).
         bot.abortSession(sessionKey, { source: "omni", action: "message.edited", reason: "message_edited_restart" });
