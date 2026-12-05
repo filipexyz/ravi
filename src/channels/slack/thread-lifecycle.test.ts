@@ -23,7 +23,7 @@ import {
 import { runGhFollowMaintenance } from "../../hooks/gh-follow-sweep.js";
 import { askDecisionRecord } from "../../decisions/store.js";
 import { dbCreateAgent } from "../../router/router-db.js";
-import { dbGetChat, dbSetSetting, dbUpsertChat } from "../../router/router-db.js";
+import { dbGetChat, dbSetSetting, dbUpsertChat, getDb } from "../../router/router-db.js";
 import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
 import { listInboxItems } from "../../session-inbox/store.js";
 import {
@@ -1263,6 +1263,29 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     expect(
       listInboxItems({ targetSessionName: "ravi-parent" }).filter((item) => item.title.includes("não entregue")),
     ).toHaveLength(1);
+  });
+
+  it("adds no second inbox item when the reconciler dies after the inbox write and before recording it told", async () => {
+    const { child, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+    await reconcileThreadCompletionDeliveries(dependencies);
+    const told = completionOf()!;
+    expect(told.noticedState).toBe("failed");
+    // The crash point: Slack job and inbox item written, the "told" mark lost.
+    getDb()
+      .prepare(
+        "UPDATE slack_thread_completion_delivery SET noticed_state = NULL WHERE request_id = ? AND close_sequence = ?",
+      )
+      .run(told.requestId, told.closeSequence);
+
+    await reconcileThreadCompletionDeliveries(dependencies);
+
+    expect(completionOf()!.noticedState).toBe("failed");
+    const items = listInboxItems({ targetSessionName: "ravi-parent", states: ["pending", "superseded"] }).filter(
+      (item) => item.title.includes("não entregue"),
+    );
+    expect(items).toHaveLength(1);
   });
 
   it("retries a completion with the text it first prepared, even after the Slack link got recorded", async () => {
