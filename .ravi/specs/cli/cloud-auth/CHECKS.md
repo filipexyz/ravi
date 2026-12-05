@@ -11,16 +11,20 @@
   validation path redaction, typed nested causes, depth/cycle bounds, and
   gateway/SDK propagation without provider bodies or PII.
 - A Console refusal keeps its reason without lifting the redaction:
-  `bun test src/cli/console-refusal.test.ts` proves the closed shape (reason,
-  field, example, listed role; free-text `rule` ignored), that a key-shaped
-  reason or example, a path and an unlisted role never reach the envelope, that
-  the cause still ends with [redacted:provider.body], that a local error (no
-  HTTP status) never reads as "Console refused it", that a code outside the list
-  and a nested cause keep the catalog copy, and that reasons the Console sends
-  today (`missing_scope`, `project_forbidden`, `site_not_found`) read. Mutants
-  that die: lifting the marker, counting a local error, dropping the
-  key-shape guard on `example` or on `reason`, accepting any role, and taking
-  the sentence from the Console. Surviving by design: none known.
+  `bun test src/cli/console-refusal.test.ts` proves that only a reason of the
+  catalog, a listed field and a listed role cross (a key-shaped, hex, injected,
+  prototype-named or unknown reason drops the refusal; an unlisted field or role
+  is omitted; the example is Ravi's, whatever the Console sends), that the cause
+  ends with [redacted:provider.body] even when the response carried no message
+  of its own, that a message starting like a local validation is neither title,
+  issue nor cause, that structured issues still arrive, through the real client,
+  that a local error (no HTTP status) never reads as "Console refused it", that
+  a code outside the list and a nested cause keep the catalog copy, and that a
+  missing, a hidden and a forbidden project read as one sentence. Mutants that
+  die: reason catalog replaced by a shape, field list replaced by a shape, the
+  example taken from the Console, the marker lifted for a projected refusal,
+  issues inferred from the response message, the response message as title, and
+  the project copies split again. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

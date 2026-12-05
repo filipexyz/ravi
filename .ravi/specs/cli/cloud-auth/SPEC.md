@@ -357,15 +357,20 @@ A Console refusal that names its reason is an addition to that, never a
 replacement: the Console response body stays discarded and the cause STILL ends
 with the [redacted:provider.body] marker. For a response that carried an HTTP
 status and is PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED,
-PUBLISH_NOT_ALLOWED, CONFLICT or NOT_FOUND, `error.details` MAY carry four
-fields of a CLOSED shape, each checked by `src/cli/console-refusal.ts`:
-`reason` (lower snake_case, at most 48 characters, never a hex key or a
-provider dump), `field` (an input name), `example` (a short lower-case
-slug-shaped value that is not a key) and `requiredRole` (one of a fixed list).
-A field outside its shape is omitted and the others stay. Prose from the
-Console (a `rule` sentence) NEVER crosses: the sentence the agent reads is
-Ravi's own copy for the reason, and an unknown reason reads as the bare reason.
-The issues carry the field and the next step names the example or the role. An
+PUBLISH_NOT_ALLOWED, CONFLICT or NOT_FOUND, `error.details` MAY carry a choice
+among values Ravi owns, each checked by `src/cli/console-refusal.ts`: `reason`
+MUST be a key of the reason catalog (any other reason drops the whole refusal
+and the code keeps its catalog copy, as it does for a Console that sends none),
+`field` one of a closed list of input names, `requiredRole` one of a fixed list.
+A field or role outside its list is omitted and the reason stays. The example
+is NEVER read from the Console: Ravi writes it per reason. Prose from the
+Console (a `rule` sentence) NEVER crosses, and a missing project, one the caller
+may not see and a hidden one read as one sentence. The message of the HTTP
+response decides nothing for a projected refusal: it is neither the title, nor a
+source of issues, nor a reason to omit the marker (a response message can start
+with any prefix the local sanitizer trusts, "Console request failed." included).
+The issues carry the field (next to the structured issues the response carried)
+and the next step names the example or the role. An
 error built on this machine (no HTTP status) is never presented as a Console
 refusal. A Console that sends no `details` keeps exactly the catalog copy; a
 Console that already sends `details.reason` (such as `missing_scope`) gets the
