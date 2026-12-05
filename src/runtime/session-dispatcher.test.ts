@@ -1474,7 +1474,7 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     for (let attempt = 0; attempt < 6; attempt++) {
       await recovery.restartStashedSession("suppressed", "stuck_session_reclaim");
     }
-    await recovery.restartStashedSession("suppressed", "model_change_restart");
+    // Delivered by a later start that is not this restart (e.g. a new prompt re-injects the stash).
     expect(count((await deliveredTurns("suppressed", 1))[0]!)).toBe(0);
 
     // A second admitted restart replaces the first one's reason; it never keeps a stale one.
@@ -6636,6 +6636,69 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     expect(alerts).toEqual([expect.objectContaining({ sessionName: "stuck-dm", reason: "stuck_session_reclaim" })]);
     expect(dispatcher.stashedMessages.has("stuck-dm")).toBe(true);
     expect(drains).toBeGreaterThan(drainsAfterFirst);
+  });
+
+  it("gives the restart notice of a reclaimed turn only to that turn's chat, through the real reclaim", async () => {
+    spyOn(nats, "emit").mockImplementation(async () => {});
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "test-model",
+      turnInactivityMs: 60_000,
+      crashRecovery: crashRecoveryStub,
+    });
+    dispatcher.startStreamingSession = mock(async () => {});
+    const chatA = {
+      channel: "slack",
+      accountId: "ravi-slack",
+      chatId: "A-chat",
+      actorType: "contact",
+      contactId: "c-a",
+    };
+    const chatB = {
+      channel: "slack",
+      accountId: "ravi-slack",
+      chatId: "B-chat",
+      actorType: "contact",
+      contactId: "c-b",
+    };
+    const now = Date.now();
+    // A tool of chat A hangs while a message from chat B waits in the same session.
+    dispatcher.streamingSessions.set(
+      "two-chat-reclaim",
+      createActiveSession({
+        lastActivity: now - 120_000,
+        turnActive: true,
+        currentSource: chatA as RuntimeHostStreamingSession["currentSource"],
+        pendingMessages: [
+          {
+            ...createQueuedRuntimeUserMessage({ prompt: "mensagem do chat B", _agentId: "main", source: chatB }),
+            pendingId: "p-b",
+          },
+        ],
+      }),
+    );
+    const reclaimed = dispatcher.reclaimNonServingRuntimeSessions(now);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const stash = dispatcher.stashedMessages.get("two-chat-reclaim") ?? [];
+    expect(reclaimed.stuckReleased).toEqual(["two-chat-reclaim"]);
+    expect(stash.length).toBe(1);
+
+    const session = createActiveSession({ pendingMessages: [], turnActive: false, toolRunning: false });
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "two-chat-reclaim",
+      session,
+      stashedMessages: dispatcher.stashedMessages,
+    });
+    const delivered = await generator.next();
+    session.done = true;
+    session.pushMessage?.();
+    const content = String(delivered.value?.message.content ?? "");
+    expect(content).toContain("mensagem do chat B");
+    expect(content).not.toContain(RUNTIME_INTERRUPT_NOTICE_MARKER);
   });
 
   it("background_task_prevents_idle_eviction", async () => {
