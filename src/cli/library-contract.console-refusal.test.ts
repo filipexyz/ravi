@@ -30,7 +30,7 @@ async function failWith(error: CloudAuthError) {
 }
 
 describe("a Library conflict the Console named a reason for", () => {
-  it("reads as the shared projection's title, never as the HTTP message", async () => {
+  it("with no copy on this side keeps the Console's own words and does not carry the stamp", async () => {
     const error = await failWith(
       new CloudAuthError("CONFLICT", "Slug blog is reserved by Acme Corp internal policy team.", {
         status: 409,
@@ -39,7 +39,21 @@ describe("a Library conflict the Console named a reason for", () => {
       }),
     );
     const envelope = error.envelope().error;
-    expect(envelope.message).not.toContain("Acme Corp");
+    // A Library reason (`no_reviewers`...) has no copy here: the Console's words are the useful title, as they always were,
+    // and a title that is not the CLI's own never wears the stamp that says it is.
+    expect(envelope.message).toContain("Acme Corp");
+    expect(envelope.consoleRefusal).toBeUndefined();
+  });
+
+  it("with a copy on this side the title is the CLI's own and the stamp stays", async () => {
+    const error = await failWith(
+      new CloudAuthError("CONFLICT", "Some Console sentence.", {
+        status: 409,
+        details: { reason: "stale_base" },
+      }),
+    );
+    const envelope = error.envelope().error;
+    expect(envelope.message).not.toContain("Some Console sentence");
     expect(envelope.consoleRefusal).toBe(true);
   });
 

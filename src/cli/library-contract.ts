@@ -297,11 +297,7 @@ export async function withLibraryContract<T>(
       const reason = typeof error.details?.reason === "string" ? error.details.reason : undefined;
       const copy = error.code === "CONFLICT" && reason ? libraryConflictCopy(op, reason, profile) : null;
       // A Library conflict this side has no copy for keeps the Console's own words.
-      // A conflict the Console named a reason for (the stamp) reads as the shared projection's title, never as the HTTP message.
-      const consoleMessage =
-        error.code === "CONFLICT" && base.details.consoleRefusal !== true
-          ? sanitizePublicContractMessage(error.message)
-          : undefined;
+      const consoleMessage = error.code === "CONFLICT" ? sanitizePublicContractMessage(error.message) : undefined;
       const target = conflictTarget(error.details);
       const taken =
         reason?.startsWith("slug_taken") && target.ref
@@ -312,11 +308,16 @@ export async function withLibraryContract<T>(
           ? `${copy.message.replace(/\.$/, "")}${taken}.`
           : copy.message
         : (consoleMessage ?? base.message);
+      // The title is the Console's own words when this side has no copy sentence for the reason (a Library reason such as
+      // `no_reviewers`): that is not a title the CLI wrote for a refusal, so the stamp does not travel with it and the
+      // gateway reads this envelope as it always did.
+      const { consoleRefusal: _stamp, ...baseDetailsWithoutStamp } = base.details;
+      const baseDetails = !copy?.message && consoleMessage ? baseDetailsWithoutStamp : base.details;
       if (!copy && consoleMessage) {
         const contract = new ContractError(op, base.code, conflictMessage, base.exitCode, {
           ...errorDiagnostic(error, { operation: op }),
           ...{
-            ...base.details,
+            ...baseDetails,
             ...target,
             suggestedAction: "Run the same command without --execute to see the current plan",
           },
@@ -328,7 +329,7 @@ export async function withLibraryContract<T>(
         ? new ContractError(op, base.code, conflictMessage, base.exitCode, {
             ...errorDiagnostic(error, { operation: op }),
             ...{
-              ...base.details,
+              ...baseDetails,
               // The envelope redacts `reason` as free text; `conflict` carries the code.
               reason,
               conflict: reason,
