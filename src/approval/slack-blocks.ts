@@ -22,7 +22,7 @@ export const SLACK_APPROVAL_SCOPE_BLOCK_ID = "ravi.approval.v1.scope";
 
 /**
  * How a click on a runtime grant card is read. Those cards are no longer posted
- * (since 04/12/2026); a click on one is only answered as expired.
+ * (since 04/12/2026); a click on one is answered with `retired_card`.
  */
 export type SlackPermissionGrantClick = PermissionGrantIntent | "ignore" | "scope";
 
@@ -46,7 +46,12 @@ export interface SlackApprovalFinalMessageInput {
 }
 
 /** Why a click did not decide anything, told privately to whoever clicked. */
-export type SlackApprovalClickNotice = "unauthorized" | "expired" | "already_decided" | "unknown";
+/**
+ * `retired_card` answers a grant button on a runtime grant card (no longer
+ * posted since 04/12/2026). It states only this click's effect: whatever the
+ * request was decided before, this click changed no permission.
+ */
+export type SlackApprovalClickNotice = "unauthorized" | "expired" | "already_decided" | "unknown" | "retired_card";
 
 const TITLE_BY_TYPE: Record<ApprovalRequestType, string> = {
   permission: "Permission requested",
@@ -375,6 +380,7 @@ export function buildSlackApprovalClickNotice(
 ): string {
   if (notice === "unauthorized") return "You can't decide this request: you don't have the permission it asks for.";
   if (notice === "expired") return "This request expired, so nothing was granted.";
+  if (notice === "retired_card") return "This card has expired. This click made no changes to permissions.";
   if (notice === "already_decided") {
     const by = slackMention(request?.decidedBy);
     const verb = request?.decision === "rejected" ? "rejected" : "approved";

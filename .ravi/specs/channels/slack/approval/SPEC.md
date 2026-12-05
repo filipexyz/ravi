@@ -104,7 +104,10 @@ grant fails at once instead of holding the turn.
   a capability is refused and nobody is asked). Its action ids
   (`SLACK_PERMISSION_GRANT_ACTION_EXACT`, `SLACK_PERMISSION_GRANT_ACTION_SCOPE`
   in `src/approval/slack-blocks.ts`) are read only to answer a click on a card
-  posted before that date as expired; no decision goes through them. A row of
+  posted before that date with "This card has expired. This click made no
+  changes to permissions." (`retired_card`), which states only the click's
+  effect, never whether the request was granted before; no decision goes
+  through them. A row of
   such a card that is finalized again renders as a plain approval or rejection:
   a grant applied before the change stays in the permission store.
 - Every click that decides nothing MUST be answered privately to the

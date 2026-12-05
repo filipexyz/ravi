@@ -376,8 +376,9 @@ export class ContextCommands {
     description:
       "Check a capability on the current runtime context: refused when missing, nobody is asked in a chat (a Console bridge turn may open a Console approval)",
   })
-  // A mutation because a refusal writes a denial row; medium because it only
-  // checks: it asks nobody and grants nothing.
+  // A mutation because a refusal writes a denial row; medium because it grants
+  // nothing: an ordinary check asks nobody, and a Console bridge turn may only
+  // open a Console approval for that one invocation (src/bridge/native.ts).
   @CommandAccess({ kind: "mutate", resource: "context", action: "authorize", risk: "medium" })
   async authorize(
     @Arg("permission", { description: "Permission name (e.g. execute, access, use)" }) permission: string,

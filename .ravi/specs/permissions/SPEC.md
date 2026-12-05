@@ -146,8 +146,9 @@ Agents MUST be guided toward explainable least-privilege requests.
   Console bridge turn) MUST be refused at once and MUST NOT ask anyone: no prompt in a group, a direct chat,
   a Slack channel or thread, and nothing to the owner (owner decision,
   04/12/2026: "essas autorizações não podem mais chegar. ou passa, ou falha").
-  The ordinary refusal names the missing capability and the recorded denial
-  (`ravi permissions resolve <id>`); an actor that resolves to no contact is
+  The ordinary refusal names the missing capability and, when a denial was
+  recorded, its id (`ravi permissions resolve <id>`; a context without an
+  identifiable subject records none); an actor that resolves to no contact is
   refused earlier with its own reason (link the identity). The rule reads no
   channel name. A Console bridge turn keeps its own path (`bridge`).
   Other paths still ask for approval (leaving plan or spec mode,

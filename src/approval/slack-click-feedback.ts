@@ -43,7 +43,8 @@ export async function answerSlackApprovalClick(
 
   // A grant button on an approval card can only come from a card posted before
   // runtime denials stopped asking in the chat; nothing decides it any more.
-  const notice = isSlackPermissionGrantActionId(actionId) ? "expired" : clickNotice(data, dependencies.now());
+  // Its answer states only this click's effect, never whether the request was granted before.
+  const notice = isSlackPermissionGrantActionId(actionId) ? "retired_card" : clickNotice(data, dependencies.now());
   if (!notice) return null;
 
   const requestId = clickRequestId(data);
