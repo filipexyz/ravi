@@ -28,12 +28,16 @@ export interface ProfileEntry {
 export interface ProfileFrameEntry {
   at: string;
   resolved: boolean;
+  /** Files the frame could be in, when its minified name is declared in more than one (`frames.ts`). */
+  candidates?: string[];
   samples: number;
   share: number;
 }
 
 export interface DaemonProfileReport {
   forMs: number;
+  /** Set when `--for` asked for a length outside 1..`PROFILE_MAX_SECONDS` s and was cut to `forMs`. */
+  requestedSeconds?: number;
   loop: { maxLagMs: number; lateTicks: number; probes: number };
   cpuShare: number | null;
   sql: QueryTimeReport;
@@ -75,13 +79,19 @@ function rank<T extends { samples: number }>(counts: Map<string, T>, total: numb
     .map((entry) => ({ ...entry, share: total > 0 ? Math.round((entry.samples / total) * 1000) / 1000 : 0 }));
 }
 
+/** Distinct raw frames resolved per profile: only the most sampled ones are named, so resolution stays bounded. */
+const RESOLVE_LIMIT = 3 * TOP;
+export const TAIL_FRAMES = "(less sampled frames, not resolved)";
+
 export function summarizeTraces(
   traces: JscTrace[],
   sources: Map<number, string>,
   resolve: NonNullable<DaemonProfileDependencies["resolve"]> = resolveFrame,
 ): DaemonProfileReport["js"] {
   const native = new Map<string, { name: string; samples: number }>();
-  const frames = new Map<string, { at: string; resolved: boolean; samples: number }>();
+  // Counted by the raw frame first; only the most sampled raw frames are resolved to a file, then merged by file
+  // (correctness review of 3ba2442d, N3: resolving every distinct frame blocked the loop for seconds).
+  const raw = new Map<string, { frame: JscTrace["frames"][number]; samples: number }>();
   for (const trace of traces) {
     const top = trace.frames[0];
     if (top && isNativeFrame(top) && top.name) {
@@ -91,19 +101,49 @@ export function summarizeTraces(
     }
     const js = trace.frames.find((frame) => !isNativeFrame(frame));
     if (js) {
-      const location = resolve(js, sources.get(js.sourceID));
-      const entry = frames.get(location.at) ?? { ...location, samples: 0 };
+      const key = `${js.sourceID}\u0000${js.name}\u0000${js.line}\u0000${js.column}`;
+      const entry = raw.get(key) ?? { frame: js, samples: 0 };
       entry.samples += 1;
-      frames.set(location.at, entry);
+      raw.set(key, entry);
     }
   }
+  const frames = new Map<string, FrameLocation & { samples: number }>();
+  const ranked = [...raw.values()].sort((a, b) => b.samples - a.samples);
+  let tailSamples = 0;
+  for (const [position, { frame, samples }] of ranked.entries()) {
+    if (position >= RESOLVE_LIMIT) {
+      tailSamples += samples;
+      continue;
+    }
+    const location = resolve(frame, sources.get(frame.sourceID));
+    const entry = frames.get(location.at) ?? { ...location, samples: 0 };
+    entry.samples += samples;
+    frames.set(location.at, entry);
+  }
+  const share = (samples: number) => (traces.length > 0 ? Math.round((samples / traces.length) * 1000) / 1000 : 0);
   return {
     samples: traces.length,
     samplerActiveSince: null,
     native: rank(native, traces.length),
-    frames: rank(frames, traces.length),
+    // The less sampled frames are not named; their total is said last, so the shares still add up.
+    frames: [
+      ...rank(frames, traces.length),
+      ...(tailSamples > 0
+        ? [{ at: TAIL_FRAMES, resolved: false, samples: tailSamples, share: share(tailSamples) }]
+        : []),
+    ],
   };
 }
+
+/** Thrown when a profile starts while another one runs: both read the same destructive sample buffer. */
+export class ProfileBusyError extends Error {
+  readonly code = "PROFILE_BUSY";
+  constructor() {
+    super("Another daemon profile is running; the samples it reads would be split between the two.");
+  }
+}
+
+let profileRunning = false;
 
 export async function runDaemonProfile(forMs: number, deps: DaemonProfileDependencies): Promise<DaemonProfileReport> {
   const now = deps.now ?? Date.now;
@@ -111,9 +151,30 @@ export async function runDaemonProfile(forMs: number, deps: DaemonProfileDepende
   const setProbe = deps.setProbe ?? ((fn, ms) => setInterval(fn, ms));
   const clearProbe = deps.clearProbe ?? ((handle) => clearInterval(handle as ReturnType<typeof setInterval>));
 
+  // One profile at a time: reading the sampler clears it, so two concurrent runs would each report part of the
+  // samples, silently (correctness review of 3ba2442d, B2).
+  if (profileRunning) throw new ProfileBusyError();
+  profileRunning = true;
+  try {
+    return await runOneProfile(forMs, deps, now, cpuUsage, setProbe, clearProbe);
+  } finally {
+    profileRunning = false;
+  }
+}
+
+async function runOneProfile(
+  forMs: number,
+  deps: DaemonProfileDependencies,
+  now: () => number,
+  cpuUsage: () => { user: number; system: number },
+  setProbe: NonNullable<DaemonProfileDependencies["setProbe"]>,
+  clearProbe: NonNullable<DaemonProfileDependencies["clearProbe"]>,
+): Promise<DaemonProfileReport> {
   await deps.sampler.ensureStarted();
   const release = deps.sampler.hold();
-  const window = createQueryTimeWindow(now);
+  // The run's own window never rotates (its clock stays at the start), so a run that crosses a minute keeps it all.
+  const windowStart = now();
+  const window = createQueryTimeWindow(() => windowStart);
   // The run's window records only what the router times: when the router does not time statements, its report says
   // "not measured" instead of an empty list that reads as "no database time".
   window.setRecording(deps.queryTime.report(0).recording);
@@ -143,7 +204,8 @@ export async function runDaemonProfile(forMs: number, deps: DaemonProfileDepende
       forMs: wallMs,
       loop: { maxLagMs, lateTicks, probes },
       cpuShare: wallMs > 0 ? Math.round((cpuMs / wallMs) * 100) / 100 : null,
-      sql: window.report(TOP),
+      // The window sits on whole minutes; the report covers this run only, so its length is the run's.
+      sql: { ...window.report(TOP), windowMs: wallMs },
       js: { ...summarizeTraces(traces, sources, deps.resolve), samplerActiveSince: deps.sampler.activeSince() },
     };
   } finally {
@@ -151,34 +213,4 @@ export async function runDaemonProfile(forMs: number, deps: DaemonProfileDepende
     untap();
     release();
   }
-}
-
-function percent(share: number): string {
-  return `${Math.round(share * 1000) / 10}%`;
-}
-
-/** The report for a terminal or a chat: the lag, then the three views, most expensive first. */
-export function formatDaemonProfile(report: DaemonProfileReport): string {
-  const lines = [
-    `Daemon profile, ${Math.round(report.forMs / 1000)} s: worst loop lag ${report.loop.maxLagMs} ms (${report.loop.lateTicks} probes 500 ms or more late), CPU ${report.cpuShare ?? "?"} of one core.`,
-    "",
-    `Database: ${report.sql.totalMs} ms in ${report.sql.top.reduce((sum, entry) => sum + entry.calls, 0)}+ calls (top statements):`,
-  ];
-  for (const entry of report.sql.top.slice(0, 5)) {
-    const callers = entry.callers.map((caller) => `${caller.at} ${caller.ms} ms`).join(", ");
-    lines.push(
-      `  ${entry.totalMs} ms, ${entry.calls} calls, max ${entry.maxMs} ms: ${entry.sql}${callers ? `\n    from ${callers}` : ""}`,
-    );
-  }
-  lines.push("", `JavaScript: ${report.js.samples} samples. Native call on top:`);
-  for (const entry of report.js.native.slice(0, 5)) lines.push(`  ${percent(entry.share)} ${entry.name}`);
-  lines.push("Running JavaScript:");
-  for (const entry of report.js.frames.slice(0, 8))
-    lines.push(`  ${percent(entry.share)} ${entry.at}${entry.resolved ? "" : " (file not resolved)"}`);
-  if (report.js.samplerActiveSince !== null)
-    lines.push(
-      "",
-      `JavaScript sampling is on since ${new Date(report.js.samplerActiveSince).toISOString()} until the daemon restarts.`,
-    );
-  return lines.join("\n");
 }

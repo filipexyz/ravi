@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { resetDaemonProcessForTests } from "../../daemon-profile/process-role.js";
+import { PROFILE_MAX_SECONDS } from "../../daemon-profile/run.js";
+import { getCommandAccessMetadata, getCommandsMetadata } from "../decorators.js";
 import { DaemonCommands } from "./daemon.js";
 import { daemonProfileReturnSchema } from "./operational-return-schemas.js";
 
@@ -20,5 +22,22 @@ describe("ravi daemon profile", () => {
     expect(daemonProfileReturnSchema.safeParse(report).success).toBe(true);
     expect(report.forMs).toBeGreaterThanOrEqual(900);
     expect(report.js.samplerActiveSince).not.toBeNull();
+  });
+
+  it("refuses a second profile while one runs, with a retryable PROFILE_BUSY, and says when --for was cut", async () => {
+    resetDaemonProcessForTests(true);
+    const commands = new DaemonCommands();
+    const first = commands.profile("0.2", true);
+    await expect(commands.profile("1", true)).rejects.toMatchObject({ code: "PROFILE_BUSY" });
+    const report = await first;
+    expect(report.forMs).toBeGreaterThanOrEqual(900);
+    expect(report.requestedSeconds).toBe(0.2);
+    expect(daemonProfileReturnSchema.safeParse(report).success).toBe(true);
+  });
+
+  it("waits through the gateway longer than the longest window, and is a mutate (it turns sampling on)", () => {
+    const profile = getCommandsMetadata(DaemonCommands).find((command) => command.name === "profile");
+    expect(profile?.remoteTimeoutMs).toBeGreaterThanOrEqual((PROFILE_MAX_SECONDS + 30) * 1000);
+    expect(getCommandAccessMetadata(DaemonCommands).get("profile")?.kind).toBe("mutate");
   });
 });

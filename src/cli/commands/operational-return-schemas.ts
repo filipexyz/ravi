@@ -3998,7 +3998,13 @@ export const agentsRequestsCancelReturnSchema = z
 
 const profileShareEntrySchema = z.object({ name: z.string(), samples: z.number(), share: z.number() }).strict();
 const profileFrameEntrySchema = z
-  .object({ at: z.string(), resolved: z.boolean(), samples: z.number(), share: z.number() })
+  .object({
+    at: z.string(),
+    resolved: z.boolean(),
+    candidates: z.array(z.string()).optional(),
+    samples: z.number(),
+    share: z.number(),
+  })
   .strict();
 const profileStatementSchema = z
   .object({
@@ -4013,6 +4019,7 @@ const profileStatementSchema = z
 export const daemonProfileReturnSchema = z
   .object({
     forMs: z.number(),
+    requestedSeconds: z.number().optional(),
     loop: z.object({ maxLagMs: z.number(), lateTicks: z.number(), probes: z.number() }).strict(),
     cpuShare: z.number().nullable(),
     sql: z

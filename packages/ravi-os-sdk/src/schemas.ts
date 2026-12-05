@@ -71688,6 +71688,12 @@ export const DaemonProfileReturnSchema = {
               "at": {
                 "type": "string"
               },
+              "candidates": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "resolved": {
                 "type": "boolean"
               },
@@ -71772,6 +71778,9 @@ export const DaemonProfileReturnSchema = {
         "probes"
       ],
       "type": "object"
+    },
+    "requestedSeconds": {
+      "type": "number"
     },
     "sql": {
       "additionalProperties": false,

@@ -14342,12 +14342,13 @@ class DaemonProfileOptions {
 }
 
 class DaemonProfileReturn {
-  const DaemonProfileReturn({required this.cpuShare, required this.forMs, required this.js, required this.loop, required this.sql});
+  const DaemonProfileReturn({required this.cpuShare, required this.forMs, required this.js, required this.loop, this.requestedSeconds, required this.sql});
 
   final RaviJson cpuShare;
   final double forMs;
   final RaviJson js;
   final RaviJson loop;
+  final double? requestedSeconds;
   final RaviJson sql;
 
   factory DaemonProfileReturn.fromJson(Map<String, Object?> json) {
@@ -14356,6 +14357,7 @@ class DaemonProfileReturn {
       forMs: raviJsonAsDouble(json["forMs"]),
       js: RaviJson.from(json["js"]),
       loop: RaviJson.from(json["loop"]),
+      requestedSeconds: json["requestedSeconds"] == null ? null : raviJsonAsDouble(json["requestedSeconds"]),
       sql: RaviJson.from(json["sql"]),
     );
   }

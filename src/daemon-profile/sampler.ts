@@ -48,12 +48,13 @@ export function createJsSampler(options: {
   load: () => Promise<JscSamplingApi> | JscSamplingApi;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => { unref?: () => void };
-}): JsSampler & { ensureStarted(): Promise<void> } {
+}): JsSampler & { ensureStarted(): Promise<void>; holders(): number } {
   const now = options.now ?? Date.now;
   const setTimer = options.setTimer ?? ((fn, ms) => setInterval(fn, ms));
   let api: JscSamplingApi | null = null;
   let since: number | null = null;
   let holders = 0;
+  let starting: Promise<void> | null = null;
 
   const drain = (): SampledStacks => {
     if (!api) return { traces: [], sources: new Map() };
@@ -65,17 +66,24 @@ export function createJsSampler(options: {
 
   return {
     activeSince: () => since,
-    async ensureStarted() {
-      if (api) return;
-      const loaded = await options.load();
-      loaded.startSamplingProfiler();
-      api = loaded;
-      since = now();
-      const timer = setTimer(() => {
-        if (holders === 0) drain();
-      }, SAMPLER_IDLE_DRAIN_MS);
-      timer.unref?.();
+    ensureStarted() {
+      // One start, even when two first profiles arrive together: both wait on the same promise, so one drain timer.
+      starting ??= (async () => {
+        const loaded = await options.load();
+        loaded.startSamplingProfiler();
+        api = loaded;
+        since = now();
+        const timer = setTimer(() => {
+          if (holders === 0) drain();
+        }, SAMPLER_IDLE_DRAIN_MS);
+        timer.unref?.();
+      })().catch((error: unknown) => {
+        starting = null;
+        throw error;
+      });
+      return starting;
     },
+    holders: () => holders,
     read: drain,
     hold() {
       holders += 1;

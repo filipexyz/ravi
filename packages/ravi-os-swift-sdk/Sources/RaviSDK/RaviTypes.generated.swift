@@ -16892,13 +16892,15 @@ public struct DaemonProfileReturn: Codable, Sendable {
   public var forMs: Double
   public var js: RaviJSON
   public var loop: RaviJSON
+  public var requestedSeconds: Double?
   public var sql: RaviJSON
 
-  public init(cpuShare: RaviJSON, forMs: Double, js: RaviJSON, loop: RaviJSON, sql: RaviJSON) {
+  public init(cpuShare: RaviJSON, forMs: Double, js: RaviJSON, loop: RaviJSON, requestedSeconds: Double? = nil, sql: RaviJSON) {
     self.cpuShare = cpuShare
     self.forMs = forMs
     self.js = js
     self.loop = loop
+    self.requestedSeconds = requestedSeconds
     self.sql = sql
   }
 
@@ -16907,6 +16909,7 @@ public struct DaemonProfileReturn: Codable, Sendable {
     case forMs = "forMs"
     case js = "js"
     case loop = "loop"
+    case requestedSeconds = "requestedSeconds"
     case sql = "sql"
   }
 }

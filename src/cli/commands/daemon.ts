@@ -44,8 +44,9 @@ import {
   PROFILE_DEFAULT_SECONDS,
   PROFILE_MAX_SECONDS,
   clampProfileSeconds,
-  formatDaemonProfile,
+  ProfileBusyError,
   runDaemonProfile,
+  type DaemonProfileReport,
 } from "../../daemon-profile/run.js";
 import { daemonJsSampler } from "../../daemon-profile/sampler.js";
 import { getContext, hasRuntimeInvocationContext, fail } from "../context.js";
@@ -872,7 +873,8 @@ export class DaemonCommands {
       "Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls and source files)",
     remoteTimeoutMs: (PROFILE_MAX_SECONDS + 60) * 1000,
   })
-  @CommandAccess({ kind: "read", resource: "daemon", action: "profile", risk: "medium" })
+  // mutate: the first run turns JavaScript sampling on until the daemon restarts (correctness review of 3ba2442d, N6).
+  @CommandAccess({ kind: "mutate", resource: "daemon", action: "profile", risk: "medium" })
   @Returns(daemonProfileReturnSchema)
   async profile(
     @Option({
@@ -893,17 +895,30 @@ export class DaemonCommands {
         diagnostic: errorDiagnostic(message, { operation: op }),
       });
     }
-    const seconds = clampProfileSeconds(forSeconds === undefined ? undefined : Number(forSeconds));
-    const report = await runDaemonProfile(seconds * 1000, {
-      sampler: daemonJsSampler,
-      queryTime: routerQueryTime,
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    });
-    if (asJson) {
-      printJson(report);
-      return report;
+    const requested = forSeconds === undefined ? undefined : Number(forSeconds);
+    const seconds = clampProfileSeconds(requested);
+    let report: DaemonProfileReport;
+    try {
+      report = await runDaemonProfile(seconds * 1000, {
+        sampler: daemonJsSampler,
+        queryTime: routerQueryTime,
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      });
+    } catch (error) {
+      if (!(error instanceof ProfileBusyError)) throw error;
+      return contractFail(op, "PROFILE_BUSY", error.message, {
+        asJson,
+        details: {
+          retryable: true,
+          suggestedAction: "Wait for the running profile to finish (at most 60 s) and run it again.",
+        },
+        diagnostic: errorDiagnostic(error, { operation: op }),
+      });
     }
-    console.log(formatDaemonProfile(report));
+    if (requested !== undefined && Number.isFinite(requested) && requested !== seconds)
+      report = { ...report, requestedSeconds: requested };
+    // The result is the report: through the gateway (the only way to reach the daemon) it is returned as JSON.
+    if (asJson) printJson(report);
     return report;
   }
 

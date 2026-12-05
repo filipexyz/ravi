@@ -72378,6 +72378,12 @@ public enum RaviSchemas {
                 "at": {
                   "type": "string"
                 },
+                "candidates": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "resolved": {
                   "type": "boolean"
                 },
@@ -72462,6 +72468,9 @@ public enum RaviSchemas {
           "probes"
         ],
         "type": "object"
+      },
+      "requestedSeconds": {
+        "type": "number"
       },
       "sql": {
         "additionalProperties": false,

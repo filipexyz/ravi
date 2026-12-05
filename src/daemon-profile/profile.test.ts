@@ -1,11 +1,11 @@
 import { build } from "bun";
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueryTimeWindow } from "../db/query-time-window.js";
 import { resetFrameResolverForTests, resolveFrame } from "./frames.js";
-import { clampProfileSeconds, formatDaemonProfile, runDaemonProfile, summarizeTraces } from "./run.js";
+import { ProfileBusyError, TAIL_FRAMES, clampProfileSeconds, runDaemonProfile, summarizeTraces } from "./run.js";
 import { createJsSampler, type JscSamplingApi, type JscTrace } from "./sampler.js";
 
 const NATIVE = 0xffffffff;
@@ -158,7 +158,6 @@ describe("runDaemonProfile", () => {
     expect(untapped).toBe(1);
     router.record("SELECT after", 50);
     expect(router.report(5).top.map((entry) => entry.sql)).toContain("SELECT after");
-    expect(formatDaemonProfile(report)).toContain("worst loop lag 600 ms");
   });
 
   it("bounds the window", () => {
@@ -200,5 +199,150 @@ describe("a real minified bundle, sampled by the real sampler", () => {
     expect(top.resolved).toBe(true);
     expect(top.at).toMatch(/^src\/daemon-profile\/fixtures\/hot-opener\.ts:\d+$/);
     expect(resolveFrame({ name: "", line: 3, column: 1 }, bundle).resolved).toBe(false);
+  });
+});
+
+describe("a minified name declared in two files (correctness review of 3ba2442d, B1)", () => {
+  it("is not resolved to the first file: it stays unresolved and lists both", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-profile-twins-"));
+    dirs.push(dir);
+    const built = await build({
+      entrypoints: [join(import.meta.dir, "fixtures/twins.ts")],
+      outdir: dir,
+      target: "bun",
+      minify: true,
+      sourcemap: "external",
+    });
+    expect(built.success).toBe(true);
+    const bundle = built.outputs.find((output) => output.path.endsWith(".js"))!.path;
+    const { twinB } = (await import(bundle)) as { twinB: (path: string, rounds: number) => number };
+    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
+    const report = await runDaemonProfile(400, {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      sleep: async (ms) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) twinB(bundle, 200);
+      },
+    });
+    const top = report.js.frames[0]!;
+    // Only twin-b.ts ran; a resolver that trusts the first declaration names twin-a.ts with full confidence.
+    expect(top.at).not.toContain("twin-a.ts");
+    expect(top.resolved).toBe(false);
+    expect(top.candidates).toEqual(["src/daemon-profile/fixtures/twin-a.ts", "src/daemon-profile/fixtures/twin-b.ts"]);
+  });
+});
+
+describe("one profile at a time (correctness review of 3ba2442d, B2)", () => {
+  it("refuses a second run while one reads the sampler, and runs again after it", async () => {
+    let finish: (() => void) | null = null;
+    const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+    const deps = {
+      sampler,
+      queryTime: createQueryTimeWindow(),
+      setProbe: () => 1,
+      clearProbe: () => {},
+    };
+    const first = runDaemonProfile(1_000, { ...deps, sleep: () => new Promise<void>((done) => (finish = done)) });
+    await Promise.resolve();
+    await expect(runDaemonProfile(1_000, { ...deps, sleep: async () => {} })).rejects.toBeInstanceOf(ProfileBusyError);
+    for (let i = 0; i < 10 && !finish; i += 1) await Promise.resolve();
+    (finish as unknown as () => void)();
+    await first;
+    await expect(runDaemonProfile(1_000, { ...deps, sleep: async () => {} })).resolves.toBeDefined();
+  });
+
+  it("starts the sampler once when two first profiles arrive together", async () => {
+    let loads = 0;
+    let timers = 0;
+    let unblock: (() => void) | null = null;
+    const gate = new Promise<void>((done) => (unblock = done));
+    const sampler = createJsSampler({
+      load: async () => {
+        loads += 1;
+        await gate;
+        return fakeApi([]);
+      },
+      setTimer: () => {
+        timers += 1;
+        return {};
+      },
+    });
+    const both = Promise.all([sampler.ensureStarted(), sampler.ensureStarted()]);
+    (unblock as unknown as () => void)();
+    await both;
+    expect([loads, timers]).toEqual([1, 1]);
+  });
+
+  it("releases its hold on the sampler, also when the run fails", async () => {
+    const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+    const deps = { sampler, queryTime: createQueryTimeWindow(), setProbe: () => 1, clearProbe: () => {} };
+    await runDaemonProfile(1_000, { ...deps, sleep: async () => {} });
+    expect(sampler.holders()).toBe(0);
+    await expect(
+      runDaemonProfile(1_000, {
+        ...deps,
+        sleep: async () => {
+          expect(sampler.holders()).toBe(1);
+          throw new Error("boom");
+        },
+      }),
+    ).rejects.toThrow("boom");
+    expect(sampler.holders()).toBe(0);
+  });
+});
+
+describe("the run's database window (correctness review of 3ba2442d, N2)", () => {
+  it("is the run's own length and keeps statements across a minute boundary", async () => {
+    let clock = 59_500; // half a second before a whole minute
+    const router = createQueryTimeWindow(() => clock);
+    router.setRecording(true);
+    const sampler = createJsSampler({ load: () => fakeApi([]), setTimer: () => ({}) });
+    const report = await runDaemonProfile(1_000, {
+      sampler,
+      queryTime: router,
+      now: () => clock,
+      setProbe: () => 1,
+      clearProbe: () => {},
+      sleep: async () => {
+        router.record("SELECT before minute", 10);
+        clock += 1_000;
+        router.record("SELECT after minute", 10);
+      },
+    });
+    expect(report.sql.windowMs).toBe(1_000);
+    expect(report.sql.top.map((entry) => entry.sql).sort()).toEqual(["SELECT after minute", "SELECT before minute"]);
+  });
+});
+
+describe("the daemon marks its own process (correctness review of 3ba2442d, B3)", () => {
+  it("calls markDaemonProcess in startDaemon, before the gateway can take a command", () => {
+    const source = readFileSync(new URL("../daemon.ts", import.meta.url), "utf8");
+    const body = source.slice(source.indexOf("export async function startDaemon("));
+    const mark = body.search(/^\s+markDaemonProcess\(\);$/m);
+    expect(mark).toBeGreaterThan(0);
+    const gateway = body.search(/startSdkGateway|startHttpServer|Bun\.serve/);
+    if (gateway > 0) expect(mark).toBeLessThan(gateway);
+    expect(source.match(/^\s+markDaemonProcess\(\);$/gm)?.length).toBe(1);
+  });
+});
+
+describe("resolution cost (correctness review of 3ba2442d, N3)", () => {
+  it("resolves only the most sampled raw frames, whatever the number of distinct ones", () => {
+    const traces: JscTrace[] = [];
+    for (let i = 0; i < 500; i += 1)
+      for (let n = 0; n < (i === 7 ? 50 : 1); n += 1)
+        traces.push({
+          timestamp: i,
+          frames: [{ sourceID: 2, name: `f${i}`, line: i + 1, column: 1, category: "JIT" }],
+        });
+    let resolved = 0;
+    const js = summarizeTraces(traces, new Map([[2, "/opt/ravi/dist/bundle/index.js"]]), (frame) => {
+      resolved += 1;
+      return { at: `src/x.ts:${frame.line}`, resolved: true };
+    });
+    expect(resolved).toBeLessThanOrEqual(30);
+    expect(js.frames[0]).toMatchObject({ at: "src/x.ts:8", samples: 50 });
+    expect(js.frames.at(-1)).toMatchObject({ at: TAIL_FRAMES, resolved: false, samples: 470 });
   });
 });

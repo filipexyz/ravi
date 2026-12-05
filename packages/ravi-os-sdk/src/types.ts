@@ -13604,6 +13604,7 @@ export type DaemonProfileReturn = {
   js: {
     frames: Array<{
       at: string;
+      candidates?: string[];
       resolved: boolean;
       samples: number;
       share: number;
@@ -13621,6 +13622,7 @@ export type DaemonProfileReturn = {
     maxLagMs: number;
     probes: number;
   };
+  requestedSeconds?: number;
   sql: {
     recording: boolean;
     top: Array<{
