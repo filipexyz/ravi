@@ -271,23 +271,92 @@ describe("disk owner alert with signals off", () => {
     expect(marker()?.below).toBe(false);
   });
 
-  it("lets a critical fall after a confirmed recovery speak again the same day", async () => {
+  it("tells a critical disk once a day even when it recovers and falls four times (review B1)", async () => {
     const sent: string[] = [];
     const notifyOwner = async (text: string) => {
       sent.push(text);
       return true;
     };
     const h = 3_600_000;
-    const start = Date.UTC(2026, 11, 5, 8, 0, 0);
+    const start = Date.UTC(2026, 11, 5, 0, 0, 0);
     const tick = (at: number, gib: number) =>
       tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
-    await tick(start, 3);
-    await tick(start + h, 25);
-    // The dip is recorded at 10:00 (inside the 6 h gap, so silent) and still counts at 15:00.
-    await tick(start + 2 * h, 3);
+    for (const hour of [0, 6, 12, 18]) {
+      await tick(start + hour * h, 4);
+      await tick(start + (hour + 1) * h, 21);
+    }
     expect(sent).toHaveLength(1);
-    await tick(start + 7 * h, 3);
+    // The next UTC day it speaks again, once, with the dips in between (the one at 00:00 included).
+    await tick(start + 24 * h, 4);
     expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("caiu abaixo de 15 GiB 4 vezes");
+  });
+
+  it("ends the episode only strictly above the recovery edge (review B2)", async () => {
+    const at = Date.UTC(2026, 11, 5, 8, 0, 0);
+    const edge = 20 * GIB;
+    const probeBytes = (free: number) => () => ({
+      fields: { path: "/state", free_pct: 5, free_bytes: free, total_bytes: 460 * GIB },
+      checkedAt: FIXED_NOON,
+    });
+    const run = (free: number, offset: number) =>
+      runDiskOwnerAlert({
+        execute: true,
+        now: at + offset,
+        probe: probeBytes(free) as never,
+        measureUsage: noUsage,
+        notifyOwner: async () => true,
+      });
+    const below = () => (JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { below: boolean }).below;
+    await run(4 * GIB, 0);
+    await run(edge - 1, 60_000);
+    expect(below()).toBe(true);
+    await run(edge, 120_000);
+    expect(below()).toBe(true);
+    await run(edge + 1, 180_000);
+    expect(below()).toBe(false);
+  });
+
+  it("does not carry the minimum of the last notice into the next summary (review B3)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const h = 3_600_000;
+    const start = Date.UTC(2026, 11, 5, 0, 30, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 1);
+    await tick(start + h, 21);
+    await tick(start + 2 * h, 14);
+    await tick(start + 3 * h, 21);
+    await tick(start + 4 * h, 13);
+    await tick(start + 5 * h, 12);
+    await tick(start + 24 * h, 14);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("2 vezes");
+    expect(sent[1]).toContain("o mínimo foi 12 GiB");
+    expect(sent[1]).not.toContain("1.0 GiB");
+  });
+
+  it("reports a single dip as one time, with its minimum (review N1)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const h = 3_600_000;
+    const start = Date.UTC(2026, 11, 5, 0, 30, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    await tick(start + h, 21);
+    await tick(start + 2 * h, 11);
+    await tick(start + 24 * h, 13);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("caiu abaixo de 15 GiB uma vez");
+    expect(sent[1]).toContain("o mínimo foi 11 GiB");
   });
 
   it("reports the real minimum and the dips since the last notice, then starts counting again", async () => {
@@ -386,12 +455,12 @@ describe("disk owner alert with signals off", () => {
     const late = { band: "warn" as const, day: "2026-12-02", at: Date.UTC(2026, 11, 2, 23, 50, 0) };
     expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 0, 10, 0))).toBe(false);
     expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 6, 0, 0))).toBe(true);
-    // A confirmed recovery does not buy a second warn notice the same day; critical may speak again after 6 h.
+    // A confirmed recovery buys no second notice of the band the same day, critical included.
     expect(shouldNotifyDiskBand("warn", { ...warn, below: false }, at + 7 * h)).toBe(false);
     const critical = { ...warn, band: "critical" as const };
-    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 5 * h)).toBe(false);
-    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 6 * h)).toBe(true);
-    expect(shouldNotifyDiskBand("critical", { ...critical, newEpisode: true }, at + 6 * h)).toBe(true);
+    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 7 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", { ...critical, below: true }, at + 7 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", critical, at + 16 * h)).toBe(true);
     expect(shouldNotifyDiskBand("critical", critical, at + 7 * h)).toBe(false);
     expect(shouldNotifyDiskBand("ok", null, at)).toBe(false);
     expect(shouldNotifyDiskBand("warn", null, at)).toBe(true);
@@ -493,8 +562,10 @@ describe("disk owner alert with signals off", () => {
     dbSetSetting("signals.enabled", "true");
     await tick(FIXED_NOON + h, 25);
     dbSetSetting("signals.enabled", "false");
-    await tick(FIXED_NOON + 7 * h, 3);
+    // Next UTC day: the recovery seen with signals on was recorded, so the fall is counted as a dip.
+    await tick(FIXED_NOON + 13 * h, 3);
     expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("caiu abaixo de 15 GiB uma vez");
   });
 
   it("stays quiet above the threshold and on a dry run", async () => {

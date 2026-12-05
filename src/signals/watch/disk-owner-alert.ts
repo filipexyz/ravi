@@ -38,8 +38,6 @@ export interface DiskOwnerNoticeState {
   at: number;
   /** True from the drop under the warn band until free space is back above the recovery edge. */
   below?: boolean;
-  /** A dip after a confirmed recovery that no notice has covered yet (survives a failed delivery). */
-  newEpisode?: boolean;
   /** Times the disk fell under the warn band again since the last notice. */
   dips?: number;
   /** Lowest free space seen since the last notice. */
@@ -97,7 +95,6 @@ export function readDiskOwnerNoticeState(raw: string | null | undefined): DiskOw
     if ((parsed.band === "warn" || parsed.band === "critical") && typeof parsed.day === "string") {
       const state: DiskOwnerNoticeState = { band: parsed.band, day: parsed.day, at: Number(parsed.at ?? 0) };
       if (typeof parsed.below === "boolean") state.below = parsed.below;
-      if (typeof parsed.newEpisode === "boolean") state.newEpisode = parsed.newEpisode;
       if (typeof parsed.dips === "number" && Number.isFinite(parsed.dips)) state.dips = parsed.dips;
       if (typeof parsed.minFreeBytes === "number" && Number.isFinite(parsed.minFreeBytes)) {
         state.minFreeBytes = parsed.minFreeBytes;
@@ -115,9 +112,8 @@ export function readDiskOwnerNoticeState(raw: string | null | undefined): DiskOw
  * - the first notice ever;
  * - a worse band than the last notice, at once (a warn notice is followed by at most one critical
  *   notice, and the critical notice is the one that must never wait);
- * - the same band again only after 6 h, and then only on a new UTC day, whatever the disk did
- *   in between (a warn disk that bounces around the line is one notice a day); the critical band
- *   may also speak twice in a day after a confirmed recovery and a new fall.
+ * - the same band again (or a better one) only after 6 h, and then only on a new UTC day,
+ *   whatever the disk did in between: at most one notice per band per UTC day, recovery or not.
  */
 export function shouldNotifyDiskBand(band: DiskBand, last: DiskOwnerNoticeState | null, now: number): boolean {
   if (band === "ok") return false;
@@ -126,10 +122,7 @@ export function shouldNotifyDiskBand(band: DiskBand, last: DiskOwnerNoticeState 
   // A clock that went back (NTP, a resumed VM) reads as "long ago", never as "just told".
   const gap = now >= last.at ? now - last.at : Number.POSITIVE_INFINITY;
   if (gap < DISK_OWNER_SAME_BAND_MIN_GAP_MS) return false;
-  if (last.day !== utcDay(now)) return true;
-  // Same day, same band: only a critical disk that really recovered and fell again speaks twice.
-  // (`last.below === false` is reachable only by a direct call: the sweep tracks the dip first.)
-  return band === "critical" && (last.below === false || last.newEpisode === true);
+  return last.day !== utcDay(now);
 }
 
 /**
@@ -141,7 +134,6 @@ export function trackDiskObservation(last: DiskOwnerNoticeState, freeBytes: numb
   const next: DiskOwnerNoticeState = { ...last };
   if (last.below === false) {
     next.below = true;
-    next.newEpisode = true;
     next.dips = (last.dips ?? 0) + 1;
     next.minFreeBytes = Math.min(last.minFreeBytes ?? freeBytes, freeBytes);
   } else if (last.minFreeBytes === undefined || freeBytes < last.minFreeBytes) {
@@ -151,13 +143,14 @@ export function trackDiskObservation(last: DiskOwnerNoticeState, freeBytes: numb
 }
 
 function sameNoticeState(a: DiskOwnerNoticeState, b: DiskOwnerNoticeState): boolean {
-  return a.below === b.below && a.newEpisode === b.newEpisode && a.dips === b.dips && a.minFreeBytes === b.minFreeBytes;
+  return a.below === b.below && a.dips === b.dips && a.minFreeBytes === b.minFreeBytes;
 }
 
 /** Ends the episode only above the recovery edge; between the warn band and the edge nothing changes. */
 function recordRecovery(last: DiskOwnerNoticeState | null, freeBytes: number, thresholds: DiskThresholds): void {
   if (!last || last.below === false) return;
-  if (freeBytes < diskRecoveryEdgeBytes(thresholds)) return;
+  // Strictly above the edge: exactly 20 GiB is still the same episode.
+  if (freeBytes <= diskRecoveryEdgeBytes(thresholds)) return;
   dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify({ ...last, below: false }));
 }
 
@@ -187,9 +180,10 @@ export function diskOwnerAlertText(
           `Disco baixo: ${formatGib(freeBytes)} livres de ${formatGib(totalBytes)} em ${where} (aviso abaixo de ${formatGib(thresholds.warnFreeBytes)}, crítico abaixo de ${formatGib(thresholds.criticalFreeBytes)}).`,
           "Libere espaço antes que chegue ao crítico: com o disco cheio o Ravi para de responder.",
         ];
-  if (since && since.dips >= 2) {
+  if (since && since.dips >= 1) {
+    const times = since.dips === 1 ? "uma vez" : `${since.dips} vezes`;
     lines.push(
-      `Desde o último aviso o disco caiu abaixo de ${formatGib(thresholds.warnFreeBytes)} ${since.dips} vezes; o mínimo foi ${formatGib(since.minFreeBytes)}. Isto é o aviso do dia, não um por queda.`,
+      `Desde o último aviso o disco caiu abaixo de ${formatGib(thresholds.warnFreeBytes)} ${times}; o mínimo foi ${formatGib(since.minFreeBytes)}.${since.dips >= 2 ? " Isto é o aviso do dia, não um por queda." : ""}`,
     );
   }
   const top = usage.slice(0, 6);
@@ -257,9 +251,9 @@ async function defaultMeasureUsage(): Promise<MeasuredStorageArea[]> {
  * signals system is off: a full disk stalls every turn and the owner hears
  * nothing. The bands are absolute free space (`disk.warn_free_gib`, default
  * 15; `disk.critical_free_gib`, default 5). The owner hears when it first drops
- * into a band, again when it gets worse (at most hourly), and at most once a day
+ * into a band, at once when it gets worse, and at most once per band per UTC day
  * (and never twice within 6 h) while it stays short or bounces around the warn
- * line: an episode ends only above the recovery edge (a third above the warn band),
+ * line, recovery or not: an episode ends only above the recovery edge (a third above the warn band),
  * and the dips in between are counted into the next notice. No model in the path.
  */
 export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promise<DiskOwnerAlertResult> {
@@ -299,7 +293,7 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   }
   const usage = await (input.measureUsage ?? defaultMeasureUsage)();
   const since =
-    tracked && (tracked.dips ?? 0) >= 2 && tracked.minFreeBytes !== undefined
+    tracked && (tracked.dips ?? 0) >= 1 && tracked.minFreeBytes !== undefined
       ? { dips: tracked.dips ?? 0, minFreeBytes: tracked.minFreeBytes }
       : undefined;
   const text = diskOwnerAlertText(result.fields, band, thresholds, usage, since);
@@ -332,9 +326,8 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
     day: utcDay(now),
     at: now,
     below: true,
-    newEpisode: false,
     dips: 0,
-    minFreeBytes: freeBytes,
+    // The next summary counts what happens after this notice, never the sample it just told.
   };
   try {
     dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
