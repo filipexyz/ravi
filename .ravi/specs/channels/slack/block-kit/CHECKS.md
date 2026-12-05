@@ -41,5 +41,25 @@
   the envelope or stop the runner.
 - Each `views.publish` MUST be bounded by a timeout that aborts the request,
   so an unanswered publish settles its envelope and never blocks the drain.
+- The operations panel MUST be published only to the installation owner
+  (platform identity of this instance resolving to an allowed contact tagged
+  `permission-owner`); anyone else, a blocked owner-tagged contact, an
+  unresolved identity or a lookup error MUST get the default Home.
+- The panel MUST be denied to an event from another workspace, to a legacy
+  identity with no instance and when the bot's workspace is unknown.
+- A user who held the panel and is no longer the owner MUST get the default
+  Home on the next refresh tick; a burst from one user MUST cost at most two
+  publishes.
+- The panel's queue and threads MUST leave out the reserved human bridge
+  namespace, and its threads MUST be those of this account and instance only.
+- A failed reading MUST show a fixed reason, never a path or a raw message.
+- A section of the panel that could not be measured MUST say so and MUST NOT
+  render as empty or zero.
+- The runner MUST republish the operations panel on a timer (default 60 s)
+  for every Slack user of the instance that is the installation owner, and
+  for nobody else, without needing `app_home_opened`.
+- A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
+  tapping user (owner check again) and MUST NOT start a turn.
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/ src/channels/slack/ops-home.test.ts src/channels/slack/ops-home-refresher.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/app-home.test.ts src/channels/slack/client.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/socket-mode.test.ts -t "Slack App Home"`

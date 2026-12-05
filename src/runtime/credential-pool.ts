@@ -14,7 +14,8 @@ import type {
   RuntimeCredentialStatus,
 } from "./credential-types.js";
 
-const INELIGIBLE_STATUSES = new Set<RuntimeCredentialStatus>([
+/** Statuses the selector never picks; everything else (including `unknown`) is eligible. */
+export const INELIGIBLE_STATUSES = new Set<RuntimeCredentialStatus>([
   "cooldown",
   "exhausted",
   "invalid",
