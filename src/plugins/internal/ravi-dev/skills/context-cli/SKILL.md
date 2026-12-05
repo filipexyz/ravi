@@ -34,7 +34,7 @@ Ensine o agent a:
 - passar `RAVI_CONTEXT_KEY` para o processo filho
 - resolver identidade com `ravi context whoami`
 - checar capacidade com `ravi context check`
-- pedir approval com `ravi context authorize`
+- checar com `ravi context authorize` antes de agir: sem a capacidade, recusa na hora e ninguém é perguntado (só um turno de ponte do Console pode abrir uma aprovação no Console)
 - auditar/inspecionar com `ravi context list/info/revoke`
 - tratar `ravi context codex-tool-hook` como alias depreciado de `ravi context codex-bash-hook` (mesmo acesso e payload). Hooks gerados devem continuar emitindo `codex-bash-hook`.
 
@@ -88,7 +88,7 @@ Dry-check:
 ravi context check execute group daemon
 ```
 
-Approval:
+Autorizar (checa; nao pede a ninguem):
 
 ```bash
 ravi context authorize execute group daemon
@@ -97,8 +97,8 @@ ravi context authorize execute group daemon
 Interpretacao correta:
 
 - `allowed=true, inherited=true` -> ja tinha capability
-- `allowed=true, approved=true` -> approval novo anexado ao contexto atual
-- `allowed=false` -> negar/timeout; respeitar `reason`
+- `allowed=true, approved=true` -> so num turno de ponte do Console, aprovado no Console
+- `allowed=false` -> recusado; respeitar `reason`, que nomeia a capacidade que falta (conceder antes, nunca pedir no chat)
 
 ### 5. Executar a acao real
 

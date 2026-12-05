@@ -331,9 +331,9 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
 - `authorizeRuntimeContext` (the approval service on a turn's context) is covered by its own golden,
   `approval-runtime-decisions.golden.json`, taken from the code before the move: 7 surfaces (a Slack turn; a direct chat of a
   requester who may grant, who may not, whose contact is blocked, whose actor is an agent or is unresolved; a group), 6
-  capability sets and 3 shapes of ask, plus three provider chains for the direct chats. Every question with all three fields is
-  byte for byte the same as the golden taken before the move; since 04/12/2026 the rows that posted a card are refused instead
-  (see below). A question with an empty permission, object type or object id (84 rows) is now refused before anyone is
+  capability sets and 3 shapes of ask, plus three provider chains for the direct chats. Every question with all three fields was
+  byte for byte the same as the golden taken before the move until 04/12/2026; since then the rows that posted a card are
+  refused instead, and 18 other rows changed only their refusal reason (see below). A question with an empty permission, object type or object id (84 rows) is now refused before anyone is
   asked, with its own reason (`runtime_capability_incomplete`): 28 of those rows used to be inherited by a holder of a wildcard,
   40 posted a card for a capability with no object (approved, it stored one), 16 were already refused by another guard. None moves
   toward allowed or toward a prompt.

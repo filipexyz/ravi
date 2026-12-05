@@ -84,7 +84,7 @@ An external CLI running under this contract should:
 1. require `RAVI_CONTEXT_KEY`,
 2. resolve identity with `ravi context whoami`,
 3. inspect granted capabilities with `ravi context capabilities` or `ravi context check`,
-4. request missing capabilities with `ravi context authorize`,
+4. check the capability with `ravi context authorize` (a missing one is refused; nobody is asked),
 5. only execute the target Ravi command after authorization succeeds.
 
 ## Identity Contract
