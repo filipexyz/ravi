@@ -24,6 +24,7 @@ import {
 import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
+import type { RuntimeRestartNotices } from "./restart-notice.js";
 import {
   createCapacityRetryCancellationHandler,
   createCapacityRetryExhaustionHandler,
@@ -82,6 +83,8 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
+  restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
   restartStashedSession?(input: {
@@ -529,6 +532,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       approvalSource,
       streamingSession,
       stashedMessages,
+      restartNotices: options.restartNotices,
       defaultRuntimeProviderId: DEFAULT_RUNTIME_PROVIDER_ID,
       crashRecovery,
       modelBrokerPlanClaim,

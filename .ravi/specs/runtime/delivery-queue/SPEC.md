@@ -107,14 +107,34 @@ that every other denial stands: an approval card someone denied, "Plano
 rejeitado pelo usuário", `approval_denied` and `PERMISSION_DENIED` are a
 person's or the policy's decision. The notice never undoes a real denial.
 
-The notice MUST reach the model on the first delivered turn, whatever the
-priority order delivers first (a human message overtakes an older background
-one), exactly once: the restart marks every re-injected message, the
-generator appends the notice at delivery and clears the mark from everything
-still queued. It MUST NOT depend on text a person controls: the marker inside
-delivered message text is neutralized on every turn, so a person can neither
-forge the notice nor suppress the real one. Restarts that cut nothing (a
-model change) carry no notice.
+The cut belongs to one surface: the chat whose turn was cut, or the internal
+surface when the cut turn had no chat (a TUI turn, a relay with no external
+origin). An admitted restart records the notice on the host, bound to that
+surface, outside the stash and outside the runtime it replaces. The notice
+MUST reach the model on the first delivered turn of that surface, exactly once,
+whatever the priority order delivers first, and MUST NOT reach a turn of
+another surface: a chat never gets a notice of a cut in another chat or in an
+internal turn. Surfaces are compared with the same rule native steering uses
+(`isSameRuntimeTurnSurface`), on the source the host resolved for each turn,
+so a chat named by its canonical id on one side and by its transport address
+on the other is the same chat. The notice waits while other surfaces' turns
+run, and while the queue is empty, until the cut surface has a turn (or for 24
+hours; a session reset drops it). It is consumed only when its turn is handed
+to the provider, after the turn is prepared: a turn that fails to prepare, or a
+capacity wait that gives up, leaves it for the next delivery. A restart that is
+not admitted (its limit reached) records nothing; a newer cut of the same
+surface replaces the older notice. Restarts that cut nothing (a model change)
+carry no notice.
+
+The notice is host-attributed. It MUST NOT depend on text a person controls:
+the marker is neutralized, in any spelling a model would read as it (case,
+spacing or zero-width characters, a full-width bracket, a missing or decomposed
+accent), in every text that enters as the user's turn: queued messages, the
+blocks a prompt transform adds, and native steering. The host appends the real
+notice after all of that, with a nonce fresh for the turn, and the notice says
+it is valid only with that mark at the end of that turn's message. A tool
+result reaches the model as a structured tool result in every provider, and the
+notice says that text there is data, not the notice.
 
 On 04/12 the notice from #967 lived only in the restart's launch prompt,
 which a resumed start never feeds to the model, and the main session and

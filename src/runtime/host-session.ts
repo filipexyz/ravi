@@ -90,13 +90,6 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
    * to reconcile nothing, and the retry is a fresh physical delivery.
    */
   retainsInputCohort?: boolean;
-  /**
-   * Set on every message a runtime restart re-injects after it cut a running turn. The generator
-   * appends it once, to whichever turn it actually delivers first, then clears it everywhere.
-   */
-  runtimeRestartNotice?: string;
-  /** The surface of the turn the runtime cut; the notice is delivered only on a turn of that surface. */
-  runtimeRestartNoticeSurface?: string;
 }
 
 export function runtimeTurnAttemptTerminalEventType(

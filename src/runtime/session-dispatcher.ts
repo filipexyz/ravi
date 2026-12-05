@@ -63,7 +63,6 @@ import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import {
   createQueuedRuntimeUserMessage,
-  RUNTIME_INTERRUPT_NOTICE_MARKER,
   getRuntimePromptDeliveryBarrier,
   hasIsolatedRuntimeTurnEnvelope,
   withoutSharedTriggerAuthority,
@@ -126,7 +125,12 @@ import {
   type PendingRuntimeSessionStart,
 } from "./session-launcher.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { isSameRuntimeTurnSurface, runtimeTurnSurfaceKey } from "./turn-surface.js";
+import {
+  neutralizeForgedRuntimeNotice,
+  recordRuntimeRestartNotice,
+  type RuntimeRestartNotices,
+} from "./restart-notice.js";
+import { isSameRuntimeTurnSurface } from "./turn-surface.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import {
   combineSessionSurfacePromptContents,
@@ -268,6 +272,8 @@ export class RuntimeSessionDispatcher {
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
+  /** Notices of admitted restarts that cut a turn, per session, until the cut surface gets a turn. */
+  readonly restartNotices: RuntimeRestartNotices = new Map();
   readonly inFlightStartPrompts = new Map<string, RuntimeLaunchPrompt>();
   readonly pendingStartSessions = new Set<string>();
   readonly startingSessions = new Set<string>();
@@ -739,6 +745,11 @@ export class RuntimeSessionDispatcher {
           };
     const requestedKey = identity.sessionName ?? identity.sessionKey ?? "(unknown)";
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
+    // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing.
+    if (isSessionResetAbort(abortReason)) {
+      if (identity.sessionName) this.restartNotices.delete(identity.sessionName);
+      if (resolved) this.restartNotices.delete(resolved.name);
+    }
     const allNames = [...this.streamingSessions.keys()];
     log.info("abortSession called", {
       sessionName: identity.sessionName,
@@ -2094,6 +2105,7 @@ export class RuntimeSessionDispatcher {
         instanceId: this.options.instanceId,
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
+        restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
         restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource }) =>
@@ -2453,14 +2465,10 @@ export class RuntimeSessionDispatcher {
     reason: string,
     options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"] } = {},
   ): Promise<void> {
-    const held = this.stashedMessages.get(sessionName);
-    if (!held || held.length === 0) {
+    const stashed = this.stashedMessages.get(sessionName);
+    if (!stashed || stashed.length === 0) {
       return;
     }
-    // A notice left by an earlier restart that never delivered belongs to no turn: drop it. This
-    // restart marks the stash only once it is admitted, right before the start below.
-    const stashed = withoutRuntimeRestartNotice(held);
-    this.stashedMessages.set(sessionName, stashed);
 
     let prompt = buildStashedRestartPrompt(stashed);
     if (!prompt) {
@@ -2660,18 +2668,9 @@ export class RuntimeSessionDispatcher {
       },
     });
 
-    // Admitted: the restart feeds the model the stash, not `prompt.prompt`, so the notice rides there.
-    const admitted = this.stashedMessages.get(sessionName) ?? [];
-    if (admitted.length > 0) {
-      this.stashedMessages.set(
-        sessionName,
-        withRuntimeRestartNotice(
-          admitted,
-          reason,
-          options.cutSource !== undefined ? runtimeTurnSurfaceKey(options.cutSource) : undefined,
-        ),
-      );
-    }
+    // Admitted (a suppressed restart records nothing): the notice waits, bound to the cut surface, for the
+    // first delivered turn of that surface, whichever runtime delivers it.
+    recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource);
     await this.startStreamingSession(sessionName, prompt, {
       retainReleasedSlot: options.retainReleasedSlot ?? true,
     });
@@ -3603,7 +3602,8 @@ export class RuntimeSessionDispatcher {
     const result = await existing.queryHandle
       .control?.({
         operation: "turn.steer",
-        text: resolveRuntimePromptText(prompt),
+        // A steer enters the turn as the user's text too: it can quote the runtime notice, never be it.
+        text: neutralizeForgedRuntimeNotice(resolveRuntimePromptText(prompt)),
       })
       .catch((error) => ({
         ok: false,
@@ -3777,6 +3777,11 @@ export function runtimeModelBrokerRouteRequiresRestart(
     current.modelBrokerCompatibilityRevision !== plan.lease.compatibilityRevision ||
     current.fingerprint !== buildRuntimeModelBrokerPhysicalFingerprint(plan.selection, plan.lease)
   );
+}
+
+/** Abort reasons of a session reset (`cli_session_reset`, `slash_reset`, `prompt_too_long_reset`, ...). */
+export function isSessionResetAbort(reason: string): boolean {
+  return reason === "slash_reset" || reason.endsWith("_reset");
 }
 
 export function fenceRuntimeNativeSteerInput(
@@ -3978,78 +3983,12 @@ function appendUniqueRuntimeMessagesToStash(
  * entrega ao modelo o conteúdo das mensagens guardadas (`_resumeStashedMessages`),
  * e um aviso só no `prompt` nunca chegava (04/12, sessão main e threads).
  */
-export { RUNTIME_INTERRUPT_NOTICE_MARKER };
-
-/**
- * What the runtime cut, in words the model (and a client chat it may echo) can read; never the internal
- * reason name.
- */
-const RUNTIME_RESTART_NOTICE_BY_REASON: Readonly<Record<string, string>> = {
-  recoverable_interrupt_failure:
-    "a ferramenta que estava rodando foi interrompida pelo runtime para entregar esta mensagem nova",
-  idle_gap_stuck: "o runtime reiniciou esta sessão porque ela parou de receber as mensagens da fila",
-  stuck_session_reclaim: "o runtime reiniciou esta sessão porque ela travou",
-  provider_turn_inactive: "o runtime reiniciou o turno porque o modelo ficou sem responder",
-};
-
-/**
- * The exact results the provider writes into a tool call the runtime cut. Only these are the cut; a real
- * denial (an approval card someone denied, "Plano rejeitado pelo usuário", approval_denied,
- * PERMISSION_DENIED) is a person's or the policy's decision and stands.
- */
-export const RUNTIME_CUT_TOOL_RESULTS: readonly string[] = [
-  "The user doesn't want to take this action right now",
-  "The user doesn't want to proceed with this tool use",
-  "[Request interrupted by user for tool use]",
-  "[Request interrupted by user]",
-];
-
-/** The notice the model gets when the runtime, not a person, cut its previous tool call; undefined for other restarts. */
-export function runtimeRestartNotice(reason: string): string | undefined {
-  const what = RUNTIME_RESTART_NOTICE_BY_REASON[reason];
-  if (!what) return undefined;
-  const cutResults = RUNTIME_CUT_TOOL_RESULTS.map((result) => `"${result}"`).join(", ");
-  return (
-    `${RUNTIME_INTERRUPT_NOTICE_MARKER} por causa deste corte: ${what}. ` +
-    `Só estes resultados de ferramenta são o corte, não uma decisão de alguém: ${cutResults}. ` +
-    "Para esses, não pare nem pergunte o motivo: a ferramenta (ou uma tarefa em segundo plano) pode ter " +
-    "rodado em parte ou inteira; confira o estado antes de repetir e siga. " +
-    "Qualquer outra recusa continua valendo e você a respeita: um cartão de aprovação que alguém negou, " +
-    '"Plano rejeitado pelo usuário", approval_denied ou PERMISSION_DENIED são decisão de uma pessoa ou da política.'
-  );
-}
-
-/**
- * The stash a restart re-injects, every message marked with the runtime notice and the surface of
- * the turn that was cut. The notice is not written into any one message: the generator may deliver a
- * human message before an older background one (`prioritizeHumanRuntimeMessages`), so it is appended
- * at delivery, once, to the first delivered turn of that surface. A restart that cut nothing clears
- * any mark left by an earlier one.
- */
-export function withRuntimeRestartNotice(
-  messages: RuntimeUserMessage[],
-  reason: string,
-  cutSurface?: string,
-): RuntimeUserMessage[] {
-  const notice = runtimeRestartNotice(reason);
-  if (!notice) return withoutRuntimeRestartNotice(messages);
-  return messages.map((message) => {
-    const { runtimeRestartNoticeSurface: _previous, ...rest } = message;
-    return {
-      ...rest,
-      runtimeRestartNotice: notice,
-      ...(cutSurface !== undefined ? { runtimeRestartNoticeSurface: cutSurface } : {}),
-    };
-  });
-}
-
-/** The stash with no restart notice: what a restart that has not been admitted yet may carry. */
-export function withoutRuntimeRestartNotice(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
-  if (!messages.some((message) => message.runtimeRestartNotice || message.runtimeRestartNoticeSurface)) {
-    return messages;
-  }
-  return messages.map(({ runtimeRestartNotice: _notice, runtimeRestartNoticeSurface: _surface, ...rest }) => rest);
-}
+export {
+  RUNTIME_CUT_TOOL_RESULTS,
+  RUNTIME_INTERRUPT_NOTICE_MARKER,
+  neutralizeForgedRuntimeNotice,
+  runtimeRestartNotice,
+} from "./restart-notice.js";
 
 /** The restored messages of a restart replay, each under Ravi's app header with one fresh nonce for the turn. */
 export function fenceRestoredMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {

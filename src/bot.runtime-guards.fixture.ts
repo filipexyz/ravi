@@ -1829,115 +1829,120 @@ describe("RaviBot runtime guards", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
-  it("suppresses recoverable abort failures and retries the successor after prompt interruption", async () => {
-    const sessionKey = "agent:main:interrupted-abort-no-outbound";
-    let releaseAfterTool: (() => void) | undefined;
-    const afterTool = new Promise<void>((resolve) => {
-      releaseAfterTool = resolve;
-    });
-    let releaseInterrupted: (() => void) | undefined;
-    const interrupted = new Promise<void>((resolve) => {
-      releaseInterrupted = resolve;
-    });
-    let releaseFirstFailure: (() => void) | undefined;
-    const firstFailureSeen = new Promise<void>((resolve) => {
-      releaseFirstFailure = resolve;
-    });
-    let releaseRetryPrompt: (() => void) | undefined;
-    const retryPromptSeen = new Promise<void>((resolve) => {
-      releaseRetryPrompt = resolve;
-    });
-    const interrupt = mock(async () => {
-      releaseInterrupted?.();
-    });
+  // The same chat named both ways the channel can name it: by its canonical id, and by its transport address
+  // only (channel, account, instance, platform id). Both must reach the cut chat's notice.
+  for (const naming of ["canonical", "transport"] as const)
+    it(`suppresses recoverable abort failures and retries the successor after prompt interruption (${naming})`, async () => {
+      const sessionKey = `agent:main:interrupted-abort-no-outbound-${naming}`;
+      let releaseAfterTool: (() => void) | undefined;
+      const afterTool = new Promise<void>((resolve) => {
+        releaseAfterTool = resolve;
+      });
+      let releaseInterrupted: (() => void) | undefined;
+      const interrupted = new Promise<void>((resolve) => {
+        releaseInterrupted = resolve;
+      });
+      let releaseFirstFailure: (() => void) | undefined;
+      const firstFailureSeen = new Promise<void>((resolve) => {
+        releaseFirstFailure = resolve;
+      });
+      let releaseRetryPrompt: (() => void) | undefined;
+      const retryPromptSeen = new Promise<void>((resolve) => {
+        releaseRetryPrompt = resolve;
+      });
+      const interrupt = mock(async () => {
+        releaseInterrupted?.();
+      });
 
-    runtimeStartImpl = (providerId, request) => {
-      if (runtimeStartCalls.length === 1) {
+      runtimeStartImpl = (providerId, request) => {
+        if (runtimeStartCalls.length === 1) {
+          return {
+            provider: providerId,
+            events: (async function* () {
+              const first = await request.prompt.next();
+              expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+              yield {
+                type: "tool.started",
+                toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
+              };
+              yield {
+                type: "tool.completed",
+                toolUseId: "tool-read",
+                content: "ok",
+                isError: false,
+              };
+              releaseAfterTool?.();
+              await interrupted;
+              releaseFirstFailure?.();
+              yield {
+                type: "turn.failed",
+                error: "[ede_diagnostic] stop_reason=tool_use; Error: Request was aborted.",
+                recoverable: true,
+                rawEvent: {
+                  type: "result",
+                  subtype: "error_during_execution",
+                  errors: ["[ede_diagnostic] stop_reason=tool_use", "Error: Request was aborted."],
+                },
+              };
+            })(),
+            interrupt,
+          };
+        }
+
         return {
           provider: providerId,
           events: (async function* () {
-            const first = await request.prompt.next();
-            expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+            const retry = await request.prompt.next();
+            // The runtime cut the first turn to deliver "second": the model is told nobody refused it.
+            const retried = String(retry.value?.message.content ?? "");
+            expect(retried.startsWith(`${withWhatsAppSurfaceHint("second")}\n\n`)).toBe(true);
+            expect(retried).toContain("[Runtime] Ninguém recusou nada");
+            expect(retried).toContain("a ferramenta que estava rodando foi interrompida pelo runtime");
+            releaseRetryPrompt?.();
             yield {
-              type: "tool.started",
-              toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
+              type: "assistant.message",
+              text: "handled retry",
             };
             yield {
-              type: "tool.completed",
-              toolUseId: "tool-read",
-              content: "ok",
-              isError: false,
-            };
-            releaseAfterTool?.();
-            await interrupted;
-            releaseFirstFailure?.();
-            yield {
-              type: "turn.failed",
-              error: "[ede_diagnostic] stop_reason=tool_use; Error: Request was aborted.",
-              recoverable: true,
-              rawEvent: {
-                type: "result",
-                subtype: "error_during_execution",
-                errors: ["[ede_diagnostic] stop_reason=tool_use", "Error: Request was aborted."],
-              },
+              type: "turn.complete",
+              providerSessionId: `${providerId}-session`,
+              usage: { inputTokens: 1, outputTokens: 1 },
             };
           })(),
-          interrupt,
+          interrupt: async () => {},
         };
-      }
-
-      return {
-        provider: providerId,
-        events: (async function* () {
-          const retry = await request.prompt.next();
-          // The runtime cut the first turn to deliver "second": the model is told nobody refused it.
-          const retried = String(retry.value?.message.content ?? "");
-          expect(retried.startsWith(`${withWhatsAppSurfaceHint("second")}\n\n`)).toBe(true);
-          expect(retried).toContain("[Runtime] Ninguém recusou nada");
-          expect(retried).toContain("a ferramenta que estava rodando foi interrompida pelo runtime");
-          releaseRetryPrompt?.();
-          yield {
-            type: "assistant.message",
-            text: "handled retry",
-          };
-          yield {
-            type: "turn.complete",
-            providerSessionId: `${providerId}-session`,
-            usage: { inputTokens: 1, outputTokens: 1 },
-          };
-        })(),
-        interrupt: async () => {},
       };
-    };
 
-    const bot = createBot();
-    const source = attachOutputForSession(sessionKey);
-    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("first", source));
-    await afterTool;
-    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("second", source));
-    await firstFailureSeen;
-    await waitFor(() =>
-      emittedEvents.some(
-        (entry) => entry.topic === `ravi.session.${sessionKey}.runtime` && entry.data?.type === "turn.interrupted",
-      ),
-    );
-    await retryPromptSeen;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      const bot = createBot();
+      const attached = attachOutputForSession(sessionKey);
+      const { canonicalChatId: _canonical, ...transportOnly } = attached;
+      const source = naming === "canonical" ? attached : transportOnly;
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("first", source));
+      await afterTool;
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("second", source));
+      await firstFailureSeen;
+      await waitFor(() =>
+        emittedEvents.some(
+          (entry) => entry.topic === `ravi.session.${sessionKey}.runtime` && entry.data?.type === "turn.interrupted",
+        ),
+      );
+      await retryPromptSeen;
+      await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(interrupt).toHaveBeenCalledTimes(1);
-    expect(runtimeStartCalls).toHaveLength(2);
-    const responses = emittedEvents
-      .filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`)
-      .map((entry) => String(entry.data?.response ?? ""));
-    expect(responses).toContain("handled retry");
-    expect(responses.some((response) => response.includes("Request was aborted"))).toBe(false);
-    expect(responses.some((response) => response.startsWith("Error: [ede_diagnostic]"))).toBe(false);
-    expect(responses.some((response) => response.includes("stop_reason=null"))).toBe(false);
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(runtimeStartCalls).toHaveLength(2);
+      const responses = emittedEvents
+        .filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`)
+        .map((entry) => String(entry.data?.response ?? ""));
+      expect(responses).toContain("handled retry");
+      expect(responses.some((response) => response.includes("Request was aborted"))).toBe(false);
+      expect(responses.some((response) => response.startsWith("Error: [ede_diagnostic]"))).toBe(false);
+      expect(responses.some((response) => response.includes("stop_reason=null"))).toBe(false);
 
-    const runtimeEvents = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.runtime`);
-    expect(runtimeEvents.some((entry) => entry.data?.type === "turn.failed")).toBe(false);
-    expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
-  });
+      const runtimeEvents = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.runtime`);
+      expect(runtimeEvents.some((entry) => entry.data?.type === "turn.failed")).toBe(false);
+      expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
+    });
 
   it("suppresses recoverable abort failures from explicit internal aborts", async () => {
     const sessionKey = "agent:main:explicit-abort-no-outbound";
