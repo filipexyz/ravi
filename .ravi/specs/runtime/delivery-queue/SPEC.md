@@ -225,6 +225,21 @@ An intentional interrupt that supersedes the current turn MUST NOT be
 classified as an unexpected provider stop after completed tools or emit a
 public recovery error. Queued successors remain eligible for delivery.
 
+A turn that has had no effect yet MUST NOT be interrupted for a newer prompt
+unless the prompt is `immediate_interrupt`, when its provider fences tool
+effects on the host (`host_write_ahead`, Claude Code). No effect yet means no
+tool started, no output materialized and no input mutated (`turnHasNoEffectYet`).
+On that provider an interrupt ends the runtime (`error_during_execution`, then a
+`recoverable_interrupt_failure` restart) and the superseded turn, having left no
+effect, is re-run first as its own cohort; the newer prompt still waits behind
+it, now also behind a restart and the turn's thinking spent again. The prompt
+queues (`dispatch.queued_busy`, reason `no_effect_turn`) and is released at the
+turn's first tool (`after_tool`), where the turn is cut without being re-run, or
+at its end. On 05/12 this restart happened 49 times in 24 h, 23 of them on
+turns with no effect; the clone `nba-console` waited two restarts and 2 min
+28 s before the person's first message became a turn. Providers that only
+observe tool effects (`provider_event_only`) keep interrupting as before.
+
 ## Queue Semantics
 
 Each session owns its pending prompt queue. The queue MUST preserve the original prompt atom payload, source, context, delivery barrier, task barrier metadata, enqueue timestamp, and pending id.

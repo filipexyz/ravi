@@ -1266,6 +1266,9 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     reportedTerminalUsage = undefined;
   };
   const markCurrentTurnAttemptSafety = (input: { startedTool?: true; materializedOutput?: true }) => {
+    // In memory too: the dispatcher reads it to know whether the turn already had an effect, before any
+    // durable record is consulted (`turnHasNoEffectYet`).
+    if (input.materializedOutput) streaming.currentTurnMaterializedOutput = true;
     const attemptId = streaming.currentCrashRecoveryAttemptId;
     if (!crashRecovery) {
       if (!attemptId) return;
@@ -1757,6 +1760,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
 
     streaming.currentTurnToolStarted = false;
     resetTurnToolContinuationLedger(turnToolContinuation);
+    streaming.currentTurnMaterializedOutput = false;
     streaming.currentTurnInputMutated = false;
     streaming.currentTurnProviderAcknowledged = false;
     streaming.internalAbortReason = input.reason;

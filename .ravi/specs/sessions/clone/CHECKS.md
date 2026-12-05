@@ -9,3 +9,4 @@
 - `src/runtime/runtime-request-context.test.ts` ("the seed of a cloned session holds nothing"): on a full-access agent the seed's positive capabilities are empty for the operator, an agent and a limited contact; the CLI's publisher goes through the seed turn; the control without a caller context holds the agent's authority.
 - `src/cli/commands/sessions-clone.test.ts`: `--invite` from a turn is refused.
 - Mutants killed (13 + wiring): fold only LF/CR, no control drop, no fence-name neutralization, fixed nonce, fixed fence, goal outside, origin name unfolded, char-based cut, seed context with a capability, without `relayNarrowing`, without the caller context, CLI publisher bypassing the seed turn.
+- `src/runtime/clone-seed-effort.test.ts`: the generator hands the seed turn low effort; a person's turn, a Slack thread's bootstrap and a bootstrap naming a missing context keep the session's effort. Mutants killed: seed effort off, kind not checked.

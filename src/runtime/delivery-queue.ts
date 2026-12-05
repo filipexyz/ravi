@@ -2,16 +2,18 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
-import { dbGetContextByKey } from "../router/router-db.js";
+import { dbGetContext, dbGetContextByKey } from "../router/router-db.js";
 import type { RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
+import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js";
 import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
+  turnHasNoEffectYet,
 } from "./host-session.js";
 import type { MessageActorMetadata, RaviCommandPromptMetadata, RuntimeLaunchPrompt } from "./message-types.js";
 import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
@@ -565,6 +567,34 @@ export function getDeliverableRuntimeMessages(
  * be bypassed: unknown senders retain FIFO, and replay/capacity cohorts retain
  * their current logical turn. This never changes a message's authority or lane.
  */
+/**
+ * The effort of a cloned session's seed turn. The seed only reads the copied history and answers one short
+ * line (sessions/clone, `clone-seed-turn.ts`); at the session's effort (xhigh on Claude means max thinking)
+ * it spent minutes thinking about history it had no authority to act on (05/12, `nba-console`).
+ */
+export const CLONE_SEED_TURN_EFFORT = "low" as const;
+
+/**
+ * Whether the message is a clone's seed: a `session.bootstrap` channel turn whose caller context was issued
+ * as a clone seed. The context kind comes from the registry, never from the prompt, so no other prompt can
+ * claim the seed's effort. A lookup failure keeps the session's effort.
+ */
+export function isCloneSeedRuntimeMessage(message: RuntimeUserMessage): boolean {
+  const origin = resolveRuntimeTurnOrigin(message.launchPrompt?._turnOrigin);
+  if (origin?.producer !== "channel" || origin.action !== "session.bootstrap" || !origin.callerContextId) {
+    return false;
+  }
+  try {
+    return dbGetContext(origin.callerContextId)?.kind === SESSION_CLONE_SEED_CONTEXT_KIND;
+  } catch (error) {
+    log.warn("Could not read the caller context of a bootstrap turn; keeping the session effort", {
+      contextId: origin.callerContextId,
+      error,
+    });
+    return false;
+  }
+}
+
 function prioritizeHumanRuntimeMessages(messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
@@ -748,6 +778,12 @@ export function shouldInterruptRuntimeForIncoming(
   }
   if (barrier === "after_response" || barrier === "after_task") {
     return { interrupt: false, reason: "response" };
+  }
+  // A turn with no effect yet would be re-run first after the interrupt's restart, so the newer message
+  // would still wait behind it (see `turnHasNoEffectYet`). It waits for the turn's first tool, where the
+  // turn can be cut without being re-run, or for its end. An explicit stop still cuts it at once.
+  if (barrier !== "immediate_interrupt" && turnHasNoEffectYet(session)) {
+    return { interrupt: false, reason: "no_effect_turn" };
   }
   return { interrupt: true, reason: "response" };
 }
@@ -1037,6 +1073,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnYieldContinuationId = undefined;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
+      session.currentTurnMaterializedOutput = false;
       session.currentTurnProviderAcknowledged = false;
       session.durableTurnPreparationFailed = false;
       session.turnActive = true;
@@ -1139,6 +1176,7 @@ export async function* createRuntimeMessageGenerator({
     session.turnActive = true;
     session.currentTurnToolStarted = false;
     session.currentTurnInputMutated = false;
+    session.currentTurnMaterializedOutput = false;
     session.currentTurnProviderAcknowledged = false;
     session.durableTurnPreparationFailed = false;
     if (session.idleSessionEvictionTimer) {
@@ -1211,6 +1249,7 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnSuperseded = false;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
+      session.currentTurnMaterializedOutput = false;
       session.currentTurnProviderAcknowledged = false;
       session.currentTraceTurnId = undefined;
       session.currentTraceTurnStartedAt = undefined;
@@ -1279,7 +1318,7 @@ export async function* createRuntimeMessageGenerator({
         terminalReplayAllowed,
         runtimeOptions: {
           model: session.currentModel,
-          effort: session.currentEffort,
+          effort: deliverable.every(isCloneSeedRuntimeMessage) ? CLONE_SEED_TURN_EFFORT : session.currentEffort,
           thinking: session.currentThinking,
         },
       };
