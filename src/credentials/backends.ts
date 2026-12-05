@@ -40,9 +40,9 @@ export async function writeSecret(input: SecretWriteInput, deps: SecretBackendDe
   return writeVaultSecret(input);
 }
 
-export async function readSecret(secretRef: string): Promise<string> {
+export async function readSecret(secretRef: string, deps: SecretBackendDependencies = {}): Promise<string> {
   if (secretRef.startsWith("file:")) return readFileSecret(secretRef);
-  if (secretRef.startsWith("keychain:")) return readKeychainSecret(secretRef);
+  if (secretRef.startsWith("keychain:")) return readKeychainSecret(secretRef, deps.spawnSync ?? spawnSync);
   if (secretRef.startsWith("vault:")) return readVaultSecret(secretRef);
   throw new Error(`Unsupported secret ref: ${redactSecretRef(secretRef)}`);
 }
@@ -242,9 +242,70 @@ function quoteSecurityArgument(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function readKeychainSecret(secretRef: string): string {
+/**
+ * Read with `-g`, never `-w`. With `-w`, macOS prints the password as bare hex
+ * when it holds a line break or another non-printable byte, and the same output
+ * is indistinguishable from a password that is itself made of hex digits (a
+ * multi-line Slack secret came back as hex and failed to parse). With `-g`, the
+ * `password:` line on stderr is unambiguous: `0x<HEX>` for bytes, `"<text>"`
+ * for printable text, nothing for an empty value. This reads items written
+ * before this change the same way: the stored bytes never changed, only how
+ * they are read back. stderr is never logged or put into an error: on success
+ * it carries the password.
+ */
+function readKeychainSecret(secretRef: string, spawn: typeof spawnSync): string {
   const { service, account } = parseKeychainRef(secretRef);
-  return runSecurity(["find-generic-password", "-a", account, "-s", service, "-w"]).trim();
+  const result = spawn("/usr/bin/security", ["find-generic-password", "-a", account, "-s", service, "-g"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+  });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+    throw new CredentialBrokerError(
+      "backend_unavailable",
+      "The keychain backend needs the macOS `security` CLI, which is not on PATH.",
+    );
+  }
+  const stderr = typeof result.stderr === "string" ? result.stderr : "";
+  if (result.error || result.signal || result.status !== 0) {
+    if (stderr.includes("could not be found")) {
+      throw new CredentialBrokerError("secret_unavailable", "The Keychain item for this connection was not found.");
+    }
+    // no-cause: stderr of a find can carry the item; only the fixed failure and the exit status may escape.
+    throw new CredentialBrokerError(
+      "backend_unavailable",
+      `The Keychain read failed (exit ${result.status ?? "none"}).`,
+    );
+  }
+  const secret = parseSecurityPasswordLine(stderr);
+  if (secret === undefined) {
+    throw new CredentialBrokerError("secret_unavailable", "The Keychain read returned no password line.");
+  }
+  return secret.trim();
+}
+
+/**
+ * The `password:` line of `security find-generic-password -g`. Returns undefined
+ * when the line is missing or in a shape this parser does not know, so a read
+ * fails closed instead of returning text that is not the stored secret.
+ */
+export function parseSecurityPasswordLine(stderr: string): string | undefined {
+  const line = stderr.split("\n").find((candidate) => candidate.startsWith("password:"));
+  if (line === undefined) return undefined;
+  const value = line.slice("password:".length).replace(/^ /, "").replace(/\r$/, "");
+  if (value.trim() === "") return "";
+  const hex = /^0x([0-9A-Fa-f]*)(?:\s|$)/.exec(value);
+  if (hex) {
+    const digits = hex[1] ?? "";
+    if (digits.length % 2 !== 0) return undefined;
+    const bytes = Buffer.from(digits, "hex");
+    const text = bytes.toString("utf8");
+    // The writer only stores valid UTF-8; anything else is not a secret this backend wrote.
+    if (Buffer.from(text, "utf8").compare(bytes) !== 0) return undefined;
+    return text;
+  }
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return value.slice(1, -1);
+  return undefined;
 }
 
 function deleteKeychainSecret(secretRef: string): boolean {
@@ -255,20 +316,6 @@ function deleteKeychainSecret(secretRef: string): boolean {
   if (result.status === 0) return true;
   if ((result.stderr ?? "").includes("could not be found")) return false;
   throw new Error(`security failed: ${redactSecurityError(result.stderr || result.stdout)}`);
-}
-
-function runSecurity(args: string[]): string {
-  const result = spawnSync("security", args, { encoding: "utf8" });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-    throw new CredentialBrokerError(
-      "backend_unavailable",
-      "The keychain backend needs the macOS `security` CLI, which is not on PATH.",
-    );
-  }
-  if (result.status !== 0) {
-    throw new Error(`security failed: ${redactSecurityError(result.stderr || result.stdout)}`);
-  }
-  return result.stdout ?? "";
 }
 
 function redactSecurityError(value: string): string {

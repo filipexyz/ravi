@@ -140,15 +140,39 @@ export function credentialConnectionForChannel(channel: ChannelConfig | null | u
   return channel.credentialConnection?.trim() || undefined;
 }
 
+/**
+ * A Slack credential payload that does not parse. `startupDetail` is a stable,
+ * non-secret code that the native channel driver logs and shows in
+ * `channels status` as the cause of `startup_failed`; the message never quotes
+ * the secret.
+ */
+export class SlackCredentialSecretError extends Error {
+  readonly startupDetail: SlackCredentialSecretErrorCode;
+  constructor(code: SlackCredentialSecretErrorCode, message: string) {
+    super(message);
+    this.name = "SlackCredentialSecretError";
+    this.startupDetail = code;
+  }
+}
+
+export type SlackCredentialSecretErrorCode =
+  | "slack_secret_empty"
+  | "slack_secret_json_invalid"
+  | "slack_secret_json_not_object"
+  | "slack_secret_tokens_missing";
+
 export function parseSlackSecretPayload(secret: string): SlackSecretPayload {
   const trimmed = secret.trim();
-  if (!trimmed) throw new Error("Slack credential secret is empty.");
+  if (!trimmed) throw new SlackCredentialSecretError("slack_secret_empty", "Slack credential secret is empty.");
 
   const record = trimmed.startsWith("{") ? parseJsonSecret(trimmed) : parseEnvSecret(trimmed);
   const appToken = stringField(record, "appToken", "app_token", "SLACK_APP_TOKEN");
   const botToken = stringField(record, "botToken", "bot_token", "SLACK_BOT_TOKEN");
   if (!appToken || !botToken) {
-    throw new Error("Slack credential secret must include appToken and botToken.");
+    throw new SlackCredentialSecretError(
+      "slack_secret_tokens_missing",
+      "Slack credential secret must include appToken and botToken (JSON object or SLACK_APP_TOKEN=/SLACK_BOT_TOKEN= lines).",
+    );
   }
 
   return {
@@ -163,10 +187,13 @@ function parseJsonSecret(secret: string): Record<string, unknown> {
     parsed = JSON.parse(secret);
   } catch {
     // no-cause: JSON syntax errors can quote raw provider tokens; never retain the input or exception.
-    throw new Error("Slack credential JSON secret is invalid.");
+    throw new SlackCredentialSecretError("slack_secret_json_invalid", "Slack credential JSON secret is invalid.");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Slack credential JSON secret must be an object.");
+    throw new SlackCredentialSecretError(
+      "slack_secret_json_not_object",
+      "Slack credential JSON secret must be an object.",
+    );
   }
   return parsed as Record<string, unknown>;
 }

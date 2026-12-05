@@ -3,6 +3,7 @@ import {
   credentialConnectionForChannel,
   isSlackGatewayChannel,
   parseSlackSecretPayload,
+  SlackCredentialSecretError,
   resolveSlackCredentialConfigFromEnv,
 } from "./credentials.js";
 
@@ -249,3 +250,28 @@ function slackChannel(input: {
     updatedAt: 1,
   };
 }
+
+describe("Slack credential payload errors carry a stable startup cause", () => {
+  // Hex digits of a multi-line value, as an old `security -w` read returned it.
+  const hexLike = Buffer.from("SLACK_APP_TOKEN=a\nSLACK_BOT_TOKEN=b", "utf8").toString("hex");
+  const cases: Array<[string, string]> = [
+    ["", "slack_secret_empty"],
+    ["{not json", "slack_secret_json_invalid"],
+    [hexLike, "slack_secret_tokens_missing"],
+  ];
+  for (const [input, code] of cases) {
+    it(`reports ${code} without quoting the secret`, () => {
+      const failure = (() => {
+        try {
+          parseSlackSecretPayload(input);
+        } catch (error) {
+          return error;
+        }
+        return undefined;
+      })();
+      expect(failure).toBeInstanceOf(SlackCredentialSecretError);
+      expect((failure as SlackCredentialSecretError).startupDetail).toBe(code);
+      if (input.length > 3) expect((failure as Error).message).not.toContain(input);
+    });
+  }
+});

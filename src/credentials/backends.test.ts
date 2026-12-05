@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import type { spawnSync, SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from "node:child_process";
-import { writeSecret } from "./backends.js";
+import { parseSecurityPasswordLine, readSecret, writeSecret } from "./backends.js";
 import { CredentialBrokerError } from "./errors.js";
 
 const originalService = process.env.RAVI_CREDENTIALS_KEYCHAIN_SERVICE;
@@ -127,5 +127,90 @@ describe("Keychain secret writes", () => {
     ).catch((error: unknown) => error);
     expect((error as Error).message).toBe("The Keychain write failed or timed out.");
     expect((error as Error).cause).toBeUndefined();
+  });
+});
+
+// Mirrors what macOS prints on stderr for `security find-generic-password -g`:
+// `0x<HEX>  "<escaped>"` for a value with a non-printable byte, `"<text>"` for
+// printable text. Probed on macOS 05/12/2026 with throwaway items.
+function findOutput(stored: string, printable = !/[^\x20-\x7e]/.test(stored)): string {
+  const line = printable
+    ? `password: "${stored}"`
+    : `password: 0x${Buffer.from(stored, "utf8").toString("hex").toUpperCase()}  "${stored.replace(/\n/g, "\\012")}"`;
+  return `keychain: "/Users/x/Library/Keychains/login.keychain-db"\nclass: "genp"\n${line}\n`;
+}
+
+describe("Keychain secret reads", () => {
+  const ref = "keychain:ravi.credentials/slack:tests";
+  // Tokens are built at run time so no literal looks like a credential.
+  const app = ["xapp", "1", "A0FAKE", "fake"].join("-");
+  const bot = ["xoxb", "1", "fake"].join("-");
+
+  it("reads a multi-line secret that macOS returns as hex (the documented Slack two-line form)", async () => {
+    const secret = `SLACK_APP_TOKEN=${app}\nSLACK_BOT_TOKEN=${bot}`;
+    const fixture = runner(processResult({ stderr: findOutput(secret) }));
+    expect(await readSecret(ref, { spawnSync: fixture.run })).toBe(secret);
+    expect(fixture.calls[0]?.args).toEqual([
+      "find-generic-password",
+      "-a",
+      "slack:tests",
+      "-s",
+      "ravi.credentials",
+      "-g",
+    ]);
+  });
+
+  it("round-trips a non-ASCII secret through the writer's hex bytes", async () => {
+    const secret = "ç-segredo-é";
+    const fixture = runner(processResult({ stderr: findOutput(secret) }));
+    expect(await readSecret(ref, { spawnSync: fixture.run })).toBe(secret);
+  });
+
+  it("keeps a printable secret that is itself only hex digits as text", async () => {
+    const fixture = runner(processResult({ stderr: findOutput("deadbeef") }));
+    expect(await readSecret(ref, { spawnSync: fixture.run })).toBe("deadbeef");
+  });
+
+  it("keeps quotes inside a printable secret and reads a JSON one-liner unchanged", async () => {
+    const json = JSON.stringify({ appToken: app, botToken: bot });
+    const fixture = runner(processResult({ stderr: findOutput(json) }));
+    expect(await readSecret(ref, { spawnSync: fixture.run })).toBe(json);
+  });
+
+  it("reads an empty stored value as empty", () => {
+    expect(parseSecurityPasswordLine('class: "genp"\npassword: \n')).toBe("");
+    expect(parseSecurityPasswordLine('class: "genp"\npassword:\n')).toBe("");
+  });
+
+  it("fails closed on a missing, odd or unknown password line", () => {
+    expect(parseSecurityPasswordLine('class: "genp"\n')).toBeUndefined();
+    expect(parseSecurityPasswordLine("password: 0xABC\n")).toBeUndefined();
+    // Odd length whose even prefix is valid UTF-8 ("A"): only the length guard refuses it.
+    expect(parseSecurityPasswordLine("password: 0x414\n")).toBeUndefined();
+    expect(parseSecurityPasswordLine("password: 0xFF\n")).toBeUndefined();
+    expect(parseSecurityPasswordLine("password: unquoted\n")).toBeUndefined();
+  });
+
+  it("refuses a read with no password line instead of returning other text", async () => {
+    const fixture = runner(processResult({ stderr: 'class: "genp"\n' }));
+    const failure = await readSecret(ref, { spawnSync: fixture.run }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(CredentialBrokerError);
+    expect((failure as CredentialBrokerError).code).toBe("secret_unavailable");
+  });
+
+  it("names a missing item and never echoes stderr of a failed read", async () => {
+    const notFound = runner(
+      processResult({
+        status: 44,
+        stderr: "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.",
+      }),
+    );
+    const missing = await readSecret(ref, { spawnSync: notFound.run }).catch((error: unknown) => error);
+    expect((missing as CredentialBrokerError).code).toBe("secret_unavailable");
+
+    const leaky = runner(processResult({ status: 1, stderr: `password: "fake-secret-in-stderr"` }));
+    const failure = await readSecret(ref, { spawnSync: leaky.run }).catch((error: unknown) => error);
+    expect((failure as CredentialBrokerError).code).toBe("backend_unavailable");
+    expect(String((failure as Error).message)).not.toContain("fake-secret-in-stderr");
   });
 });
