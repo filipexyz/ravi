@@ -39,8 +39,8 @@ ravi sessions runtime fork <session> --json
 
 ## Rolling Back Past The Minimal Hook Entry
 
-From #1382 the installed hook runs `dist/bundle/codex-hook.js`. A release older than #1382 has no such file. Codex 0.174 blocks a Bash call only when the PreToolUse hook answers deny or exits 2; any other exit (a missing file gives `Module not found`, exit 1) is reported as a failed hook and does not block (read from the Codex 0.174 binary's hook messages, not run end to end). So after `ravi update --rollback` or `--version` to a release before #1382:
+From #1382 the installed hook runs `dist/bundle/codex-hook.js` and carries `onFailure: "block"`. A release older than #1382 has no such file. Codex 0.174 blocks a Bash call when the PreToolUse hook answers deny or exits 2, and, because of `onFailure: "block"`, also when the hook fails (a missing file gives `Module not found`, exit 1). So a Codex app-server that still holds a `hooks.json` naming `codex-hook.js` after a rollback refuses every Bash call with "PreToolUse hook failed. This hook is configured to block continuation on failure." It fails closed; it does not skip Ravi. After `ravi update --rollback` or `--version` to a release before #1382:
 
 1. The rollback restarts the daemon; the next Codex runtime start rewrites `hooks.json` (`ensureCodexBashHookConfig`) to the older release's command, and the hook guard checks `hooks/list` before each `thread/start`.
-2. Confirm no Codex app-server from before the rollback is still alive: `pgrep -fl 'codex app-server'`. Stop any survivor (`kill <pid>`); its `hooks.json` still names `codex-hook.js`.
+2. If Bash calls in a Codex session are refused with the message above, a Codex app-server from before the rollback is still alive: `pgrep -fl 'codex app-server'`, stop it (`kill <pid>`) and let the session start again.
 3. Never delete `dist/bundle/codex-hook.js` from an installed release by hand.
