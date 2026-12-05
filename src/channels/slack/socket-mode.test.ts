@@ -6633,8 +6633,9 @@ describe("Slack owner DM guard", () => {
     seedContacts({ tagOwner: true });
     const published: Array<{ sessionName: string }> = [];
     const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T123" }));
+    const postMessage = mock(async () => ({ ok: true }));
 
-    await service(routerConfig(), published, { authTest }).handleEnvelope({
+    await service(routerConfig(), published, { authTest, postMessage }).handleEnvelope({
       envelope_id: "Ev-foreign-bot",
       type: "events_api",
       payload: {
@@ -6657,6 +6658,8 @@ describe("Slack owner DM guard", () => {
 
     expect(authTest).toHaveBeenCalled();
     expect(published).toHaveLength(0);
+    // A held bot is never told anything: the notice is for people.
+    expect(postMessage).not.toHaveBeenCalled();
   });
 
   it("holds a colleague whose chat a person or an agent attached to the owner's session", async () => {
