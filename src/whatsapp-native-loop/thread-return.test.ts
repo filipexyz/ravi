@@ -253,7 +253,21 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
       expect((await completionOutcome(requestId)).state).toBe("delivered");
       expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
       const text = String(loop!.server.sentTo(ownerChat).at(-1)!.args.text);
-      expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64_000);
+      const bytes = Buffer.byteLength(text, "utf8");
+      if (bytes > 64_000) {
+        // Say what arrived: a size failure alone does not tell which part grew.
+        throw new Error(
+          `completion of ${bytes} bytes: ${JSON.stringify({
+            head: text.slice(0, 120),
+            tail: text.slice(-240),
+            chars: text.length,
+            sends: loop!.server
+              .sentTo(ownerChat)
+              .slice(before)
+              .map((message) => message.messageId),
+          })}`,
+        );
+      }
       expect(text).toContain("resultado cortado aqui");
       expect(text).toContain("slack://channel?team=T0WORKSPACE");
       expect(text).not.toContain("\uFFFD");
