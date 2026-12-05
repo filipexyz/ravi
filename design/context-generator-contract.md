@@ -8,7 +8,7 @@ Allow an external CLI to:
 
 1. receive a least-privilege child context from a parent Ravi session,
 2. resolve its own identity and lineage,
-3. check or request additional capabilities through the normal approval flow,
+3. check the capabilities it needs (a missing one is refused; nobody is asked),
 4. execute a real Ravi action without relying on agent/session env spoofing.
 
 The current reference implementation lives in `src/reference/context-cli.ts`.
@@ -120,7 +120,7 @@ Dry-check:
 ravi context check <permission> <objectType> <objectId>
 ```
 
-Approval/escalation:
+Authorization check:
 
 ```bash
 ravi context authorize <permission> <objectType> <objectId>
@@ -129,13 +129,11 @@ ravi context authorize <permission> <objectType> <objectId>
 The CLI must interpret `authorize` results as follows:
 
 - `allowed=true, approved=false, inherited=true`
-  The capability was already present in the child context.
-- `allowed=true, approved=true, inherited=false`
-  The capability was newly approved and added to the current context.
+  The capability is already present in the child context.
 - `allowed=false, approved=false, inherited=false`
-  The request was denied or timed out. Use `reason` for operator-visible output.
+  Refused. Use `reason` for operator-visible output: it says why (a missing capability, a permission source that could not answer, an expired bridge authorization).
 
-The approval is attached to the current context record; no separate token exchange is required after success.
+Nothing is added to the context: a child context gets no capability it was not issued. Only a root Console bridge turn can be approved, in the Console, and that approval covers the invocation, not the context.
 
 ## Lineage and Audit Contract
 

@@ -80,7 +80,7 @@ Campos importantes:
 - `metadata`
 - `capabilitiesCount`
 
-### 4. Checar ou pedir capability
+### 4. Checar capability
 
 Dry-check:
 
@@ -98,7 +98,7 @@ Interpretacao correta:
 
 - `allowed=true, inherited=true` -> ja tinha capability
 - `allowed=true, approved=true` -> so num turno de ponte do Console, aprovado no Console
-- `allowed=false` -> recusado; respeitar `reason`, que nomeia a capacidade que falta (conceder antes, nunca pedir no chat)
+- `allowed=false` -> recusado; seguir o `reason` devolvido. Quando ele nomeia a capacidade que falta, conceder antes (nunca pedir no chat); outros motivos (fonte de permissão sem resposta, ponte expirada) dizem o que fazer
 
 ### 5. Executar a acao real
 
