@@ -882,6 +882,44 @@ describe("permissions request: who may still decide, with two owners, and what t
     expect(listOpenGrantRequests(Date.now())).toEqual([]);
   });
 
+  for (const decision of ["reject", "approve"] as const) {
+    it(`answers with the stored state when the owner decides (${decision}) before the last prompt went out`, async () => {
+      const second: string[] = [];
+      const gateSecond = gate();
+      registerGrantApprovalAdapter({
+        channel: "second-channel",
+        listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+        deliver: async ({ contactId }) => {
+          await gateSecond.promise;
+          second.push(contactId);
+          return { ref: { messageId: `s-${contactId}` } };
+        },
+      });
+      reachable = () => [ownerA.id];
+      const first = ask();
+      await tick();
+      // A has the first card; the second channel is still sending. A decides on the first card.
+      const pendingNow = listOpenGrantRequests(Date.now());
+      expect(pendingNow).toHaveLength(1);
+      const requestId = pendingNow[0].id;
+      expect(
+        decideGrantRequest({
+          requestId,
+          decision,
+          deliveredTo: ownerA.id,
+          actor: { channel: "test-channel", senderId: APPROVAL_TEST_WA_OWNER_PHONE },
+        }),
+      ).toMatchObject({ kind: "decided" });
+      gateSecond.open();
+      const answer = await first;
+      const stored = getGrantRequest(requestId);
+      expect(stored?.status).toBe(decision === "reject" ? "rejected" : "approved");
+      // The answer is what request-status reads, never pending.
+      expect(answer).toMatchObject({ requestId, status: stored?.status });
+      expect(String(answer.hints?.[0])).toContain(`already ${stored?.status}`);
+    });
+  }
+
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
     // A is the grantee; the executor lacks admin, so the plan is not already in place.
     const own = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });

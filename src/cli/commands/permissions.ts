@@ -93,6 +93,8 @@ import {
 import {
   GrantRequestError,
   getGrantRequestStatus,
+  grantRequestCallHint,
+  grantRequestCallStatus,
   previewGrantRequest,
   requestGrant,
 } from "../../permissions/grant-requests/service.js";
@@ -310,7 +312,7 @@ const permissionConfirmationReturnSchema = z.object({
 });
 
 const permissionsRequestReturnSchema = z.object({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "approved", "rejected"]),
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
@@ -1573,7 +1575,7 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     return mapGrantRequestError(error);
   }
   return {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -1584,7 +1586,10 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result.request,
+        `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
       `After approval, revoke with: ravi permissions deny ${FULL_ACCESS_PROFILE} --to contact:${contact.id} --chat ${chatScope.chatId} --apply`,
     ],
   };
@@ -1679,7 +1684,7 @@ async function requestAgentFullAccessApproval(
     return mapError(error);
   }
   return {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -1687,7 +1692,10 @@ async function requestAgentFullAccessApproval(
     agent: agentId,
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result.request,
+        `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
       // The stored capabilities and settings are kept by the raise, so naming the profile back restores the config.
       `After approval, revert with: ravi agents permissions ${agentId} ${beforeProfile}`,
     ],
@@ -1787,7 +1795,7 @@ async function requestAgentContactSandboxApproval(
     return mapError(error);
   }
   return {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -1795,7 +1803,10 @@ async function requestAgentContactSandboxApproval(
     agent: agentId,
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result.request,
+        `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
       `After approval, turn it off with: ravi agents permissions ${agentId} --contact-sandbox restricted --execute`,
     ],
   };

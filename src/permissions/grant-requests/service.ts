@@ -383,6 +383,26 @@ function noEligibleGrantorError(plan: GrantRequestPlan, owners: ReadonlySet<stri
   );
 }
 
+/**
+ * The state a request call answers with: what is stored, never `pending` for a
+ * request the owner already decided while its prompts went out. A closed
+ * (failed or expired) request never reaches a caller as a result: the call
+ * answers with its replacement or fails.
+ */
+export function grantRequestCallStatus(request: GrantRequestRecord): "pending" | "approved" | "rejected" {
+  return request.status === "approved" || request.status === "rejected" ? request.status : "pending";
+}
+
+/** What the caller is told to do next, by that state. */
+export function grantRequestCallHint(request: GrantRequestRecord, pendingHint: string): string {
+  const status = grantRequestCallStatus(request);
+  if (status === "pending") return pendingHint;
+  const via = request.decidedVia ? ` on ${request.decidedVia}` : "";
+  return status === "approved"
+    ? `The owner already approved it${via} while the prompts went out. Check what was applied with: ravi permissions request-status ${request.id}`
+    : `The owner already rejected it${via} while the prompts went out. Nothing is granted. Check with: ravi permissions request-status ${request.id}`;
+}
+
 export interface RequestGrantResult {
   readonly request: GrantRequestRecord;
   readonly deliveries: readonly GrantRequestDelivery[];
@@ -529,7 +549,7 @@ export async function requestGrant(
       `The owner exists but no delivery was confirmed (${failures.join("; ") || "no detail"}); the request is closed.`,
       {
         nextStep:
-          "Nothing was requested. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
+          "The request is closed. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
       },
     );
   }

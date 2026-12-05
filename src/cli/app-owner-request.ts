@@ -6,7 +6,13 @@
  */
 import { z } from "zod";
 import { AppRequestPlanError } from "../apps/owner-request.js";
-import { GrantRequestError, previewGrantRequest, requestGrant } from "../permissions/grant-requests/service.js";
+import {
+  GrantRequestError,
+  grantRequestCallHint,
+  grantRequestCallStatus,
+  previewGrantRequest,
+  requestGrant,
+} from "../permissions/grant-requests/service.js";
 import type {
   AppAllowGrantPlan,
   AppInstallGrantPlan,
@@ -27,7 +33,7 @@ function printJson(payload: unknown): void {
 }
 
 export const appsOwnerRequestReturnSchema = z.object({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "approved", "rejected"]),
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
@@ -39,7 +45,7 @@ export const appsOwnerRequestReturnSchema = z.object({
 
 /** A pending owner request for an operator command (`bridge enroll`, `apps index sign`, ...). */
 export const ownerCommandRequestReturnSchema = z.object({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "approved", "rejected"]),
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
@@ -137,7 +143,7 @@ export async function sendOwnerRequest(
     return mapError(error);
   }
   const payload = {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -145,7 +151,10 @@ export async function sendOwnerRequest(
     ...(plan.profile === "owner-command" ? { command: plan.command, target: plan.target } : { app: plan.appId }),
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result.request,
+        `Asked the owner on ${[...new Set(result.deliveries.map((delivery) => delivery.channel))].join(", ")}. Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
     ],
   };
   if (options.asJson) printJson(payload);
