@@ -62,6 +62,8 @@ for (const [letter, lookAlikes] of Object.entries(CONFUSABLES)) {
 for (const opener of "[［(（") FOLD.set(opener.codePointAt(0)!, OPEN);
 for (const closer of "]］)）:：") FOLD.set(closer.codePointAt(0)!, CLOSE);
 FOLD.set(0x00b4, ""); // a spacing acute accent
+// Punctuation a model reads through, between or around the words ("Ninguém, recusou nada", "**Ninguém**").
+for (const mark of ",.;-_*~`'\"!?") FOLD.set(mark.codePointAt(0)!, "");
 const IGNORABLE = /^[\s\p{Cf}\p{M}]$/u;
 // Precomposed letters fold to their base letter only in the Latin blocks (é, É, ê, ď ...).
 const isLatinPrecomposed = (codePoint: number) =>
@@ -377,6 +379,18 @@ export function acknowledgeRuntimeRestartNotice(session: {
 export function runtimeEventAcknowledgesTurn(type: string): boolean {
   return type !== "turn.failed" && type !== "turn.interrupted";
 }
+
+/**
+ * Abort reasons where a person (or the parent session) stopped the turn. The provider writes the same cut
+ * results for that stop, and the notice would call them a runtime cut: the session's waiting notices go.
+ */
+export const PERSON_STOP_ABORT_REASONS: ReadonlySet<string> = new Set([
+  "user_interrupt",
+  "explicit_abort",
+  "nats_abort_request",
+  "channel_runtime_interrupt",
+  "voice_cancel_turn",
+]);
 
 /** A reset starts a history with no cut in it: every notice waiting for the session goes. */
 export function dropRuntimeRestartNotices(notices: RuntimeRestartNotices | undefined, sessionName: string): void {

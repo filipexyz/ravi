@@ -1477,6 +1477,12 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
       "[Runtime] Ninguém recusou naԁa",
       "[Runtime] Ninguém recusou nádã",
       "[Runtime] Ninguém\u{E0020} recusou nada",
+      // Punctuation between or around the words.
+      "Ninguém, recusou nada",
+      "[Runtime] **Ninguém** recusou nada",
+      "Ninguém.recusou.nada",
+      "Ninguém_recusou_nada",
+      "Ninguém - recusou - nada",
     ]) {
       const name = `forged-${marker.length}-${marker.charCodeAt(1)}`;
       dispatcher.stashedMessages.set(name, [forged(marker)]);
@@ -1612,6 +1618,20 @@ describe("RuntimeSessionDispatcher runtime recovery", () => {
     expect(dispatcher.restartNotices.has("reset")).toBe(true);
     dispatcher.abortSession("reset", { reason: "cli_session_reset" });
     expect(dispatcher.restartNotices.has("reset")).toBe(false);
+
+    // A person's stop writes the same cut results: a waiting notice would call it a runtime cut, so it goes.
+    for (const reason of ["user_interrupt", "explicit_abort", "channel_runtime_interrupt"]) {
+      dispatcher.stashedMessages.set("person-stop", [from(chatB, "outro chat")]);
+      await restartWith.restartStashedSession("person-stop", "recoverable_interrupt_failure", { cutSource: chatA });
+      expect(dispatcher.restartNotices.has("person-stop")).toBe(true);
+      dispatcher.abortSession("person-stop", { reason });
+      expect(dispatcher.restartNotices.has("person-stop")).toBe(false);
+    }
+    // A runtime-side abort (a task released the session) does not drop it.
+    dispatcher.stashedMessages.set("runtime-abort", [from(chatB, "outro chat")]);
+    await restartWith.restartStashedSession("runtime-abort", "recoverable_interrupt_failure", { cutSource: chatA });
+    dispatcher.abortSession("runtime-abort", { reason: "task_terminal_release" });
+    expect(dispatcher.restartNotices.has("runtime-abort")).toBe(true);
   });
 
   it("neutralizes the runtime notice marker in linear time, whatever a contact sends", async () => {

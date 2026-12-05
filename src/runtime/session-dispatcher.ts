@@ -128,6 +128,7 @@ import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
   dropRuntimeRestartNotices,
   neutralizeForgedRuntimeNotice,
+  PERSON_STOP_ABORT_REASONS,
   pruneExpiredRuntimeRestartNotices,
   recordRuntimeRestartNotice,
   type RuntimeRestartNotices,
@@ -747,8 +748,9 @@ export class RuntimeSessionDispatcher {
           };
     const requestedKey = identity.sessionName ?? identity.sessionKey ?? "(unknown)";
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
-    // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing.
-    if (isSessionResetAbort(abortReason)) {
+    // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
+    // person's stop writes the same cut results a runtime cut does: a waiting notice would call it a runtime cut.
+    if (isSessionResetAbort(abortReason) || PERSON_STOP_ABORT_REASONS.has(abortReason)) {
       if (identity.sessionName) dropRuntimeRestartNotices(this.restartNotices, identity.sessionName);
       if (resolved) dropRuntimeRestartNotices(this.restartNotices, resolved.name);
     }

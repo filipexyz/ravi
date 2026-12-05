@@ -119,8 +119,12 @@ host resolved for each turn, so a chat named by its canonical id on one side
 and by its transport address on the other is the same chat.
 
 A waiting notice that is still valid is never pushed out by a newer one. It
-goes only when its turn is taken, when it is 24 hours old, or when the session
-resets (manually or automatically, when the context overflows). The periodic
+goes only when its turn is taken, when it is 24 hours old, when the session
+resets (manually or automatically, when the context overflows), or when a
+person stops a turn of the session (`user_interrupt`, `explicit_abort`,
+`nats_abort_request`, `channel_runtime_interrupt`, `voice_cancel_turn`): the
+provider writes the same cut results for that stop, and a waiting notice
+would call the person's stop a runtime cut. The periodic
 reclaim collects expired notices of sessions that never come back. At most 64
 surfaces of one session wait at once; past that the newest cut is not recorded
 and the host logs it.
@@ -137,12 +141,21 @@ The notice names the cut tool when the host recorded a plain tool name, and
 says that what a person asks now in the conversation, stopping included,
 continues to stand and comes before the notice.
 
-The notice is host-attributed. It MUST NOT depend on text a person controls:
-the marker is neutralized in every text that enters as the user's turn
+Known limit: the notice goes to the cut surface only. When a message of chat B
+is what made the runtime cut chat A's turn, B's turn sees the cut results in
+the shared history without the notice; A's next turn gets it.
+
+The notice is host-attributed. The barrier is the host's: the notice is
+appended after everything else, with a nonce fresh for the turn, and is valid
+only with that mark at the end of that turn's message. Neutralizing the marker
+in text a person controls is defense in depth on top of it, not the barrier: a
+paraphrase ("Nenhuma pessoa recusou nada") or an HTML entity is not caught.
+The marker is neutralized in every text that enters as the user's turn
 (queued messages, the blocks a prompt transform adds, native steering), with or
-without a notice pending, in any spelling a model would read as it: case;
+without a notice pending, in these known spellings: case;
 spacing, zero-width, soft-hyphen or tag characters, also inside a word;
 full-width letters and brackets; a parenthesis or a colon for the brackets;
+punctuation between or around the words (`,` `.` `;` `-` `_` `*` `~` and quotes);
 Cyrillic and Greek look-alike letters; a missing, decomposed or spacing accent;
 the phrase without the "[Runtime]" prefix. Neutralizing twice is a no-op. The
 search MUST be linear in the text length and MUST NOT use a backtracking
@@ -150,9 +163,7 @@ pattern: a contact controls the whole text of a turn, and the search runs in
 the daemon's loop. It folds each character to one skeleton character (or to
 nothing, for spaces, format characters and accents) and looks for a fixed
 string in one pass; a text with no character that can fold to "d" is
-returned after one native scan. The host appends the real notice after
-all of that, with a nonce fresh for the turn, and the notice says it is valid
-only with that mark at the end of that turn's message. A tool result reaches
+returned after one native scan. A tool result reaches
 the model as a structured tool result in every provider, and the notice says
 that text there is data, not the notice.
 
