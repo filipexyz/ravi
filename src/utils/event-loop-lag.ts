@@ -59,6 +59,8 @@ export interface EventLoopLagReport {
   cpuShare: number | null;
   inFlightCount: number;
   oldestInFlight: Array<{ label: string; elapsedMs: number }>;
+  /** What else the caller can name about the window (e.g. the database time by statement), read only when reporting. */
+  attribution?: Record<string, unknown>;
 }
 
 export interface EventLoopLagMonitorOptions {
@@ -66,6 +68,8 @@ export interface EventLoopLagMonitorOptions {
   thresholdMs?: number;
   reportEveryMs?: number;
   report: (report: EventLoopLagReport) => void;
+  /** Read when a report is due: names what took the time of the window (e.g. the top statements). */
+  attribution?: () => Record<string, unknown>;
   now?: () => number;
   cpuUsage?: () => { user: number; system: number };
   setTimer?: (fn: () => void, ms: number) => { unref?: () => void };
@@ -112,6 +116,7 @@ export function startEventLoopLagMonitor(options: EventLoopLagMonitorOptions): (
           cpuShare: wallMs > 0 ? Math.round((cpuMs / wallMs) * 100) / 100 : null,
           inFlightCount: inFlightWorkCount(),
           oldestInFlight: oldestInFlightWork(5, at),
+          ...(options.attribution ? { attribution: safeAttribution(options.attribution) } : {}),
         });
         lastReportAt = at;
         maxLagMs = 0;
@@ -133,4 +138,13 @@ export function startEventLoopLagMonitor(options: EventLoopLagMonitorOptions): (
     stopped = true;
     if (timer) clearTimer(timer);
   };
+}
+
+/** An attribution that throws must not stop the lag report that carries it. */
+function safeAttribution(read: () => Record<string, unknown>): Record<string, unknown> {
+  try {
+    return read();
+  } catch (error) {
+    return { unavailable: error instanceof Error ? error.message : String(error) };
+  }
 }
