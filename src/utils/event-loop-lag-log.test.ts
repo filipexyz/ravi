@@ -398,7 +398,7 @@ describe("error level (Codex review of f68d5857)", () => {
           return {};
         },
       });
-      now = 4_000;
+      now = 5_000;
       (armed as unknown as () => void)();
       logger.error("Daemon event loop is running late", eventLoopLagLogFields(reports[0]!));
       const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
