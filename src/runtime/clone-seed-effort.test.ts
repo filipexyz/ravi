@@ -15,6 +15,7 @@ import {
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import { buildChannelTurnOrigin } from "./turn-origin.js";
+import type { RuntimeProviderId } from "./types.js";
 
 /**
  * 05/12 (`nba-console`): the seed of a cloned session, whose only job is to read the copied history and answer
@@ -54,11 +55,14 @@ afterEach(async () => {
 
 const source = { channel: "slack", accountId: "local", chatId: "C123" };
 
-function idleSession(prompts: RuntimeLaunchPrompt[]): RuntimeHostStreamingSession {
+function idleSession(
+  prompts: RuntimeLaunchPrompt[],
+  provider: RuntimeProviderId = "claude",
+): RuntimeHostStreamingSession {
   return {
     sessionKey: "agent:agent-a:slack:local:group:C123",
     agentId: "agent-a",
-    queryHandle: { provider: "claude", events: (async function* () {})(), async interrupt() {} },
+    queryHandle: { provider, events: (async function* () {})(), async interrupt() {} },
     starting: false,
     abortController: new AbortController(),
     pushMessage: null,
@@ -81,8 +85,11 @@ function idleSession(prompts: RuntimeLaunchPrompt[]): RuntimeHostStreamingSessio
   };
 }
 
-async function firstTurnEffort(prompts: RuntimeLaunchPrompt[]): Promise<string | undefined> {
-  const session = idleSession(prompts);
+async function firstTurnEffort(
+  prompts: RuntimeLaunchPrompt[],
+  provider: RuntimeProviderId = "claude",
+): Promise<string | undefined> {
+  const session = idleSession(prompts, provider);
   const generator = createRuntimeMessageGenerator({
     sessionName: "nba-console",
     session,
@@ -130,6 +137,11 @@ describe("a cloned session's seed turn", () => {
     const next = await second;
     expect(next.done).toBe(false);
     expect((next.value as { runtimeOptions?: { effort?: string } }).runtimeOptions?.effort).toBe("xhigh");
+  });
+
+  it("keeps the session's effort on a provider other than Claude (Grok respawns on an effort change)", async () => {
+    expect(await firstTurnEffort([seedPrompt()], "grok" as RuntimeProviderId)).toBe("xhigh");
+    expect(await firstTurnEffort([seedPrompt()], "codex")).toBe("xhigh");
   });
 
   it("leaves a person's turn at the session's effort", async () => {

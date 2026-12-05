@@ -574,6 +574,17 @@ export function getDeliverableRuntimeMessages(
 export const CLONE_SEED_TURN_EFFORT = "low" as const;
 
 /**
+ * The seed's low effort applies on Claude Code only: there each turn is a new query with its own options, so
+ * the next turn returns to the session's effort at no cost. Grok, for example, respawns its transport when
+ * the effort changes between turns.
+ */
+function isCloneSeedClaudeTurn(session: RuntimeHostStreamingSession, deliverable: RuntimeUserMessage[]): boolean {
+  return (
+    session.queryHandle?.provider === "claude" && deliverable.length > 0 && deliverable.every(isCloneSeedRuntimeMessage)
+  );
+}
+
+/**
  * Whether the message is a clone's seed: a `session.bootstrap` channel turn whose caller context was issued
  * as a clone seed. The context kind comes from the registry, never from the prompt, so no other prompt can
  * claim the seed's effort. A lookup failure keeps the session's effort.
@@ -778,32 +789,7 @@ export function shouldInterruptRuntimeForIncoming(
   if (barrier === "after_response" || barrier === "after_task") {
     return { interrupt: false, reason: "response" };
   }
-  // A clone's seed is not cut for a newer message on Claude Code. There the cut ends the runtime; the seed,
-  // having had no effect yet, is re-run first anyway, and once it has a tool the next cut is a second
-  // restart (05/12, `nba-console`: two restarts, 2 min 28 s before the person's message became a turn). The
-  // seed holds no authority and answers one line at low effort, so the message waits for its end and runs
-  // on the resumed provider session. Any other turn, provider or doubt (no provider event yet, a capacity
-  // retry waiting) interrupts as before; an explicit stop always cuts.
-  if (barrier !== "immediate_interrupt" && isRunningClaudeCloneSeedTurn(session)) {
-    return { interrupt: false, reason: "clone_seed_turn" };
-  }
   return { interrupt: true, reason: "response" };
-}
-
-/**
- * The running turn is a clone's seed that Claude Code already took: provider Claude with host-fenced tools,
- * an event from the provider for this turn, no capacity retry waiting, and every message of the turn a
- * clone seed (`isCloneSeedRuntimeMessage`). Anything unknown answers false.
- */
-function isRunningClaudeCloneSeedTurn(session: RuntimeHostStreamingSession): boolean {
-  if (session.queryHandle?.provider !== "claude") return false;
-  if (session.toolEffectFence !== "host_write_ahead") return false;
-  if (session.turnActive !== true || session.currentTurnProviderAcknowledged !== true) return false;
-  if (session.pendingCapacityRetry !== undefined) return false;
-  const ids = new Set(session.currentTurnPendingIds ?? []);
-  if (ids.size === 0) return false;
-  const turnMessages = session.pendingMessages.filter((message) => message.pendingId && ids.has(message.pendingId));
-  return turnMessages.length === ids.size && turnMessages.every(isCloneSeedRuntimeMessage);
 }
 
 function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
@@ -1333,7 +1319,7 @@ export async function* createRuntimeMessageGenerator({
         terminalReplayAllowed,
         runtimeOptions: {
           model: session.currentModel,
-          effort: deliverable.every(isCloneSeedRuntimeMessage) ? CLONE_SEED_TURN_EFFORT : session.currentEffort,
+          effort: isCloneSeedClaudeTurn(session, deliverable) ? CLONE_SEED_TURN_EFFORT : session.currentEffort,
           thinking: session.currentThinking,
         },
       };

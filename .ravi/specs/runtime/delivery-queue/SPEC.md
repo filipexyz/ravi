@@ -225,23 +225,6 @@ An intentional interrupt that supersedes the current turn MUST NOT be
 classified as an unexpected provider stop after completed tools or emit a
 public recovery error. Queued successors remain eligible for delivery.
 
-A clone's seed turn on Claude Code MUST NOT be interrupted by a newer prompt
-unless the prompt is `immediate_interrupt`; the prompt queues
-(`dispatch.queued_busy`, reason `clone_seed_turn`) and is delivered after the
-seed ends, on the resumed provider session. It applies only when all hold:
-provider `claude` with `host_write_ahead` tool fence, the provider already took
-the turn (an event arrived), no capacity retry is waiting, and every message of
-the running turn is a clone seed (caller context of kind `clone-seed`, read
-from the registry). On that provider an interrupt ends the runtime
-(`error_during_execution`, then a `recoverable_interrupt_failure` restart); the
-seed, having had no effect, is re-run first and, once it has a tool, the next
-cut is a second restart. On 05/12 the clone `nba-console` waited two restarts
-and 2 min 28 s before the person's first message became a turn. The seed holds
-no authority and answers one line at low effort. Any other turn, provider or
-doubt MUST interrupt exactly as before: a person's `pare` on an ordinary Claude
-turn, a tool seen only by its completion, a capacity retry waiting, Grok, Codex
-and Pi.
-
 ## Queue Semantics
 
 Each session owns its pending prompt queue. The queue MUST preserve the original prompt atom payload, source, context, delivery barrier, task barrier metadata, enqueue timestamp, and pending id.

@@ -355,7 +355,6 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/person-credential.test.ts",
     // A finishing session keeps its slot until its loop restarts the stashed recovery (pool reclaimer race).
     "src/runtime/recoverable-interrupt-slot-release.test.ts",
-    "src/runtime/no-effect-turn-interrupt.test.ts",
     "src/runtime/clone-seed-effort.test.ts",
     // Agent runtime env: the provider spawn carries no daemon secret (allowlist, per-provider login).
     "src/runtime/agent-env-policy.test.ts",

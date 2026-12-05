@@ -87,7 +87,6 @@
 - Multiple compatible human messages arrive during one tool call and are released together immediately after tool completion.
 - Different actors or threads queued during one tool call retain isolated FIFO turns.
 - Human channel input that interrupts a turn is delivered next without replaying the superseded turn first.
-- `src/runtime/no-effect-turn-interrupt.test.ts` (differential lines against dev): through `handlePromptImmediate`, a person's message on a Claude clone seed queues (`clone_seed_turn`, no interrupt, no restart) while it thinks and after its first tool; as dev: a `pare` on an ordinary Claude turn cuts, an explicit stop cuts the seed, an ordinary turn whose tool completed without a start cuts, a seed waiting on a capacity retry, a Grok, Codex or Pi seed, a Claude seed without host-fenced tools, a seed the provider has not taken, a turn mixing the seed with another message and a forged seed are all cut. Mutants killed: rule removed, stop guard, provider, fence, acknowledgement, capacity retry, `every`→`some`, context kind.
 - Unexpected provider interruption without a newer prompt retains the active prompt for recovery replay.
 - Intentional provider/model restart is not marked as ambiguous and retains normal batching behavior.
 - Edited-message rebase prompt can interrupt as a documented exception.
