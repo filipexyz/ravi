@@ -1724,13 +1724,21 @@ async function publishCompletionToAskingChat(
 ): Promise<void> {
   const publish = dependencies.publishOutbound ?? publishChannelOutboundJobDurably;
   const key = completionKey(record);
+  const target = buildSlackThreadCompletionSource(record, record.providerThreadId!);
+  if (target.channel.toLowerCase() === "slack") {
+    // An origin with no connection would fall back to the Slack thread: a "sent" receipt there would count as the
+    // asking chat's delivery. The request never records such an origin (create-thread refuses it); never send it.
+    throw new Error(
+      `Slack thread completion has no connection to the asking chat (${record.requestId}): ORIGIN_UNREACHABLE`,
+    );
+  }
   const job = buildChannelTextOutboundJob({
     requestId: key,
     emitId: key,
     idempotencyKey: key,
     sessionName: record.initiatorSessionName ?? record.initiatorSessionKey ?? record.parentSessionName,
     text: buildCompletionForAskingChat(record),
-    target: buildSlackThreadCompletionSource(record, record.providerThreadId!),
+    target,
   });
   const result = await publish(job);
   if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false) {
@@ -1779,6 +1787,9 @@ export async function reconcileThreadCompletionDeliveries(
           })
         ) {
           ({ state, cause } = outcome);
+          if (state === "delivered" && delivery.noticedState === "held") {
+            await noticeThreadCompletionArrived(delivery, now, dependencies);
+          }
         }
       }
       if ((state === "held" || state === "failed") && delivery.noticedState !== state) {
@@ -1793,6 +1804,59 @@ export async function reconcileThreadCompletionDeliveries(
     }
   }
   return failures;
+}
+
+/**
+ * A held completion the channel then sent: the operator was told it had not arrived, so they are told it did, once
+ * (the settle to `delivered` happens once). The Slack thread gets one line and the parent's "retida" inbox item is
+ * replaced. A failure is logged and not retried: the completion itself was delivered.
+ */
+async function noticeThreadCompletionArrived(
+  delivery: ThreadCompletionDelivery,
+  now: number,
+  dependencies: SlackThreadLifecycleDependencies,
+): Promise<void> {
+  const record = getSlackThreadLifecycle(delivery.requestId);
+  if (!record?.providerThreadId) return;
+  const where = record.origin ? `${record.origin.channel} (${record.origin.chatId})` : "o chat que pediu";
+  const text = `A conclusão desta thread chegou em ${where} (depois do aviso de que estava retida).`;
+  try {
+    const publish = dependencies.publishOutbound ?? publishChannelOutboundJobDurably;
+    const key = `slack-thread-completion-notice:${delivery.requestId}:${delivery.idempotencyKey}:delivered`;
+    await publish(
+      buildChannelTextOutboundJob({
+        requestId: key,
+        emitId: key,
+        idempotencyKey: key,
+        sessionName: record.childSessionName ?? record.childSessionKey ?? record.parentSessionName,
+        text,
+        target: {
+          channel: "slack",
+          accountId: record.accountId,
+          instanceId: record.instanceId,
+          chatId: record.platformChatId,
+          ...(record.threadCanonicalChatId ? { canonicalChatId: record.threadCanonicalChatId } : {}),
+          threadId: record.providerThreadId,
+          actorType: "system",
+          suppressPresence: true,
+        },
+      }),
+    );
+    enqueueInboxItem({
+      targetSessionName: record.parentSessionName ?? record.parentSessionKey,
+      sourceKind: "thread",
+      sourceRef: record.childSessionName ?? record.childSessionKey ?? record.requestId,
+      title: `Slack thread ${slackThreadTitle(record) ?? record.requestId}: conclusão entregue`,
+      body: withThreadLink(record, text),
+      supersedeKey: `slack-thread-completion-notice:${delivery.requestId}`,
+    });
+  } catch (error) {
+    log.warn("The arrival of a held Slack thread completion was not told to the operator", {
+      requestId: delivery.requestId,
+      at: now,
+      error: errorMessage(error),
+    });
+  }
 }
 
 async function noticeThreadCompletionOutcome(

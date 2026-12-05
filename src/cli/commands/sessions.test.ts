@@ -3060,6 +3060,26 @@ describe("SessionCommands attach hints", () => {
     expect((publishedOutboundJobs[0] as any).request.target).toMatchObject({ channel: "slack", chatId: "D0C8BEV8QUR" });
   });
 
+  it("takes the asking chat's connection from its chat record when the turn did not carry one, and refuses when neither has one", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    const { accountId: _account, instanceId: _instance, ...bare } = (toolContext as any).source;
+    (toolContext as any).source = bare;
+
+    await createFromWhatsApp();
+    expect((createdSlackThreadLifecycles[0] as any).origin).toMatchObject({
+      channel: "whatsapp",
+      instanceId: "wa-instance",
+    });
+
+    // No connection anywhere: the completion would have nowhere to go but Slack. Refused before anything is written.
+    createdSlackThreadLifecycles.length = 0;
+    publishedOutboundJobs.length = 0;
+    chatRecords.set("chat_wa", { ...chatRecords.get("chat_wa")!, instanceId: "" });
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_HOME_NOT_OPERATOR" });
+    expectNothingCreated();
+  });
+
   it("never opens the operator's thread in a contact's Slack DM, even when the main session has no Slack chat and the contact's is the only one", async () => {
     seedWhatsAppOnlySession({ home: "none", contactRoot: true });
     turnKind = "operator-dm";

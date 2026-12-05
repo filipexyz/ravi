@@ -34,6 +34,7 @@ import {
 import {
   claimThreadCompletionNotice,
   decideThreadCompletionDelivery,
+  recordThreadCompletionHandOff,
   THREAD_COMPLETION_HELD_AFTER_MS,
 } from "./thread-completion-delivery.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -1203,6 +1204,18 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     );
     expect(inbox).toHaveLength(1);
     expect(inbox[0]!.body).toContain("invalid_args: too long");
+    // A repeated hand-off of the same close (a retried return) never reopens the outcome or the notice.
+    const settled = completionOf()!;
+    recordThreadCompletionHandOff({
+      requestId: settled.requestId,
+      idempotencyKey: settled.idempotencyKey,
+      now: Date.now() + 1_000,
+    });
+    expect(completionOf()).toMatchObject({
+      state: "failed",
+      noticedState: "failed",
+      handedOffAt: settled.handedOffAt,
+    });
     // Two reconcilers that both saw the refusal before either told the operator: only one may claim the notice.
     const told = completionOf()!;
     expect(
@@ -1228,8 +1241,41 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
 
     receiptSent(completionOf()!.idempotencyKey);
     await reconcileThreadCompletionDeliveries(later);
+    await reconcileThreadCompletionDeliveries(later);
     expect(completionOf()!.state).toBe("delivered");
-    expect(noticesIn(jobs)).toHaveLength(1);
+    // The operator was told it was held: they are told once that it arrived, and the "retida" inbox item is replaced.
+    expect(noticesIn(jobs)).toHaveLength(2);
+    expect(textOf(noticesIn(jobs)[1]!)).toContain("chegou");
+    const pendingInbox = listInboxItems({ targetSessionName: "ravi-parent", states: ["pending"] }).filter((item) =>
+      item.title.includes("conclusão"),
+    );
+    expect(pendingInbox.map((item) => item.title)).toEqual([expect.stringContaining("conclusão entregue")]);
+  });
+
+  it("never sends the completion to Slack when the asking chat has no connection, and keeps the return pending", async () => {
+    getOrCreateSession("luis-dm", "ravi", "/tmp/ravi", { name: "luis-dm", chatType: "dm" });
+    const { accountId: _account, instanceId: _instance, ...bareOrigin } = origin;
+    const fixture = seedPendingCreation({ origin: bareOrigin, initiatorSessionKey: "luis-dm" });
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+    });
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const jobs: ChannelOutboundJob[] = [];
+    const dependencies = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+        return { ok: true };
+      }),
+    };
+
+    const closed = await closeSlackThread(child, "Trabalho pronto", dependencies);
+
+    expect(jobs.filter((job) => textOf(job).includes("slack-thread-completion:"))).toHaveLength(0);
+    expect(closed.parentReturnDelivered).toBe(false);
+    expect(getSlackThreadLifecycle(fixture.requestId)?.parentNotifiedAt).toBeUndefined();
   });
 
   it("tries the notice again when it could not be handed off", async () => {

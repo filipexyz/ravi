@@ -1811,11 +1811,16 @@ function resolveSlackThreadOrigin(source: MessageTarget | undefined): SlackThrea
       ? dbFindChat({ channel: source.channel, instanceId: source.instanceId, platformChatId: chatId })
       : null);
   if (!chat || chat.chatType !== "dm") return undefined;
+  // The completion is sent to this chat through its own connection: without one (from the turn or the chat record)
+  // there is nowhere to send it, and the completion target would fall back to Slack. No origin: the request refuses.
+  const accountId = source.accountId?.trim();
+  const instanceId = source.instanceId?.trim() || chat.instanceId?.trim();
+  if (!accountId && !instanceId) return undefined;
   return {
     channel: source.channel,
     chatId,
-    ...(source.accountId?.trim() ? { accountId: source.accountId.trim() } : {}),
-    ...(source.instanceId?.trim() ? { instanceId: source.instanceId.trim() } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(instanceId ? { instanceId } : {}),
     canonicalChatId: chat.id,
     ...(source.sourceMessageId?.trim() ? { sourceMessageId: source.sourceMessageId.trim() } : {}),
   };
