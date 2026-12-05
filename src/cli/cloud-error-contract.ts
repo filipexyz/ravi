@@ -37,6 +37,17 @@ const REFUSAL_CODES: ReadonlySet<string> = new Set([
   "NOT_FOUND",
 ]);
 
+/**
+ * The Console answered with a reason of its own (a refusal), whether or not Ravi knows the reason. The response is then a
+ * refusal and not a validation made on this machine: its message is never shown, never read for issues, and its body is
+ * always marked as discarded.
+ */
+function consoleNamedAReason(error: CloudAuthError): boolean {
+  if (error.status === undefined || !REFUSAL_CODES.has(error.code)) return false;
+  const reason = error.details?.reason;
+  return typeof reason === "string" && reason.trim() !== "";
+}
+
 /** The rule the Console named for this refusal, shape-checked; `undefined` when it named none (an older Console). */
 function consoleRefusalOf(error: CloudAuthError): ConsoleRefusal | undefined {
   // An error built on this machine (no HTTP status) never reached the Console: it is not "the Console refused it".
@@ -52,10 +63,13 @@ export function commandOperation(group: string, command: string): string {
 /** Map provider/auth failures into the global CLI exit taxonomy without losing their stable code. */
 export function cloudErrorToContractError(op: string, error: CloudAuthError): ContractError {
   const refusal = consoleRefusalOf(error);
+  const remoteRefusal = refusal !== undefined || consoleNamedAReason(error);
   // A refusal the Console named is projected from its closed fields alone: the message of the HTTP response (which can
   // start with any "safe local" prefix, "Console request failed." included) is neither the title nor a source of issues.
   const baseIssues =
-    error.code === "PAYLOAD_INVALID" && !refusal ? payloadInvalidIssues(error.message, error.issues) : error.issues;
+    error.code === "PAYLOAD_INVALID" && !remoteRefusal
+      ? payloadInvalidIssues(error.message, error.issues)
+      : error.issues;
   // The refusal's own field joins the issues the error already has; it is never dropped for them.
   const refusalIssue =
     refusal?.field !== undefined ? { path: [refusal.field], code: refusal.reason, message: refusal.reason } : undefined;
@@ -73,7 +87,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
     turnRefusal?.message ??
     turnLink?.message ??
     connectorTurn?.message ??
-    (refusal && error.code === "PAYLOAD_INVALID"
+    (remoteRefusal && error.code === "PAYLOAD_INVALID"
       ? "Console request input was invalid."
       : publicMessage(error.code, error.message));
   const message = refusal ? `${headline} ${describeConsoleRefusal(refusal)}` : headline;
@@ -87,7 +101,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         ? CONTRACT_EXIT_POLICY
         : CONTRACT_EXIT_ERROR,
     {
-      ...cloudFailureDiagnostic(op, error, message, refusal !== undefined),
+      ...cloudFailureDiagnostic(op, error, message, remoteRefusal),
       ...{
         retryable: isRetryableCloudAuthError(error),
         ...(error.status !== undefined ? { status: error.status } : {}),

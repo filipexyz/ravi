@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { ConsoleApiClient } from "../cloud-auth/client.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
+import { remoteGatewayErrorToContractError } from "./remote-gateway.js";
+import { contractErrorResponse } from "../sdk/gateway/errors.js";
 import { consoleRefusalNextStep, describeConsoleRefusal, projectConsoleRefusal } from "./console-refusal.js";
 
 const SLUG = { reason: "slug_unavailable", field: "slug", example: "luis-blog" };
@@ -154,9 +156,9 @@ describe("cloudErrorToContractError carries the Console's reason to the agent", 
   });
 
   it("an error built on this machine (no HTTP status) never reads as a Console refusal", () => {
-    const envelope = envelopeOf("PAYLOAD_INVALID", { details: { reason: "not_a_page_host" } });
+    const envelope = envelopeOf("PAYLOAD_INVALID", { details: SLUG });
     expect(envelope.message).not.toContain("Console refused it");
-    expect(envelope.message).not.toContain("not_a_page_host");
+    expect(envelope.message).not.toContain("slug_unavailable");
   });
 
   it("a Console that sends no details keeps exactly today's copy", () => {
@@ -289,5 +291,57 @@ describe("the HTTP response's own message never decides what the agent reads or 
     const envelope = cloudErrorToContractError("pages domains", error as CloudAuthError).envelope().error;
     expect(envelope.message).toContain("that domain is not available");
     expect(envelope.cause).toContain(MARK);
+  });
+
+  it("a reason Ravi does not know yet: no HTTP message, no issue from it, the marker present", () => {
+    for (const message of ["Missing input", "Invalid slug for tenant acme", "Console request failed.", ""]) {
+      const envelope = ConsoleErr(message, { reason: "a_reason_from_a_newer_console", field: "slug" });
+      const text = JSON.stringify(envelope);
+      if (message) expect(text).not.toContain(message);
+      expect(text).not.toContain("a_reason_from_a_newer_console");
+      expect(envelope.message).toBe("Console request input was invalid.");
+      expect(envelope.issues).toBeUndefined();
+      expect(envelope.cause).toContain(MARK);
+    }
+  });
+
+  it("an unknown reason on a refused project or organization keeps the catalog copy and the marker", () => {
+    for (const code of ["PROJECT_ACCESS_DENIED", "ORG_ACCESS_DENIED", "CONFLICT", "NOT_FOUND"] as const) {
+      const envelope = envelopeOf(code, { status: 403, details: { reason: "a_reason_from_a_newer_console" } });
+      expect(envelope.message).not.toContain("a_reason_from_a_newer_console");
+      expect(envelope.message).not.toContain("remote body that is never shown");
+      expect(envelope.cause).toContain(MARK);
+    }
+  });
+
+  it("an unknown reason through the real client and then the gateway: no message, no issue, the marker, from the three places a Console may put it", async () => {
+    for (const body of [
+      { error: { code: "PAYLOAD_INVALID", message: "Missing input", details: { reason: "future_reason" } } },
+      { error: { code: "PAYLOAD_INVALID", message: "Missing input", reason: "future_reason" } },
+      { code: "PAYLOAD_INVALID", message: "Missing input", reason: "future_reason" },
+    ]) {
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.test",
+        fetch: (async () => Response.json(body, { status: 400 })) as unknown as typeof fetch,
+      });
+      const error = (await client
+        .requestJson("POST", "/api/cli/x", {}, "token")
+        .catch((caught: unknown) => caught)) as CloudAuthError;
+      expect(error.details?.reason).toBe("future_reason");
+      const contract = cloudErrorToContractError("pages domains", error);
+      const reread = remoteGatewayErrorToContractError("pages domains", {
+        status: 400,
+        ok: false,
+        body: await contractErrorResponse(contract).text(),
+        contentType: "application/json",
+      });
+      for (const envelope of [contract.envelope().error, reread!.envelope().error]) {
+        expect(JSON.stringify(envelope)).not.toContain("Missing input");
+        expect(JSON.stringify(envelope)).not.toContain("future_reason");
+        expect(envelope.message).toBe("Console request input was invalid.");
+        expect(envelope.issues).toBeUndefined();
+        expect(envelope.cause).toContain(MARK);
+      }
+    }
   });
 });

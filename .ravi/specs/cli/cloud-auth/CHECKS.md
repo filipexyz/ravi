@@ -24,7 +24,10 @@
   die: reason catalog replaced by a shape, field list replaced by a shape, the
   example taken from the Console, the marker lifted for a projected refusal,
   issues inferred from the response message, the response message as title, and
-  the project copies split again. Surviving by design: none known.
+  the project copies split again, and treating an unknown reason as a local
+  validation. An unknown reason (any of the three places a Console may put it)
+  is proved through the real client and the gateway: catalog title, no issue,
+  marker present. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

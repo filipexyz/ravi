@@ -365,7 +365,9 @@ and the code keeps its catalog copy, as it does for a Console that sends none),
 A field or role outside its list is omitted and the reason stays. The example
 is NEVER read from the Console: Ravi writes it per reason. Prose from the
 Console (a `rule` sentence) NEVER crosses, and a missing project, one the caller
-may not see and a hidden one read as one sentence. The message of the HTTP
+may not see and a hidden one read as one sentence. A response that names a reason Ravi does not know
+(a newer Console) is still a refusal: it reads as the catalog copy of its code, with
+no issue made from its message and the marker present. The message of the HTTP
 response decides nothing for a projected refusal: it is neither the title, nor a
 source of issues, nor a reason to omit the marker (a response message can start
 with any prefix the local sanitizer trusts, "Console request failed." included).
