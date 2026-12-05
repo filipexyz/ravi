@@ -1,5 +1,7 @@
 import { executeWrite } from "../../db/write-retry.js";
+import { dbListPendingJobIdsForSession } from "../../jobs/store.js";
 import { getDb } from "../../router/router-db.js";
+import { getSession } from "../../router/sessions.js";
 import type { TurnOrigin } from "../../runtime/turn-provenance.js";
 import type { SessionTurnRecord } from "../../session-trace/types.js";
 import { findThreadBackgroundTask, findThreadCiFollow } from "../../threads/wait.js";
@@ -237,8 +239,29 @@ export function threadHasLiveWaker(
 ): boolean {
   return (
     findThreadCiFollow(childSessionKey, childSessionName) !== null ||
-    findThreadBackgroundTask(childSessionKey, now) !== null
+    findThreadBackgroundTask(childSessionKey, now) !== null ||
+    threadHasLiveJob(childSessionKey, childSessionName)
   );
+}
+
+/**
+ * A detached job of the thread's session that has not finished (`jobs.session_name` holds the session NAME).
+ * A job is written under the session's current name (`jobs run`/`register` resolve it from the session key) and a
+ * rename of the session moves the live ones with it (`renameSessionName`), but the thread record can still carry
+ * the old name inside one tick, so both names are asked. Fail closed: when no name can be resolved the thread is
+ * taken as having one. Shared by the auto-close (a thread with a live job never closes) and the stall rule (a
+ * live job is something alive that will wake the thread).
+ */
+export function threadHasLiveJob(childSessionKey: string, childSessionName: string | null | undefined): boolean {
+  const names = new Set<string>();
+  if (childSessionName) names.add(childSessionName);
+  const current = getSession(childSessionKey)?.name;
+  if (current) names.add(current);
+  if (names.size === 0) return true;
+  for (const name of names) {
+    if (dbListPendingJobIdsForSession(name).length > 0) return true;
+  }
+  return false;
 }
 
 /**

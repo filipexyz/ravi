@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { askDecisionRecord } from "../../decisions/store.js";
+import { resolveSessionName as resolveJobSessionName } from "../../cli/commands/jobs.js";
+import { runWithContext } from "../../cli/context.js";
 import { dbFinishJob, dbListPendingJobIdsForSession, dbRegisterJob } from "../../jobs/store.js";
 import { acknowledgeHandoff, listHandoffs, openHandoff } from "../../handoffs/store.js";
 import { closeSessionStore, getOrCreateSession, renameSessionName } from "../../router/sessions.js";
@@ -594,6 +596,57 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
     dbFinishJob("job_rn_live", { status: "succeeded", exitCode: 0, signal: null });
     await tick(now + 10 * 60_000);
     expect(status(thread.requestId)).toBe("closed");
+  });
+
+  it("a job the turn creates after renaming its own session keeps the thread open, in either order", async () => {
+    const silentWake = (thread: ReturnType<typeof seedThread>, turnId: string) => {
+      seedDelivered(thread, now - 20 * 60_000, `${turnId}-d`);
+      seedTurn(thread, {
+        turnId,
+        startedAt: now - 19 * 60_000,
+        completedAt: now - 19 * 60_000 + 3_000,
+        origin: "background",
+        silent: true,
+      });
+    };
+    // rename, then `jobs run` from a context issued before the rename (it carries the old name).
+    const renameThenJob = seedThread();
+    silentWake(renameThenJob, "b7a");
+    const oldName = renameThenJob.childName;
+    renameSessionName(renameThenJob.childKey, `${oldName}-renamed`);
+    runWithContext({ sessionKey: renameThenJob.childKey, sessionName: oldName }, () => {
+      dbRegisterJob({
+        id: "job_b7_after",
+        sessionName: resolveJobSessionName(),
+        command: "sleep 1",
+        logPath: "/tmp/job_b7_after.log",
+        pid: 1,
+      });
+    });
+    // `jobs run`, then rename.
+    const jobThenRename = seedThread();
+    silentWake(jobThenRename, "b7b");
+    runWithContext({ sessionKey: jobThenRename.childKey, sessionName: jobThenRename.childName }, () => {
+      dbRegisterJob({
+        id: "job_b7_before",
+        sessionName: resolveJobSessionName(),
+        command: "sleep 1",
+        logPath: "/tmp/job_b7_before.log",
+        pid: 1,
+      });
+    });
+    renameSessionName(jobThenRename.childKey, `${jobThenRename.childName}-renamed`);
+
+    await tick(now + 5 * 60_000);
+    expect(status(renameThenJob.requestId)).toBe("open");
+    expect(status(jobThenRename.requestId)).toBe("open");
+    expect(dbListPendingJobIdsForSession(`${oldName}-renamed`)).toEqual(["job_b7_after"]);
+
+    dbFinishJob("job_b7_after", { status: "succeeded", exitCode: 0, signal: null });
+    dbFinishJob("job_b7_before", { status: "succeeded", exitCode: 0, signal: null });
+    await tick(now + 10 * 60_000);
+    expect(status(renameThenJob.requestId)).toBe("closed");
+    expect(status(jobThenRename.requestId)).toBe("closed");
   });
 
   it("closes the backlog of delivered threads in batches on the first ticks, without notices to the parent", async () => {
