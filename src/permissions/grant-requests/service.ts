@@ -460,6 +460,15 @@ export async function requestGrant(
     for (const [index, target] of targets.entries()) {
       // A repeat may have closed this request while earlier prompts went out: send no more of it.
       if (getGrantRequest(request.id)?.status !== "pending") break;
+      // Who may decide is read again before every prompt: an earlier send may have waited long
+      // enough for this person to lose the owner tag (or for the grantee to become an owner).
+      if (!canDecideNow(request.plan, target.contact.contactId, decidingOwnerContactIds())) {
+        failures.push(`${target.adapter.channel}: ${target.contact.contactId} can no longer decide this request`);
+        if (!targets.slice(index + 1).some((next) => next.contact.contactId === target.contact.contactId)) {
+          pendingContacts.delete(target.contact.contactId);
+        }
+        continue;
+      }
       try {
         const delivered = await target.adapter.deliver({
           request,
@@ -524,7 +533,15 @@ export async function requestGrant(
       },
     );
   }
-  return { request: current, deliveries, reused: false };
+  // Only prompts with someone who can decide now count: if who may decide changed while the
+  // prompts went out and none is left, the request is closed with that cause.
+  const ownersNow = decidingOwnerContactIds();
+  const live = deliveries.filter((delivery) => canDecideNow(current.plan, delivery.contactId, ownersNow));
+  if (live.length === 0) {
+    failGrantRequest(request.id, "nobody it was sent to can still decide it", dependencies.now());
+    throw noEligibleGrantorError(input.plan, ownersNow);
+  }
+  return { request: current, deliveries: live, reused: false };
 }
 
 // ---------------------------------------------------------------------------

@@ -838,6 +838,50 @@ describe("permissions request: who may still decide, with two owners, and what t
     expect(delivered.filter((entry) => entry.contactId === ownerB.id)).toEqual([]);
   });
 
+  it("who may decide is read again before each prompt: an owner who lost the tag mid-delivery gets no second card", async () => {
+    // The same owner is reached on a second channel, tried after the first.
+    const second: Array<{ contactId: string; requestId: string }> = [];
+    registerGrantApprovalAdapter({
+      channel: "second-channel",
+      listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+      deliver: async ({ request, contactId }) => {
+        second.push({ contactId, requestId: request.id });
+        return { ref: { messageId: `s-${contactId}` } };
+      },
+    });
+    reachable = () => [ownerA.id];
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    aGate.open();
+    const answer = await first;
+    // The first prompt was out before the change; the second channel never got one.
+    expect(second).toEqual([]);
+    // Nobody who got a prompt can decide it: the request is closed with that cause, nothing pending.
+    expect(answer).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    expect(listOpenGrantRequests(Date.now())).toEqual([]);
+  });
+
+  it("a repeat while the only offered owner lost the tag finds nobody: refused, nothing pending", async () => {
+    reachable = () => [ownerA.id];
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    // No owner can decide any more (B is not reachable, A lost the tag).
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    reachable = () => [];
+    const repeat = await ask();
+    expect(repeat).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    aGate.open();
+    const original = await first;
+    expect(original).toMatchObject({ exitCode: expect.any(Number) });
+    expect(original.status).toBeUndefined();
+    expect(listOpenGrantRequests(Date.now())).toEqual([]);
+  });
+
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
     // A is the grantee; the executor lacks admin, so the plan is not already in place.
     const own = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });
