@@ -123,11 +123,20 @@ describe("inferOptionSchema — string-valued", () => {
     expect(schema.parse("full")).toBe("full");
   });
 
-  it("--tag [name] produces optional string", () => {
+  it("--tag [name] produces an optional string or true (the bare flag)", () => {
     const { schema, parsed } = inferOptionSchema(opt({ flags: "--tag [name]" }));
     expect(parsed.kind).toBe("optional-value");
     expect(schema.safeParse(undefined).success).toBe(true);
     expect(schema.safeParse("vip").success).toBe(true);
+    // commander passes `true` when the flag is present without a value
+    expect(schema.safeParse(true).success).toBe(true);
+    expect(schema.safeParse(false).success).toBe(false);
+    expect(schema.safeParse(1).success).toBe(false);
+  });
+
+  it("--tag <name> (required value) still rejects the bare flag", () => {
+    const { schema } = inferOptionSchema(opt({ flags: "--tag <name>" }));
+    expect(schema.safeParse(true).success).toBe(false);
   });
 });
 

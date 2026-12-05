@@ -9162,7 +9162,7 @@ export type CloudKeyStatusReturn = {
 /** Input shape for `cloud.projects.create`. */
 export type CloudProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;
@@ -10344,11 +10344,11 @@ export type CloudSchedulesUpdateReturn = {
 
 /** Input shape for `cloud.scope.clear`. */
 export type CloudScopeClearInput = {
-  agent?: string;
+  agent?: string | true;
   console?: string;
   global?: boolean;
-  session?: string;
-  workspace?: string;
+  session?: string | true;
+  workspace?: string | true;
 };
 
 /** Return shape for `cloud.scope.clear`. */
@@ -10418,12 +10418,12 @@ export type CloudScopeExplainReturn = {
 
 /** Input shape for `cloud.scope.set`. */
 export type CloudScopeSetInput = {
-  agent?: string;
+  agent?: string | true;
   console?: string;
   global?: boolean;
   project?: string;
-  session?: string;
-  workspace?: string;
+  session?: string | true;
+  workspace?: string | true;
 };
 
 /** Return shape for `cloud.scope.set`. */
@@ -20027,7 +20027,7 @@ export type PrPublishReturn = {
 /** Input shape for `projects.create`. */
 export type ProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;

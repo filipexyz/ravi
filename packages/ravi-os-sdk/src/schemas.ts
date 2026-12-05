@@ -49526,8 +49526,16 @@ export const CloudProjectsCreateInputSchema = {
       "type": "string"
     },
     "defaultPageSite": {
-      "description": "Also create a default Ravi Pages site; uses the project slug when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Also create a default Ravi Pages site; uses the project slug when omitted"
     },
     "description": {
       "description": "Project description",
@@ -56852,8 +56860,16 @@ export const CloudScopeClearInputSchema = {
   "additionalProperties": false,
   "properties": {
     "agent": {
-      "description": "Clear default for an agent; current agent when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Clear default for an agent; current agent when omitted"
     },
     "console": {
       "description": "Console base URL",
@@ -56864,12 +56880,28 @@ export const CloudScopeClearInputSchema = {
       "type": "boolean"
     },
     "session": {
-      "description": "Clear default for a Ravi session; current session when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Clear default for a Ravi session; current session when omitted"
     },
     "workspace": {
-      "description": "Clear default for a workspace; current cwd when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Clear default for a workspace; current cwd when omitted"
     }
   },
   "type": "object"
@@ -57293,8 +57325,16 @@ export const CloudScopeSetInputSchema = {
   "additionalProperties": false,
   "properties": {
     "agent": {
-      "description": "Set default for an agent; current agent when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Set default for an agent; current agent when omitted"
     },
     "console": {
       "description": "Console base URL",
@@ -57309,12 +57349,28 @@ export const CloudScopeSetInputSchema = {
       "type": "string"
     },
     "session": {
-      "description": "Set default for a Ravi session; current session when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Set default for a Ravi session; current session when omitted"
     },
     "workspace": {
-      "description": "Set default for a workspace; current cwd when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Set default for a workspace; current cwd when omitted"
     }
   },
   "type": "object"
@@ -105620,8 +105676,16 @@ export const ProjectsCreateInputSchema = {
       "type": "string"
     },
     "defaultPageSite": {
-      "description": "Also create a default Ravi Pages site; uses the project slug when omitted",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "const": true,
+          "type": "boolean"
+        }
+      ],
+      "description": "Also create a default Ravi Pages site; uses the project slug when omitted"
     },
     "description": {
       "description": "Project description",

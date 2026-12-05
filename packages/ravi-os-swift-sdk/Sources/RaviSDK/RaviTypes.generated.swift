@@ -10331,13 +10331,13 @@ public struct CloudKeyStatusReturn: Codable, Sendable {
 
 public struct CloudProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -11071,13 +11071,13 @@ public struct CloudSchedulesUpdateReturn: Codable, Sendable {
 }
 
 public struct CloudScopeClearOptions: Codable, Sendable {
-  public var agent: String?
+  public var agent: RaviJSON?
   public var console: String?
   public var global: Bool?
-  public var session: String?
-  public var workspace: String?
+  public var session: RaviJSON?
+  public var workspace: RaviJSON?
 
-  public init(agent: String? = nil, console: String? = nil, global: Bool? = nil, session: String? = nil, workspace: String? = nil) {
+  public init(agent: RaviJSON? = nil, console: String? = nil, global: Bool? = nil, session: RaviJSON? = nil, workspace: RaviJSON? = nil) {
     self.agent = agent
     self.console = console
     self.global = global
@@ -11185,14 +11185,14 @@ public struct CloudScopeExplainReturn: Codable, Sendable {
 }
 
 public struct CloudScopeSetOptions: Codable, Sendable {
-  public var agent: String?
+  public var agent: RaviJSON?
   public var console: String?
   public var global: Bool?
   public var project: String?
-  public var session: String?
-  public var workspace: String?
+  public var session: RaviJSON?
+  public var workspace: RaviJSON?
 
-  public init(agent: String? = nil, console: String? = nil, global: Bool? = nil, project: String? = nil, session: String? = nil, workspace: String? = nil) {
+  public init(agent: RaviJSON? = nil, console: String? = nil, global: Bool? = nil, project: String? = nil, session: RaviJSON? = nil, workspace: RaviJSON? = nil) {
     self.agent = agent
     self.console = console
     self.global = global
@@ -27162,13 +27162,13 @@ public struct PrPublishReturn: Codable, Sendable {
 
 public struct ProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description

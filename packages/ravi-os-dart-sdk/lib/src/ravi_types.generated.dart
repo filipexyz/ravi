@@ -8603,7 +8603,7 @@ class CloudProjectsCreateOptions {
   const CloudProjectsCreateOptions({this.console, this.defaultPageSite, this.description, this.execute, this.name, this.visibility});
 
   final String? console;
-  final String? defaultPageSite;
+  final RaviJson? defaultPageSite;
   final String? description;
   final bool? execute;
   final String? name;
@@ -9246,11 +9246,11 @@ CloudSchedulesUpdateReturn cloudSchedulesUpdateReturnFromJson(Object? json) => C
 class CloudScopeClearOptions {
   const CloudScopeClearOptions({this.agent, this.console, this.global, this.session, this.workspace});
 
-  final String? agent;
+  final RaviJson? agent;
   final String? console;
   final bool? global;
-  final String? session;
-  final String? workspace;
+  final RaviJson? session;
+  final RaviJson? workspace;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (agent != null) {
@@ -9342,12 +9342,12 @@ CloudScopeExplainReturn cloudScopeExplainReturnFromJson(Object? json) => CloudSc
 class CloudScopeSetOptions {
   const CloudScopeSetOptions({this.agent, this.console, this.global, this.project, this.session, this.workspace});
 
-  final String? agent;
+  final RaviJson? agent;
   final String? console;
   final bool? global;
   final String? project;
-  final String? session;
-  final String? workspace;
+  final RaviJson? session;
+  final RaviJson? workspace;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (agent != null) {
@@ -23061,7 +23061,7 @@ class ProjectsCreateOptions {
   const ProjectsCreateOptions({this.console, this.defaultPageSite, this.description, this.execute, this.name, this.visibility});
 
   final String? console;
-  final String? defaultPageSite;
+  final RaviJson? defaultPageSite;
   final String? description;
   final bool? execute;
   final String? name;
