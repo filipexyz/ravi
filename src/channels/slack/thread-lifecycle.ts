@@ -1565,7 +1565,7 @@ export async function closeSlackThreadRecord(
   const effectiveResult =
     returnResult ??
     (returnsToAskingChatOutsideSlack(existing)
-      ? withThreadLink(existing, "A thread terminou. O resultado e o último relatório estão na thread do Slack.")
+      ? "A thread terminou. O resultado e o último relatório estão na thread do Slack."
       : undefined);
   const closed = closeSlackThreadLifecycle({
     childSessionKey: existing.childSessionKey,
@@ -1641,22 +1641,41 @@ export async function closeSlackThreadRecord(
   return { ...closed, parentReturnDelivered };
 }
 
-/**
- * The session the completion goes to. A thread asked for from a chat outside Slack by another session (a WhatsApp DM
- * session with no Slack chat of its own, whose thread opened in the operator's Slack DM) returns to that asking
- * session: the origin chat is one of ITS chats, so its output resolves there; the Slack parent has no such chat and
- * its output would be dropped. Progress stays with the parent, in Slack. Every other thread returns to its parent.
- */
-export function slackThreadCompletionSession(record: SlackThreadLifecycleRecord): SessionEntry | null {
-  const parent = getSession(record.parentSessionKey);
-  const initiatorKey = record.initiatorSessionKey;
-  if (!record.origin || !initiatorKey || initiatorKey === record.parentSessionKey) return parent;
-  return getSession(initiatorKey) ?? parent;
-}
-
 /** True when the completion of this thread goes to another session's chat outside Slack (see above). */
 function returnsToAskingChatOutsideSlack(record: SlackThreadLifecycleRecord): boolean {
   return Boolean(record.origin && record.initiatorSessionKey && record.initiatorSessionKey !== record.parentSessionKey);
+}
+
+/** What the asking chat outside Slack receives when the thread closes: the result and how to open the thread. */
+export function buildCompletionForAskingChat(record: SlackThreadLifecycleRecord): string {
+  const title = slackThreadTitle(record) ?? record.requestId;
+  const link = slackThreadLink(record);
+  const where = link
+    ? `Link: ${link}`
+    : `Link indisponível: a instalação do Slack não registrou o workspace (team) desta conversa; a thread está no chat ${record.platformChatId}, mensagem ${record.providerThreadId ?? "?"}.`;
+  return `Thread "${title}" concluída.\n${record.closeResult ?? ""}\n${where}`;
+}
+
+async function publishCompletionToAskingChat(
+  record: SlackThreadLifecycleRecord,
+  dependencies: SlackThreadLifecycleDependencies,
+): Promise<void> {
+  const publish = dependencies.publishOutbound ?? publishChannelOutboundJobDurably;
+  const key = `slack-thread-completion:${record.requestId}:${record.closeSequence ?? 0}`;
+  const job = buildChannelTextOutboundJob({
+    requestId: key,
+    emitId: key,
+    idempotencyKey: key,
+    sessionName: record.initiatorSessionName ?? record.initiatorSessionKey ?? record.parentSessionName,
+    text: buildCompletionForAskingChat(record),
+    target: buildSlackThreadCompletionSource(record, record.providerThreadId!),
+  });
+  const result = await publish(job);
+  if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false) {
+    throw new Error(
+      `Slack thread completion not handed off to the asking chat (${record.requestId}): OUTBOUND_PENDING`,
+    );
+  }
 }
 
 export async function deliverSlackThreadParentReturn(
@@ -1668,11 +1687,19 @@ export async function deliverSlackThreadParentReturn(
   if (!record) return false;
 
   try {
-    const parent = slackThreadCompletionSession(record);
-    if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
     if (!record.closeResult || !record.parentEventId || !record.providerThreadId) {
       throw new Error(`Slack thread parent return is incomplete: ${record.requestId}`);
     }
+    if (returnsToAskingChatOutsideSlack(record)) {
+      // The person who asked is in a chat outside Slack and is not in this thread: the completion is ONE message in
+      // that chat, sent by the durable outbound outbox (keyed by request and close, so a retry sends nothing new and
+      // the channel retries a send that failed). It is not a prompt to a session whose agent could answer nothing.
+      await publishCompletionToAskingChat(record, dependencies);
+      completeSlackThreadParentReturn({ requestId, claimId });
+      return true;
+    }
+    const parent = getSession(record.parentSessionKey);
+    if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
     const delivery = threadNoticeDelivery(
       {
         kind: "closed",

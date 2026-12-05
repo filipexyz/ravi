@@ -1051,56 +1051,77 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     });
   });
 
-  it("returns the completion to the asking WhatsApp session (not the Slack parent) when another session asked; progress stays with the parent", async () => {
+  async function threadAskedByAnotherSession(rootTeamId?: string) {
     getOrCreateSession("luis-dm", "ravi", "/tmp/ravi", { name: "luis-dm", chatType: "dm" });
-    const fixture = seedPendingCreation({ origin, initiatorSessionKey: "luis-dm" });
+    const fixture = seedPendingCreation({
+      origin,
+      initiatorSessionKey: "luis-dm",
+      ...(rootTeamId ? { teamId: rootTeamId } : {}),
+    });
     await finalizeSlackThreadCreation(fixture.requestId, {
       publishPrompt: mock(async () => {}),
       publishEvent: mock(async () => {}),
     });
     const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
     const prompts: Array<{ sessionName: string; payload: Record<string, any> }> = [];
+    const jobs: ChannelOutboundJob[] = [];
     const dependencies = {
       publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
         prompts.push({ sessionName, payload: payload as Record<string, any> });
       }),
       publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+        return { ok: true };
+      }),
     };
+    return { child, prompts, jobs, dependencies };
+  }
+
+  const textOf = (job: ChannelOutboundJob) => JSON.stringify((job as any).request ?? job);
+
+  it("sends the completion as ONE outbound message to the asking WhatsApp chat (no prompt to any session); progress stays with the parent", async () => {
+    const { child, prompts, jobs, dependencies } = await threadAskedByAnotherSession("T0WORKSPACE");
 
     await reportSlackThreadProgress(child, "metade pronta", dependencies);
     await closeSlackThread(child, "Trabalho pronto", dependencies);
+    await closeSlackThread(child, "Trabalho pronto", dependencies).catch(() => undefined);
 
-    const reports = prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.report");
-    const closes = prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
-    expect(reports.map((entry) => entry.sessionName)).toEqual(["ravi-parent"]);
-    expect(closes).toHaveLength(1);
-    expect(closes[0]?.sessionName).toBe("luis-dm");
-    expect(closes[0]?.payload.source).toMatchObject({ channel: "whatsapp", chatId: "178035101794451@lid" });
-    expect(closes[0]?.payload.prompt).toContain("Trabalho pronto");
+    expect(prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.report")).toHaveLength(
+      1,
+    );
+    expect(prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed")).toHaveLength(
+      0,
+    );
+    const completions = jobs.filter((job) => textOf(job).includes("slack-thread-completion:"));
+    expect(new Set(completions.map((job) => (job as any).request?.idempotencyKey)).size).toBe(1);
+    expect((completions[0] as any).request.target).toMatchObject({
+      channel: "whatsapp",
+      chatId: "178035101794451@lid",
+    });
+    expect(textOf(completions[0]!)).toContain("Trabalho pronto");
+    expect(textOf(completions[0]!)).toContain("slack://channel?team=T0WORKSPACE");
   });
 
-  it("answers the asking WhatsApp session once even when the thread closes without a result", async () => {
-    getOrCreateSession("luis-dm", "ravi", "/tmp/ravi", { name: "luis-dm", chatType: "dm" });
-    const fixture = seedPendingCreation({ origin, initiatorSessionKey: "luis-dm" });
-    await finalizeSlackThreadCreation(fixture.requestId, {
-      publishPrompt: mock(async () => {}),
-      publishEvent: mock(async () => {}),
-    });
-    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
-    const prompts: Array<{ sessionName: string; payload: Record<string, any> }> = [];
+  it("says why there is no link when the Slack workspace of the thread is not recorded", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
 
-    await closeSlackThread(child, undefined, {
-      publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
-        prompts.push({ sessionName, payload: payload as Record<string, any> });
-      }),
-      publishEvent: mock(async () => {}),
-    });
+    await closeSlackThread(child, undefined, dependencies);
 
-    const closes = prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
-    expect(closes).toHaveLength(1);
-    expect(closes[0]?.sessionName).toBe("luis-dm");
-    expect(closes[0]?.payload.source).toMatchObject({ channel: "whatsapp" });
-    expect(closes[0]?.payload.prompt).toContain("A thread terminou");
+    const completion = jobs.find((job) => textOf(job).includes("slack-thread-completion:"));
+    expect(completion).toBeDefined();
+    expect(textOf(completion!)).toContain("A thread terminou");
+    expect(textOf(completion!)).toContain("Link indisponível");
+  });
+
+  it("keeps the return pending (not delivered) when the completion cannot be handed off to the channel", async () => {
+    const { child, dependencies } = await threadAskedByAnotherSession();
+    const refusing = { ...dependencies, publishOutbound: mock(async () => ({ ok: false })) };
+
+    const closed = await closeSlackThread(child, "Trabalho pronto", refusing);
+
+    expect(closed.parentReturnDelivered).toBe(false);
+    expect(getSlackThreadLifecycle("slack-thread:req-1")?.parentNotifiedAt).toBeUndefined();
   });
 
   it("closes a thread asked by its own parent without a result exactly as before (no return)", async () => {
