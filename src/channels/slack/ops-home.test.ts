@@ -70,6 +70,16 @@ describe("owner operations Home", () => {
     const threads = Array.from({ length: 40 }, (_, index) => ({ title: `t${index}`, state: "idle", since: index }));
     const text = JSON.stringify(buildSlackOpsHomeView({ snapshot: snapshot(), threads }).blocks);
     expect(text).toContain("e mais 25");
+    expect(text).not.toContain("40+");
+  });
+
+  it("shows the count as a floor when the read hit its limit", () => {
+    const threads = Array.from({ length: 40 }, (_, index) => ({ title: `t${index}`, state: "idle", since: index }));
+    const text = JSON.stringify(
+      buildSlackOpsHomeView({ snapshot: snapshot(), threads, threadsTruncated: true }).blocks,
+    );
+    expect(text).toContain("Threads abertas* (40+");
+    expect(text).toContain("e mais 25+");
   });
 
   it("recognises only a refresh tap on a Home view", () => {

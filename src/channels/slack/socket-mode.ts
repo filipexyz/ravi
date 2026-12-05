@@ -79,6 +79,7 @@ import {
   buildSlackOpsHomeView,
   addOpsHomeRecipient,
   opsHomeThreadsFromSummaries,
+  SLACK_OPS_HOME_THREAD_READ_LIMIT,
   readOpsHomeRecipients,
   removeOpsHomeRecipient,
   slackOpsHomeRefreshFromEnvelope,
@@ -1872,6 +1873,7 @@ export class SlackSocketModeService {
     const snapshot = this.opsSnapshotCache.snapshot;
     let threads: SlackOpsHomeThread[] | null = null;
     let threadsError: string | null = null;
+    let threadsTruncated = false;
     try {
       const routerConfig = this.getRouterConfig();
       const routeAccountId = this.options.routeAccountId ?? this.options.accountId;
@@ -1888,9 +1890,11 @@ export class SlackSocketModeService {
         threadsError = "a sessão da sua DM ainda não existe (ela nasce na primeira mensagem)";
       } else {
         // The parent session may hold threads of other accounts or instances: only this app's own are shown.
-        const records = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey), {
-          limit: 500,
-        }).filter(
+        const page = listSlackThreadLifecyclesByParent(slackThreadParentSessionKey(session.sessionKey), {
+          limit: SLACK_OPS_HOME_THREAD_READ_LIMIT,
+        });
+        threadsTruncated = page.length >= SLACK_OPS_HOME_THREAD_READ_LIMIT;
+        const records = page.filter(
           (record) => record.accountId === this.options.accountId && aliases.scopedAliases.includes(record.instanceId),
         );
         threads = opsHomeThreadsFromSummaries(records.map(summarizeSlackThread));
@@ -1906,6 +1910,7 @@ export class SlackSocketModeService {
       snapshot,
       threads,
       threadsError,
+      threadsTruncated,
       ...(agent ? { agentName: agent.name ?? agent.id } : {}),
     });
   }

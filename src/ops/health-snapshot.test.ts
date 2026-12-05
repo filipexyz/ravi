@@ -1,5 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { isBridgeQueueItem, opsHealthAlerts, readOpsHealthSnapshot, type OpsMachineHealth } from "./health-snapshot.js";
+import { INELIGIBLE_STATUSES } from "../runtime/credential-pool.js";
+import type { RuntimeCredentialStatus } from "../runtime/credential-types.js";
+import {
+  credentialIsUsable,
+  isBridgeQueueItem,
+  opsHealthAlerts,
+  readOpsHealthSnapshot,
+  type OpsMachineHealth,
+} from "./health-snapshot.js";
 
 const machine = (overrides: Partial<OpsMachineHealth> = {}): OpsMachineHealth => ({
   load1: 1,
@@ -69,6 +77,23 @@ describe("ops health snapshot", () => {
         credentials: [{ label: "a", provider: "claude", status: "unknown", returnsAt: null }],
       }),
     ).toEqual([]);
+  });
+
+  it("agrees with the credential selector on every status", () => {
+    const statuses: RuntimeCredentialStatus[] = [
+      "healthy",
+      "cooldown",
+      "exhausted",
+      "invalid",
+      "needs_reauth",
+      "disabled",
+      "unknown",
+    ];
+    for (const status of statuses) {
+      expect(credentialIsUsable(status)).toBe(!INELIGIBLE_STATUSES.has(status));
+    }
+    expect(credentialIsUsable("unknown")).toBe(true);
+    expect(credentialIsUsable("exhausted")).toBe(false);
   });
 
   it("raises nothing when everything is normal", () => {

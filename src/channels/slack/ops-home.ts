@@ -23,6 +23,8 @@ export const SLACK_OPS_HOME_METADATA_PREFIX = "ravi.home.ops.v1:";
 export const SLACK_OPS_HOME_REFRESH_ACTION_ID = "ravi_home_refresh";
 /** Threads listed on the Home; the rest is counted. */
 export const SLACK_OPS_HOME_MAX_THREADS = 15;
+/** Thread records read per Home; at this many the count is shown as a floor ("500+"). */
+export const SLACK_OPS_HOME_THREAD_READ_LIMIT = 500;
 
 const SECTION_TEXT_MAX = 2900;
 const TITLE_MAX = 90;
@@ -42,6 +44,8 @@ export interface SlackOpsHomeInput {
   snapshot: OpsHealthSnapshot;
   threads: SlackOpsHomeThread[] | null;
   threadsError?: string | null;
+  /** The read hit its limit: there may be more threads than counted. */
+  threadsTruncated?: boolean;
   agentName?: string;
   /** IANA zone used to print the clock; defaults to America/Sao_Paulo. */
   timeZone?: string;
@@ -87,7 +91,12 @@ export function buildSlackOpsHomeView(input: SlackOpsHomeInput): SlackHomeView {
   blocks.push({ type: "divider", block_id: "ravi_ops_divider_queue" });
   blocks.push(section("ravi_ops_queue", queueText(snapshot)));
   blocks.push({ type: "divider", block_id: "ravi_ops_divider_threads" });
-  blocks.push(section("ravi_ops_threads", threadsText(input.threads, input.threadsError ?? null, snapshot.takenAt)));
+  blocks.push(
+    section(
+      "ravi_ops_threads",
+      threadsText(input.threads, input.threadsError ?? null, snapshot.takenAt, input.threadsTruncated === true),
+    ),
+  );
   blocks.push({ type: "divider", block_id: "ravi_ops_divider_credentials" });
   blocks.push(section("ravi_ops_credentials", credentialsText(snapshot, timeZone)));
 
@@ -160,7 +169,12 @@ const STATE_LABEL: Record<string, string> = {
   idle: "parada",
 };
 
-function threadsText(threads: SlackOpsHomeThread[] | null, error: string | null, now: number): string {
+function threadsText(
+  threads: SlackOpsHomeThread[] | null,
+  error: string | null,
+  now: number,
+  truncated = false,
+): string {
   if (!threads) return `*Threads abertas*\n_Não li as threads agora${error ? `: ${escape(cut(error, 200))}` : ""}._`;
   if (threads.length === 0) return "*Threads abertas*\nNenhuma thread aberta.";
   const order = ["attention", "interrupted", "running", "waiting", "idle"];
@@ -171,7 +185,8 @@ function threadsText(threads: SlackOpsHomeThread[] | null, error: string | null,
     .filter((state) => counts.get(state))
     .map((state) => `${counts.get(state)} ${STATE_LABEL[state] ?? state}`)
     .join(" · ");
-  const lines = [`*Threads abertas* (${threads.length}: ${summary})`];
+  const total = truncated ? `${threads.length}+` : String(threads.length);
+  const lines = [`*Threads abertas* (${total}: ${summary})`];
   for (const thread of sorted.slice(0, SLACK_OPS_HOME_MAX_THREADS)) {
     const label = STATE_LABEL[thread.state] ?? thread.state;
     const wait = thread.state === "waiting" && thread.waitKind ? ` (${escape(thread.waitKind)})` : "";
@@ -180,7 +195,9 @@ function threadsText(threads: SlackOpsHomeThread[] | null, error: string | null,
     lines.push(`• ${titleText}: ${label}${wait} há ${formatAge(now - thread.since)}`);
   }
   if (threads.length > SLACK_OPS_HOME_MAX_THREADS) {
-    lines.push(`_e mais ${threads.length - SLACK_OPS_HOME_MAX_THREADS}; a lista toda em \`ravi sessions threads\`_`);
+    lines.push(
+      `_e mais ${threads.length - SLACK_OPS_HOME_MAX_THREADS}${truncated ? "+" : ""}; a lista toda em \`ravi sessions threads\`_`,
+    );
   }
   return lines.join("\n");
 }
