@@ -1241,6 +1241,67 @@ describe("permissions request: who may still decide, with two owners, and what t
     expect(String(refused.message)).toContain("Running an agent's contacts in its own sandbox");
   });
 
+  // The answer to a closed request comes from its stored cause, whoever closed it and whichever call reads it.
+  registerOwnerCommand({
+    command: "test.owner-cause",
+    describe: () => ({ title: "Test", lines: ["test"], scope: "test", applied: "done" }),
+    held: () => false,
+    apply: () => ({ changed: true }),
+  });
+  const askOwnerCommand = () =>
+    runWithContext({ agentId: "main", sessionName: "main", suppressCliOutput: true }, () =>
+      sendOwnerRequest(
+        "test owner-cause",
+        { profile: "owner-command", command: "test.owner-cause", target: "t-cause", pins: {} },
+        { execute: true },
+      ),
+    ).catch((error: unknown) => error) as Promise<Record<string, any>>;
+
+  for (const [route, call, unreachable] of [
+    ["permissions request", () => ask(), "FULL_ACCESS_APPROVER_UNREACHABLE"],
+    ["owner command", askOwnerCommand, "OWNER_APPROVER_UNREACHABLE"],
+  ] as const) {
+    it(`a replacement closed by a transport failure is reported as one by both calls (${route})`, async () => {
+      reachable = () => [ownerA.id];
+      const aGate = gate();
+      holdFor.set(ownerA.id, aGate.promise);
+      const first = call();
+      await tick();
+      // A stops being the owner; the repeat offers the plan to B, whose channel is down.
+      removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+      reachable = () => [ownerB.id];
+      failFor.add(ownerB.id);
+      const repeat = await call();
+      expect(repeat).toMatchObject({ code: unreachable });
+      // A's late transport answer is an error too; the first call follows the replacement and reads its cause.
+      failFor.add(ownerA.id);
+      aGate.open();
+      const original = await first;
+      expect(original).toMatchObject({ code: unreachable, exitCode: repeat.exitCode });
+      if (route === "owner command") {
+        expect(original.details?.retryable).toBe(true);
+        expect(repeat.details?.retryable).toBe(true);
+      }
+      expect(listOpenGrantRequests(Date.now())).toEqual([]);
+    });
+  }
+
+  it("a request whose first prompt failed and whose owner lost the tag before the next one is closed for the owner, not for the channel", async () => {
+    reachable = () => [ownerA.id];
+    const second = recorderChannel("eligibility-channel");
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    failFor.add(ownerA.id);
+    const first = ask();
+    await tick();
+    // The first prompt fails; before the second channel is tried, A stops being the owner.
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    aGate.open();
+    const answer = await first;
+    expect(second).toEqual([]);
+    expect(answer).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED" });
+  });
+
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
     // A is the grantee; the executor lacks admin, so the plan is not already in place.
     const own = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });

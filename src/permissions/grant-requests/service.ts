@@ -135,6 +135,9 @@ const deliveringRequests = new Map<string, Set<string>>();
  */
 const replacedBy = new Map<string, string>();
 
+/** The stored cause of a request closed because none of its deliveries was confirmed (a transport failure). */
+const NO_DELIVERY_CONFIRMED = "no delivery was confirmed";
+
 export class GrantRequestError extends Error {
   constructor(
     readonly code: GrantRequestErrorCode,
@@ -503,6 +506,8 @@ export async function requestGrant(
   if (superseded) replacedBy.set(superseded, request.id);
 
   const failures: string[] = [];
+  // A target skipped because its person can no longer decide is not a transport failure.
+  let skippedForEligibility = false;
   const pendingContacts = new Set(grantorContactIds);
   deliveringRequests.set(request.id, pendingContacts);
   try {
@@ -514,6 +519,7 @@ export async function requestGrant(
       // Who may decide is read again before every prompt: an earlier send may have waited long
       // enough for this person to lose the owner tag (or for the grantee to become an owner).
       if (!canDecideNow(request.plan, target.contact.contactId, decidingOwnerContactIds())) {
+        skippedForEligibility = true;
         failures.push(`${target.adapter.channel}: ${target.contact.contactId} can no longer decide this request`);
         if (!targets.slice(index + 1).some((next) => next.contact.contactId === target.contact.contactId)) {
           pendingContacts.delete(target.contact.contactId);
@@ -551,7 +557,7 @@ export async function requestGrant(
     deliveringRequests.delete(request.id);
   }
 
-  return answerFromStore(request.id, input.plan, false, failures, dependencies);
+  return answerFromStore(request.id, input.plan, false, failures, dependencies, new Set(), skippedForEligibility);
 }
 
 /**
@@ -573,12 +579,12 @@ function answerFromStore(
   failures: readonly string[],
   dependencies: GrantRequestServiceDependencies,
   followed: ReadonlySet<string> = new Set(),
+  skippedForEligibility = false,
 ): RequestGrantResult {
   expireGrantRequests(dependencies.now());
   let current = getGrantRequest(requestId);
   if (!current) throw new GrantRequestError("closed", `Request ${requestId} is gone; nothing is pending.`);
   const recorded = listGrantRequestDeliveries(requestId);
-  let closedHereFor: string | null = null;
   if (current.status === "pending") {
     const owners = decidingOwnerContactIds();
     const requestPlan = current.plan;
@@ -587,8 +593,14 @@ function answerFromStore(
       canDecideNow(requestPlan, contactId, owners),
     );
     if (live.length > 0 || goingOut) return { request: current, deliveries: live, reused };
-    const cause = recorded.length === 0 ? "no delivery was confirmed" : "nobody it was sent to can still decide it";
-    if (failGrantRequest(requestId, cause, dependencies.now())) closedHereFor = cause;
+    // A transport failure only when nothing went out, nothing is still going out, and no target was
+    // skipped because its person lost the right to decide; otherwise the people it went to cannot decide.
+    const stillGoingOut = (deliveringRequests.get(requestId)?.size ?? 0) > 0;
+    const cause =
+      recorded.length === 0 && !stillGoingOut && !skippedForEligibility
+        ? NO_DELIVERY_CONFIRMED
+        : "nobody it was sent to can still decide it";
+    failGrantRequest(requestId, cause, dependencies.now());
     // Lost to a concurrent decision, expiry or close: read what won.
     current = getGrantRequest(requestId) ?? current;
   }
@@ -600,21 +612,18 @@ function answerFromStore(
   if (next && !followed.has(next)) {
     return answerFromStore(next, plan, true, [], dependencies, new Set([...followed, requestId]));
   }
-  // Only a close this call made by its own failed deliveries reports those failures; any other
-  // close (a repeat, a lost owner, an expiry, a failed apply) is reported by its stored cause.
-  const ownFailures = closedHereFor === "no delivery was confirmed" ? failures : [];
-  throw closedRequestError(current, recorded.length, ownFailures);
+  // The answer comes from the stored cause, whoever closed it: a transport failure is reported as one
+  // (retryable), with this call's failures when they are the ones that closed it; any other close (a
+  // repeat, a lost owner, an expiry, a failed apply) is reported as closed.
+  throw closedRequestError(current, followed.size === 0 ? failures : []);
 }
 
-function closedRequestError(
-  request: GrantRequestRecord,
-  deliveredCount: number,
-  ownFailures: readonly string[],
-): GrantRequestError {
-  if (deliveredCount === 0 && ownFailures.length > 0) {
+function closedRequestError(request: GrantRequestRecord, localFailures: readonly string[]): GrantRequestError {
+  if (request.status === "failed" && !request.decidedByContactId && request.reason === NO_DELIVERY_CONFIRMED) {
+    const detail = localFailures.length > 0 ? localFailures.join("; ") : "the channel did not confirm it";
     return new GrantRequestError(
       "undeliverable",
-      `The owner exists but no delivery was confirmed (${ownFailures.join("; ")}); request ${request.id} is closed.`,
+      `The owner exists but no delivery was confirmed (${detail}); request ${request.id} is closed.`,
       {
         nextStep:
           "The request is closed. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
