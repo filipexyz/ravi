@@ -79,17 +79,15 @@ way out), an open question (`THREAD_DECISIONS_PENDING`), a pending return
 
 Slack does not let an app's slash command run inside a thread. The commands act
 on the session of the DM or channel they are typed in, and name a thread by
-argument (`close <thread>`, `stop <thread>`). The control of one thread, where
-it is, is on its card: the root card of a thread Ravi opened carries **Fechar**
-and **Parar** (not once the thread is closed). Each asks Slack's own
-confirmation first and then runs the same command as `close <thread>` or `stop
-<thread>`, with the same authority, for the thread whose card was clicked.
+argument (`status <thread>`, `close <thread>`, `stop <thread>`). Closing and
+stopping a thread are these typed commands and nothing else: the card of a thread
+carries no Fechar or Parar button, and the "..." menu of a message carries no close
+or stop shortcut. They were taken out because nobody used them, and each was a
+second way to the same command.
 
-The "..." menu of any message in a thread carries three **message shortcuts**,
-when the operator creates them in the app (`ravi_status_thread`,
-`ravi_close_thread`, `ravi_stop_thread`): status of the thread, close it, stop its
-turn. Status answers at once. Close and stop ask first, on a private card with
-Confirm and Cancel, and run only when Confirm is pressed.
+The "..." menu of any message in a thread carries one **message shortcut**, when the
+operator creates it in the app (`ravi_status_thread`): the status of the thread,
+answered at once and privately.
 
 ## Invariants
 
@@ -194,73 +192,49 @@ values, never code.
 - An unexpected failure MUST be answered with a retry message and MUST NOT
   expose the error text.
 
-### Thread card buttons
+### Retired thread controls
 
-- The buttons MUST be on the root card of a thread Ravi opened (`ravi sessions
-  create-thread`, and every re-render of that card) and nowhere else: the card
-  builder takes `controls` as an opt-in, so a card of another kind (a cloud run's)
-  MUST NOT get them. A closed thread MUST NOT show them. Each button MUST ask
-  Slack's own confirmation before the click is sent, and MUST carry no thread id.
-- A click is a `block_actions` interaction with action id `ravi_thread_close` or
-  `ravi_thread_stop`, published by the runner on `ravi.inbound.interaction` with
-  `routeAccountId` (the scope routes are matched in, as for a slash command). A
-  consumer in its own queue group (`ravi-slack-thread-controls`) MUST turn it
-  into the engine command `close <ts>` or `stop <ts>`; no other interaction MUST
-  be touched, and an interaction with no arrival time or a `ts` that is not a
-  Slack timestamp MUST NOT run.
-- The person MUST be the Slack user id of the interaction payload, resolved to a
-  contact like a typed command's. The thread MUST be the clicked card's own
-  message, looked up among the threads of the session the clicked chat resolves
-  to and opened in the clicked chat (a Slack `ts` is only unique within a channel,
-  so another channel's thread of the same session with the same root MUST NOT
-  answer): a card MUST NOT name a thread of another chat's session.
-- The same engine decides, so the freshness window, the authority (`modify` on the
-  session and the CLI's capability) and the audit are a typed command's; the
-  audit row MUST record `surface: "button"`. The answer MUST be ephemeral,
-  through the click's `response_url`, and MUST say `replace_original: false`: on a
-  button's `response_url` Slack replaces the message the button is on when the
-  field is missing, and a close has already refreshed the card to "closed", so an
-  answer that does not say it overwrites the card with one line. Only the
-  confirmation card of a message shortcut (its own ephemeral message) is answered
-  with `replace_original: true`. A click Slack delivers twice (same envelope
-  id) MUST be answered once.
+- The card of a thread MUST NOT carry a Fechar or a Parar button, in any state, and
+  the card builder MUST NOT take a `controls` option. Closing and stopping MUST be
+  reachable only as the typed commands `close <thread>` and `stop <thread>`; the
+  message shortcuts `ravi_close_thread` and `ravi_stop_thread` and the confirmation
+  cards they sent MUST NOT exist.
+- Slack keeps what it already posted: a card that still shows a button, a shortcut
+  still registered in the Slack app and a confirmation card left on screen can be
+  tapped. A consumer in its own queue group (`ravi-slack-thread-controls`) MUST answer
+  a tap on one of the retired ids (`ravi_thread_close`, `ravi_thread_stop`,
+  `ravi_confirm_close_thread`, `ravi_confirm_stop_thread`, `ravi_cancel_thread_action`,
+  and the callbacks `ravi_close_thread` and `ravi_stop_thread`) with ONE private
+  answer that names the typed command and says nothing was done, through the tap's
+  `response_url` with `replace_original: false` (on a button's `response_url` Slack
+  replaces the message the button is on when the field is missing). It MUST NOT run
+  any command, close or interrupt anything, or read the thread. A tap with no
+  `response_url` handle MUST be dropped. A tap Slack delivers twice (same envelope
+  id) MUST be answered once. No other interaction MUST be touched. This consumer
+  only guides: it can be deleted once no card of the old kind remains in a chat.
 
 ### Message shortcuts
 
-- A shortcut is a `message_action` interaction the runner publishes on
+- The shortcut is a `message_action` interaction the runner publishes on
   `ravi.inbound.interaction`, carrying the `callback_id` the app declares for it
-  (`callbackId`) and nothing of the message's own text. A consumer in its own
-  queue group (`ravi-slack-thread-shortcuts`) MUST read only the three callback
-  ids above and the buttons of its own confirmation card (`ravi_confirm_close_thread`,
-  `ravi_confirm_stop_thread`, `ravi_cancel_thread_action`); no other interaction
-  MUST be touched. A tap with no arrival time, or whose thread is not a Slack
-  timestamp, MUST NOT run.
+  (`callbackId`) and nothing of the message's own text. A consumer in its own queue
+  group (`ravi-slack-thread-shortcuts`) MUST read only `ravi_status_thread`; no other
+  interaction MUST be touched. A tap with no arrival time, or whose thread is not a
+  Slack timestamp, MUST NOT run.
 - The thread MUST be the root of the thread the message is in (`thread_ts`, or
   the message's own `ts` when it starts one), looked up among the threads of the
   session the chat resolves to and opened in the chat it was used in: a shortcut
   MUST NOT name a thread of another chat's session, nor another channel's thread
   of the same session with the same root `ts`. The person MUST be the Slack user id of the payload, resolved
   to a contact; nothing typed or written in the message is read.
-- `status` MUST run the engine command `status <ts>`. `close` and `stop` MUST NOT
-  change anything when picked: they MUST send a private card with Confirm and
-  Cancel, and the engine command (`close <ts>`, `stop <ts>`) MUST run only when
-  Confirm is pressed. Authority MUST be read when it runs, by the same engine as a
-  typed command: `modify` on the session and the CLI's capability. A shortcut that
-  arrived more than 60 seconds after it was picked MUST NOT ask.
-- A confirmation click MUST be read only from the chat of its card or from a DM
-  with the app (a `D` conversation, where Slack puts the card when it will not
-  show it in the chat); a click from any other conversation MUST NOT run.
-- The confirmation card MUST carry only the thread and the time it was asked (in
-  the button value, a hint the click checks and never an authority), and MUST NOT
-  name a person. A confirmation asked more than ten minutes ago, or stamped more
-  than a minute in the future, MUST NOT run: the card says it expired.
+- `status` MUST run the engine command `status <ts>`, with the same authority, freshness
+  window and audit as a typed command.
 - Every answer MUST be private to the person and in the thread: an ephemeral
   card where they are (`ravi.outbound.deliver` with `privateTo` and `threadId`,
   the path approval cards use), or their DM with the app when Slack refuses that.
   A shortcut's own `response_url` posts at channel level, where a person looking
   at a thread does not see it, so it MUST be used only when the card could not be
-  sent, and for the confirmation card's own click (replacing the card with the
-  answer).
+  sent.
 - The audit row MUST record `surface: "shortcut"`. A tap Slack delivers twice
   (same envelope id) MUST be answered once.
 
@@ -269,8 +243,8 @@ values, never code.
 - Every command that reaches the daemon, including the refused and the static,
   MUST publish `ravi.audit.chat_command` (the engine's, one topic for every
   channel) with `channel: "slack"`, the contact, the Slack user as `actorId`, the
-  chat as `chatId`, the envelope id as `requestId`, `surface` (`command`,
-  `button` or `shortcut`), the session, the subcommand,
+  chat as `chatId`, the envelope id as `requestId`, `surface` (`command` or
+  `shortcut`), the session, the subcommand,
   the decision (`allowed`, `denied`, `info`, `error`) and a result code. It MUST
   NOT carry the text typed, a thread name, the `response_url` or any token. A
   failed audit publish MUST NOT fail the command. What the runner refuses
@@ -300,25 +274,17 @@ feature alone, with no change planned here:
 - Slack shows an ephemeral message in a thread only when the thread already has
   replies (`chat.postEphemeral` with `thread_ts`). A shortcut picked on the first
   message of a thread nobody has answered yet may get no visible card; the
-  `/ravi` command, or the buttons on the thread's card, work there.
-- A shortcut's confirmation is a private card and not a modal. A modal has to be
-  opened within three seconds of the tap, by whoever holds a Slack Web client with
-  the right to open views: today only the runner does, and the daemon, where the
-  engine runs, reaches Slack through the credential broker for message sends only.
-  Moving to a modal means changing that authority, and is a decision of its own.
-- The confirmation card does not name the thread (the daemon looks the thread up
-  only when it runs). It sits in the thread it is about; in the DM fallback, where
-  Slack refused to show it in the chat, it is only as clear as that DM.
+  `/ravi` command works there.
 - `/ravi status <word>` used to ignore the word. It now names a thread.
 - A typed command names a thread by any of its names (name, request id, root
   `ts`) among every thread of the session of the chat, so a root `ts` copied from
   another channel of the same session names that channel's thread. Shortcuts and
-  buttons are tighter: they name the thread by the chat they were used in.
-- The chat scope that shortcuts and buttons use (a thread by the channel it was used in
-  and its root `ts`) only fits a root-`ts` ref. `close idle` closes by request id, which that
-  scope would not find, so it stays unscoped. Today no button or shortcut runs it (they build
-  `close <ts>` and `stop <ts>`), but the rule that the scope comes from the surface would
-  break silently if one ever did.
+  the shortcut is tighter: it names the thread by the chat it was used in.
+- The chat scope that the shortcut uses (a thread by the channel it was used in and its
+  root `ts`) only fits a root-`ts` ref. `close idle` closes by request id, which that
+  scope would not find, so it stays unscoped. Today no shortcut runs it (it builds
+  `status <ts>`), but the rule that the scope comes from the surface would break
+  silently if one ever did.
 
 ## Out of scope for this feature
 
