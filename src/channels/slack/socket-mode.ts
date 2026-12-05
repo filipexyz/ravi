@@ -31,7 +31,8 @@ import {
   RouteSessionAgentConflictError,
 } from "../../router/index.js";
 import { isExplicitSessionAttach } from "../../router/route-sticky-attach.js";
-import { evaluateOwnerDmGuard } from "../owner-dm-guard.js";
+import { evaluateOwnerDmGuard, isSharedOwnerSessionKey } from "../owner-dm-guard.js";
+import { carryOwnerSlackIdentity, recordSlackInstanceTeam } from "./owner-identity-carry.js";
 import { pendingReviewEvents } from "../pending-review-event.js";
 import { resolveSubscriptionPrecedence } from "../subscription-precedence.js";
 import {
@@ -1725,6 +1726,22 @@ export class SlackSocketModeService {
     }
   }
 
+  /** Records this instance's workspace so the owner's identity can be carried between instances of it. */
+  private recordInstanceTeam(teamId: string): void {
+    try {
+      const aliases = resolveSlackInstanceAliases(
+        this.getRouterConfig(),
+        this.options.instanceId ?? this.options.accountId,
+      ).scopedAliases;
+      recordSlackInstanceTeam(aliases, teamId);
+    } catch (error) {
+      log.warn("Slack instance workspace could not be recorded", {
+        accountId: this.options.accountId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private async resolveLocalBotIdentity(): Promise<SlackLocalBotIdentity | null> {
     if (this.localBotIdentity) return this.localBotIdentity;
     if (this.localBotIdentityInFlight) return this.localBotIdentityInFlight;
@@ -1755,6 +1772,7 @@ export class SlackSocketModeService {
         }
         const identity: SlackLocalBotIdentity = { botId, userId, teamId };
         this.localBotIdentity = identity;
+        this.recordInstanceTeam(teamId);
         this.nextLocalBotIdentityAttemptAt = 0;
         return identity;
       })
@@ -2079,6 +2097,29 @@ export class SlackSocketModeService {
     });
   }
 
+  /**
+   * Tells the person who wrote that the message was received and is waiting for review, once per pending sender or
+   * chat (the first time it is held). Without it, a held message looks like a bot that does not work. The text names
+   * no identifier, rule or person: only that it is waiting and that the answer comes when it is released.
+   */
+  private async noticeHeldSender(message: SlackNormalizedMessage): Promise<void> {
+    if (message.senderKind !== "user") return;
+    try {
+      await this.webClient.postMessage({
+        channel: message.channelId,
+        ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
+        text: SLACK_HELD_FOR_REVIEW_NOTICE,
+      });
+    } catch (error) {
+      // The message stays held either way; a notice that did not go out changes nothing else.
+      log.warn("Slack held-for-review notice did not go out", {
+        accountId: this.options.accountId,
+        channelId: message.channelId,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    }
+  }
+
   private async holdSlackSenderForReview(input: {
     message: SlackNormalizedMessage;
     accountId: string;
@@ -2104,6 +2145,7 @@ export class SlackSocketModeService {
       isGroup: input.isGroup,
     });
     if (!isNew) return;
+    await this.noticeHeldSender(input.message);
     // Same events the omni path emits for a new pending sender or chat.
     for (const event of pendingReviewEvents({
       channel: "slack",
@@ -2330,15 +2372,32 @@ export class SlackSocketModeService {
     let ownerSessionBlocked = false;
     if (!isGroup && matched) {
       const landingSessionKey = previewCommittedSessionKey(matched, { threadId: routeThreadId });
+      const senderUserId = message.slackUserId ?? message.userId;
+      const resolveSender = () =>
+        resolveSlackActorIdentity({
+          chatId: canonicalChat.id,
+          instanceAliases,
+          platformUserId: senderUserId,
+          senderKind: message.senderKind,
+        }).contactId;
+      let senderContactId = resolveSender();
+      if (!senderContactId && message.senderKind !== "bot" && isSharedOwnerSessionKey(landingSessionKey)) {
+        // The owner writing to a new Slack app of the same workspace: carry the owner's verified identity here
+        // (src/channels/slack/owner-identity-carry.ts). Anyone else stays unknown and is held below.
+        const carried = carryOwnerSlackIdentity({
+          instanceId,
+          instanceAliases: instanceAliases.scopedAliases,
+          platformUserId: senderUserId,
+          // Bounded wait (auth.test timeout) only on this path: an unknown sender's DM to the owner's session.
+          localTeamId: message.localTeamId ?? (await this.resolveLocalBotIdentity())?.teamId,
+          senderTeamId: message.userTeamId ?? message.originTeamId,
+        });
+        if (carried.linked) senderContactId = resolveSender();
+      }
       const ownerGuard = evaluateOwnerDmGuard({
         peerKind,
         sessionKey: landingSessionKey,
-        senderContactId: resolveSlackActorIdentity({
-          chatId: canonicalChat.id,
-          instanceAliases,
-          platformUserId: message.slackUserId ?? message.userId,
-          senderKind: message.senderKind,
-        }).contactId,
+        senderContactId,
       });
       if (ownerGuard.blocked) {
         ownerSessionBlocked = true;
@@ -2914,6 +2973,10 @@ function hasSlackBotInstallationProof(input: {
   if (input.authorizationsPresent) return input.authorizedTeamIds.includes(input.localTeamId);
   return input.legacyInstallationTeamIds.length === 1 && input.legacyInstallationTeamIds[0] === input.localTeamId;
 }
+
+/** What a person whose Slack message was held for review reads, once (spec channels/owner-dm-guard). */
+export const SLACK_HELD_FOR_REVIEW_NOTICE =
+  "Recebi sua mensagem. Ela está aguardando a liberação de quem administra este Ravi; assim que for liberada, eu respondo por aqui.";
 
 function slackTeamProvenance(message: SlackNormalizedMessage): Record<string, unknown> {
   return {

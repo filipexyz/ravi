@@ -94,6 +94,26 @@ wherever it runs, shared session or not, a group included (spec
   owner contact blocked: the DM is held (`non_owner_dm_to_owner_session`) whatever the grace period says. The guard
   never writes the grace clock.
 
+## The owner on a new Slack instance
+
+- Slack identities stay scoped to the receiving instance; there is no cross-instance fallback when resolving who
+  someone is. When an unknown sender's DM would land in the shared session, the Slack adapter MAY carry the owner's
+  identity to this instance (`src/channels/slack/owner-identity-carry.ts`), and only when every one of these holds:
+  the receiving instance knows its own workspace (`auth.test` team_id), Slack says the sender belongs to that same
+  workspace (`user_team`/origin team), the sender's user id is an identity of a contact tagged owner on ANOTHER
+  instance whose recorded workspace is the same team, exactly one owner contact matches, and the identity on this
+  instance is free. It never matches the receiving instance's own aliases or the legacy empty scope, never moves an
+  identity that belongs to someone else, and never reads text. Otherwise nothing is linked and the DM is held as
+  before. The link is recorded with reason `owner_same_slack_workspace`.
+- Each Slack instance records its workspace (`slack_instance_teams`) when `auth.test` resolves.
+
+## The held sender is told once
+
+- When a Slack message is held for review for the first time (a new pending sender or chat), the person who wrote
+  reads one short notice in the same conversation: the message was received and is waiting for release by whoever
+  administers this Ravi. It names no identifier, rule, owner or reason. It is sent once per pending entry, never to a
+  bot, and a notice that fails to go out changes nothing else.
+
 ## The owner's turn
 
 - The owner's verified message counts as the operator's turn in the shared
