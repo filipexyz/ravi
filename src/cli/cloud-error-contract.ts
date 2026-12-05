@@ -52,8 +52,10 @@ export function commandOperation(group: string, command: string): string {
 /** Map provider/auth failures into the global CLI exit taxonomy without losing their stable code. */
 export function cloudErrorToContractError(op: string, error: CloudAuthError): ContractError {
   const refusal = consoleRefusalOf(error);
+  // A refusal the Console named is projected from its closed fields alone: the message of the HTTP response (which can
+  // start with any "safe local" prefix, "Console request failed." included) is neither the title nor a source of issues.
   const baseIssues =
-    error.code === "PAYLOAD_INVALID" ? payloadInvalidIssues(error.message, error.issues) : error.issues;
+    error.code === "PAYLOAD_INVALID" && !refusal ? payloadInvalidIssues(error.message, error.issues) : error.issues;
   // The refusal's own field joins the issues the error already has; it is never dropped for them.
   const refusalIssue =
     refusal?.field !== undefined ? { path: [refusal.field], code: refusal.reason, message: refusal.reason } : undefined;
@@ -68,7 +70,12 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
   const turnLink = turnLinkErrorCopy(error);
   const turnRefusal = turnRefusalErrorCopy(error);
   const headline =
-    turnRefusal?.message ?? turnLink?.message ?? connectorTurn?.message ?? publicMessage(error.code, error.message);
+    turnRefusal?.message ??
+    turnLink?.message ??
+    connectorTurn?.message ??
+    (refusal && error.code === "PAYLOAD_INVALID"
+      ? "Console request input was invalid."
+      : publicMessage(error.code, error.message));
   const message = refusal ? `${headline} ${describeConsoleRefusal(refusal)}` : headline;
   return new ContractError(
     op,
@@ -80,7 +87,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         ? CONTRACT_EXIT_POLICY
         : CONTRACT_EXIT_ERROR,
     {
-      ...cloudFailureDiagnostic(op, error, message),
+      ...cloudFailureDiagnostic(op, error, message, refusal !== undefined),
       ...{
         retryable: isRetryableCloudAuthError(error),
         ...(error.status !== undefined ? { status: error.status } : {}),
@@ -101,7 +108,13 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
  * contracted causes cross this boundary; untyped fetch/provider text has no
  * provenance here and is represented by a marker, not copied into cause.
  */
-function cloudFailureDiagnostic(op: string, error: CloudAuthError, message: string): ErrorDiagnostic {
+function cloudFailureDiagnostic(
+  op: string,
+  error: CloudAuthError,
+  message: string,
+  /** The message of this HTTP response was replaced by the Console's projected refusal: its body is discarded, always marked. */
+  remoteRefusal = false,
+): ErrorDiagnostic {
   const messages: string[] = [];
   const seen = new Set<CloudAuthError>();
   let current: unknown = error;
@@ -124,11 +137,15 @@ function cloudFailureDiagnostic(op: string, error: CloudAuthError, message: stri
       connectorTurnCopy(current)?.message;
     const projected = current === error ? message : (local ?? publicMessage(current.code, current.message));
     messages.push(projected);
+    const discardedRemoteBody = remoteRefusal && current === error;
     const projectedSource =
-      local !== undefined ||
-      current.code === "DOMAIN_SETUP_REQUIRED" ||
-      (current.code === "PAYLOAD_INVALID" && sanitizePayloadInvalidMessage(current.message) !== undefined);
-    if (!projectedSource && current.message !== projected) messages.push("[redacted:provider.body]");
+      !discardedRemoteBody &&
+      (local !== undefined ||
+        current.code === "DOMAIN_SETUP_REQUIRED" ||
+        (current.code === "PAYLOAD_INVALID" && sanitizePayloadInvalidMessage(current.message) !== undefined));
+    if (discardedRemoteBody || (!projectedSource && current.message !== projected)) {
+      messages.push("[redacted:provider.body]");
+    }
     current = safeDiagnosticField(current, "cause");
   }
   if (current instanceof ContractError) {
