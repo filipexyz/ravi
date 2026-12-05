@@ -83,7 +83,7 @@ import {
   type SlackThreadLifecycleRecord,
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
-import { getLatestSessionTurn, getSessionTurn } from "../../session-trace/session-trace-db.js";
+import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
@@ -145,6 +145,7 @@ import { claimThreadCardState, releaseThreadCardState, threadCardStateKey } from
 import {
   decideThreadAutoClose,
   THREAD_AUTOCLOSE_CARD_NOTE,
+  THREAD_AUTOCLOSE_LOOKBACK_TURNS,
   THREAD_AUTOCLOSE_PER_TICK,
 } from "../../threads/autoclose.js";
 import {
@@ -893,7 +894,8 @@ async function reconcileThreadAutoClose(
 ): Promise<boolean> {
   if (record.status !== "open" || !record.childSessionKey || budget.closes <= 0) return false;
   const childSessionKey = record.childSessionKey;
-  const turn = getLatestSessionTurn(childSessionKey);
+  const recentTurns = listLatestSessionTurns(childSessionKey, 1 + THREAD_AUTOCLOSE_LOOKBACK_TURNS);
+  const turn = recentTurns[0] ?? null;
   const health = getThreadTurnHealth(record.requestId);
   const action = decideThreadAutoClose({
     now,
@@ -901,6 +903,11 @@ async function reconcileThreadAutoClose(
     automationRun: isChildRunSurfaceRef(record.requestId),
     turn,
     turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
+    // Only the turns a silent wake could hide the delivery behind are read, and only when the latest is one.
+    earlierTurns:
+      turn?.outputState === "silent"
+        ? recentTurns.slice(1).map((earlier) => ({ turn: earlier, origin: readThreadTurnOrigin(earlier.turnId) }))
+        : undefined,
     lastReturnAt: getThreadReturnWatch(record.requestId)?.lastReturnAt ?? null,
     decisionSince: (since) =>
       listDecisions({ type: "thread", id: record.requestId }).some((decision) => decision.createdAt >= since),

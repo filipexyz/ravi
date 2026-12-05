@@ -38,7 +38,19 @@ export const THREAD_AUTOCLOSE_PER_TICK = 25;
 /** Card note of a thread that closed by itself. */
 export const THREAD_AUTOCLOSE_CARD_NOTE = "Concluída: entregou o resultado ao pai e não espera nada.";
 
-export type ThreadAutoCloseTurn = Pick<SessionTurnRecord, "turnId" | "status" | "startedAt" | "completedAt">;
+export type ThreadAutoCloseTurn = Pick<SessionTurnRecord, "turnId" | "status" | "startedAt" | "completedAt"> & {
+  /** `silent` when the turn emitted nothing to anyone (`session_turns.output_state`). */
+  outputState?: SessionTurnRecord["outputState"];
+};
+
+/** Turns that ended before the latest one, newest first, each with its recorded origin. */
+export interface ThreadAutoCloseEarlierTurn {
+  turn: ThreadAutoCloseTurn;
+  origin: TurnOrigin | null;
+}
+
+/** How many turns before the latest one the rule looks back over silent wakes. */
+export const THREAD_AUTOCLOSE_LOOKBACK_TURNS = 5;
 
 export interface ThreadAutoCloseInput {
   now: number;
@@ -49,6 +61,11 @@ export interface ThreadAutoCloseInput {
   turn: ThreadAutoCloseTurn | null;
   /** `turn_provenance.origin` of that turn; null when not recorded. */
   turnOrigin: TurnOrigin | null;
+  /**
+   * The turns before the latest, newest first (at most THREAD_AUTOCLOSE_LOOKBACK_TURNS). Read only to see
+   * through silent runtime wakes that came after the delivery; absent means the latest turn is the only one.
+   */
+  earlierTurns?: readonly ThreadAutoCloseEarlierTurn[];
   /** When the thread last sent its parent a return (report, close --return); null when never. */
   lastReturnAt: number | null;
   /** The thread opened a decision at or after `since` (also a return). */
@@ -88,22 +105,46 @@ function isDelegatedOrigin(origin: TurnOrigin | null): boolean {
   return origin !== null && origin !== "human" && origin !== "unknown";
 }
 
+/**
+ * A turn that ended well, said nothing to anyone and was not a person's: a wake the runtime sent after the
+ * delivery (a finished background job, a notice). It delivers nothing and asks for nothing, so it neither
+ * delivers the thread nor keeps it from being delivered. A silent turn of a person still counts as theirs.
+ */
+function isSilentWake(turn: ThreadAutoCloseTurn, origin: TurnOrigin | null): boolean {
+  return turn.status === "complete" && turn.completedAt !== null && turn.outputState === "silent" && origin !== "human";
+}
+
 /** Pure decision. The reconciliation applies it and the close re-checks decisions and triggers atomically. */
 export function decideThreadAutoClose(input: ThreadAutoCloseInput): ThreadAutoCloseAction {
   if (!input.threadOpen) return none("closed");
   if (input.automationRun) return none("automation_run");
-  const turn = input.turn;
-  if (!turn) return none("no_turn");
-  if (turn.completedAt === null) return none("turn_running");
-  if (turn.status !== "complete") return none("turn_not_complete");
-  if (!isDelegatedOrigin(input.turnOrigin)) return none("person_turn");
+  const latest = input.turn;
+  if (!latest) return none("no_turn");
+  if (latest.completedAt === null) return none("turn_running");
+  if (latest.status !== "complete") return none("turn_not_complete");
+  // The turn that delivered, seen through the silent wakes that ran after it (a finished background job
+  // wakes the thread once the report is sent: without this the thread never closes).
+  let turn: ThreadAutoCloseTurn = latest;
+  let turnOrigin = input.turnOrigin;
+  let lookedBack = 0;
+  for (const earlier of input.earlierTurns ?? []) {
+    const returned = input.lastReturnAt !== null && input.lastReturnAt >= turn.startedAt;
+    if (returned || input.decisionSince(turn.startedAt) || !isSilentWake(turn, turnOrigin)) break;
+    if (++lookedBack > THREAD_AUTOCLOSE_LOOKBACK_TURNS) break;
+    if (earlier.turn.completedAt === null) return none("turn_running");
+    if (earlier.turn.status !== "complete") return none("turn_not_complete");
+    turn = earlier.turn;
+    turnOrigin = earlier.origin;
+  }
+  if (!isDelegatedOrigin(turnOrigin)) return none("person_turn");
   const returnedInTurn = input.lastReturnAt !== null && input.lastReturnAt >= turn.startedAt;
   if (!returnedInTurn && !input.decisionSince(turn.startedAt)) return none("no_return");
   if (input.wait) return none("waiting");
   if (input.otherActiveTrigger) return none("trigger");
   if (input.queuedPrompt) return none("queued");
   if (input.attention) return none("attention");
-  const deliveredAt = Math.max(turn.completedAt, returnedInTurn ? input.lastReturnAt! : turn.completedAt);
+  // The idle time runs from the end of the latest turn, wakes included.
+  const deliveredAt = Math.max(latest.completedAt, returnedInTurn ? input.lastReturnAt! : latest.completedAt);
   if (input.now - deliveredAt < THREAD_AUTOCLOSE_IDLE_MS) return none("idle");
   return { kind: "close", turnId: turn.turnId, deliveredAt };
 }

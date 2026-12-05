@@ -804,6 +804,20 @@ export function getLatestSessionTurn(sessionKey: string, since = 0): SessionTurn
   return row ? rowToSessionTurn(row) : null;
 }
 
+/** The session's latest turns, newest first. */
+export function listLatestSessionTurns(sessionKey: string, limit: number): SessionTurnRecord[] {
+  const rows = getDb()
+    .prepare(`
+      SELECT *
+      FROM session_turns
+      WHERE session_key = ?
+      ORDER BY started_at DESC, turn_id DESC
+      LIMIT ?
+    `)
+    .all(sessionKey, Math.max(1, Math.floor(limit))) as SessionTurnRow[];
+  return rows.map(rowToSessionTurn);
+}
+
 /**
  * Events for a single turn, in trace order.
  *
