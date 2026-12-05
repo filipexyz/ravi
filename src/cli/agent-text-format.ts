@@ -4,7 +4,6 @@
  * of control characters, so a value never breaks the "fact on the first line" shape.
  */
 
-import { stripVTControlCharacters } from "node:util";
 import { redactSecretsInText } from "./redaction.js";
 
 export type Rec = Record<string, unknown>;
@@ -29,18 +28,90 @@ export function one(value: unknown, max = 240): string {
   return cut(flatten(raw), max);
 }
 
-/** A complete 8-bit CSI (`U+009B` params intermediates final) or 8-bit OSC (`U+009D` … BEL/ST): dropped whole. */
-const C1_SEQUENCE =
-  /\u009b[\u0030-\u003f]*[\u0020-\u002f]*[\u0040-\u007e]|\u009d[^\u0007\u009c\u001b]*(?:\u0007|\u009c|\u001b\\)/g;
+/** The first character after a CSI that starts at `from` (params, intermediates, final), or -1 when it does not end. */
+function csiEnd(raw: string, from: number): number {
+  let i = from;
+  while (i < raw.length && inRange(raw.charCodeAt(i), 0x30, 0x3f)) i++;
+  while (i < raw.length && inRange(raw.charCodeAt(i), 0x20, 0x2f)) i++;
+  return i < raw.length && inRange(raw.charCodeAt(i), 0x40, 0x7e) ? i + 1 : -1;
+}
 
 /**
- * Terminal controls out of a value, never the text between them. A well-formed 8-bit sequence (`U+009B 31m`) goes
- * whole, so the `31m` never stays as text (review of #1383, B12: "versão 2.4.1" printed as "versão 31m2.4.10m");
- * a lone C1 control goes alone before the VT stripper, which reads U+009F as an introducer and would eat the next
- * character (`a\u009fc` keeps the `c`).
+ * The first character after a two-character escape or an nF escape (`ESC ( B`) that starts at `from`, or -1. The single
+ * finals are those `stripVTControlCharacters` dropped (digits, `A-P`, `R-T`, `Z`, `c`, `f-n`, `q`, `r`, `t`, `y`,
+ * `=`, `>`, `<`, `~`), so a lone ESC before ordinary text never eats a letter of it.
+ */
+function escapeEnd(raw: string, from: number): number {
+  let i = from;
+  while (i < raw.length && inRange(raw.charCodeAt(i), 0x20, 0x2f)) i++;
+  if (i >= raw.length) return -1;
+  const final = raw.charCodeAt(i);
+  if (i > from) return inRange(final, 0x30, 0x7e) ? i + 1 : -1;
+  return /[\dA-PR-TZcf-nqrty=><~]/.test(raw[i] as string) ? i + 1 : -1;
+}
+
+function inRange(code: number, low: number, high: number): boolean {
+  return code >= low && code <= high;
+}
+
+/**
+ * Terminal controls out of a value, never the text between them, in one pass over the value (security review of
+ * #1383, B1: the previous 8-bit OSC regex backtracked over every U+009D, so 40 thousand of them in a contact's
+ * message took seconds per message). A complete CSI (`ESC [` or `U+009B`, params, intermediates, final) or OSC
+ * (`ESC ]` or `U+009D`, body, then BEL, `U+009C` or `ESC \`) goes whole, so the `31m` of `U+009B 31m` never stays as
+ * text (review of #1383, B12). An incomplete one loses only its introducer. A lone C1 control goes alone (`a\u009fc`
+ * keeps the `c`); U+0085 (NEL) is the callers' line break and stays. Every character is read a bounded number of
+ * times: a scan that stops at a CSI or escape introducer never passes another introducer, and an OSC with no
+ * terminator records where its body ends, so no later OSC inside that body scans it again.
  */
 export function stripControlSequences(raw: string): string {
-  return stripVTControlCharacters(raw.replace(C1_SEQUENCE, "").replace(/[\u0080-\u0084\u0086-\u009f]/g, ""));
+  const kept: string[] = [];
+  let plainFrom = 0;
+  // Every OSC that starts before this index ends without a terminator (same stop as the last failed scan).
+  let oscFailsBefore = -1;
+  const oscEnd = (from: number): number => {
+    if (from < oscFailsBefore) return -1;
+    let i = from;
+    while (i < raw.length) {
+      const code = raw.charCodeAt(i);
+      if (code === 0x07 || code === 0x9c) return i + 1;
+      if (code === 0x1b) {
+        if (raw.charCodeAt(i + 1) === 0x5c) return i + 2;
+        break;
+      }
+      i++;
+    }
+    oscFailsBefore = i;
+    return -1;
+  };
+  let i = 0;
+  while (i < raw.length) {
+    const code = raw.charCodeAt(i);
+    let end = -1;
+    if (code === 0x1b) {
+      const next = raw.charCodeAt(i + 1);
+      end = next === 0x5b ? csiEnd(raw, i + 2) : next === 0x5d ? oscEnd(i + 2) : escapeEnd(raw, i + 1);
+      if (end < 0) end = i + 1;
+    } else if (code === 0x9b) {
+      end = csiEnd(raw, i + 1);
+      if (end < 0) end = i + 1;
+    } else if (code === 0x9d) {
+      end = oscEnd(i + 1);
+      if (end < 0) end = i + 1;
+    } else if (inRange(code, 0x80, 0x9f) && code !== 0x85) {
+      end = i + 1;
+    }
+    if (end < 0) {
+      i++;
+      continue;
+    }
+    if (i > plainFrom) kept.push(raw.slice(plainFrom, i));
+    i = end;
+    plainFrom = end;
+  }
+  if (plainFrom === 0) return raw;
+  if (plainFrom < raw.length) kept.push(raw.slice(plainFrom));
+  return kept.join("");
 }
 
 function flatten(raw: string): string {
@@ -99,15 +170,24 @@ export const QUOTE_MARK = "│ ";
  */
 export function quoted(value: string, empty = "(vazio)"): string {
   // Controls go before the redactor runs, so `rctx_AB\x1b[0mCD` is one token when it is redacted (review N2).
-  const text = redactSecretsInText(
-    stripControlSequences(value.replace(/\u0085/g, "\n"))
-      .replace(/\r\n?|[\u000b\u000c\u2028\u2029]/g, "\n")
-      .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, ""),
-  ).replace(/\n+$/, "");
+  const text = trimTrailingNewlines(
+    redactSecretsInText(
+      stripControlSequences(value.replace(/\u0085/g, "\n"))
+        .replace(/\r\n?|[\u000b\u000c\u2028\u2029]/g, "\n")
+        .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, ""),
+    ),
+  );
   return (text.length > 0 ? text : empty)
     .split("\n")
     .map((line) => `${QUOTE_MARK}${line}`)
     .join("\n");
+}
+
+/** Trailing line breaks off, by a loop: `/\n+$/` rescans every run of line breaks from each of its characters (B1). */
+function trimTrailingNewlines(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x0a) end--;
+  return end === text.length ? text : text.slice(0, end);
 }
 
 /** `HH:MM:SSZ` of an epoch in milliseconds, or null when it is not a usable instant. */

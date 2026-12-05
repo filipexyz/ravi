@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { hasAgentTextRenderer, renderAgentSuccessText } from "./agent-text.js";
 import { isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
-import { one, QUOTE_MARK, quoted } from "./agent-text-format.js";
+import { free, one, QUOTE_MARK, quoted } from "./agent-text-format.js";
 import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from "../runtime/skill-visibility.js";
 
 // Fixture secrets are assembled at run time so secret scanners never see a literal token in this public repo.
@@ -1069,5 +1069,187 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
       expect(renderAgentSuccessText("sessions trace", JSON.stringify(trace), { [flag]: true })).toBeNull();
     }
     expect(renderAgentSuccessText("sessions trace", JSON.stringify(trace), {})).not.toBeNull();
+  });
+});
+
+describe("fatia 2: reviews of 4da0a75", () => {
+  const N = 65_536;
+  // Built at run time: no token-shaped literal in the repository (GitGuardian, 05/12).
+  const BASIC = ["Ba", "sic"].join("");
+  const SECRET = ["zq9", "Xw2", "Lm7"].join("");
+
+  const adversarial: Array<[string, string]> = [
+    ...Array.from({ length: 0x20 }, (_, k): [string, string] => {
+      const ch = String.fromCharCode(0x80 + k);
+      return [`U+${(0x80 + k).toString(16).toUpperCase().padStart(4, "0")} × ${N}`, ch.repeat(N)];
+    }),
+    ["ESC without a terminator", "\u001b".repeat(N)],
+    ["ESC [ without a final", "\u001b[".repeat(N / 2)],
+    ["ESC ] without a terminator", "\u001b]".repeat(N / 2)],
+    ["ESC ( without a final", "\u001b(".repeat(N / 2)],
+    ["long CSI without a final", `\u001b[${"0".repeat(N)}`],
+    ["long 8-bit CSI without a final", `\u009b${"0;".repeat(N / 2)}`],
+    ["long OSC without a terminator", `\u001b]${"a".repeat(N)}`],
+    ["long 8-bit OSC without a terminator", `\u009d${"a".repeat(N)}`],
+    ["8-bit OSC introducers and stray ESC", "\u009d\u001b".repeat(N / 2)],
+    ["line breaks before text", `${"\n".repeat(N)}x`],
+    ["text then line breaks", `x${"\n".repeat(N)}`],
+    ["runs of line breaks", "\n\n\nx".repeat(N / 4)],
+    ["spaces", ` ${" ".repeat(N)}x`],
+    ["repeated Bearer", `${BEARER} `.repeat(N / 7)],
+    ["Bearer then a long run without a digit", `${BEARER} ${"a".repeat(N)}`],
+    ["repeated Authorization", "Authorization: ".repeat(N / 15)],
+    ["Authorization then a long value", `Authorization: ${"a".repeat(N)}`],
+    ["Authorization then spaces", `Authorization: ${BEARER}${" ".repeat(N)}`],
+    ["repeated ctx_", "ctx_".repeat(N / 4)],
+    ["repeated rctx_", "rctx_ ".repeat(N / 6)],
+    ["repeated sk-", "sk-".repeat(N / 3)],
+    ["sk- then dashes", `sk-${"-".repeat(N)}`],
+  ];
+
+  it("B1 (security): cleaning and redaction take milliseconds on 65 thousand adversarial characters", () => {
+    for (const [label, value] of adversarial) {
+      const started = performance.now();
+      one(value);
+      free(value);
+      quoted(value);
+      const elapsed = performance.now() - started;
+      // The 8-bit OSC regex took seconds here (3.2 s for 40 thousand U+009D); a linear pass takes a few ms.
+      if (elapsed > 250) throw new Error(`${label}: ${Math.round(elapsed)} ms`);
+    }
+  });
+
+  it("B1 (security): a read of twenty such messages answers in well under a second", () => {
+    const messages = Array.from({ length: 20 }, (_, k) => ({
+      id: k,
+      role: "user",
+      text: "\u009d".repeat(40_000),
+    }));
+    const started = performance.now();
+    render("sessions read", { ...read, messages });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("B1 (security): sequences still go whole and lone controls alone after the rewrite", () => {
+    expect(one("a\u009b31mb\u009b0m")).toBe("ab");
+    expect(one("a\u009d0;title\u0007b")).toBe("ab");
+    expect(one("a\u001b]8;;https://x\u001b\\link\u001b]8;;\u001b\\b")).toBe("alinkb");
+    expect(one("a\u001b(Bb\u001b7c")).toBe("abc");
+    expect(one("a\u009fc")).toBe("ac");
+    expect(one("a\u009dsem fim")).toBe("asem fim");
+    expect(one("a\u001b[31")).toBe("a[31");
+    expect(quoted("linha\n\n\n")).toBe(`${QUOTE_MARK}linha`);
+  });
+
+  it("N1 (security): an Authorization value is redacted in its JSON, = and Basic forms", () => {
+    const forms = [
+      `{"Authorization": "${BEARER} ${SECRET}"}`,
+      `authorization=${BEARER} ${SECRET}`,
+      `Authorization: ${BASIC} ${SECRET}`,
+      `Proxy-Authorization: ${SECRET}`,
+      `'Authorization':'${SECRET}'`,
+    ];
+    for (const form of forms) {
+      expect(free(form)).not.toContain(SECRET);
+      expect(quoted(form)).not.toContain(SECRET);
+      expect(free(form)).toContain("[REDACTED]");
+    }
+    expect(free(`Authorization: ${BASIC} ${SECRET}`)).toBe(`Authorization: ${BASIC} [REDACTED]`);
+    expect(free("Authorization header missing")).toBe("Authorization header missing");
+  });
+
+  it("N1 (correctness): apps run renders only a completed answer", () => {
+    for (const status of ["running", "blocked", "queued"])
+      expect(renderAgentSuccessText("apps run", JSON.stringify({ ...appsRun, status }), {})).toBeNull();
+  });
+
+  it("N2: the trace footer names the flags that load prompts and blobs", () => {
+    const text = render("sessions trace", trace);
+    for (const flag of ["--show-system-prompt", "--show-user-prompt", "--raw", "--include-stream"])
+      expect(text).toContain(flag);
+    expect(text).not.toContain("prompts, payloads e blobs saem com --json");
+  });
+
+  it("N3: sessions read names a chat or metadata fallback on the first line", () => {
+    const chat = render("sessions read", { ...read, transcript: { available: true, source: "chat-db-chat-id" } });
+    expect(chat.split("\n")[0]).toContain("do mesmo chat e agente (a sessão main não tem histórico próprio)");
+    const meta = render("sessions read", { ...read, transcript: { available: true, source: "message-metadata" } });
+    expect(meta.split("\n")[0]).toContain("dos metadados de mensagem");
+    expect(render("sessions read", read).split("\n")[0]).toContain("da sessão main");
+  });
+
+  it("N4/N5: daemon status without PM2 does not claim a state", () => {
+    const text = render("daemon status", { ...daemonStatus, pm2Available: false });
+    const [first] = text.split("\n");
+    expect(first).toContain("daemon ravi: estado não lido (PM2 indisponível)");
+    expect(first).not.toContain("online");
+    expect(text).toContain("PM2 indisponível: estado dos processos não lido");
+    expect(render("daemon status", daemonStatus)).not.toContain("PM2 indisponível");
+  });
+
+  it("N4: daemon logs warns when PM2 exited with an error", () => {
+    expect(render("daemon logs", { ...daemonLogs, pm2Status: 1 })).toContain("AVISO: o PM2 saiu com 1");
+    expect(render("daemon logs", daemonLogs)).not.toContain("o PM2 saiu");
+  });
+
+  it("N4: the inventory warns of grants on blocked contacts and inert owner tags", () => {
+    const text = render("permissions inventory", {
+      ...inventory,
+      data: {
+        ...inventory.data,
+        owners: { withOwnerTag: 1, inertOwnerTag: 2 },
+        chatGrants: { ...inventory.data.chatGrants, onBlockedOrOptedOut: 3 },
+      },
+    });
+    expect(text).toContain("AVISO: 3 grant(s) em contato bloqueado ou que saiu");
+    expect(text).toContain("AVISO: 2 tag(s) de dono sem efeito");
+    const plain = render("permissions inventory", inventory);
+    expect(plain).not.toContain("contato bloqueado");
+    expect(plain).not.toContain("tag(s) de dono sem efeito");
+  });
+
+  it("N4: sessions read says when the history is unavailable", () => {
+    const text = render("sessions read", {
+      ...read,
+      messages: [],
+      totalMessages: 0,
+      transcript: { available: false, reason: "No runtime session" },
+    });
+    expect(text).toContain("histórico indisponível: No runtime session");
+  });
+
+  it("N6: skills show keeps a long skill name whole, and a name too long for a line keeps the JSON", () => {
+    const long = "n".repeat(120);
+    expect(render("skills show", { skill: { ...skillShow.skill, name: long } }).split("\n")[0]).toBe(`# ${long}`);
+    expect(
+      renderAgentSuccessText(
+        "skills show",
+        JSON.stringify({ skill: { ...skillShow.skill, name: "n".repeat(250) } }),
+        {},
+      ),
+    ).toBeNull();
+  });
+
+  it("N7: a daemon warning and a skill description are redacted", () => {
+    const warning = render("daemon status", {
+      ...daemonStatus,
+      warnings: [`falha Authorization: ${BEARER} ${SECRET}`],
+    });
+    expect(warning).not.toContain(SECRET);
+    const list = render("skills list", {
+      ...skillsList,
+      items: [{ name: "x", description: `use Authorization: ${BEARER} ${SECRET}` }],
+    });
+    expect(list).not.toContain(SECRET);
+  });
+
+  it("N8: cron list says the tag filter and a partial visibility", () => {
+    const first = render("cron list", {
+      ...cronList,
+      filters: { scope: "agent", agentId: "main", visibility: "scoped", tag: "x" },
+    }).split("\n")[0];
+    expect(first).toContain('tag "x"');
+    expect(first).toContain("visibilidade parcial");
+    expect(render("cron list", cronList).split("\n")[0]).not.toContain("visibilidade parcial");
   });
 });

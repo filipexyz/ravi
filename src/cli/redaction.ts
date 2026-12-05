@@ -220,22 +220,26 @@ function isStandalonePath(value: string): boolean {
 
 /**
  * Context keys (`rctx_`), context ids (`ctx_`), bearer tokens and API tokens inside free text, replaced by a visible
- * marker. An `Authorization: Bearer` header value is always redacted; a bare bearer token needs at least 16
- * characters and a digit, so prose such as "the bearer token expired" stays as written (review of #1383).
+ * marker. An `Authorization` header value is always redacted, whatever its scheme (`Bearer`, `Basic`, `Token` or
+ * none) and however it is written (`Authorization: …`, `"Authorization": "…"`, `authorization=…`); a bare bearer
+ * token needs at least 16 characters and a digit, so prose such as "the bearer token expired" stays as written
+ * (review of #1383).
  */
 export function redactSecretsInText(value: string): string {
   return value
     .replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]")
     .replace(TEXT_CONTEXT_ID_PATTERN, "[REDACTED:ctx]")
-    .replace(TEXT_AUTHORIZATION_HEADER_PATTERN, "$1Bearer [REDACTED]")
+    .replace(TEXT_AUTHORIZATION_HEADER_PATTERN, "$1$2[REDACTED]")
     .replace(TEXT_BEARER_TOKEN_PATTERN, "Bearer [REDACTED]")
     .replace(API_TOKEN_PATTERN, "[REDACTED:token]");
 }
 
 const TEXT_CONTEXT_ID_PATTERN = /\bctx_[A-Za-z0-9_-]{8,}/g;
-// Same token alphabet as BEARER_TOKEN_PATTERN. An `Authorization:` header redacts any value (review of #1383, N6:
-// a 26-letter value stayed readable); bare "Bearer" needs 16+ characters and a digit, so prose keeps its words.
-const TEXT_AUTHORIZATION_HEADER_PATTERN = /\b(Authorization\s*:\s*)Bearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+// An `Authorization` header redacts any value (review of #1383, N6: a 26-letter value stayed readable), in its JSON,
+// `=` and `Basic` forms too (security review of 4da0a75, N1). The value runs to the next space, quote, comma or
+// semicolon. Bare "Bearer" needs 16+ characters and a digit, so prose keeps its words.
+const TEXT_AUTHORIZATION_HEADER_PATTERN =
+  /\b(Authorization["']?\s*[:=]\s*["']?)((?:Bearer|Basic|Token)\s+)?[^\s"',;]+/gi;
 const TEXT_BEARER_TOKEN_PATTERN = /\bBearer\s+(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{16,}=*/gi;
 
 function sanitizePublicString(value: string): string {

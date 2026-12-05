@@ -162,9 +162,12 @@ The canonical failure value is a `ContractError` and its envelope:
 - Agent-turn text (the readable form of a read that `--json` returns whole) is
   not diagnostic egress: its reader is the same agent that receives the same
   bytes through `--json`. It redacts context keys, context ids, API tokens,
-  `Authorization: Bearer` header values and bearer tokens of 16+ characters
-  with a digit (`src/cli/redaction.ts`, `redactSecretsInText`) as defense in
-  depth. It MUST NOT run the diagnostic redactor over quoted content: that
+  `Authorization` header values (any scheme, in header, JSON and `=` forms)
+  and bearer tokens of 16+ characters with a digit (`src/cli/redaction.ts`,
+  `redactSecretsInText`) as defense in depth. Its cleaning of third-party
+  text MUST take time linear in the length of the value (one pass for
+  terminal control sequences, no backtracking regex over attacker-chosen
+  characters): a contact's message must not make a read slow. It MUST NOT run the diagnostic redactor over quoted content: that
   redactor removes the rest of a line after the word "bearer" and every URL
   query, which rewrites prose, skills and logs the agent asked to read.
 - CLI text, exported tools, gateway, remote relay and client error envelopes

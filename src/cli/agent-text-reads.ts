@@ -113,8 +113,18 @@ const renderRead: Renderer = (p) => {
   if (!messages.every((message) => str(message.role) && typeof message.text === "string")) return null;
   const session = isRec(p.session) ? (str(p.session.name) ?? str(p.session.sessionKey)) : null;
   const total = count(p.totalMessages);
+  // Without a history of its own, the read falls back to the same chat and agent, or to message metadata: the first
+  // line says whose messages these are (correctness review of 4da0a75, N3).
+  const source = isRec(p.transcript) ? p.transcript.source : null;
+  const whose = !session
+    ? ""
+    : source === "chat-db-chat-id"
+      ? ` do mesmo chat e agente (a sessão ${one(session, 120)} não tem histórico próprio)`
+      : source === "message-metadata"
+        ? ` dos metadados de mensagem (a sessão ${one(session, 120)} não tem histórico próprio)`
+        : ` da sessão ${one(session, 120)}`;
   const lines = [
-    `${messages.length}${total !== null ? ` de ${total}` : ""} mensagem(ns)${session ? ` da sessão ${one(session, 120)}` : ""}${messages.length > 0 ? " (da mais antiga para a mais nova)" : ""}`,
+    `${messages.length}${total !== null ? ` de ${total}` : ""} mensagem(ns)${whose}${messages.length > 0 ? " (da mais antiga para a mais nova)" : ""}`,
   ];
   // `--visibility` asked for the skill catalog of the session: only that part of the runtime parameters is printed.
   const params = isRec(p.session) && isRec(p.session.runtimeSessionParams) ? p.session.runtimeSessionParams : null;
@@ -232,13 +242,13 @@ const renderTrace: Renderer = (p, input) => {
       if (str(finding.hint)) lines.push(`  dica: ${free(finding.hint, 240)}`);
     }
   }
-  lines.push(
-    isRec(p.explanation)
-      ? "prompts, payloads e blobs saem com --json"
-      : "prompts, payloads e blobs saem com --json; o diagnóstico, com --explain",
-  );
+  lines.push(isRec(p.explanation) ? TRACE_MORE : `${TRACE_MORE}; o diagnóstico, com --explain`);
   return lines;
 };
+
+// `--json` alone does not load prompts nor blobs: each comes with its own flag (correctness review of 4da0a75, N2).
+const TRACE_MORE =
+  "prompts com --show-system-prompt ou --show-user-prompt; payloads e blobs brutos com --raw; stream com --include-stream";
 
 // --------------------------------------------------------------------------------------------------------- self whoami
 
@@ -308,8 +318,12 @@ const renderWhoami: Renderer = (p) => {
 
 // ------------------------------------------------------------------------------------------------------- daemon status
 
-function processLine(label: string, proc: Rec): string {
-  const parts = [`${label}: ${one(proc.status ?? (proc.online === true ? "online" : "?"), 30)}`];
+function processLine(label: string, proc: Rec, pm2Read: boolean): string {
+  // Without PM2 the status is a default, not a reading (correctness review of 4da0a75, N5).
+  const status = pm2Read
+    ? one(proc.status ?? (proc.online === true ? "online" : "?"), 30)
+    : "estado não lido (PM2 indisponível)";
+  const parts = [`${label}: ${status}`];
   const version = str(proc.runningVersion);
   if (version)
     parts.push(
@@ -333,8 +347,9 @@ function processLine(label: string, proc: Rec): string {
 const renderDaemonStatus: Renderer = (p) => {
   if (!isRec(p.ravi) || !str(p.ravi.status)) return null;
   const runtime = isRec(p.runtime) ? p.runtime : {};
-  const lines = [processLine("daemon ravi", p.ravi)];
-  if (isRec(runtime.channels)) lines.push(processLine("canais ravi-channels", runtime.channels));
+  const pm2Read = p.pm2Available !== false;
+  const lines = [processLine("daemon ravi", p.ravi, pm2Read)];
+  if (isRec(runtime.channels)) lines.push(processLine("canais ravi-channels", runtime.channels, pm2Read));
   if (str(runtime.alignment)) lines.push(`alinhamento daemon/canais/CLI: ${one(runtime.alignment, 40)}`);
   if (isRec(runtime.cli) && str(runtime.cli.version)) lines.push(`CLI: versão ${one(runtime.cli.version, 40)}`);
   if (isRec(p.infrastructure))
@@ -358,7 +373,7 @@ const renderDaemonStatus: Renderer = (p) => {
   // The top-level list already gathers the warnings of both processes: print each distinct warning once, in order.
   const seen = new Set<string>();
   for (const warning of warnings) {
-    const text = one(isRec(warning) ? (warning.message ?? JSON.stringify(warning)) : warning, 300);
+    const text = free(isRec(warning) ? (warning.message ?? JSON.stringify(warning)) : warning, 300);
     if (seen.has(text)) continue;
     seen.add(text);
     lines.push(`AVISO: ${text}`);
@@ -389,7 +404,7 @@ const renderDaemonLogs: Renderer = (p) => {
 const renderAppsRun: Renderer = (p) => {
   // A failed operation never reaches this renderer: the router answers it without stdout and the app error contract
   // turns it into an error envelope (review N2). Anything but a completed answer with both streams keeps the JSON.
-  if (!str(p.appId) || !str(p.operation) || !str(p.status) || p.ok !== true) return null;
+  if (!str(p.appId) || !str(p.operation) || p.status !== "completed" || p.ok !== true) return null;
   if (typeof p.stdout !== "string" || typeof p.stderr !== "string") return null;
   const exit = typeof p.exitCode === "number" ? ` exit ${p.exitCode}` : "";
   const lines = [
@@ -444,6 +459,8 @@ function skillShowCall(skillName: string, input: Rec): string | null {
   return parts.join(" ");
 }
 
+const SKILL_NAME_MAX = 200;
+
 const renderSkillShow: Renderer = (p, input) => {
   // `--raw` asked for the bytes of one file (often redirected to a file): no frame around them.
   if (input.raw === true) return null;
@@ -452,7 +469,10 @@ const renderSkillShow: Renderer = (p, input) => {
   // `--file` (and `--raw` with it) asked for one file of the skill: that file is the answer, not the SKILL.md (review B1).
   const file = p.file === undefined ? null : p.file;
   if (file !== null && (!isRec(file) || !str(file.path) || typeof file.content !== "string")) return null;
-  const name = one(skill.name, 80);
+  // The `# <name>` line is the identity the loaded-skill detection reads: never cut it; a name too long for one line
+  // keeps the JSON (correctness review of 4da0a75, N6).
+  if (Array.from(one(skill.name, Number.POSITIVE_INFINITY)).length > SKILL_NAME_MAX) return null;
+  const name = one(skill.name, Number.POSITIVE_INFINITY);
   const label = str(skill.pluginName) ? `${one(skill.pluginName, 60)}:${name}` : name;
   const call = skillShowCall(skill.name as string, input);
   const auxiliary = file !== null && file.path !== "SKILL.md";
@@ -493,7 +513,7 @@ const renderSkillsList: Renderer = (p) => {
   for (const item of items) {
     const name = str(item.pluginName) ? `${one(item.pluginName, 60)}:${one(item.name, 80)}` : one(item.name, 80);
     // The first line of the description says what the skill is for; the rest is in `skills show`.
-    const description = typeof item.description === "string" ? one(item.description.split("\n")[0], 160) : "";
+    const description = typeof item.description === "string" ? free(item.description.split("\n")[0], 160) : "";
     lines.push(`- ${name}${description ? ` — ${description}` : ""}`);
   }
   if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand))
@@ -545,7 +565,12 @@ const renderCronList: Renderer = (p) => {
   const items = p.items as Rec[];
   const total = count(p.total) ?? items.length;
   const filters = isRec(p.filters) ? p.filters : {};
-  const scope = str(filters.agentId) ? ` do agente ${one(filters.agentId, 60)}` : "";
+  // A tag filter or a scoped listing is not the whole set: the first line says so (correctness review of 4da0a75, N8).
+  const scope = [
+    str(filters.agentId) ? ` do agente ${one(filters.agentId, 60)}` : "",
+    str(filters.tag) ? ` · tag ${q(filters.tag, 60)}` : "",
+    filters.visibility === "scoped" ? " · visibilidade parcial: pode omitir crons que você não vê" : "",
+  ].join("");
   if (items.length === 0) return [`nenhum cron${scope} (total ${total})`];
   const lines = [`${items.length} de ${total} cron(s)${scope}`];
   for (const job of items) {
