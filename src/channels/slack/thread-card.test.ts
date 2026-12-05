@@ -6,8 +6,6 @@ import {
   parseSlackDecisionAnswerValue,
   SLACK_DECISION_ANSWER_ACTION_ID,
   slackThreadCardDecisions,
-  SLACK_THREAD_CLOSE_ACTION_ID,
-  SLACK_THREAD_STOP_ACTION_ID,
   splitSlackThreadBrief,
 } from "./thread-card.js";
 
@@ -202,55 +200,45 @@ describe("Slack thread card", () => {
     expect(JSON.stringify(card)).not.toContain("\\\\n");
   });
 
-  describe("Fechar and Parar", () => {
+  describe("Fechar and Parar are not on the card", () => {
     const BRIEF = "Estudar o Knowledge.\nLer a skill e explicar o fluxo.";
 
-    function buttonsOf(blocks: readonly Record<string, unknown>[]) {
-      const actions = blocks.find((block) => block.type === "actions") as
-        | { block_id: string; elements: Array<Record<string, unknown>> }
-        | undefined;
-      return actions;
+    /** Every button on a card, wherever it sits. */
+    function buttonIds(blocks: readonly Record<string, unknown>[]): string[] {
+      return blocks.flatMap((block) =>
+        Array.isArray(block.elements)
+          ? (block.elements as Array<{ action_id?: string }>).flatMap((element) =>
+              element.action_id ? [element.action_id] : [],
+            )
+          : [],
+      );
     }
 
-    it("puts both buttons under the card of a Ravi thread, each behind Slack's own confirmation", () => {
-      const card = buildSlackThreadCard(BRIEF, { status: "open", controls: true });
+    it("has no controls block and no Fechar or Parar button in any state: closing and stopping are `/ravi close` and `/ravi stop`", () => {
+      for (const status of ["open", "reopened", "waiting", "closed"] as const) {
+        const card = buildSlackThreadCard(BRIEF, { status, note: "x" });
 
-      validateSlackBlockKitMessage(card);
-      validateSlackBlockKitMessage({ text: card.text, blocks: card.fallbackBlocks });
-      expect(card.blocks.map((block) => block.type)).toEqual(["card", "actions"]);
-      expect(card.fallbackBlocks.at(-1)?.type).toBe("actions");
-      const actions = buttonsOf(card.blocks);
-      expect(actions?.block_id).toBe("ravi_thread_controls");
-      expect(actions?.elements.map((element) => element.action_id)).toEqual([
-        SLACK_THREAD_CLOSE_ACTION_ID,
-        SLACK_THREAD_STOP_ACTION_ID,
-      ]);
-      for (const element of actions?.elements ?? []) {
-        expect(element.type).toBe("button");
-        expect(element.confirm).toMatchObject({ confirm: { type: "plain_text" }, deny: { type: "plain_text" } });
-        // The click names the thread by the card's own message, so the button carries nothing else.
-        expect(element.value).toBe("thread");
+        validateSlackBlockKitMessage(card);
+        validateSlackBlockKitMessage({ text: card.text, blocks: card.fallbackBlocks });
+        expect(card.blocks.map((block) => block.type)).toEqual(["card"]);
+        expect(card.blocks.some((block) => block.block_id === "ravi_thread_controls")).toBe(false);
+        expect(buttonIds(card.blocks)).toEqual([]);
+        expect(buttonIds(card.fallbackBlocks)).toEqual([]);
+        expect(JSON.stringify(card)).not.toContain("ravi_thread_close");
+        expect(JSON.stringify(card)).not.toContain("ravi_thread_stop");
+        expect(JSON.stringify(card)).not.toContain('"Fechar"');
+        expect(JSON.stringify(card)).not.toContain('"Parar"');
       }
-      expect(buttonsOf(card.fallbackBlocks)).toEqual(actions);
     });
 
-    it("keeps them on every state that is not closed, and drops them from a closed one", () => {
-      for (const status of ["open", "reopened", "waiting"] as const) {
-        const card = buildSlackThreadCard(BRIEF, { status, controls: true, note: "x" });
-        expect(buttonsOf(card.blocks)).toBeDefined();
-        expect(buttonsOf(card.fallbackBlocks)).toBeDefined();
-      }
-      const closed = buildSlackThreadCard(BRIEF, { status: "closed", controls: true, note: "Resultado" });
-      expect(buttonsOf(closed.blocks)).toBeUndefined();
-      expect(buttonsOf(closed.fallbackBlocks)).toBeUndefined();
-    });
-
-    it("leaves every other card alone: a card built without `controls` has no buttons", () => {
-      const card = buildSlackThreadCard(BRIEF, { status: "open" });
-
-      expect(card.blocks).toHaveLength(1);
-      expect(buttonsOf(card.blocks)).toBeUndefined();
-      expect(buttonsOf(card.fallbackBlocks)).toBeUndefined();
+    it("keeps Responder, the one control left, only on a card that waits for a decision a person owns", () => {
+      const waiting = buildSlackThreadCard(BRIEF, {
+        status: "waiting",
+        note: "?",
+        decisions: [{ id: "dec_abc123", revision: 1 }],
+      });
+      expect(buttonIds(waiting.blocks)).toEqual([SLACK_DECISION_ANSWER_ACTION_ID]);
+      expect(buttonIds(buildSlackThreadCard(BRIEF, { status: "open" }).blocks)).toEqual([]);
     });
   });
 });
@@ -264,7 +252,6 @@ describe("Responder on a card waiting for a decision", () => {
   it("offers Responder with only the decision id and revision", () => {
     const card = buildSlackThreadCard("Decide\nBrief", {
       status: "waiting",
-      controls: true,
       note: "Sonnet ou Opus?",
       decisions: [{ id: "dec_abc123", revision: 3 }],
     });
@@ -277,15 +264,13 @@ describe("Responder on a card waiting for a decision", () => {
     for (const card of [
       buildSlackThreadCard("Decide\nBrief", {
         status: "open",
-        controls: true,
         decisions: [{ id: "dec_x", revision: 1 }],
       }),
       buildSlackThreadCard("Decide\nBrief", {
         status: "closed",
-        controls: true,
         decisions: [{ id: "dec_x", revision: 1 }],
       }),
-      buildSlackThreadCard("Decide\nBrief", { status: "waiting", controls: true, note: "?" }),
+      buildSlackThreadCard("Decide\nBrief", { status: "waiting", note: "?" }),
     ])
       expect(actionIds(card.blocks).some((b) => b.action_id === SLACK_DECISION_ANSWER_ACTION_ID)).toBe(false);
   });
@@ -300,7 +285,6 @@ describe("Responder for each decision a person owns", () => {
   it("offers one button per decision, each with its own action id, value and key", () => {
     const card = buildSlackThreadCard("Decide\nBrief", {
       status: "waiting",
-      controls: true,
       note: "?",
       decisions: [
         { id: "dec_one", revision: 1, key: "modelo" },

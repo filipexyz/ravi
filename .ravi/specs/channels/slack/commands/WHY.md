@@ -16,8 +16,11 @@ Slack constrains the shape. A slash command must be acked within three seconds,
 so the runner acks first and answers later through the `response_url`, which
 Slack accepts five times and for thirty minutes. The command payload carries no
 thread, and Slack does not run an app's command inside a thread, so commands
-act on the DM or channel session; controls for one thread are buttons on the
-thread card and message shortcuts in the "..." menu of its messages.
+act on the DM or channel session, and name a thread by argument. The Fechar and
+Parar buttons on the thread card and the close and stop shortcuts that once
+existed were taken out (05/12): nobody used them and each was a second way to the
+same command. What is left is `/ravi status|close|stop <thread>` and the status
+shortcut in the "..." menu.
 
 A shortcut that changes something asks first. The tap is one gesture in a menu
 next to many harmless ones, and a stray one must not close a thread or stop a

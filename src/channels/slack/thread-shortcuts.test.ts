@@ -8,20 +8,13 @@ import type { RuntimeControlResult } from "../../runtime/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import type { SlackPrivateCard, SlackPrivateCardTarget } from "./private-card.js";
 import type { SlackCommandAudit, SlackCommandDeps } from "./slash-command-handler.js";
-import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import { registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import {
-  buildSlackThreadConfirmCard,
   handleSlackThreadShortcut,
   parseSlackThreadShortcutEvent,
-  SLACK_THREAD_CANCEL_ACTION_ID,
-  SLACK_THREAD_CLOSE_SHORTCUT_ID,
-  SLACK_THREAD_CONFIRM_CLOSE_ACTION_ID,
-  SLACK_THREAD_CONFIRM_MAX_AGE_MS,
-  SLACK_THREAD_CONFIRM_STOP_ACTION_ID,
   SLACK_THREAD_SHORTCUTS_QUEUE_GROUP,
   SLACK_THREAD_SHORTCUTS_TOPIC,
   SLACK_THREAD_STATUS_SHORTCUT_ID,
-  SLACK_THREAD_STOP_SHORTCUT_ID,
   startSlackThreadShortcuts,
   stopSlackThreadShortcuts,
 } from "./thread-shortcuts.js";
@@ -36,7 +29,6 @@ const ROOT_TS = "1795189835.360089";
 const REPLY_TS = "1795189999.000200";
 const PARENT_KEY = "agent:main:main";
 const CHILD_KEY = "agent:main:main:thread:1795189835.360089";
-const ASKED_AT_SECONDS = Math.floor((NOW - 30_000) / 1000);
 
 let stateDir: string | null = null;
 
@@ -68,30 +60,6 @@ function shortcut(overrides: Record<string, unknown> = {}) {
     triggerId: "trigger-1",
     responseUrlId: "handle-1",
     responseUrlPresent: true,
-    receivedAt: NOW,
-    ...overrides,
-  };
-}
-
-function confirmation(overrides: Record<string, unknown> = {}) {
-  return {
-    provider: "slack",
-    source: "slack.socket_mode",
-    accountId: ACCOUNT,
-    instanceId: INSTANCE,
-    routeAccountId: ACCOUNT,
-    envelopeId: "env-2",
-    interactionType: "block_actions",
-    teamId: "T0TEAM",
-    userId: "U0PERSON",
-    channelId: "C0CHAN",
-    // The ephemeral card itself, not the thread: the thread is what the button's value carries.
-    messageTs: "1795190100.000900",
-    actionId: SLACK_THREAD_CONFIRM_CLOSE_ACTION_ID,
-    blockId: "ravi_thread_confirm",
-    actionType: "button",
-    value: `C0CHAN|${ROOT_TS}|${ASKED_AT_SECONDS}`,
-    responseUrlId: "handle-2",
     receivedAt: NOW,
     ...overrides,
   };
@@ -225,37 +193,11 @@ describe("a shortcut names the thread of the chat it was used in, not another ch
     expect(text(h.cards[0]?.card)).toContain("*Thread* `main-t-card`");
     expect(text(h.cards[0]?.card)).not.toContain("main-t-other-chat");
   });
-
-  it("a confirmed stop interrupts the thread of that chat and not the other one", async () => {
-    const own = registerBoth();
-    const h = harness();
-
-    const result = await handleSlackThreadShortcut(
-      confirmation({ actionId: SLACK_THREAD_CONFIRM_STOP_ACTION_ID }),
-      h.deps,
-    );
-
-    expect(result).toEqual({ kind: "ran", outcome: { decision: "allowed", code: "ok" } });
-    expect(h.calls.interrupted).toEqual([own.sessionKey]);
-  });
-
-  it("a confirmed close, through the real close, closes the thread of that chat and leaves the other open", async () => {
-    registerBoth();
-    const h = harness();
-
-    const result = await handleSlackThreadShortcut(confirmation(), { ...h.deps, closeThread: undefined });
-
-    expect(result).toEqual({ kind: "ran", outcome: { decision: "allowed", code: "ok" } });
-    expect(getSlackThreadLifecycle("req-card")?.status).toBe("closed");
-    expect(getSlackThreadLifecycle("req-other-chat")?.status).not.toBe("closed");
-    expect(text(h.replies[0])).toContain("Closed thread `main-t-card`");
-  });
 });
 
-describe("which interactions are a thread shortcut, a confirmation or a cancellation", () => {
-  it("reads the three shortcuts and names the thread by its root, wherever in it the message is", () => {
-    const status = parseSlackThreadShortcutEvent(shortcut());
-    expect(status).toEqual({
+describe("which interactions are the status shortcut", () => {
+  it("reads the status shortcut and names the thread by its root, wherever in it the message is", () => {
+    expect(parseSlackThreadShortcutEvent(shortcut())).toEqual({
       kind: "shortcut",
       action: "status",
       threadTs: ROOT_TS,
@@ -268,18 +210,17 @@ describe("which interactions are a thread shortcut, a confirmation or a cancella
       envelopeId: "env-1",
       responseUrlId: "handle-1",
     });
-    expect(parseSlackThreadShortcutEvent(shortcut({ callbackId: SLACK_THREAD_CLOSE_SHORTCUT_ID }))).toMatchObject({
-      action: "close",
-    });
-    expect(parseSlackThreadShortcutEvent(shortcut({ callbackId: SLACK_THREAD_STOP_SHORTCUT_ID }))).toMatchObject({
-      action: "stop",
-    });
   });
 
   it("takes the message itself as the root when it starts the thread and has no thread_ts of its own", () => {
     expect(parseSlackThreadShortcutEvent(shortcut({ threadTs: undefined, messageTs: ROOT_TS }))).toMatchObject({
       threadTs: ROOT_TS,
     });
+  });
+
+  it("does not read the retired Fechar and Parar shortcuts: closing and stopping are typed commands", () => {
+    expect(parseSlackThreadShortcutEvent(shortcut({ callbackId: "ravi_close_thread" }))).toBeNull();
+    expect(parseSlackThreadShortcutEvent(shortcut({ callbackId: "ravi_stop_thread" }))).toBeNull();
   });
 
   it("ignores everything else: other shortcuts, other interaction types, other providers, a message with no usable ts", () => {
@@ -289,6 +230,7 @@ describe("which interactions are a thread shortcut, a confirmation or a cancella
       // A global shortcut has no message, and a click is not a shortcut.
       shortcut({ interactionType: "shortcut" }),
       shortcut({ interactionType: "view_submission" }),
+      shortcut({ interactionType: "block_actions" }),
       shortcut({ provider: "discord" }),
       shortcut({ source: "other" }),
       shortcut({ threadTs: undefined, messageTs: undefined }),
@@ -306,93 +248,6 @@ describe("which interactions are a thread shortcut, a confirmation or a cancella
       [],
     ];
     for (const data of refused) expect(parseSlackThreadShortcutEvent(data)).toBeNull();
-  });
-
-  it("reads the confirmation with the thread and the time the card was asked, and a cancellation", () => {
-    expect(parseSlackThreadShortcutEvent(confirmation())).toMatchObject({
-      kind: "confirm",
-      action: "close",
-      threadTs: ROOT_TS,
-      askedAt: ASKED_AT_SECONDS * 1000,
-      userId: "U0PERSON",
-      responseUrlId: "handle-2",
-    });
-    expect(
-      parseSlackThreadShortcutEvent(confirmation({ actionId: SLACK_THREAD_CONFIRM_STOP_ACTION_ID })),
-    ).toMatchObject({ kind: "confirm", action: "stop" });
-    expect(
-      parseSlackThreadShortcutEvent(confirmation({ actionId: SLACK_THREAD_CANCEL_ACTION_ID, value: "cancel" })),
-    ).toMatchObject({ kind: "cancel", userId: "U0PERSON" });
-  });
-
-  it("reads a confirmation only from the chat of its card or from a DM with the app (review N4 of #941)", () => {
-    // Same chat as the card: read. A DM with the app, where Slack puts the card when it will not show it in the chat: read.
-    expect(parseSlackThreadShortcutEvent(confirmation({ channelId: "C0CHAN" }))).toMatchObject({ kind: "confirm" });
-    expect(parseSlackThreadShortcutEvent(confirmation({ channelId: "D0DMAPP" }))).toMatchObject({
-      kind: "confirm",
-      channelId: "C0CHAN",
-    });
-    // Any other conversation is not where this card was sent.
-    expect(parseSlackThreadShortcutEvent(confirmation({ channelId: "C0OTHER" }))).toBeNull();
-    expect(parseSlackThreadShortcutEvent(confirmation({ channelId: "G0GROUPDM" }))).toBeNull();
-    // A cancellation changes nothing, so it has no chat to hold.
-    expect(
-      parseSlackThreadShortcutEvent(
-        confirmation({ channelId: "C0OTHER", actionId: SLACK_THREAD_CANCEL_ACTION_ID, value: "cancel" }),
-      ),
-    ).toMatchObject({ kind: "cancel" });
-  });
-
-  it("does not read a confirmation whose value is not a thread and a time, whoever sent it", () => {
-    const refused = [
-      confirmation({ value: undefined }),
-      confirmation({ value: ROOT_TS }),
-      confirmation({ value: `C0CHAN||${ASKED_AT_SECONDS}` }),
-      confirmation({ value: `C0CHAN|main-t-1|${ASKED_AT_SECONDS}` }),
-      // No chat, or a chat that is not a Slack conversation id.
-      confirmation({ value: `${ROOT_TS}|${ASKED_AT_SECONDS}` }),
-      confirmation({ value: `|${ROOT_TS}|${ASKED_AT_SECONDS}` }),
-      confirmation({ value: `c0chan|${ROOT_TS}|${ASKED_AT_SECONDS}` }),
-      confirmation({ value: `C0CHAN stop|${ROOT_TS}|${ASKED_AT_SECONDS}` }),
-      // Nothing may trail the three parts.
-      confirmation({ value: `C0CHAN|${ROOT_TS}|${ASKED_AT_SECONDS}|extra` }),
-      // Nothing after the thread may ride along as another word of the command.
-      confirmation({ value: `C0CHAN|${ROOT_TS} stop|${ASKED_AT_SECONDS}` }),
-      confirmation({ value: `C0CHAN|${ROOT_TS}|soon` }),
-      confirmation({ value: `C0CHAN|${ROOT_TS}|12` }),
-      confirmation({ receivedAt: undefined }),
-      confirmation({ actionId: "approve:pgr_1" }),
-      confirmation({ interactionType: "message_action" }),
-    ];
-    for (const data of refused) expect(parseSlackThreadShortcutEvent(data)).toBeNull();
-  });
-});
-
-describe("the confirmation card", () => {
-  it("asks first, and carries only the thread and the time it was asked", () => {
-    const close = buildSlackThreadConfirmCard("close", "C0CHAN", ROOT_TS, NOW);
-    const stop = buildSlackThreadConfirmCard("stop", "C0CHAN", ROOT_TS, NOW);
-
-    const buttons = (card: SlackPrivateCard) =>
-      (card.blocks.find((block) => block.type === "actions") as { elements: Array<Record<string, unknown>> }).elements;
-    expect(buttons(close).map((button) => button.action_id)).toEqual([
-      SLACK_THREAD_CONFIRM_CLOSE_ACTION_ID,
-      SLACK_THREAD_CANCEL_ACTION_ID,
-    ]);
-    expect(buttons(stop).map((button) => button.action_id)).toEqual([
-      SLACK_THREAD_CONFIRM_STOP_ACTION_ID,
-      SLACK_THREAD_CANCEL_ACTION_ID,
-    ]);
-    expect(buttons(close)[0]?.value).toBe(`C0CHAN|${ROOT_TS}|${Math.floor(NOW / 1000)}`);
-    expect(buttons(stop)[0]).toMatchObject({
-      style: "danger",
-      value: `C0CHAN|${ROOT_TS}|${Math.floor(NOW / 1000)}`,
-    });
-    expect(buttons(close)[0]).not.toHaveProperty("style");
-    expect(close.text).toBe("Fechar esta thread?");
-    expect(stop.text).toBe("Parar o turno em andamento?");
-    // The card says what it will do, and a person is never named on it.
-    expect(JSON.stringify(close.blocks)).not.toContain("U0PERSON");
   });
 });
 
@@ -467,271 +322,13 @@ describe("a shortcut becomes the same command, with the authority of the person 
     });
     expect(text(h.cards[0]?.card)).toContain("I could not find thread");
   });
-
-  it("close and stop only ask: a private card in the thread, and nothing has changed yet", async () => {
-    for (const [callbackId, action] of [
-      [SLACK_THREAD_CLOSE_SHORTCUT_ID, "close"],
-      [SLACK_THREAD_STOP_SHORTCUT_ID, "stop"],
-    ] as const) {
-      const h = harness();
-
-      const result = await handleSlackThreadShortcut(shortcut({ callbackId }), h.deps);
-
-      expect(result).toEqual({ kind: "card_sent" });
-      expect(h.cards).toHaveLength(1);
-      expect(h.cards[0]?.target).toEqual({
-        accountId: ACCOUNT,
-        chatId: "C0CHAN",
-        userId: "U0PERSON",
-        threadTs: ROOT_TS,
-      });
-      expect(h.cards[0]?.card).toEqual(buildSlackThreadConfirmCard(action, "C0CHAN", ROOT_TS, NOW));
-      expect(h.calls.close).toEqual([]);
-      expect(h.calls.interrupted).toEqual([]);
-      expect(h.audits).toEqual([]);
-    }
-  });
-
-  it("does not ask for a shortcut that arrived long after it was picked", async () => {
-    const h = harness();
-
-    expect(
-      await handleSlackThreadShortcut(
-        shortcut({ callbackId: SLACK_THREAD_CLOSE_SHORTCUT_ID, receivedAt: NOW - 61_000 }),
-        h.deps,
-      ),
-    ).toEqual({ kind: "stale" });
-    expect(h.cards).toEqual([]);
-  });
-
-  it("asks on the response handle, to the same person, when the confirmation card could not be sent", async () => {
-    const h = harness({ cardFails: true });
-
-    expect(await handleSlackThreadShortcut(shortcut({ callbackId: SLACK_THREAD_STOP_SHORTCUT_ID }), h.deps)).toEqual({
-      kind: "card_sent",
-    });
-    expect(h.cards).toEqual([]);
-    expect(h.replies).toEqual([
-      {
-        response_type: "ephemeral",
-        text: "Parar o turno em andamento?",
-        blocks: buildSlackThreadConfirmCard("stop", "C0CHAN", ROOT_TS, NOW).blocks,
-      },
-    ]);
-    // Still only a question: nothing was interrupted.
-    expect(h.calls.interrupted).toEqual([]);
-  });
-
-  it("says nothing was asked when neither the card nor the response handle could be used", async () => {
-    const h = harness({ cardFails: true });
-
-    expect(
-      await handleSlackThreadShortcut(
-        shortcut({ callbackId: SLACK_THREAD_STOP_SHORTCUT_ID, responseUrlId: undefined }),
-        h.deps,
-      ),
-    ).toEqual({ kind: "card_not_sent" });
-
-    const refused: SlackCommandDeps = {
-      ...h.deps,
-      respond: async () => {
-        throw new Error("Slack refused the handle");
-      },
-    };
-    expect(await handleSlackThreadShortcut(shortcut({ callbackId: SLACK_THREAD_STOP_SHORTCUT_ID }), refused)).toEqual({
-      kind: "card_not_sent",
-    });
-    expect(h.calls.interrupted).toEqual([]);
-  });
-
   it("is not an interaction of ours: returns null and answers nothing", async () => {
     const h = harness();
 
     expect(await handleSlackThreadShortcut(shortcut({ callbackId: "other" }), h.deps)).toBeNull();
-    expect(await handleSlackThreadShortcut(confirmation({ actionId: "approve:pgr_1" }), h.deps)).toBeNull();
+    expect(await handleSlackThreadShortcut(shortcut({ callbackId: "ravi_stop_thread" }), h.deps)).toBeNull();
     expect(h.cards).toEqual([]);
     expect(h.replies).toEqual([]);
-    expect(h.audits).toEqual([]);
-  });
-});
-
-describe("a confirmation runs the command, and the card becomes its answer", () => {
-  it("Fechar closes the thread named on the card and replaces the card with what it came to", async () => {
-    const h = harness();
-
-    const result = await handleSlackThreadShortcut(confirmation(), h.deps);
-
-    expect(result).toEqual({ kind: "ran", outcome: { decision: "allowed", code: "ok" } });
-    expect(h.calls.close).toEqual([[PARENT_KEY, ROOT_TS]]);
-    expect(h.calls.access).toMatchObject([
-      {
-        source: "channel-command",
-        subject: { type: "contact", id: CONTACT },
-        group: "sessions",
-        command: "close-thread",
-      },
-    ]);
-    expect(h.replies).toHaveLength(1);
-    expect(h.replies[0]).toMatchObject({ response_type: "ephemeral", replace_original: true });
-    expect(text(h.replies[0])).toContain("Closed thread `main-t-card`");
-    expect(h.cards).toEqual([]);
-    expect(h.audits).toMatchObject([
-      {
-        surface: "shortcut",
-        subcommand: "close",
-        actorId: "U0PERSON",
-        contactId: CONTACT,
-        decision: "allowed",
-        requestId: "env-2",
-      },
-    ]);
-  });
-
-  it("Parar interrupts the turn of the thread's own session", async () => {
-    const child = registerThread();
-    const h = harness();
-
-    const result = await handleSlackThreadShortcut(
-      confirmation({ actionId: SLACK_THREAD_CONFIRM_STOP_ACTION_ID }),
-      h.deps,
-    );
-
-    expect(result).toEqual({ kind: "ran", outcome: { decision: "allowed", code: "ok" } });
-    expect(h.calls.interrupted).toEqual([child.sessionKey]);
-    expect(h.replies[0]).toMatchObject({ replace_original: true });
-    expect(text(h.replies[0])).toContain("Interrupted the turn running in `main-t-card`");
-    expect(h.audits).toMatchObject([{ surface: "shortcut", subcommand: "stop" }]);
-  });
-
-  it("reads the authority at the confirmation: a reader who taps Fechar is refused, and nothing runs", async () => {
-    registerThread();
-    const h = harness({ capabilities: READER });
-
-    expect(await handleSlackThreadShortcut(confirmation(), h.deps)).toEqual({
-      kind: "ran",
-      outcome: { decision: "denied", code: "not_authorized_modify" },
-    });
-    expect(h.calls.close).toEqual([]);
-    expect(text(h.replies[0])).toContain("You are not allowed to change session `main`");
-    expect(h.replies[0]).toMatchObject({ replace_original: true });
-  });
-
-  it("refuses a Slack user nobody linked to a contact, and runs nothing", async () => {
-    const h = harness({ contact: null });
-
-    expect(await handleSlackThreadShortcut(confirmation(), h.deps)).toEqual({
-      kind: "ran",
-      outcome: { decision: "denied", code: "unknown_user" },
-    });
-    expect(h.calls.close).toEqual([]);
-  });
-
-  it("runs in the chat the card was asked in when Slack put the card in the person's DM", async () => {
-    // The click comes from the DM with the app; the command still belongs to the channel it was asked in.
-    registerThread();
-    const h = harness();
-    const resolved: string[] = [];
-    const deps: SlackCommandDeps = {
-      ...h.deps,
-      resolveSession: (where) => {
-        resolved.push(where.channelId);
-        return { kind: "session", session: session(), agentId: "main" };
-      },
-    };
-
-    const result = await handleSlackThreadShortcut(
-      confirmation({ channelId: "D0DMAPP", actionId: SLACK_THREAD_CONFIRM_STOP_ACTION_ID }),
-      deps,
-    );
-
-    expect(result).toMatchObject({ kind: "ran", outcome: { decision: "allowed" } });
-    expect(resolved).toEqual(["C0CHAN"]);
-    expect(h.audits).toMatchObject([{ chatId: "C0CHAN", actorId: "U0PERSON", surface: "shortcut" }]);
-    // The person is still the one who clicked.
-    expect(h.calls.interrupted).toHaveLength(1);
-  });
-
-  it("does not let a card name a thread of another chat's session", async () => {
-    registerThread({ parent: "agent:other:main" });
-    const h = harness();
-
-    expect(
-      await handleSlackThreadShortcut(confirmation({ actionId: SLACK_THREAD_CONFIRM_STOP_ACTION_ID }), h.deps),
-    ).toEqual({ kind: "ran", outcome: { decision: "info", code: "thread_not_found" } });
-    expect(h.calls.interrupted).toEqual([]);
-  });
-
-  it("does not run a confirmation that arrived late, and says so on the card", async () => {
-    const h = harness();
-
-    expect(await handleSlackThreadShortcut(confirmation({ receivedAt: NOW - 61_000 }), h.deps)).toEqual({
-      kind: "ran",
-      outcome: { decision: "denied", code: "stale" },
-    });
-    expect(h.calls.close).toEqual([]);
-    expect(text(h.replies[0])).toContain("arrived late");
-  });
-
-  it("does not run a confirmation asked more than ten minutes ago, and says so on the card", async () => {
-    const h = harness();
-    const asked = (ageMs: number) => `C0CHAN|${ROOT_TS}|${Math.floor((NOW - ageMs) / 1000)}`;
-
-    expect(
-      await handleSlackThreadShortcut(confirmation({ value: asked(SLACK_THREAD_CONFIRM_MAX_AGE_MS + 5_000) }), h.deps),
-    ).toEqual({ kind: "expired" });
-    expect(h.calls.close).toEqual([]);
-    expect(h.replies).toHaveLength(1);
-    expect(h.replies[0]).toMatchObject({ response_type: "ephemeral", replace_original: true });
-    expect(text(h.replies[0])).toContain("expirou");
-    expect(h.audits).toEqual([]);
-
-    // Inside the window it still runs.
-    expect(
-      await handleSlackThreadShortcut(confirmation({ value: asked(SLACK_THREAD_CONFIRM_MAX_AGE_MS - 5_000) }), h.deps),
-    ).toMatchObject({ kind: "ran" });
-    expect(h.calls.close).toEqual([[PARENT_KEY, ROOT_TS]]);
-  });
-
-  it("holds the card's age again when the command is about to run, not only when the tap arrived", async () => {
-    // The tap arrived inside the window, and the daemon got to it half a minute later: the card is now past ten minutes.
-    const h = harness();
-    const late: SlackCommandDeps = { ...h.deps, now: () => NOW + 30_000 };
-    const askedSecondsAgo = (SLACK_THREAD_CONFIRM_MAX_AGE_MS - 5_000) / 1000;
-
-    expect(
-      await handleSlackThreadShortcut(
-        confirmation({ value: `C0CHAN|${ROOT_TS}|${Math.floor(NOW / 1000) - askedSecondsAgo}` }),
-        late,
-      ),
-    ).toEqual({ kind: "expired" });
-    expect(h.calls.close).toEqual([]);
-    expect(text(h.replies[0])).toContain("expirou");
-  });
-
-  it("does not trust a card asked in the future either", async () => {
-    const h = harness();
-
-    expect(
-      await handleSlackThreadShortcut(
-        confirmation({ value: `C0CHAN|${ROOT_TS}|${Math.floor((NOW + 120_000) / 1000)}` }),
-        h.deps,
-      ),
-    ).toEqual({ kind: "expired" });
-    expect(h.calls.close).toEqual([]);
-  });
-
-  it("Cancelar replaces the card and runs nothing", async () => {
-    const h = harness();
-
-    const result = await handleSlackThreadShortcut(
-      confirmation({ actionId: SLACK_THREAD_CANCEL_ACTION_ID, value: "cancel" }),
-      h.deps,
-    );
-
-    expect(result).toEqual({ kind: "cancelled" });
-    expect(h.replies).toEqual([{ response_type: "ephemeral", replace_original: true, text: "Cancelado." }]);
-    expect(h.calls.close).toEqual([]);
-    expect(h.calls.interrupted).toEqual([]);
     expect(h.audits).toEqual([]);
   });
 });
@@ -768,9 +365,9 @@ describe("the daemon consumer", () => {
   it("answers a tap once even when Slack delivers the same envelope again, and skips what is not ours", async () => {
     const h = harness();
     const events = stream([
-      confirmation(),
-      confirmation(),
-      confirmation({ envelopeId: "env-3" }),
+      shortcut(),
+      shortcut(),
+      shortcut({ envelopeId: "env-3" }),
       { provider: "slack", type: "x" },
       shortcut({ callbackId: "other" }),
     ]);
@@ -781,7 +378,6 @@ describe("the daemon consumer", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    expect(h.calls.close).toHaveLength(2);
-    expect(h.audits.map((entry) => entry.requestId)).toEqual(["env-2", "env-3"]);
+    expect(h.audits.map((entry) => entry.requestId)).toEqual(["env-1", "env-3"]);
   });
 });
