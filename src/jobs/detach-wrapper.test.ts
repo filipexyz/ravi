@@ -389,6 +389,27 @@ describe("detach deadline", () => {
     expect(existsSync(`${failingDone.logPath}.exit.deadline`)).toBe(false);
   }, 60_000);
 
+  it("a failed identity check right before the TERM publishes no deadline marker and keeps the command's own exit", async () => {
+    const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+    const shims = tempDir("ravi-lastcheck-");
+    const counter = join(shims, "count");
+    // A consulta de identidade do runner (`ps -ww -o command= -p <pid>`) é a última antes do TERM:
+    // a 4ª chamada (a do runner no arranque + 3 do watchdog) ela falha uma única vez.
+    writeFileSync(
+      join(shims, "ps"),
+      `#!/bin/sh\ncase "$*" in *-ww*command=*) n=$(cat ${counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${counter}; [ "$n" = "$FAIL_AT" ] && exit 1 ;; esac\nexec ${realPs} "$@"\n`,
+      { mode: 0o755 },
+    );
+    // Prazo 1,3 s com fatias de 2 s: queries de identidade: (1) fim da 1ª fatia... a falha mira a
+    // consulta imediatamente antes do TERM (a de número 2: após a fatia e antes do kill).
+    const done = await runDetached("sleep 3; exit 37", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1000", FAIL_AT: "4", PATH: `${shims}:${process.env.PATH}` },
+    });
+    const finished = await settled(done.id);
+    expect(finished.exitCode).toBe(37);
+    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
+  }, 40_000);
+
   it("an orphan watchdog never signals a group whose leader is not this run's runner (pid reuse)", async () => {
     const dir = tempDir("ravi-pidreuse-");
     // Líder de grupo alheio que "reusou" o pid do runner morto: sessão própria, com um filho vivo no
@@ -495,8 +516,12 @@ describe("detach deadline", () => {
     }, "runner pid");
     const runDir = findRunDir() as string;
     process.kill(proc.pid as number, "SIGSTOP");
-    await waitFor(() => existsSync(join(runDir, "log.exit")), "runner exit file");
-    process.kill(proc.pid as number, "SIGCONT");
+    try {
+      await waitFor(() => existsSync(join(runDir, "log.exit")), "runner exit file");
+    } finally {
+      // Sempre libera o wrapper, mesmo se a espera estourar: parado ele ficaria para sempre.
+      process.kill(proc.pid as number, "SIGCONT");
+    }
     const code = await exited;
     for (const job of jobsForSession()) trackJob(job);
     expect(code).toBe(37);

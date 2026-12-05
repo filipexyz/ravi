@@ -115,19 +115,24 @@ if [ "${1:-}" = "--__watchdog" ]; then
     rmdir "$wd_exit.claim" 2>/dev/null
     exit 0
   fi
-  printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
-
   wd_group_alive() {
     # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
     # O runner (pid == pgid) não conta: ele espera o fim do watchdog; contam os membros do comando.
     wd_scan=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || return 0
     printf '%s\n' "$wd_scan" | awk -v g="$wd_runner_pid" '$2 == g && $1 != g && $3 !~ /^Z/ { f = 1 } END { exit !f }'
   }
-  # CPU dos processos vivos do grupo no instante do prazo (soma de `ps time`).
-  ps -A -o pgid= -o time= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($2, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; t += s } END { printf "%.2f\n", t }' >"$wd_exit.cpu" 2>/dev/null
+  # CPU dos processos vivos do grupo no instante do prazo (soma de `ps time`; `d-hh:mm:ss` conta os dias).
+  ps -A -o pgid= -o time= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { v = $2; days = 0; if (index(v, "-")) { split(v, d, "-"); days = d[1]; v = d[2] } n = split(v, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; t += days * 86400 + s } END { printf "%.2f\n", t }' >"$wd_exit.cpu" 2>/dev/null
 
-  wd_runner_ok || exit 0
-  kill -s TERM -- "-$wd_runner_pid" 2>/dev/null
+  # O marcador (que o runner lê como "o prazo venceu") só é publicado DEPOIS de o TERM ter sido
+  # entregue ao grupo: se a identidade do runner não se confirma ou o sinal falha, nada é
+  # publicado, o claim volta e o exit natural do comando vale (como no dev).
+  if ! wd_runner_ok || ! kill -s TERM -- "-$wd_runner_pid" 2>/dev/null; then
+    rm -f "$wd_exit.cpu" 2>/dev/null
+    rmdir "$wd_exit.claim" 2>/dev/null
+    exit 0
+  fi
+  printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
   wd_start=$(date +%s)
   while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
     sleep 0.2
@@ -140,8 +145,9 @@ if [ "${1:-}" = "--__watchdog" ]; then
     while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 3 ]; do
       sleep 0.2
     done
-    wd_group_alive && printf '%s\n' 1 >"$wd_exit.survivors" 2>/dev/null
   fi
+  # Sobrou membro vivo (KILL falhou ou foi pulado por dúvida de identidade): fica registrado.
+  wd_group_alive && printf '%s\n' 1 >"$wd_exit.survivors" 2>/dev/null
 
   # O runner pode ter morrido no KILL sem gravar o exit: o prazo fecha o job com 124.
   printf '%s\n' 124 >"$wd_exit.part" 2>/dev/null &&
