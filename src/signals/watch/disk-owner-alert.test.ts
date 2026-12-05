@@ -1009,6 +1009,75 @@ describe("disk owner alert with signals off", () => {
     expect(sent.map((at) => (at - fixed) / hour)).toEqual([0, 48]);
   });
 
+  it("known ceiling: a clock that steps back 20 min with one refused save and a restart hold the reminder to 24 h 20 min (review B6, round 9)", async () => {
+    const sent: number[] = [];
+    const hour = 3_600_000;
+    const min = 60_000;
+    const fixed = Date.UTC(2026, 11, 5, 23, 40, 0);
+    const tick = (at: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at - fixed);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    // The critical goes out with the clock 20 min ahead, and it is saved.
+    await tick(fixed + 20 * min);
+    // The clock steps back to the right time: the stamp is 20 min ahead, so it is dropped and the band
+    // speaks again, but the database refuses that one save.
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_FULL: database or disk is full");
+    });
+    try {
+      await tick(fixed);
+    } finally {
+      spy.mockRestore();
+    }
+    // A restart with the database working again: the stamp is exactly 10 min ahead, inside the tolerance,
+    // so it reads as "told then" and the next reminder is 24 h after it. Documented ceiling: 24 h 20 min
+    // from the delivery of the corrected clock.
+    resetDiskOwnerAlertProcessState();
+    for (let at = fixed + 10 * min; at <= fixed + 26 * hour; at += 10 * min) await tick(at);
+    expect(sent).toEqual([20 * min, 0, 24 * hour + 20 * min]);
+  });
+
+  it("at exactly 20 GiB the drop of a stamp from the future is saved and the episode stays open (review B7, round 9)", async () => {
+    const day = 86_400_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    dbSetSetting(
+      DISK_OWNER_ALERT_SETTING,
+      JSON.stringify({
+        notified: { critical: start + 30 * day },
+        seenAt: start + 30 * day,
+        rev: 1,
+        below: true,
+        minFreeBytes: 3 * GIB,
+      }),
+    );
+    await runDiskOwnerAlert({
+      execute: true,
+      now: start,
+      probe: (() => ({
+        fields: { path: "/s", free_pct: 4, free_bytes: 20 * GIB, total_bytes: 460 * GIB },
+        checkedAt: start,
+      })) as never,
+      measureUsage: noUsage,
+      notifyOwner: async () => true,
+    });
+    const saved = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+      notified: { critical?: number };
+      below?: boolean;
+      rev: number;
+    };
+    expect(saved.notified.critical).toBeUndefined();
+    expect(saved.below).toBe(true);
+    expect(saved.rev).toBe(2);
+  });
+
   it("a dry run never saves the drop of a stamp from the future (review N1, round 8)", async () => {
     const start = Date.UTC(2026, 11, 5, 9, 0, 0);
     const marker = JSON.stringify({
