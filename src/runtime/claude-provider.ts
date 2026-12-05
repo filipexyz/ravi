@@ -135,7 +135,7 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
         },
         systemPrompt: {
           mode: "append",
-          inlineWorkspaceImports: true,
+          readsProjectInstructions: true,
         },
         terminalEvents: {
           guarantee: "adapter",
@@ -393,11 +393,7 @@ export function buildClaudeQueryOptions(
     // plugins or claude.ai connectors. Set after the caller's options so
     // nothing above can turn it off.
     strictMcpConfig: true,
-    settings: buildClaudeFlagSettings(
-      input.permissionOptions?.settings,
-      input.workspaceInstructions,
-      input.carriedInstructionFiles,
-    ),
+    settings: buildClaudeFlagSettings(input.permissionOptions?.settings, input.workspaceInstructions),
     ...(input.canUseTool
       ? {
           canUseTool: async (toolName: string, toolInput: Record<string, unknown>): Promise<PermissionResult> => {
@@ -485,36 +481,17 @@ export const CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES = [
   "**/.claude/rules/**",
 ];
 
-export function buildClaudeFlagSettings(
-  callerSettings: unknown,
-  workspaceInstructions?: "load" | "skip",
-  carriedInstructionFiles?: readonly string[],
-): Settings {
+export function buildClaudeFlagSettings(callerSettings: unknown, workspaceInstructions?: "load" | "skip"): Settings {
   const base =
     callerSettings && typeof callerSettings === "object" && !Array.isArray(callerSettings)
       ? (callerSettings as Settings)
       : {};
-  if (workspaceInstructions === "skip") {
-    return {
-      ...base,
-      disableClaudeAiConnectors: true,
-      claudeMdExcludes: [...CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES],
-      autoMemoryEnabled: false,
-    };
-  }
-  // Literal paths: Claude Code turns `\\` into `/` before matching, so nothing can be escaped; Ravi lists no path
-  // with a glob character (it carries nothing beyond the file itself instead).
-  const carried = [...(carriedInstructionFiles ?? [])];
-  const callerExcludes = Array.isArray(base.claudeMdExcludes)
-    ? base.claudeMdExcludes.filter((entry): entry is string => typeof entry === "string")
-    : [];
   return {
     ...base,
     disableClaudeAiConnectors: true,
-    // The files Ravi already put in the prompt: Claude Code would otherwise read them again through CLAUDE.md and
-    // its imports, and every call would carry the instructions twice. Only these exact paths: the user's own
-    // files, parent directories and a CLAUDE.md with other content still load.
-    ...(carried.length > 0 ? { claudeMdExcludes: [...new Set([...callerExcludes, ...carried])] } : {}),
+    ...(workspaceInstructions === "skip"
+      ? { claudeMdExcludes: [...CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES], autoMemoryEnabled: false }
+      : {}),
   };
 }
 

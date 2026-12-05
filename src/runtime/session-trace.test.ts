@@ -2,7 +2,7 @@ import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
 import { Database } from "bun:sqlite";
@@ -1210,17 +1210,21 @@ describe("runtime session trace instrumentation", () => {
     });
   }
 
-  for (const inline of [true, false]) {
-    it(`a runtime that ${inline ? "expands" : "does not expand"} workspace imports ${inline ? "gets them inline plus the carried files" : "keeps the old prompt"}`, async () => {
-      const cwd = realpathSync(stateDir ?? "/tmp");
-      writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nRead @IDENTITY.md first.\n");
-      writeFileSync(join(cwd, "IDENTITY.md"), "Carried identity 51c9.\n");
+  for (const [reads, sources] of [
+    [true, ["project"]],
+    [true, ["user"]],
+    [false, ["project"]],
+  ] as const) {
+    it(`a runtime that ${reads ? "reads" : "does not read"} project instructions with ${sources.join(",")} settings gets Ravi's copy ${reads && sources.includes("project") ? "left out" : "in"}`, async () => {
+      const cwd = stateDir ?? "/tmp";
+      writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nNative marker 51c9.\n");
+      rmSync(join(cwd, "CLAUDE.md"), { force: true });
       const streaming = makeStreamingSession({
         pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "oi", source })],
       });
       const providerCapabilities: RuntimeCapabilities = {
         ...capabilities,
-        systemPrompt: { ...capabilities.systemPrompt, ...(inline ? { inlineWorkspaceImports: true } : {}) },
+        systemPrompt: { ...capabilities.systemPrompt, ...(reads ? { readsProjectInstructions: true } : {}) },
       };
       const provider: SessionRuntimeProvider = {
         id: PROVIDER,
@@ -1228,11 +1232,11 @@ describe("runtime session trace instrumentation", () => {
         startSession: () => makeRuntimeSession([]),
       };
       const { runtimeRequest } = await buildRuntimeStartRequest({
-        runId: `run-inline-${inline}`,
+        runId: `run-native-${reads}-${sources.join("")}`,
         sessionName: SESSION_NAME,
         prompt: { prompt: "oi", source },
         session: makeSession(),
-        agent: makeAgent({ settingSources: ["project"] }),
+        agent: makeAgent({ settingSources: [...sources] }),
         runtimeProviderId: PROVIDER,
         runtimeProvider: provider,
         runtimeCapabilities: providerCapabilities,
@@ -1254,16 +1258,9 @@ describe("runtime session trace instrumentation", () => {
         crashRecovery,
       });
 
-      expect(runtimeRequest.systemPromptAppend).toContain("Read @IDENTITY.md first.");
-      if (inline) {
-        expect(runtimeRequest.systemPromptAppend).toContain("Carried identity 51c9.");
-        expect(runtimeRequest.carriedInstructionFiles).toEqual(
-          expect.arrayContaining([join(cwd, "AGENTS.md"), join(cwd, "CLAUDE.md"), join(cwd, "IDENTITY.md")]),
-        );
-      } else {
-        expect(runtimeRequest.systemPromptAppend).not.toContain("Carried identity 51c9.");
-        expect(runtimeRequest.carriedInstructionFiles).toBeUndefined();
-      }
+      const leftOut = reads && sources.includes("project");
+      expect(runtimeRequest.systemPromptAppend.includes("Native marker 51c9.")).toBe(!leftOut);
+      expect(runtimeRequest.systemPromptAppend).toContain("## Workspace Instructions");
       streaming.done = true;
       streaming.onTurnComplete?.();
       await runtimeRequest.prompt.return(undefined);

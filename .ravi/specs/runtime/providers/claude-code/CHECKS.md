@@ -105,4 +105,3 @@
 - Hooks are missing for an agent that requires restricted tool access.
 - Plugin attachment exists but provider capabilities are false.
 - Spec server attachment exists for non-spec agents.
-- Workspace instructions carried twice: Ravi's `Workspace Instructions` section and Claude Code's own `CLAUDE.md` load of the same file (`agent-instructions-carried.test.ts`, `claude-provider.test.ts` "not to load again", `session-trace.test.ts` "expands workspace imports"). Mutants that must fail: excludes dropped, bridge not carried, import read outside the workspace, code spans scanned, capability flag dropped, builder ignoring the capability, imports left out of the prompt.

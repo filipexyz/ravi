@@ -1310,31 +1310,8 @@ describe("registered-only MCP loading", () => {
     expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
   });
 
-  it("declares that Claude Code expands workspace imports, so Ravi carries them and the files are not read twice", () => {
-    expect(createClaudeRuntimeProvider().getCapabilities().systemPrompt.inlineWorkspaceImports).toBe(true);
-  });
-
-  it("tells Claude Code not to load again the instruction files Ravi already carries in the prompt", () => {
-    const carried = ["/work/agent/AGENTS.md", "/work/agent/CLAUDE.md", "/work/agent/notes/MEMORY.md"];
-    const options = buildClaudeQueryOptions(
-      makeStartRequest(oneTurn(), {
-        settingSources: ["project"],
-        carriedInstructionFiles: carried,
-        permissionOptions: { settings: { claudeMdExcludes: ["/caller/CLAUDE.md"] } },
-      }),
-      {},
-      {},
-    );
-    const settings = options.settings as Record<string, unknown>;
-    // Exact literal paths (Ravi never lists one with a glob character); the caller's own excludes stay.
-    expect(settings.claudeMdExcludes).toEqual([
-      "/caller/CLAUDE.md",
-      "/work/agent/AGENTS.md",
-      "/work/agent/CLAUDE.md",
-      "/work/agent/notes/MEMORY.md",
-    ]);
-    expect(settings.autoMemoryEnabled).toBeUndefined();
-    expect(options.settingSources).toEqual(["project"]);
+  it("declares that Claude Code reads the project's instruction file itself", () => {
+    expect(createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions).toBe(true);
   });
 
   it("passes the three settings on every query of a session", async () => {

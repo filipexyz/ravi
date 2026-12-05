@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   buildSystemPromptSections,
   renderPromptSections,
@@ -7,8 +8,7 @@ import {
 } from "../prompt-builder.js";
 import type { AgentConfig } from "../router/types.js";
 import type { ChannelContext } from "./message-types.js";
-import { loadAgentWorkspaceInstructions, loadCarriedWorkspaceInstructions } from "./agent-instructions.js";
-import { logger } from "../utils/logger.js";
+import { claudeCodeLoadsWorkspaceInstructions, loadAgentWorkspaceInstructions } from "./agent-instructions.js";
 import type { WorkspaceInstructionsSource } from "./workspace-instructions-mode.js";
 import { buildStickerPromptSection } from "../stickers/prompt.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
@@ -32,8 +32,6 @@ import {
   capabilityToString,
 } from "../knowledge/prompt-section.js";
 
-const log = logger.child("runtime:system-prompt");
-
 export interface RuntimeSystemPromptInput {
   agent: AgentConfig;
   ctx?: ChannelContext;
@@ -55,22 +53,18 @@ export interface RuntimeSystemPromptInput {
    */
   workspaceSource?: WorkspaceInstructionsSource;
   /**
-   * The runtime reads the workspace instruction files on its own and expands their `@path` imports (Claude Code).
-   * Ravi then carries the imports in the prompt too and reports every file it carried in `carriedInstructionFiles`,
-   * so the runtime can be told not to load them again: one copy of the instructions per call.
+   * The runtime reads the workspace's instruction file itself this session (Claude Code with setting source
+   * `project`). Ravi then leaves out its copy when that file is the one it would carry, so it arrives once.
    */
-  inlineWorkspaceImports?: boolean;
+  runtimeReadsProjectInstructions?: boolean;
 }
 
 export interface RuntimeSystemPrompt {
   text: string;
   sections: PromptContextSection[];
-  /** Absolute paths of the instruction files whose content is in `text` (only with `inlineWorkspaceImports`). */
-  carriedInstructionFiles: string[];
 }
 
 export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput): Promise<RuntimeSystemPrompt> {
-  const workspace = await buildWorkspaceSourceSections(input);
   const sections = [
     ...buildSystemPromptSections(input.agent.id, input.ctx, undefined, input.sessionName, {
       agentMode: input.agent.mode,
@@ -83,7 +77,7 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
     ...buildSessionGoalPromptSections(input),
     ...buildDecisionsPromptSections(input),
     ...buildStickerPromptSectionsForRuntime(input.agent, input.ctx, input.sessionRuntimeParams),
-    ...workspace.sections,
+    ...(await buildWorkspaceSourceSections(input)),
     ...buildAgentPromptSections(input.agent),
     ...buildExtraPromptSections(input.extraSections),
   ];
@@ -91,7 +85,6 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
   return {
     text: renderPromptSections(sections),
     sections,
-    carriedInstructionFiles: workspace.carriedInstructionFiles,
   };
 }
 
@@ -217,59 +210,51 @@ function buildStickerPromptSectionsForRuntime(
 export const RUNTIME_DISCOVERY_NOTICE =
   "If the model runtime says AGENTS.md, CLAUDE.md or MEMORY.md are not present, that refers to its own file discovery, which Ravi turns off for this session; it does not mean this session lost instructions.";
 
-interface WorkspaceSections {
-  sections: PromptContextSection[];
-  carriedInstructionFiles: string[];
-}
-
-async function buildWorkspacePromptSections(cwd: string, inlineImports: boolean): Promise<WorkspaceSections> {
-  const carried = inlineImports ? await loadCarriedWorkspaceInstructions(cwd) : null;
-  const workspaceInstructions = carried ?? (inlineImports ? null : await loadAgentWorkspaceInstructions(cwd));
+async function buildWorkspacePromptSections(cwd: string, runtimeReads: boolean): Promise<PromptContextSection[]> {
+  const workspaceInstructions = await loadAgentWorkspaceInstructions(cwd);
   if (!workspaceInstructions) {
-    return { sections: [], carriedInstructionFiles: [] };
+    return [];
   }
 
-  if (carried?.notCarriedReason) {
-    // The runtime loads its own instruction files this time; the reason is the operator's to read.
-    log.warn("Workspace imports not carried; the runtime loads its own files", {
-      cwd,
-      reason: carried.notCarriedReason,
-    });
-  }
-  const importBlocks = (carried?.imports ?? []).flatMap((entry) => [
-    "",
-    `Contents of ${entry.path} (imported by ${entry.importedBy}):`,
-    "",
-    entry.content,
-  ]);
-  return {
-    sections: [
+  if (runtimeReads && claudeCodeLoadsWorkspaceInstructions(cwd, workspaceInstructions)) {
+    // The model runtime loads this same file (and its imports) on its own: a copy here would send it twice.
+    return [
       {
         id: "workspace.instructions",
         title: "Workspace Instructions",
         priority: 25,
         source: workspaceInstructions.path,
         content: [
-          `Workspace instructions loaded from ${workspaceInstructions.path}. Treat them as authoritative for this workspace.`,
+          `Workspace instructions are loaded by the model runtime itself from ${join(cwd, "CLAUDE.md")}, which imports ${workspaceInstructions.path}, together with their \`@\` imports; Ravi does not repeat them here. Treat them as authoritative for this workspace.`,
           `Resolve relative file references from ${cwd}/.`,
-          "",
-          workspaceInstructions.content,
-          ...importBlocks,
         ].join("\n"),
       },
-    ],
-    carriedInstructionFiles: carried?.carriedPaths ?? [],
-  };
+    ];
+  }
+
+  return [
+    {
+      id: "workspace.instructions",
+      title: "Workspace Instructions",
+      priority: 25,
+      source: workspaceInstructions.path,
+      content: [
+        `Workspace instructions loaded from ${workspaceInstructions.path}. Treat them as authoritative for this workspace.`,
+        `Resolve relative file references from ${cwd}/.`,
+        "",
+        workspaceInstructions.content,
+      ].join("\n"),
+    },
+  ];
 }
 
-async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<WorkspaceSections> {
+async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<PromptContextSection[]> {
   const source = input.workspaceSource ?? { mode: "load" };
-  if (source.mode === "skip") return { sections: [buildCleanContextSection()], carriedInstructionFiles: [] };
-  const workspace = await buildWorkspacePromptSections(input.cwd, input.inlineWorkspaceImports === true);
-  return {
-    sections: [...workspace.sections, ...(await buildRaviRulesPromptSections(input.cwd))],
-    carriedInstructionFiles: workspace.carriedInstructionFiles,
-  };
+  if (source.mode === "skip") return [buildCleanContextSection()];
+  return [
+    ...(await buildWorkspacePromptSections(input.cwd, input.runtimeReadsProjectInstructions === true)),
+    ...(await buildRaviRulesPromptSections(input.cwd)),
+  ];
 }
 
 export const CLEAN_CONTEXT_SECTION_ID = "workspace.clean_context";
