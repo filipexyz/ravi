@@ -11,6 +11,12 @@ import { getDb } from "./router-db.js";
 import { deleteSession, getOrCreateSession, renameSessionName, resolveSession } from "./sessions.js";
 import { assessSessionThreadIdentity, findOpenThreadIdentity } from "./thread-identity.js";
 import { claimThreadStallNudge, getThreadStallWatch } from "../channels/slack/thread-stall.js";
+import {
+  getThreadCompletionDelivery,
+  markThreadCompletionHandedOff,
+  prepareThreadCompletion,
+} from "../channels/slack/thread-completion-delivery.js";
+import { getChannelOutboundFinalFailure, recordChannelOutboundFinalFailure } from "../channels/outbound-receipts.js";
 
 let stateDir: string | null = null;
 
@@ -202,6 +208,43 @@ describe("thread parent return watch schema", () => {
     expect(() =>
       db.prepare("UPDATE slack_thread_return_watch SET stage = 'pending' WHERE request_id = ?").run(record.requestId),
     ).toThrow();
+  });
+});
+
+describe("thread completion delivery schema", () => {
+  it("keeps one completion row per close, with its first text, and rejects unknown states", () => {
+    const record = registerThread();
+    const db = getDb();
+    const first = { requestId: record.requestId, closeSequence: 1, idempotencyKey: "k:1", text: "first", now: 1_000 };
+    prepareThreadCompletion(first);
+    prepareThreadCompletion({ ...first, text: "changed", now: 2_000 });
+    expect(getThreadCompletionDelivery(record.requestId, 1)).toMatchObject({ text: "first", handedOffAt: null });
+    markThreadCompletionHandedOff({ requestId: record.requestId, closeSequence: 1, now: 3_000 });
+    markThreadCompletionHandedOff({ requestId: record.requestId, closeSequence: 1, now: 4_000 });
+    expect(getThreadCompletionDelivery(record.requestId, 1)?.handedOffAt).toBe(3_000);
+    // The next close of a reopened thread has its own row; the first keeps its own.
+    prepareThreadCompletion({
+      requestId: record.requestId,
+      closeSequence: 2,
+      idempotencyKey: "k:2",
+      text: "second",
+      now: 5_000,
+    });
+    expect(getThreadCompletionDelivery(record.requestId, 1)?.idempotencyKey).toBe("k:1");
+    expect(getThreadCompletionDelivery(record.requestId, 2)?.idempotencyKey).toBe("k:2");
+    expect((db.prepare("SELECT COUNT(*) AS n FROM slack_thread_completion_delivery").get() as { n: number }).n).toBe(2);
+    expect(() =>
+      db
+        .prepare("UPDATE slack_thread_completion_delivery SET state = 'sent' WHERE request_id = ?")
+        .run(record.requestId),
+    ).toThrow();
+  });
+
+  it("records a final refusal of an outbound send once per key, the latest error kept", () => {
+    recordChannelOutboundFinalFailure({ idempotencyKey: "out:1", error: "first", failedAt: 1 });
+    recordChannelOutboundFinalFailure({ idempotencyKey: "out:1", error: "second", failedAt: 2 });
+    expect(getChannelOutboundFinalFailure("out:1")).toEqual({ idempotencyKey: "out:1", error: "second", failedAt: 2 });
+    expect(getChannelOutboundFinalFailure("out:2")).toBeNull();
   });
 });
 

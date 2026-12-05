@@ -2143,6 +2143,31 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    -- The completion of a thread asked for from a chat outside Slack, one row per close
+    -- (thread-completion-delivery.ts): the text frozen before the outbox hand-off and a state that only moves forward
+    -- (pending, held, then delivered or refused). The notice each destination already shows, and the Slack notice's
+    -- message id, live on the row: the outbox and its receipts are pruned after 14 days, the proof of a notice is not.
+    -- Written only by this release; no legacy writer.
+    CREATE TABLE IF NOT EXISTS slack_thread_completion_delivery (
+      request_id      TEXT NOT NULL REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      close_sequence  INTEGER NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      text            TEXT NOT NULL,
+      state           TEXT NOT NULL CHECK(state IN ('pending','held','delivered','refused')),
+      cause           TEXT,
+      created_at      INTEGER NOT NULL,
+      handed_off_at   INTEGER,
+      held_at         INTEGER,
+      settled_at      INTEGER,
+      slack_shown     TEXT CHECK(slack_shown IN ('held','refused','delivered')),
+      slack_message_id TEXT,
+      inbox_shown     TEXT CHECK(inbox_shown IN ('held','refused','delivered')),
+      updated_at      INTEGER NOT NULL,
+      PRIMARY KEY (request_id, close_sequence)
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_completion_delivery_open
+      ON slack_thread_completion_delivery(state, updated_at);
+
     CREATE TABLE IF NOT EXISTS slack_thread_stall_watch (
       request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
       turn_id TEXT NOT NULL,
@@ -4301,6 +4326,17 @@ function ensureChannelOutboundReceiptSchema(database: Database): void {
         ON channel_outbound_receipts(state, claim_expires_at);
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_receipts_job
         ON channel_outbound_receipts(job_id)
+    `);
+    // The send the channel refused for good (a non-retryable error: the job is acknowledged and never sent again).
+    // Apart from the receipt, whose claim keeps the retryable shape, so a reader can tell "refused" from "retrying".
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS channel_outbound_final_failures (
+        idempotency_key TEXT PRIMARY KEY,
+        error           TEXT NOT NULL,
+        failed_at       INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_channel_outbound_final_failures_failed
+        ON channel_outbound_final_failures(failed_at)
     `);
     database.exec("COMMIT");
   } catch (error) {

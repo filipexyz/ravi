@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -325,7 +327,7 @@ func (t *WMTransport) SendText(ctx context.Context, a SendTextArgs) (Sent, error
 		}
 		msg.ExtendedTextMessage = &waE2E.ExtendedTextMessage{Text: proto.String(a.Text), ContextInfo: ci}
 	}
-	resp, err := t.cli.SendMessage(ctx, to, msg)
+	resp, err := t.cli.SendMessage(ctx, to, msg, t.sendExtraFor(a.ClientID)...)
 	if err != nil {
 		return Sent{}, mapSendError(err)
 	}
@@ -333,6 +335,27 @@ func (t *WMTransport) SendText(ctx context.Context, a SendTextArgs) (Sent, error
 	t.noteSent(resp.ID, resp.Timestamp)
 	t.rememberClient(a.ClientID, out)
 	return out, nil
+}
+
+// sendExtraFor gives a send with a `clientId` the message id derived from it, so a resend of the same request after
+// the in-memory dedupe is gone (a restart of this process, or of the host between the send and its receipt) carries
+// the same WhatsApp message id and the recipient keeps one message. A send without one keeps a random id.
+func (t *WMTransport) sendExtraFor(clientID string) []whatsmeow.SendRequestExtra {
+	if clientID == "" {
+		return nil
+	}
+	own := ""
+	if t.cli.Store.ID != nil {
+		own = t.cli.Store.ID.User
+	}
+	return []whatsmeow.SendRequestExtra{{ID: messageIDForClient(own, clientID)}}
+}
+
+// messageIDForClient derives a WhatsApp message id from the sender and the host's `clientId`, in the shape of the ids
+// whatsmeow generates (the web prefix and 18 upper-case hex characters).
+func messageIDForClient(ownUser, clientID string) types.MessageID {
+	hash := sha256.Sum256([]byte("ravi.whatsapp.client-id/v1\x00" + ownUser + "\x00" + clientID))
+	return whatsmeow.WebMessageIDPrefix + strings.ToUpper(hex.EncodeToString(hash[:9]))
 }
 
 func (t *WMTransport) SetTyping(ctx context.Context, a TypingArgs) error {

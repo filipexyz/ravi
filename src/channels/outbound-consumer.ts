@@ -294,6 +294,63 @@ export class ChannelOutboundConsumer {
   }
 }
 
+/**
+ * Refusals the channel gave for good whose record could not be written (the claim release and the refusal are one
+ * transaction, so both are missing). Kept in this process so the redelivery records the refusal instead of sending
+ * again. Bounded; a restart of the runner while the database refuses writes loses it (the send then runs once more).
+ */
+const UNRECORDED_FINAL_REFUSALS_MAX = 1_000;
+const unrecordedFinalRefusals = new Map<
+  string,
+  { idempotencyKey: string; requestFingerprint: string; owner: string; error: string }
+>();
+
+function rememberUnrecordedFinalRefusal(claim: {
+  idempotencyKey: string;
+  requestFingerprint: string;
+  owner: string;
+  error: string;
+}): void {
+  unrecordedFinalRefusals.delete(claim.idempotencyKey);
+  unrecordedFinalRefusals.set(claim.idempotencyKey, claim);
+  while (unrecordedFinalRefusals.size > UNRECORDED_FINAL_REFUSALS_MAX) {
+    const oldest = unrecordedFinalRefusals.keys().next().value;
+    if (oldest === undefined) break;
+    unrecordedFinalRefusals.delete(oldest);
+  }
+}
+
+/** Test seam: forget the refusals this process could not record. */
+export function resetUnrecordedFinalRefusalsForTests(): void {
+  unrecordedFinalRefusals.clear();
+}
+
+/**
+ * Whether this key was already refused for good: recorded (ack as that refusal), known to this process but not
+ * recorded yet (record it now; when that fails again, keep the job without sending), or neither.
+ */
+function settleKnownFinalRefusal(
+  receiptStore: ChannelOutboundReceiptStore,
+  receiptKey: string,
+): { kind: "none" } | { kind: "refused"; refusal: string } | { kind: "unrecorded"; refusal: string } {
+  const recorded = receiptStore.getFinalFailure?.(receiptKey);
+  if (recorded) return { kind: "refused", refusal: recorded.error };
+  const pending = unrecordedFinalRefusals.get(receiptKey);
+  if (!pending || !receiptStore.releaseClaimAsFinal) return { kind: "none" };
+  try {
+    receiptStore.releaseClaimAsFinal(pending);
+    unrecordedFinalRefusals.delete(receiptKey);
+    return { kind: "refused", refusal: pending.error };
+  } catch (error) {
+    const diagnostic = errorDiagnostic(error, { operation: "channel_outbound_receipt_write" });
+    log.warn("The final refusal of a native outbound send is still not recorded; the job is kept", {
+      idempotencyKey: receiptKey,
+      diagnostic,
+    });
+    return { kind: "unrecorded", refusal: `${pending.error} (refusal not recorded yet: ${diagnostic.cause})` };
+  }
+}
+
 function acknowledgeCompletedReceipt(receipt: ChannelOutboundReceipt): ChannelOutboundProcessingResult {
   // A complete receipt with a send-phase error never reached Slack. Post-send
   // terminal errors (canonical persist) stay "delivered" because the provider
@@ -576,6 +633,22 @@ export async function processChannelOutboundJob(
       };
     }
 
+    // A send the channel refused for good is never sent again: a redelivery (an ACK lost after the refusal was
+    // recorded, or a refusal whose record could not be written) ends as that refusal, without the transport.
+    const refusal = settleKnownFinalRefusal(receiptStore, receiptKey);
+    if (refusal.kind === "refused") {
+      return { disposition: "ack", status: "failed", retryable: false, error: refusal.refusal, phase: "send" };
+    }
+    if (refusal.kind === "unrecorded") {
+      return {
+        disposition: "nak",
+        status: "failed",
+        retryable: true,
+        error: refusal.refusal,
+        phase: "receipt_write",
+      };
+    }
+
     claimOwner = `${process.pid}:${randomUUID()}`;
     let claim;
     try {
@@ -588,7 +661,8 @@ export async function processChannelOutboundJob(
         sessionName,
         provider: adapter.channelId,
         now: (options.now ?? Date.now)(),
-        ...(automatic.kind === "terminal" ? { retainIdentity: true } : {}),
+        // A terminal automatic part, or a send whose sender reads its receipt later (`retainReceipt`), keeps its receipt.
+        ...(automatic.kind === "terminal" || job.request.retainReceipt === true ? { retainIdentity: true } : {}),
         ...(options.claimLeaseMs !== undefined ? { leaseMs: options.claimLeaseMs } : {}),
       });
     } catch (error) {
@@ -697,18 +771,28 @@ export async function processChannelOutboundJob(
       const message = errorMessage(error);
       const failure = classifyNativeOutboundFailure(job, message, error);
       logNativeOutboundSendFailure(job, failure, message);
+      // A refusal for good is acknowledged and never sent again: its claim is released together with the record that
+      // says it is final (a released claim alone looks like a send the runner will retry). When that write fails the
+      // job is kept (nak) instead of acknowledged, so the refusal is not lost as an endless "retrying".
+      let finalRefusalRecorded = failure.retryable;
+      const claim = { idempotencyKey: receiptKey, requestFingerprint, owner: claimOwner, error: message };
       try {
-        receiptStore.releaseClaim({
-          idempotencyKey: receiptKey,
-          requestFingerprint,
-          owner: claimOwner,
-          error: message,
-        });
+        if (!failure.retryable && receiptStore.releaseClaimAsFinal) {
+          receiptStore.releaseClaimAsFinal(claim);
+          finalRefusalRecorded = true;
+        } else {
+          receiptStore.releaseClaim(claim);
+          finalRefusalRecorded = true;
+        }
       } catch (releaseError) {
         log.warn("Failed to release native outbound claim after send error", {
           jobId: job.jobId,
+          retryable: failure.retryable,
           error: errorMessage(releaseError),
         });
+        // The refusal is known here even though it could not be written: the redelivery writes it before anything
+        // else and never calls the transport again (settleKnownFinalRefusal).
+        if (!failure.retryable && receiptStore.releaseClaimAsFinal) rememberUnrecordedFinalRefusal(claim);
       }
       try {
         await emitDelivery(
@@ -737,7 +821,7 @@ export async function processChannelOutboundJob(
         });
       }
       return outboundProcessingFailure(error, {
-        disposition: failure.retryable ? "nak" : "ack",
+        disposition: failure.retryable || !finalRefusalRecorded ? "nak" : "ack",
         status: "failed",
         retryable: failure.retryable,
         phase: "send",

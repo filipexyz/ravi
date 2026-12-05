@@ -179,6 +179,41 @@ describe("session inbox store", () => {
   });
 });
 
+describe("an inbox item with an identity (onceKey)", () => {
+  const notice = (title: string, onceKey: string, targetSessionName = "main") =>
+    enqueueInboxItem({
+      targetSessionName,
+      sourceKind: "thread",
+      sourceRef: "thread-1",
+      title,
+      body: `${title} body`,
+      supersedeKey: "notice:thread-1",
+      onceKey,
+    });
+
+  it("is written once per target, whatever its state, and a repeat supersedes nothing", () => {
+    const first = notice("held", "notice:thread-1:held");
+    getDb().prepare("UPDATE session_inbox SET state = 'delivered' WHERE id = ?").run(first.id);
+
+    const again = notice("held  again", "notice:thread-1:held");
+
+    expect(again.id).toBe(first.id);
+    expect(again.state).toBe("delivered");
+    expect(listInboxItems({ targetSessionName: "main" })).toHaveLength(1);
+  });
+
+  it("supersedes the pending item of the same key when its identity is new, and is separate per target", () => {
+    const held = notice("held", "notice:thread-1:held");
+    const delivered = notice("delivered", "notice:thread-1:delivered");
+    notice("held", "notice:thread-1:held", "other-session");
+
+    const items = listInboxItems({ targetSessionName: "main" });
+    expect(items.find((item) => item.id === held.id)?.state).toBe("superseded");
+    expect(items.find((item) => item.id === delivered.id)?.state).toBe("pending");
+    expect(listInboxItems({ targetSessionName: "other-session" })).toHaveLength(1);
+  });
+});
+
 describe("which turn drains the session inbox", () => {
   it("drains on a human turn, even with background messages in the same turn", () => {
     expect(inboxDrainReason([notice, human], drain({ drainOnHeartbeat: false }))).toBe("human");

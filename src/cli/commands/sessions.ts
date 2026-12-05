@@ -1,4 +1,7 @@
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
+import { isOwnersDirectChat, resolveConnectorTurn } from "../../link/connector-turn.js";
+import { dmContactForChat } from "../../knowledge/contacts.js";
+import { readOwnerPresence, type OwnerReading } from "../../permissions/source/no-owner.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { isSlackMessageTs } from "../../channels/slack/chat-action-target.js";
 import { findChannelOutboundPlatformMessageIdByCanonicalMessageId } from "../../channels/outbound-receipts.js";
@@ -190,7 +193,9 @@ import {
 import {
   closeSlackThread,
   closeSlackThreadRecord,
+  type CloseSlackThreadResult,
   listSlackThreadsForSession,
+  readSlackThreadCompletionDelivery,
   reportSlackThreadProgress,
   findSlackThreadForParent,
   sendSlackThreadMessage,
@@ -1541,7 +1546,165 @@ async function queueSlackChatAction(
   };
 }
 
-export function resolveSlackThreadCreationTarget(session: SessionEntry): {
+/** Seams for `resolveSlackThreadCreationTarget` (tests replace the turn classifier and the agent's sessions). */
+export interface SlackThreadCreationTargetDeps {
+  /** True only for a turn the operator wrote in their own direct chat (verified sender, never the text). */
+  isOperatorDirectTurn?: () => boolean;
+  sessionsOfAgent?: (agentId: string) => SessionEntry[];
+  /** The installation owner reading (default: the local permission source). */
+  ownerPresence?: () => OwnerReading;
+  /** Whether a Slack DM is the owner's own (default: its contact is an owner and the operator's linked contact). */
+  isOwnersSlackDm?: (chat: NonNullable<ReturnType<typeof dbGetChat>>, ownerContactIds: readonly string[]) => boolean;
+  /** Reads a session by key (default: the CLI's visible sessions). */
+  getSessionByKey?: (sessionKey: string) => SessionEntry | null;
+  /** Whether a Slack connection can post (default: enabled and with a credential). */
+  isSlackConnectionUsable?: (instanceId: string) => boolean;
+}
+
+function defaultIsOperatorDirectTurn(): boolean {
+  try {
+    const result = resolveConnectorTurn();
+    return result.ok && result.turn.speaker.kind === "owner" && result.turn.conversation === "dm";
+  } catch (error) {
+    // A turn Ravi cannot classify is not the operator's own: refuse (fail closed), but keep the cause.
+    logger.child("cli:sessions").warn("create-thread: could not classify the turn; refusing the Slack home", {
+      diagnostic: errorDiagnostic(error, { operation: "sessions.create-thread" }),
+    });
+    return false;
+  }
+}
+
+/** The Slack chat a channel-root session answers in: its output chat first, then the chats it has acted in. */
+function slackChatsOfSession(session: SessionEntry): Array<NonNullable<ReturnType<typeof dbGetChat>>> {
+  const outputChatId = listSessionSubscriptions(session.sessionKey).find(
+    (subscription) => subscription.outputAttachedAt !== undefined,
+  )?.chatId;
+  const ids = [
+    ...new Set([outputChatId, ...sessionActionChatIds(session)].filter((value): value is string => Boolean(value))),
+  ];
+  return ids
+    .map((chatId) => dbGetChat(chatId))
+    .filter((chat): chat is NonNullable<ReturnType<typeof dbGetChat>> => chat?.channel.toLowerCase() === "slack");
+}
+
+/**
+ * Where a thread asked for outside Slack opens: the operator's own Slack DM, and nothing else. It is the agent's
+ * shared DM session (`agent:<agent>:main`, `dmScope: "main"`) answering in a Slack DIRECT chat while the installation
+ * has an owner: the owner DM guard (`channels/owner-dm-guard`) admits only the owner's DMs to that session, so its
+ * Slack DM is the operator's. Another root session (a contact's DM, a channel) is never a home: the thread would post
+ * the operator's request where someone else reads it.
+ */
+type SlackHomeLookup =
+  | { ok: true; session: SessionEntry; chat: NonNullable<ReturnType<typeof dbGetChat>> }
+  | { ok: false; cause: string; reason: SlackSurfaceRefusalReason; next: string };
+
+/** Why no Slack surface was found: a stable class the remote gateway turns into the matching next step. */
+export type SlackSurfaceRefusalReason =
+  | "no_slack_chat"
+  | "home_missing"
+  | "home_in_channel"
+  | "no_owner"
+  | "owner_unreadable"
+  | "home_not_owners"
+  | "connection_disabled"
+  | "chat_incomplete";
+
+function noSlackSurface(message: string, suggestedAction: string, reason: SlackSurfaceRefusalReason): CliExpectedError {
+  return new CliExpectedError(message, "THREAD_NO_SLACK_SURFACE", 1, suggestedAction, { refusalReason: reason });
+}
+
+function operatorSlackHome(
+  agentId: string,
+  sessionsOfAgent: (agentId: string) => SessionEntry[],
+  ownerPresence: () => OwnerReading,
+  isOwnersSlackDm: (chat: NonNullable<ReturnType<typeof dbGetChat>>, ownerContactIds: readonly string[]) => boolean,
+  isSlackConnectionUsable: (instanceId: string) => boolean,
+): SlackHomeLookup {
+  const talkOnce = `Talk to agent ${agentId} once in your own Slack DM (it becomes the main session's Slack chat), then ask again.`;
+  const mainKey = `agent:${agentId}:main`;
+  const main = sessionsOfAgent(agentId).find((candidate) => candidate.sessionKey === mainKey);
+  if (!main) {
+    return {
+      ok: false,
+      cause: `agent ${agentId} has no main session (${mainKey})`,
+      reason: "home_missing",
+      next: talkOnce,
+    };
+  }
+  const slackChats = slackChatsOfSession(main);
+  if (slackChats.length === 0) {
+    return {
+      ok: false,
+      cause: `the main session of agent ${agentId} has no Slack chat`,
+      reason: "home_missing",
+      next: talkOnce,
+    };
+  }
+  const slackDms = slackChats.filter((chat) => chat.chatType === "dm");
+  if (slackDms.length === 0) {
+    return {
+      ok: false,
+      cause: `the main session of agent ${agentId} answers in a Slack channel, not the operator's DM`,
+      reason: "home_in_channel",
+      next: talkOnce,
+    };
+  }
+  const presence = ownerPresence();
+  if (presence.kind !== "owner") {
+    return presence.kind === "no_owner"
+      ? {
+          ok: false,
+          cause: "this installation has no owner, so no Slack DM of the main session is proven to be the operator's",
+          reason: "no_owner",
+          next: "Claim the installation from the operator's terminal (ravi owner claim), then ask again.",
+        }
+      : {
+          ok: false,
+          cause:
+            "the installation owner could not be read, so no Slack DM of the main session is proven to be the operator's",
+          reason: "owner_unreadable",
+          next: "Check the installation with: ravi doctor; then ask again.",
+        };
+  }
+  // A Slack DM subscribed to the main session is not proven to be the owner's by the DM guard alone: a colleague's DM
+  // subscribed before the guard (19/11) or during the no-owner grace period stays there. The DM's own contact has to be
+  // an owner and the operator's linked contact (the same check personal connectors use).
+  const ownersDms = slackDms.filter((candidate) => isOwnersSlackDm(candidate, presence.ownerContactIds));
+  if (ownersDms.length === 0) {
+    return {
+      ok: false,
+      cause: `none of the ${slackDms.length} Slack DM(s) of the main session of agent ${agentId} belongs to the installation owner`,
+      reason: "home_not_owners",
+      next: `Talk to agent ${agentId} once from your own Slack DM, with your Slack account linked to your contact (ravi link), then ask again.`,
+    };
+  }
+  // Each of the operator's DMs is a candidate in order; one on a disabled connection never hides a usable one.
+  const chat = ownersDms.find((candidate) => isSlackConnectionUsable(candidate.instanceId));
+  if (!chat) {
+    const connections = [...new Set(ownersDms.map((candidate) => candidate.instanceId))].join(", ");
+    return {
+      ok: false,
+      cause: `the operator's Slack DM(s) are on a disabled Slack connection or one with no credential (${connections})`,
+      reason: "connection_disabled",
+      next: `Check and enable the Slack connection (ravi channels show ${ownersDms[0]!.instanceId}), then ask again.`,
+    };
+  }
+  return { ok: true, session: main, chat };
+}
+
+/** The owner's own Slack DM: its contact is an installation owner and the operator's linked contact. */
+function defaultIsOwnersSlackDm(
+  chat: NonNullable<ReturnType<typeof dbGetChat>>,
+  ownerContactIds: readonly string[],
+): boolean {
+  const contactId = dmContactForChat({ chatId: chat.platformChatId, channel: "slack" });
+  return Boolean(contactId && ownerContactIds.includes(contactId)) && isOwnersDirectChat(chat.platformChatId, "slack");
+}
+
+export function resolveSlackThreadCreationTarget(
+  session: SessionEntry,
+  deps: SlackThreadCreationTargetDeps = {},
+): {
   parentSession: SessionEntry;
   accountId: string;
   instanceId: string;
@@ -1550,7 +1713,8 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
   origin?: SlackThreadOrigin;
 } {
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
-  const parentSession = parentSessionKey === session.sessionKey ? session : getSession(parentSessionKey);
+  let parentSession =
+    parentSessionKey === session.sessionKey ? session : (deps.getSessionByKey ?? getSession)(parentSessionKey);
   if (!parentSession) {
     throw new Error(`Slack channel parent session not found: ${parentSessionKey}`);
   }
@@ -1582,6 +1746,45 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
       candidateIds.map((chatId) => dbGetChat(chatId)).find((chat) => chat?.channel.toLowerCase() === "slack") ?? null;
   }
 
+  // Asked for outside Slack (a WhatsApp DM, for example) by a session with no Slack chat of its own: the thread opens
+  // in the operator's own Slack DM and its completion goes back to the chat that asked (the origin below). Only the
+  // operator's own direct chat may do this, and only into the operator's own Slack DM: a contact's turn, a group or a
+  // chat Ravi cannot classify is refused, and so is any home that is not proven to be the operator's DM. A Slack turn
+  // keeps its own surface (`contextSource`), even when its chat has no canonical record.
+  if (!contextSource && (!selectedChat || selectedChat.channel.toLowerCase() !== "slack")) {
+    const askedOutsideSlack = contextBelongsToSession && Boolean(context?.source?.channel);
+    if (!askedOutsideSlack || parentSessionKey !== session.sessionKey) {
+      throw noSlackSurface(
+        "This session has no Slack chat to open the thread in: create-thread opens a native Slack thread.",
+        "Ask for it from a Slack chat of this agent, or attach one to this session: ravi sessions attach <session> --chat <slack-chat-id>",
+        "no_slack_chat",
+      );
+    }
+    const isOperatorDirectTurn = (deps.isOperatorDirectTurn ?? defaultIsOperatorDirectTurn)();
+    const askingDm = resolveSlackThreadOrigin(context?.source);
+    // The asking chat itself must be the operator's own direct chat (the check personal connectors use), not only a
+    // DM the classifier saw the owner write in.
+    if (!isOperatorDirectTurn || !askingDm || !isOwnersDirectChat(askingDm.chatId, askingDm.channel)) {
+      throw slackThreadError(
+        "THREAD_HOME_NOT_OPERATOR",
+        "Only the operator, in their own direct chat, can open a Slack thread from a chat outside Slack: the thread runs in the operator's Slack.",
+        "Ask the operator to request it from their own direct chat, or from Slack.",
+      );
+    }
+    const home = operatorSlackHome(
+      session.agentId,
+      deps.sessionsOfAgent ?? getSessionsByAgent,
+      deps.ownerPresence ?? readOwnerPresence,
+      deps.isOwnersSlackDm ?? defaultIsOwnersSlackDm,
+      deps.isSlackConnectionUsable ?? ((instanceId) => slackCredentialConfigured(loadRouterConfig(), instanceId)),
+    );
+    if (!home.ok) {
+      throw noSlackSurface(`No Slack DM of the operator to open the thread in: ${home.cause}.`, home.next, home.reason);
+    }
+    parentSession = home.session;
+    selectedChat = home.chat;
+  }
+
   if (selectedChat?.channel.toLowerCase() === "slack") {
     instanceId ||= selectedChat.instanceId;
     const threadIdentity = splitSlackThreadPlatformChatId(selectedChat.platformChatId);
@@ -1598,7 +1801,11 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
   // Slack outbound queue forever with no adapter for that account.
   accountId ||= instanceId;
   if (!platformChatId || !instanceId || !accountId) {
-    throw new Error("No executable Slack channel surface was found for this session");
+    throw noSlackSurface(
+      "No executable Slack channel surface was found for this session: its Slack chat has no channel id or account.",
+      "Check the chat with: ravi sessions subscriptions <session>",
+      "chat_incomplete",
+    );
   }
 
   const rootChat =
@@ -1623,7 +1830,11 @@ export function resolveSlackThreadCreationTarget(session: SessionEntry): {
       },
     });
   if (!slackCredentialConfigured(loadRouterConfig(), instanceId)) {
-    throw new Error("The Slack channel has no enabled brokered credential connection");
+    throw noSlackSurface(
+      `The Slack connection ${instanceId} of this thread's chat is disabled or has no credential, so the thread cannot be posted.`,
+      `Check and enable the Slack connection (ravi channels show ${instanceId}), or attach a chat of an enabled Slack connection, then ask again.`,
+      "connection_disabled",
+    );
   }
 
   const origin = contextBelongsToSession && !contextSource ? resolveSlackThreadOrigin(context?.source) : undefined;
@@ -1652,11 +1863,16 @@ function resolveSlackThreadOrigin(source: MessageTarget | undefined): SlackThrea
       ? dbFindChat({ channel: source.channel, instanceId: source.instanceId, platformChatId: chatId })
       : null);
   if (!chat || chat.chatType !== "dm") return undefined;
+  // The completion is sent to this chat through its own connection: without one (from the turn or the chat record)
+  // there is nowhere to send it, and the completion target would fall back to Slack. No origin: the request refuses.
+  const accountId = source.accountId?.trim();
+  const instanceId = source.instanceId?.trim() || chat.instanceId?.trim();
+  if (!accountId && !instanceId) return undefined;
   return {
     channel: source.channel,
     chatId,
-    ...(source.accountId?.trim() ? { accountId: source.accountId.trim() } : {}),
-    ...(source.instanceId?.trim() ? { instanceId: source.instanceId.trim() } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(instanceId ? { instanceId } : {}),
     canonicalChatId: chat.id,
     ...(source.sourceMessageId?.trim() ? { sourceMessageId: source.sourceMessageId.trim() } : {}),
   };
@@ -3820,6 +4036,24 @@ function assertSlackThreadChildSession(action: "thread.report" | "thread.close",
 }
 
 /** Preserve typed refusals and original throwables for classification at the CLI boundary. */
+/**
+ * The close's return as the caller can rely on it. For a thread asked for from a chat outside Slack, the return is one
+ * message to that chat: it counts as delivered only when the channel sent it, never when it was only handed to the
+ * outbox, and a refusal is neither delivered nor pending (the operator is told in the Slack thread).
+ */
+export function closeParentReturnStatus(result: CloseSlackThreadResult): {
+  requested: boolean;
+  delivered: boolean;
+  pending: boolean;
+} {
+  const requested = result.record.parentReturnRequested;
+  const handedOff = result.parentReturnDelivered || result.record.parentNotifiedAt !== undefined;
+  const completion = readSlackThreadCompletionDelivery(result.record);
+  if (completion === undefined) return { requested, delivered: handedOff, pending: requested && !handedOff };
+  const delivered = completion?.state === "delivered";
+  return { requested, delivered, pending: requested && !delivered && completion?.state !== "refused" };
+}
+
 function rethrowSlackThreadError(error: unknown): never {
   throw error;
 }
@@ -8760,14 +8994,7 @@ export class SessionCommands {
       changed: result.changed,
       requestId: result.record.requestId,
       closeSequence: result.record.closeSequence,
-      parentReturn: {
-        requested: result.record.parentReturnRequested,
-        delivered: result.parentReturnDelivered || result.record.parentNotifiedAt !== undefined,
-        pending:
-          result.record.parentReturnRequested &&
-          !result.parentReturnDelivered &&
-          result.record.parentNotifiedAt === undefined,
-      },
+      parentReturn: closeParentReturnStatus(result),
       parentSession: {
         sessionKey: result.record.parentSessionKey,
         sessionName: result.record.parentSessionName,

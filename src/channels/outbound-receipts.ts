@@ -140,6 +140,19 @@ export interface ChannelOutboundReceiptStore {
     failedAt?: number,
   ): ChannelOutboundReceipt | null;
   pruneExpired(cutoff: number, now?: number): number;
+  /**
+   * Releases the claim of a send the channel refused for good AND records the refusal, in one write: either both
+   * land or neither does (the caller then keeps the job instead of acknowledging it).
+   */
+  /** The refusal recorded for this key, if the channel refused it for good. */
+  getFinalFailure?(idempotencyKey: string): ChannelOutboundFinalFailure | null;
+  releaseClaimAsFinal?(input: {
+    idempotencyKey: string;
+    requestFingerprint: string;
+    owner: string;
+    error: string;
+    releasedAt?: number;
+  }): ChannelOutboundReceipt;
 }
 
 export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
@@ -154,6 +167,8 @@ export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
   markTerminalError: markChannelOutboundReceiptTerminalError,
   recordError: recordChannelOutboundReceiptError,
   pruneExpired: pruneExpiredChannelOutboundReceipts,
+  releaseClaimAsFinal: releaseChannelOutboundReceiptClaimAsFinal,
+  getFinalFailure: getChannelOutboundFinalFailure,
 };
 
 export function getChannelOutboundReceipt(idempotencyKey: string): ChannelOutboundReceipt | null {
@@ -320,6 +335,47 @@ export function releaseChannelOutboundReceiptClaim(input: {
     );
   if (result.changes === 0) throw new Error(`Outbound receipt claim lost: ${idempotencyKey}`);
   return requireReceipt(idempotencyKey);
+}
+
+/**
+ * A send the channel refused for good: the claim is released (as for any send error) and the refusal recorded in the
+ * same transaction, so the outcome is never "released, retryable-looking" without the record that says it is final.
+ */
+export function releaseChannelOutboundReceiptClaimAsFinal(input: {
+  idempotencyKey: string;
+  requestFingerprint: string;
+  owner: string;
+  error: string;
+  releasedAt?: number;
+}): ChannelOutboundReceipt {
+  const releasedAt = finiteNumber(input.releasedAt) ?? Date.now();
+  return getDb().transaction(() => {
+    // The claim is released when this owner still holds it; the refusal is recorded either way (a claim this owner
+    // lost cannot turn a refusal the channel gave into a send to retry).
+    getDb()
+      .prepare(
+        `UPDATE channel_outbound_receipts
+         SET claim_expires_at = ?, last_error_phase = 'send', last_error_message = ?,
+             last_error_at = ?, updated_at = ?
+         WHERE idempotency_key = ? AND request_fingerprint = ?
+           AND state = 'claimed' AND claim_owner = ?`,
+      )
+      .run(
+        releasedAt,
+        requireText(input.error, "error"),
+        releasedAt,
+        releasedAt,
+        requireText(input.idempotencyKey, "idempotencyKey"),
+        requireText(input.requestFingerprint, "requestFingerprint"),
+        requireText(input.owner, "owner"),
+      );
+    recordChannelOutboundFinalFailure({
+      idempotencyKey: input.idempotencyKey,
+      error: input.error,
+      failedAt: releasedAt,
+    });
+    return requireReceipt(input.idempotencyKey);
+  })();
 }
 
 export function recordChannelOutboundSent(input: {
@@ -515,7 +571,7 @@ export function pruneExpiredChannelOutboundReceipts(cutoff: number, now = Date.n
   if (normalizedCutoff === null) throw new Error("cutoff must be a finite number");
   const normalizedNow = finiteNumber(now);
   if (normalizedNow === null) throw new Error("now must be a finite number");
-  return getDb()
+  const removed = getDb()
     .prepare(
       `DELETE FROM channel_outbound_receipts
        WHERE updated_at <= ?
@@ -525,6 +581,45 @@ export function pruneExpiredChannelOutboundReceipts(cutoff: number, now = Date.n
          AND NOT (state = 'claimed' AND claim_expires_at IS NOT NULL AND claim_expires_at > ?)`,
     )
     .run(normalizedCutoff, normalizedNow).changes;
+  getDb().prepare("DELETE FROM channel_outbound_final_failures WHERE failed_at <= ?").run(normalizedCutoff);
+  return removed;
+}
+
+export interface ChannelOutboundFinalFailure {
+  idempotencyKey: string;
+  error: string;
+  failedAt: number;
+}
+
+/**
+ * A send the channel refused with a non-retryable error. The receipt's claim is released the same way as for a
+ * retryable error (`lastErrorPhase: "send"`), so the receipt alone cannot say whether the runner will try again; this
+ * record says it will not. A later send that succeeds under the same key still wins: readers check the receipt first.
+ */
+export function recordChannelOutboundFinalFailure(input: {
+  idempotencyKey: string;
+  error: string;
+  failedAt?: number;
+}): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_outbound_final_failures (idempotency_key, error, failed_at) VALUES (?, ?, ?)
+       ON CONFLICT(idempotency_key) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+    )
+    .run(
+      requireText(input.idempotencyKey, "idempotencyKey"),
+      requireText(input.error, "error"),
+      finiteNumber(input.failedAt) ?? Date.now(),
+    );
+}
+
+export function getChannelOutboundFinalFailure(idempotencyKey: string): ChannelOutboundFinalFailure | null {
+  const row = getDb()
+    .prepare("SELECT idempotency_key, error, failed_at FROM channel_outbound_final_failures WHERE idempotency_key = ?")
+    .get(requireText(idempotencyKey, "idempotencyKey")) as
+    | { idempotency_key: string; error: string; failed_at: number }
+    | undefined;
+  return row ? { idempotencyKey: row.idempotency_key, error: row.error, failedAt: row.failed_at } : null;
 }
 
 function selectReceiptRow(idempotencyKey: string): ChannelOutboundReceiptRow | null {

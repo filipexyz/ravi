@@ -790,6 +790,17 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
     suggestedAction:
       "Reuse the same message and options to get the existing request back, or pass a new --idempotency-key for a different thread.",
   },
+  THREAD_NO_SLACK_SURFACE: {
+    message:
+      "Thread was not created: there is no Slack chat to open it in (no Slack chat on this session, no Slack DM of the operator on the agent's main session, or a disabled Slack connection).",
+    suggestedAction:
+      "Ask from a Slack chat of this agent, talk to the agent once in your own Slack DM, or check the Slack connection with: ravi channels list",
+  },
+  THREAD_HOME_NOT_OPERATOR: {
+    message:
+      "Thread was not created: only the operator, in their own direct chat, can open a Slack thread from a chat outside Slack.",
+    suggestedAction: "Ask the operator to request it from their own direct chat, or from Slack.",
+  },
   THREAD_NOT_THREAD_CHILD: {
     message: "This command is available only inside a Slack thread child session.",
     suggestedAction: "Run it from the Slack thread's own session, or pass --session <thread session>",
@@ -904,7 +915,57 @@ const DECISION_COMMAND_COPY: Readonly<Record<string, { message: string; suggeste
   },
 };
 
-function threadCommandCatalogCopy(op: string, code: string): { message: string; suggestedAction: string } | undefined {
+/** `THREAD_NO_SLACK_SURFACE` by its `refusalReason`: each cause has its own next step. */
+const THREAD_NO_SLACK_SURFACE_COPY: Readonly<Record<string, { message: string; suggestedAction: string }>> = {
+  no_slack_chat: {
+    message: "Thread was not created: this session has no Slack chat to open it in.",
+    suggestedAction:
+      "Ask for it from a Slack chat of this agent, or attach one to this session: ravi sessions attach <session> --chat <slack-chat-id>",
+  },
+  home_missing: {
+    message: "Thread was not created: the agent's main session has no Slack DM of the operator to open it in.",
+    suggestedAction: "Talk to the agent once in your own Slack DM, then ask again.",
+  },
+  home_in_channel: {
+    message: "Thread was not created: the agent's main session answers in a Slack channel, not in the operator's DM.",
+    suggestedAction: "Talk to the agent once in your own Slack DM, then ask again.",
+  },
+  no_owner: {
+    message: "Thread was not created: this installation has no owner, so no Slack DM is proven to be the operator's.",
+    suggestedAction: "Claim the installation from the operator's terminal (ravi owner claim), then ask again.",
+  },
+  owner_unreadable: {
+    message: "Thread was not created: the installation owner could not be read.",
+    suggestedAction: "Check the installation with: ravi doctor; then ask again.",
+  },
+  home_not_owners: {
+    message: "Thread was not created: no Slack DM of the agent's main session belongs to the installation owner.",
+    suggestedAction:
+      "Talk to the agent once from your own Slack DM, with your Slack account linked to your contact (ravi link), then ask again.",
+  },
+  connection_disabled: {
+    message: "Thread was not created: the Slack connection of the chat is disabled or has no credential.",
+    suggestedAction: "Check and enable the Slack connection with: ravi channels list",
+  },
+  chat_incomplete: {
+    message: "Thread was not created: the session's Slack chat has no channel id or account.",
+    suggestedAction: "Check the chat with: ravi sessions subscriptions <session>",
+  },
+};
+
+function threadCommandCatalogCopy(
+  op: string,
+  code: string,
+  remote?: Record<string, unknown>,
+): { message: string; suggestedAction: string } | undefined {
+  if (
+    SESSIONS_THREAD_OPS.has(op) &&
+    code === "THREAD_NO_SLACK_SURFACE" &&
+    typeof remote?.refusalReason === "string" &&
+    Object.hasOwn(THREAD_NO_SLACK_SURFACE_COPY, remote.refusalReason)
+  ) {
+    return THREAD_NO_SLACK_SURFACE_COPY[remote.refusalReason];
+  }
   if (op === "sessions thread-send" && Object.hasOwn(THREAD_SEND_REUSE_COPY, code)) return THREAD_SEND_REUSE_COPY[code];
   if (op === "sessions close-thread" && code === "THREAD_CLOSED") return CLOSE_THREAD_RETURN_UNDELIVERED_COPY;
   const table = SESSIONS_THREAD_OPS.has(op)
@@ -1369,7 +1430,9 @@ function remoteContractFailureMessage(
   }
   if (code) {
     const catalog =
-      sessionsRuntimeCatalogCopy(op, code) ?? threadCommandCatalogCopy(op, code) ?? taskProfileCatalogCopy(op, code);
+      sessionsRuntimeCatalogCopy(op, code) ??
+      threadCommandCatalogCopy(op, code, remote) ??
+      taskProfileCatalogCopy(op, code);
     if (catalog) return catalog.message;
   }
   if (IDENTITY_LINK_OPS.has(op) && code) {
@@ -1556,7 +1619,7 @@ function projectRemoteContractDetails(
     details.cause = runtimeCatalog.message;
     details.context = { operation: op, status };
   }
-  const threadCatalog = threadCommandCatalogCopy(op, remote.code);
+  const threadCatalog = threadCommandCatalogCopy(op, remote.code, remote);
   const profileCatalog = body.outcome === "failed" ? taskProfileCatalogCopy(op, remote.code) : undefined;
   const identityCatalog = IDENTITY_LINK_OPS.has(op) ? cloudContractCatalogCopy(remote.code) : undefined;
   const connectorCatalog =
