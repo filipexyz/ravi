@@ -553,6 +553,7 @@ describe("the Console's refusal is decided by a structured stamp, never by a phr
                 const label = `${code} ${position} ${reason.slice(0, 10)}(${reason.length}) ${JSON.stringify(message)} issue=${issue} ${method}`;
                 expect({ label, title: remote.message }).toEqual({ label, title: local.message });
                 for (const envelope of [local, remote]) {
+                  expect({ label, stamp: envelope.consoleRefusal }).toEqual({ label, stamp: true });
                   expect({ label, marked: String(envelope.cause).includes(MARK) }).toEqual({ label, marked: true });
                   const text = JSON.stringify(envelope);
                   if (message) expect(text).not.toContain(message);
