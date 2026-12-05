@@ -142,12 +142,15 @@ Agents MUST be guided toward explainable least-privilege requests.
   agent or diagnosing a denial.
 - Recurring access MUST be modeled as a provider-owned profile/tag, granted
   ahead of time.
-- A runtime turn that lacks a capability (`authorizeRuntimeContext`) MUST be
-  refused at once and MUST NOT ask anyone: no prompt in a group, a direct chat,
+- A runtime turn that lacks a capability (`authorizeRuntimeContext`, outside a
+  Console bridge turn) MUST be refused at once and MUST NOT ask anyone: no prompt in a group, a direct chat,
   a Slack channel or thread, and nothing to the owner (owner decision,
   04/12/2026: "essas autorizações não podem mais chegar. ou passa, ou falha").
-  The reason names the missing capability and points to
-  `ravi permissions resolve <denial-id>`. The rule reads no channel name.
+  The ordinary refusal names the missing capability and, when a denial was
+  recorded, its id (`ravi permissions resolve <id>`; a context without an
+  identifiable subject records none); an actor that resolves to no contact is
+  refused earlier with its own reason (link the identity). The rule reads no
+  channel name. A Console bridge turn keeps its own path (`bridge`).
   Other paths still ask for approval (leaving plan or spec mode,
   `ravi permissions request`, and a write after a turn read unapproved
   Knowledge content); they change in later PRs. This change does

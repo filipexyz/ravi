@@ -61,82 +61,33 @@ describe("slack approval blocks", () => {
     expect(expired.text).toContain("Expired");
   });
 
-  it("renders the grant card with every allowed grant and the chat scope", () => {
+  it("renders a requested grant with one approve button and one ignore button, carrying only the request id", () => {
     const payload = buildSlackPermissionGrantMessage({
-      requestId: "req_grant",
-      requesterUserId: "UREQUEST1",
-      capabilityText: "use tool:Bash",
-      reason: "Permission denied: agent:dev requires use on tool:Bash",
+      requestId: "pgr_card",
+      capabilityText: "admin:system:*",
       agentId: "dev",
-      sessionName: "dev-main",
-      adminUserIds: ["UADMIN1"],
-      allowed: ["full-access", "exact"],
-      scopes: ["chat", "contact", "chat-tag:ops"],
+      recipientUserId: "UOWNER1",
+      explicit: { contactLabel: "Ana", chatLabel: "Ops", contactId: "con_ana", chatId: "cht_ops" },
     });
 
     const actions = payload.blocks.find((block) => block.type === "actions") as
-      | { elements?: Array<Record<string, unknown>> }
+      | { elements?: Array<{ action_id?: string; value?: string; type?: string }> }
       | undefined;
     expect(actions?.elements?.map((element) => element.action_id)).toEqual([
       SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-      SLACK_PERMISSION_GRANT_ACTION_EXACT,
-      SLACK_PERMISSION_GRANT_ACTION_SCOPE,
       SLACK_PERMISSION_GRANT_ACTION_IGNORE,
     ]);
-    const select = actions?.elements?.find((element) => element.action_id === SLACK_PERMISSION_GRANT_ACTION_SCOPE) as {
-      options?: Array<{ text: { text: string }; value: string }>;
-      initial_option?: { value: string };
-    };
-    expect(select.options?.map((option) => option.value)).toEqual([
-      "req_grant|chat",
-      "req_grant|contact",
-      "req_grant|chat-tag:ops",
-    ]);
-    expect(select.initial_option?.value).toBe("req_grant|chat");
-    expect(JSON.stringify(payload.blocks)).toContain("<@UADMIN1>");
-    expect(JSON.stringify(payload.blocks)).toContain("<@UREQUEST1>");
-    expect(JSON.stringify(payload.blocks)).toContain("use tool:Bash");
-    // No legacy Approve/Reject on a grant card.
-    expect(JSON.stringify(payload.blocks)).not.toContain(SLACK_APPROVAL_ACTION_APPROVE);
-  });
-
-  it("hides Full access and the scope selector when they are not allowed", () => {
-    const payload = buildSlackPermissionGrantMessage({
-      requestId: "req_agent_only",
-      capabilityText: "use tool:Bash",
-      adminUserIds: [],
-      allowed: ["exact"],
-      scopes: [],
-    });
-
+    expect(actions?.elements?.map((element) => element.value)).toEqual(["pgr_card", "pgr_card"]);
     const serialized = JSON.stringify(payload.blocks);
-    expect(serialized).not.toContain(SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS);
+    expect(serialized).not.toContain(SLACK_PERMISSION_GRANT_ACTION_EXACT);
     expect(serialized).not.toContain(SLACK_PERMISSION_GRANT_ACTION_SCOPE);
-    expect(serialized).toContain(SLACK_PERMISSION_GRANT_ACTION_EXACT);
-    expect(serialized).toContain("agent ceiling only");
-  });
-
-  it("keeps the selected scope in the grant button values", () => {
-    const payload = buildSlackPermissionGrantMessage({
-      requestId: "req_scope",
-      capabilityText: "use tool:Bash",
-      adminUserIds: ["UADMIN1"],
-      allowed: ["full-access", "exact"],
-      scopes: ["chat", "chat-tag:ops"],
-      selectedScope: "chat-tag:ops",
-    });
-
-    const actions = payload.blocks.find((block) => block.type === "actions") as
-      | { elements?: Array<{ action_id?: string; value?: string }> }
-      | undefined;
-    const fullAccess = actions?.elements?.find(
-      (element) => element.action_id === SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-    );
-    expect(fullAccess?.value).toBe("req_scope|chat-tag:ops");
-    expect(parseSlackGrantActionValue(fullAccess?.value)).toEqual({
-      requestId: "req_scope",
-      scope: "chat-tag:ops",
-    });
+    expect(serialized).not.toContain("static_select");
+    expect(serialized).toContain("<@UOWNER1>");
+    expect(serialized).toContain("contact:con_ana");
+    expect(serialized).toContain("Scope: *Ops* only");
+    // A card sent by an earlier build carried `<id>|<scope>`: its id still reads the same.
+    expect(parseSlackGrantActionValue("pgr_card|chat").requestId).toBe("pgr_card");
+    expect(parseSlackGrantActionValue("pgr_card").requestId).toBe("pgr_card");
   });
 
   it("maps grant action ids to clicks", () => {

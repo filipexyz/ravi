@@ -209,6 +209,8 @@ describe("slack grant request adapter", () => {
       expect(card).toContain(`contact:${grantee.id}`);
       expect(card).toContain(`chat:${chatId}`);
       expect(card).toContain(request.id);
+      // The card names the person it was sent to: the adapter passes that user, not an approver list.
+      expect(card).toContain(`<@${APPROVAL_TEST_SLACK_OWNER_USER.toUpperCase()}>`);
       // Only the intent that was asked for is on the card.
       expect(card).not.toContain(SLACK_PERMISSION_GRANT_ACTION_EXACT);
       expect(card).not.toContain("static_select");

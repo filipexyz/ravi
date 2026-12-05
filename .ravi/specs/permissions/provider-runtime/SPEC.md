@@ -114,7 +114,8 @@ Required capability materializers:
   any `authorizeRuntimeContext` check outside a Console bridge turn) MUST be
   refused at once, with a reason
   that names the missing capability and how the operator grants it ahead of
-  time. It MUST NOT post an approval request anywhere: no Slack card, no
+  time (an actor that resolves to no contact is refused earlier with its own
+  reason: link the identity). It MUST NOT post an approval request anywhere: no Slack card, no
   "react to approve" text in the turn's chat, nothing to the owner or to any
   other person in the session. The action passes because the policy already
   grants it, or fails. Why: 04/12/2026, the owner: "essas autorizações não
@@ -124,9 +125,9 @@ Required capability materializers:
   `src/approval/service.test.ts` "no approval is asked in a chat"; mutants
   "pass instead of deny" and "ask before deny" each fail 7 tests.
 - The exception is a Console bridge turn (`metadata.bridgeTurnId`,
-  `authorizeBridgeAction` in `src/bridge/native.ts`): it opens a pending
-  approval in the Console (see `bridge`), not in a chat channel. This change
-  does not alter it.
+  `authorizeBridgeAction` in `src/bridge/native.ts`): it may open an approval
+  in the Console when the current delegation permits it (see
+  `runtime/human-bridge`), never in a chat channel.
 - On a runtime with host session hooks (Claude Code), every tool call MUST be
   authorized as `use:tool:<name>`, by the name the runtime reports for the call.
 - The check MUST NOT consult a list of known tool names. A name no list holds

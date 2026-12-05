@@ -24,7 +24,7 @@
   and DM cards updated with `chat.update`; legacy single-message requests keep
   `chat.update`.
 - A click that decides nothing MUST get a private answer and MUST NOT grant.
-- An approval wait MUST extend the
+- An approval wait signalled to the runtime MUST extend the
   running tool's inactivity window and give it back when the wait ends
   (`src/runtime/tool-liveness.test.ts`).
 - `bun test src/approval src/channels/slack/text-send.test.ts src/bash/hook.test.ts src/runtime/tool-liveness.test.ts src/runtime/runtime-request-builder.crash-recovery.test.ts src/runtime/host-services.approval.test.ts` MUST pass.

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { evaluateApprovalInboundEvent } from "./decision.js";
-import type { PermissionGrantMetadata } from "./grant-metadata.js";
 import {
   SLACK_APPROVAL_ACTION_APPROVE,
   SLACK_PERMISSION_GRANT_ACTION_EXACT,
@@ -9,13 +8,7 @@ import {
   SLACK_PERMISSION_GRANT_ACTION_IGNORE,
   SLACK_PERMISSION_GRANT_ACTION_SCOPE,
 } from "./slack-blocks.js";
-import {
-  attachApprovalRequestMessageId,
-  createApprovalRequest,
-  recordApprovalDeliveries,
-  setApprovalCardScope,
-} from "./store.js";
-import { dbCreateTagDefinition } from "../tags/index.js";
+import { attachApprovalRequestMessageId, createApprovalRequest, recordApprovalDeliveries } from "./store.js";
 import {
   APPROVAL_TEST_NOW_MS,
   APPROVAL_TEST_SLACK_OWNER_USER,
@@ -182,18 +175,7 @@ describe("approval inbound decision", () => {
   });
 });
 
-describe("approval grant card clicks", () => {
-  const OTHER_GRANTOR_USER = "UGRANTO9R";
-
-  const grant: PermissionGrantMetadata = {
-    capability: { permission: "use", objectType: "tool", objectId: "Bash" },
-    targets: { contactId: "con_requester", chatId: "cht_ops", chatTags: ["ops"], agentId: "dev" },
-    adminUserIds: [APPROVAL_TEST_SLACK_OWNER_USER],
-    allowed: ["full-access", "exact"],
-    scopes: ["chat", "contact", "chat-tag:ops"],
-    reason: "Permission denied: use tool:Bash",
-  };
-
+describe("grant buttons on an approval request", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-approval-grant-decision-");
     seedApprovalContact({
@@ -202,21 +184,8 @@ describe("approval grant card clicks", () => {
       tags: ["permission.admin"],
       slack: { userId: APPROVAL_TEST_SLACK_OWNER_USER, instanceId: "main" },
     });
-    // A grantor of the exact capability that is not an admin.
-    dbCreateTagDefinition({
-      slug: "permission-use-tool-bash",
-      label: "Use Bash",
-      kind: "system",
-      source: "permissions",
-      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
-    });
-    seedApprovalContact({
-      phone: APPROVAL_TEST_STRANGER_PHONE,
-      name: "Exact grantor",
-      tags: ["lead", "permission.use-tool-bash"],
-      slack: { userId: OTHER_GRANTOR_USER, instanceId: "main" },
-    });
-
+    // A live approval request whose private card went to the admin, as a
+    // runtime denial card did before runtime turns stopped asking in the chat.
     createApprovalRequest({
       id: "req_grant",
       type: "permission",
@@ -227,7 +196,6 @@ describe("approval grant card clicks", () => {
       permission: "use",
       objectType: "tool",
       objectId: "Bash",
-      grant,
       createdAt: APPROVAL_TEST_NOW_MS,
       expiresAt: APPROVAL_TEST_NOW_MS + 9_000,
     });
@@ -240,13 +208,6 @@ describe("approval grant card clicks", () => {
         messageId: "eph_admin",
         createdAt: APPROVAL_TEST_NOW_MS,
       },
-      {
-        userId: OTHER_GRANTOR_USER,
-        kind: "ephemeral",
-        chatId: "C123",
-        messageId: "eph_grantor",
-        createdAt: APPROVAL_TEST_NOW_MS,
-      },
     ]);
   });
 
@@ -255,154 +216,50 @@ describe("approval grant card clicks", () => {
     stateDir = null;
   });
 
-  function grantClick(input: {
-    userId: string;
-    actionId: string;
-    value?: string;
-    selectedOption?: string;
-  }): ReturnType<typeof evaluateApprovalInboundEvent> {
-    return evaluateApprovalInboundEvent(
-      {
-        topic: "ravi.inbound.interaction",
-        data: {
-          accountId: "main",
-          channelId: "C123",
-          messageTs: "eph_seen_by_slack",
-          responseUrlId: "resp_grant",
-          ...input,
+  it("decides nothing: only the approve and reject buttons decide an approval request", () => {
+    for (const actionId of [
+      SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+      SLACK_PERMISSION_GRANT_ACTION_EXACT,
+      SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+      SLACK_PERMISSION_GRANT_ACTION_IGNORE,
+    ]) {
+      for (const value of ["req_grant", "req_grant|chat"]) {
+        const evaluation = evaluateApprovalInboundEvent(
+          {
+            topic: "ravi.inbound.interaction",
+            data: {
+              accountId: "main",
+              channelId: "C123",
+              messageTs: "eph_admin",
+              responseUrlId: "resp_grant",
+              userId: APPROVAL_TEST_SLACK_OWNER_USER,
+              actionId,
+              value,
+              selectedOption: value,
+            },
+          },
+          APPROVAL_TEST_NOW_MS + 1_000,
+        );
+        expect(evaluation, `${actionId} ${value}`).toEqual({ kind: "ignore", reason: "unrelated_event" });
+      }
+    }
+    // The same person's approve button still decides it.
+    expect(
+      evaluateApprovalInboundEvent(
+        {
+          topic: "ravi.inbound.interaction",
+          data: {
+            accountId: "main",
+            channelId: "C123",
+            messageTs: "eph_admin",
+            responseUrlId: "resp_grant",
+            userId: APPROVAL_TEST_SLACK_OWNER_USER,
+            actionId: SLACK_APPROVAL_ACTION_APPROVE,
+            value: "req_grant",
+          },
         },
-      },
-      APPROVAL_TEST_NOW_MS + 1_000,
-    );
-  }
-
-  it("accepts Full access from an admin of the instance", () => {
-    expect(
-      grantClick({
-        userId: APPROVAL_TEST_SLACK_OWNER_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-        value: "req_grant|chat",
-      }),
-    ).toMatchObject({
-      kind: "decide",
-      decision: "approved",
-      actorId: APPROVAL_TEST_SLACK_OWNER_USER,
-      grant: { intent: "full-access", scope: "chat" },
-    });
-  });
-
-  it("refuses Full access from a grantor that is not an admin", () => {
-    expect(
-      grantClick({
-        userId: OTHER_GRANTOR_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
-        value: "req_grant|chat",
-      }),
-    ).toMatchObject({ kind: "ignore", reason: "unauthorized_grantor" });
-  });
-
-  it("refuses a forged scope that the request did not record", () => {
-    expect(
-      grantClick({
-        userId: APPROVAL_TEST_SLACK_OWNER_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        value: "req_grant|chat-tag:forged",
-      }),
-    ).toMatchObject({ kind: "ignore", reason: "scope_not_allowed" });
-  });
-
-  it("accepts Only what is needed with a recorded scope", () => {
-    expect(
-      grantClick({
-        userId: OTHER_GRANTOR_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        value: "req_grant|chat-tag:ops",
-      }),
-    ).toMatchObject({
-      kind: "decide",
-      decision: "approved",
-      grant: { intent: "exact", scope: "chat-tag:ops" },
-    });
-  });
-
-  it("applies the persisted scope when the button still carries the old one", () => {
-    // The admin changed the select to contact, but clicked a button rendered
-    // before the re-render reached the message (which still says chat).
-    setApprovalCardScope({
-      requestId: "req_grant",
-      userId: APPROVAL_TEST_SLACK_OWNER_USER,
-      scope: "contact",
-      now: APPROVAL_TEST_NOW_MS + 500,
-    });
-
-    expect(
-      grantClick({
-        userId: APPROVAL_TEST_SLACK_OWNER_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        value: "req_grant|chat",
-      }),
-    ).toMatchObject({
-      kind: "decide",
-      decision: "approved",
-      grant: { intent: "exact", scope: "contact" },
-    });
-  });
-
-  it("records a scope selection without deciding", () => {
-    expect(
-      grantClick({
-        userId: APPROVAL_TEST_SLACK_OWNER_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_SCOPE,
-        selectedOption: "req_grant|contact",
-      }),
-    ).toMatchObject({
-      kind: "scope",
-      actorId: APPROVAL_TEST_SLACK_OWNER_USER,
-      scope: "contact",
-    });
-  });
-
-  it("turns Ignore into a rejection without a grant", () => {
-    const evaluation = grantClick({
-      userId: APPROVAL_TEST_SLACK_OWNER_USER,
-      actionId: SLACK_PERMISSION_GRANT_ACTION_IGNORE,
-      value: "req_grant",
-    });
-    expect(evaluation).toMatchObject({ kind: "decide", decision: "rejected", reason: "ignored" });
-    expect(evaluation.kind === "decide" ? evaluation.grant : undefined).toBeUndefined();
-  });
-
-  it("refuses a grant click on a request that has no grant metadata", () => {
-    createApprovalRequest({
-      id: "req_legacy",
-      type: "permission",
-      channel: "slack",
-      accountId: "main",
-      chatId: "C123",
-      instanceId: "main",
-      permission: "use",
-      objectType: "tool",
-      objectId: "Bash",
-      createdAt: APPROVAL_TEST_NOW_MS,
-      expiresAt: APPROVAL_TEST_NOW_MS + 9_000,
-    });
-    attachApprovalRequestMessageId("req_legacy", "msg_legacy");
-    recordApprovalDeliveries("req_legacy", [
-      {
-        userId: APPROVAL_TEST_SLACK_OWNER_USER,
-        kind: "ephemeral",
-        chatId: "C123",
-        messageId: "eph_legacy",
-        createdAt: APPROVAL_TEST_NOW_MS,
-      },
-    ]);
-
-    expect(
-      grantClick({
-        userId: APPROVAL_TEST_SLACK_OWNER_USER,
-        actionId: SLACK_PERMISSION_GRANT_ACTION_EXACT,
-        value: "req_legacy|chat",
-      }),
-    ).toMatchObject({ kind: "ignore", reason: "grant_not_allowed" });
+        APPROVAL_TEST_NOW_MS + 1_000,
+      ),
+    ).toMatchObject({ kind: "decide", decision: "approved" });
   });
 });

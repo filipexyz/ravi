@@ -366,6 +366,6 @@ ravi channels status                               # health: ready ... connected
 - **Approve does nothing:** Interactivity is off in the Slack app.
 - **`/ravi` fails in Slack or shows nothing:** the command is not registered on that app, the runner is not connected, or the command came from a workspace this instance does not serve. `ravi channels logs` names the refusal ([Control Ravi from Slack](#control-ravi-from-slack)).
 - **The Home tab stays empty or loading:** subscribe the `app_home_opened` event and turn on the Home Tab (step 1), reinstall the app, run `ravi channels restart`, then open the tab again.
-- **A command is refused with a reason that names a capability the agent does not hold:** the agent's ceiling does not cover it. Add the capability ahead of time (see [Approvals](#approvals)).
+- **A command is refused with a reason that names a capability the agent does not hold:** the turn does not hold it, from the agent's ceiling or from the turn's own authority (a person's grants in that chat, a delegated context). When the refusal carries a denial id, `ravi permissions resolve <id>` shows the least-privilege plan; grant it where it is missing: on the agent, for that person in that chat, or for a delegated context (issue a new child context that includes the capability, within the parent's limits: `ravi context issue`) (see [Approvals](#approvals)).
 
 More in [Troubleshooting](/guides/troubleshooting).
