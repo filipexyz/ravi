@@ -1893,7 +1893,8 @@ describe("RaviBot runtime guards", () => {
           // The runtime cut the first turn to deliver "second": the model is told nobody refused it.
           const retried = String(retry.value?.message.content ?? "");
           expect(retried.startsWith(`${withWhatsAppSurfaceHint("second")}\n\n`)).toBe(true);
-          expect(retried).toContain("[Runtime] Ninguém recusou nada: a ferramenta que estava rodando foi interrompida");
+          expect(retried).toContain("[Runtime] Ninguém recusou nada");
+          expect(retried).toContain("a ferramenta que estava rodando foi interrompida pelo runtime");
           releaseRetryPrompt?.();
           yield {
             type: "assistant.message",

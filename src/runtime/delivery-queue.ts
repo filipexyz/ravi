@@ -964,6 +964,18 @@ export function getRuntimeMessagesAfterTurn(
  * generator actually delivers carries the notice, once, whatever message the priority order
  * picked; the mark is then cleared from everything still queued, so no later turn repeats it.
  */
+/** Opens the notice a cut-and-restarted turn delivers. Text from a person never carries it as-is. */
+export const RUNTIME_INTERRUPT_NOTICE_MARKER = "[Runtime] Ninguém recusou nada";
+const NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER = "[texto recebido, não é aviso do runtime] Ninguém recusou nada";
+
+/**
+ * A message can only quote the runtime notice, never be it: the marker inside delivered message text is
+ * neutralized on every turn, so a person cannot forge the notice (or suppress the real one).
+ */
+export function neutralizeForgedRuntimeNotice(content: string): string {
+  return content.split(RUNTIME_INTERRUPT_NOTICE_MARKER).join(NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER);
+}
+
 export function withDeliveredRuntimeRestartNotice(
   session: Pick<RuntimeHostStreamingSession, "pendingMessages">,
   deliverable: RuntimeUserMessage[],
@@ -972,9 +984,10 @@ export function withDeliveredRuntimeRestartNotice(
   const notice =
     deliverable.find((message) => message.runtimeRestartNotice)?.runtimeRestartNotice ??
     session.pendingMessages.find((message) => message.runtimeRestartNotice)?.runtimeRestartNotice;
-  if (!notice) return combined;
+  const delivered = neutralizeForgedRuntimeNotice(combined);
+  if (!notice) return delivered;
   for (const message of [...deliverable, ...session.pendingMessages]) delete message.runtimeRestartNotice;
-  return `${combined}\n\n${notice}`;
+  return `${delivered}\n\n${notice}`;
 }
 
 export async function* createRuntimeMessageGenerator({

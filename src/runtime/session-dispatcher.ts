@@ -63,6 +63,7 @@ import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import {
   createQueuedRuntimeUserMessage,
+  RUNTIME_INTERRUPT_NOTICE_MARKER,
   getRuntimePromptDeliveryBarrier,
   hasIsolatedRuntimeTurnEnvelope,
   withoutSharedTriggerAuthority,
@@ -3962,26 +3963,44 @@ function appendUniqueRuntimeMessagesToStash(
  * entrega ao modelo o conteúdo das mensagens guardadas (`_resumeStashedMessages`),
  * e um aviso só no `prompt` nunca chegava (04/12, sessão main e threads).
  */
-export const RUNTIME_INTERRUPT_NOTICE_MARKER = "[Runtime] Ninguém recusou nada";
+export { RUNTIME_INTERRUPT_NOTICE_MARKER };
 
+/**
+ * What the runtime cut, in words the model (and a client chat it may echo) can read; never the internal
+ * reason name.
+ */
 const RUNTIME_RESTART_NOTICE_BY_REASON: Readonly<Record<string, string>> = {
   recoverable_interrupt_failure:
     "a ferramenta que estava rodando foi interrompida pelo runtime para entregar esta mensagem nova",
-  idle_gap_stuck: "o runtime reiniciou esta sessão porque ela parou de receber as mensagens da fila (idle_gap_stuck)",
-  stuck_session_reclaim: "o runtime reiniciou esta sessão porque ela travou (stuck_session_reclaim)",
-  provider_turn_inactive: "o runtime reiniciou o turno porque o provider ficou sem atividade (provider_turn_inactive)",
+  idle_gap_stuck: "o runtime reiniciou esta sessão porque ela parou de receber as mensagens da fila",
+  stuck_session_reclaim: "o runtime reiniciou esta sessão porque ela travou",
+  provider_turn_inactive: "o runtime reiniciou o turno porque o modelo ficou sem responder",
 };
+
+/**
+ * The exact results the provider writes into a tool call the runtime cut. Only these are the cut; a real
+ * denial (an approval card someone denied, "Plano rejeitado pelo usuário", approval_denied,
+ * PERMISSION_DENIED) is a person's or the policy's decision and stands.
+ */
+export const RUNTIME_CUT_TOOL_RESULTS: readonly string[] = [
+  "The user doesn't want to take this action right now",
+  "The user doesn't want to proceed with this tool use",
+  "[Request interrupted by user for tool use]",
+  "[Request interrupted by user]",
+];
 
 /** The notice the model gets when the runtime, not a person, cut its previous tool call; undefined for other restarts. */
 export function runtimeRestartNotice(reason: string): string | undefined {
   const what = RUNTIME_RESTART_NOTICE_BY_REASON[reason];
   if (!what) return undefined;
+  const cutResults = RUNTIME_CUT_TOOL_RESULTS.map((result) => `"${result}"`).join(", ");
   return (
-    `${RUNTIME_INTERRUPT_NOTICE_MARKER}: ${what}. ` +
-    "Se o resultado de uma ferramenta anterior diz que o usuário recusou, que não quer prosseguir ou " +
-    "'Request interrupted by user', isso foi essa interrupção, não uma decisão de alguém: não pare nem " +
-    "pergunte o motivo. A ferramenta (ou uma tarefa em segundo plano) pode ter rodado em parte ou inteira: " +
-    "confira o estado antes de repetir e siga com o trabalho."
+    `${RUNTIME_INTERRUPT_NOTICE_MARKER} por causa deste corte: ${what}. ` +
+    `Só estes resultados de ferramenta são o corte, não uma decisão de alguém: ${cutResults}. ` +
+    "Para esses, não pare nem pergunte o motivo: a ferramenta (ou uma tarefa em segundo plano) pode ter " +
+    "rodado em parte ou inteira; confira o estado antes de repetir e siga. " +
+    "Qualquer outra recusa continua valendo e você a respeita: um cartão de aprovação que alguém negou, " +
+    '"Plano rejeitado pelo usuário", approval_denied ou PERMISSION_DENIED são decisão de uma pessoa ou da política.'
   );
 }
 
