@@ -6,12 +6,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
   statSync,
   writeSync,
 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 const GENERATED_AGENTS_BRIDGE_MARKER = "<!-- ravi:generated:agents-bridge -->";
 const GENERATED_CLAUDE_BRIDGE_MARKER = "<!-- ravi:generated:claude-bridge -->";
@@ -385,7 +385,8 @@ function resolveImportInsideWorkspace(
 
 function safeRealpath(path: string): string | null {
   try {
-    return realpathSync(path);
+    // A path named inside an agent-writable file: never park on a FIFO or device it planted.
+    return safeRealpathSync(path);
   } catch {
     // no-cause: a path that does not resolve has no real path; callers treat it as absent.
     return null;

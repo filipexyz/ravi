@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +92,17 @@ describe("carried workspace instructions (one copy per call for Claude)", () => 
     ].join("\n");
 
     expect(findInstructionImports(content)).toEqual(["@SILENT@@", "someone", "FILE.md", "LINK.md"]);
+  });
+
+  it("never reads a FIFO or other special file an agent names as an import (the daemon must not park)", async () => {
+    const cwd = workspace();
+    execFileSync("mkfifo", [join(cwd, "pipe.md")]);
+    writeFileSync(join(cwd, "AGENTS.md"), "@pipe.md @real.md\n");
+    writeFileSync(join(cwd, "real.md"), "Real.\n");
+
+    const carried = await loadCarriedWorkspaceInstructions(cwd);
+
+    expect(carried?.imports.map((entry) => entry.path)).toEqual([join(cwd, "real.md")]);
   });
 
   it("stops on an import cycle and reads each file once", async () => {
