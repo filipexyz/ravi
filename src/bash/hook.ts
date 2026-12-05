@@ -590,12 +590,6 @@ function canWithBashContext(
   objectType: string,
   objectId: string,
 ): boolean {
-  // A capability persisted with `source: "approval"` by a context approved
-  // before 04/12/2026, when a runtime turn could still be approved in the chat.
-  // Nothing adds it now (a missing capability is refused, nobody is asked); the
-  // branch only honors those contexts until they expire, and goes with the
-  // removal of the approval card code.
-  if (hasApprovalGrant(ctx, permission, objectType, objectId)) return true;
   // Resolved agent-identity / delegated turns use the live executor ceiling so
   // `ravi agents permissions` expansions and reductions apply on the next
   // PreToolUse check without requiring a session reset. Unresolved actors and
@@ -630,16 +624,6 @@ function canWithBashContext(
     return canWithMaterializedAgentCapabilities(ctx, permission, objectType, objectId);
   }
   return false;
-}
-
-function hasApprovalGrant(
-  ctx: BashPermissionContext,
-  permission: string,
-  objectType: string,
-  objectId: string,
-): boolean {
-  const approved = (ctx.capabilities ?? []).filter((capability) => capability.source === "approval");
-  return approved.length > 0 && canWithCapabilities(approved, permission, objectType, objectId);
 }
 
 function isDelegatedBashContext(ctx: Pick<BashPermissionContext, "kind" | "metadata">): boolean {

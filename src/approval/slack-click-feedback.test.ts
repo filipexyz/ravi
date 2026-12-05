@@ -2,12 +2,18 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { setApprovalGrantorRouterConfigForTest } from "../channels/slack/grantors.js";
 import { answerSlackApprovalClick } from "./slack-click-feedback.js";
-import { SLACK_APPROVAL_ACTION_APPROVE } from "./slack-blocks.js";
+import {
+  SLACK_APPROVAL_ACTION_APPROVE,
+  SLACK_PERMISSION_GRANT_ACTION_EXACT,
+  SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+  SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+} from "./slack-blocks.js";
 import {
   attachApprovalRequestMessageId,
   claimApprovalDecision,
   createApprovalRequest,
   expireApprovalRequest,
+  getApprovalRequest,
   recordApprovalDeliveries,
 } from "./store.js";
 import {
@@ -119,6 +125,26 @@ describe("Slack approval click feedback", () => {
     claimApprovalDecision({ id: "req_1", decision: "approved", decidedBy: APPROVAL_TEST_SLACK_OWNER_USER, now });
     expect(await answerSlackApprovalClick(click(APPROVAL_TEST_SLACK_OWNER_USER), dependencies)).toBeNull();
     expect(responses).toEqual([]);
+  });
+
+  it("answers a grant button on an approval card as expired and decides nothing", async () => {
+    // Only a card posted before runtime denials stopped asking in the chat had
+    // these buttons on an approval request; nothing decides it any more.
+    for (const actionId of [
+      SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+      SLACK_PERMISSION_GRANT_ACTION_EXACT,
+      SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+    ]) {
+      responses = [];
+      expect(
+        await answerSlackApprovalClick(
+          click(APPROVAL_TEST_SLACK_OWNER_USER, { actionId, value: "req_1|chat" }),
+          dependencies,
+        ),
+      ).toBe("expired");
+      expect(responses[0]?.payload).toMatchObject({ replace_original: true });
+    }
+    expect(getApprovalRequest("req_1")).toMatchObject({ status: "pending", decision: null });
   });
 
   it("ignores interactions that are not approval buttons", async () => {

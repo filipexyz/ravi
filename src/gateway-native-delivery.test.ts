@@ -9,7 +9,6 @@ import {
   createApprovalRequest,
   recordApprovalDeliveries,
   expireApprovalRequest,
-  recordApprovalGrantOutcome,
 } from "./approval/store.js";
 import type { ChannelOutboundJob } from "./channels/outbound-stream.js";
 import type { NativeChannelDriverRuntime } from "./channels/native/driver.js";
@@ -1175,7 +1174,7 @@ describe("Gateway native channel account actions", () => {
 
 describe("Gateway stored Slack approval finalization", () => {
   const requestId = "approval-finalization-fixture";
-  function seedApproval(grant = false) {
+  function seedApproval() {
     const now = Date.now();
     createApprovalRequest({
       id: requestId,
@@ -1184,17 +1183,6 @@ describe("Gateway stored Slack approval finalization", () => {
       accountId: "stored-account",
       chatId: "C_STORED",
       messageId: "legacy_1",
-      ...(grant
-        ? {
-            grant: {
-              capability: { permission: "use", objectType: "tool", objectId: "Bash" },
-              targets: { agentId: "dev", chatId: "C_STORED", chatTags: [] },
-              adminUserIds: ["U_OWNER"],
-              allowed: ["exact"] as const,
-              scopes: ["contact"] as const,
-            },
-          }
-        : {}),
       createdAt: now,
       expiresAt: now + 60_000,
     });
@@ -1263,39 +1251,6 @@ describe("Gateway stored Slack approval finalization", () => {
       expect(emitted).toHaveLength(4);
       for (const [, result] of emitted)
         expect(result).toEqual({ success: false, error: "Approval finalization failed." });
-    } finally {
-      update.mockRestore();
-    }
-  });
-
-  it("waits for the executor result and preserves the granted capability and scope on the final DM", async () => {
-    const now = seedApproval(true);
-    claimApprovalDecision({
-      id: requestId,
-      decision: "approved",
-      decidedBy: "U_OWNER",
-      grantIntent: "exact",
-      grantScope: "contact",
-      now,
-    });
-    const update = spyOn(slackTextSend, "updateSlackText").mockResolvedValue({
-      transport: "slack-native",
-      provider: "slack",
-      success: true,
-      status: "updated",
-      messageId: "dm_stored_1",
-      raw: {},
-    });
-    try {
-      const { gateway, emitted } = await createGateway();
-      await finalize(gateway, { requestId, messageId: "dm_stored_1" });
-      expect(update).not.toHaveBeenCalled();
-      expect(emitted[0]?.[1]).toMatchObject({ success: false });
-      recordApprovalGrantOutcome(requestId, "applied");
-      await finalize(gateway, { requestId, messageId: "dm_stored_1" });
-      expect(update.mock.calls[0]?.[0].text).toContain("Granted use:tool:Bash");
-      expect(update.mock.calls[0]?.[0].text).toContain("contact");
-      expect(emitted[1]?.[1]).toEqual({ success: true });
     } finally {
       update.mockRestore();
     }

@@ -200,7 +200,7 @@ production `.ts` under `src/` is scanned (not `.tsx`, `.mts`, `.js`, `packages/`
   capabilities, whether the identity an issued turn ran with still holds now, the chat a job may bind to, the chat the overlay
   was issued for, and the writer that stamps a narrowed relay); `lineage.ts` drops what a caller supplied of a derived
   context's limits. The bash hook, the cron guard, the org-tag guard, the Omie identity, the runtime lease and env, the
-  clone seed, the registry and the scope and grant-metadata readers call them; none reads those raw fields. Two goldens keep
+  clone seed, the registry and the scope reader call them; none reads those raw fields. Two goldens keep
   the answers byte for byte, taken from the inline expressions before they moved: `issued-marks.golden.json` (1803
   combinations) and `issued-marks-decisions.golden.json` (the mode and the capability narrowing (403 combinations), 432 issued/current identity
   pairs for the lease, 121 derived contexts). `overlayChatRef` is the one reader the golden does not prove equal to its

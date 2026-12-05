@@ -375,7 +375,9 @@ export class ContextCommands {
     name: "authorize",
     description: "Check a capability on the current runtime context: refused when missing, nobody is asked",
   })
-  @CommandAccess({ kind: "mutate", resource: "context", action: "authorize", risk: "high" })
+  // A mutation because a refusal writes a denial row; medium because it only
+  // checks: it asks nobody and grants nothing.
+  @CommandAccess({ kind: "mutate", resource: "context", action: "authorize", risk: "medium" })
   async authorize(
     @Arg("permission", { description: "Permission name (e.g. execute, access, use)" }) permission: string,
     @Arg("objectType", { description: "Object type (e.g. group, session, tool)" }) objectType: string,

@@ -41,7 +41,9 @@ export async function answerSlackApprovalClick(
   // Grant requests (permissions request) are answered by their own runner, never by this one.
   if (clickRequestId(data).startsWith("pgr_")) return null;
 
-  const notice = clickNotice(data, dependencies.now());
+  // A grant button on an approval card can only come from a card posted before
+  // runtime denials stopped asking in the chat; nothing decides it any more.
+  const notice = isSlackPermissionGrantActionId(actionId) ? "expired" : clickNotice(data, dependencies.now());
   if (!notice) return null;
 
   const requestId = clickRequestId(data);
@@ -62,8 +64,6 @@ export async function answerSlackApprovalClick(
 function clickNotice(data: Record<string, unknown>, now: number): SlackApprovalClickNotice | null {
   const evaluation = evaluateApprovalInboundEvent({ topic: "ravi.inbound.interaction", data }, now);
   if (evaluation.kind === "decide") return null;
-  // A scope selection on a live card is answered by that request's waiter.
-  if (evaluation.kind === "scope") return null;
   switch (evaluation.reason) {
     case "unauthorized_grantor":
     case "missing_actor":

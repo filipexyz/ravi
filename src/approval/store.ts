@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 import { initializeStateSchema } from "../db/schema-owner.js";
 import { getDb } from "../router/router-db.js";
 import { fromSubjectColumns, resolveSubjectForChat, toSubjectColumns, type SubjectRef } from "../identity/subject.js";
-import type { PermissionGrantMetadata } from "./grant-metadata.js";
 
 /** Current time in epoch milliseconds, in SQL any SQLite version runs (seconds from %s, milliseconds from %f). */
 const SQLITE_NOW_MS =
@@ -43,7 +42,6 @@ export interface ElicitationApprovalDetail {
 }
 export type ApprovalRequestStatus = "pending" | "decided" | "expired";
 export type ApprovalDecisionValue = "approved" | "rejected";
-export type ApprovalGrantOutcome = "applied" | "failed";
 
 export interface ApprovalRequestRecord {
   readonly id: string;
@@ -64,15 +62,8 @@ export interface ApprovalRequestRecord {
   readonly decision: ApprovalDecisionValue | null;
   /** On whose behalf the approval was requested. Not the same as who asked for it (actor). */
   readonly subject?: SubjectRef;
-  /** Grant choices a permission denial card may apply. Absent on legacy requests. */
-  readonly grant?: PermissionGrantMetadata;
   /** Present on `elicitation` rows only: names, never values. */
   readonly elicitation?: ElicitationApprovalDetail;
-  /** Set when the decision came from a grant card. */
-  readonly grantIntent?: string | null;
-  readonly grantScope?: string | null;
-  /** Actual grant application result; a human approval alone does not prove it succeeded. */
-  readonly grantOutcome?: ApprovalGrantOutcome;
   readonly decidedBy: string | null;
   readonly reason: string | null;
   readonly createdAt: number;
@@ -95,7 +86,6 @@ export interface CreateApprovalRequestInput {
   readonly permission?: string;
   readonly objectType?: string;
   readonly objectId?: string;
-  readonly grant?: PermissionGrantMetadata;
   /** Required for, and only accepted on, an `elicitation` row. */
   readonly elicitation?: ElicitationApprovalDetail;
   readonly createdAt: number;
@@ -123,9 +113,6 @@ export interface ClaimApprovalDecisionInput {
   readonly decision: ApprovalDecisionValue;
   readonly decidedBy: string;
   readonly reason?: string;
-  /** Present when the click came from a grant card button. */
-  readonly grantIntent?: string;
-  readonly grantScope?: string;
   readonly now: number;
 }
 
@@ -157,19 +144,12 @@ interface ApprovalRequestRow {
   subject_agent_id: string | null;
   subject_channel: string | null;
   subject_raw_id: string | null;
-  grant_json: string | null;
-  grant_intent: string | null;
-  grant_scope: string | null;
-  grant_outcome: string | null;
   elicitation_json: string | null;
 }
 
 export function createApprovalRequest(input: CreateApprovalRequestInput): ApprovalRequestRecord {
   if ((input.type === "elicitation") !== Boolean(input.elicitation)) {
     throw new Error("An elicitation approval request needs its detail, and only it may carry one.");
-  }
-  if (input.type === "elicitation" && input.grant) {
-    throw new Error("An elicitation approval request cannot carry a permission grant.");
   }
   const elicitation = input.elicitation ? normalizeElicitationDetail(input.elicitation, false) : null;
   ensureApprovalRequestTable();
@@ -180,9 +160,9 @@ export function createApprovalRequest(input: CreateApprovalRequestInput): Approv
         id, type, channel, account_id, chat_id, instance_id, thread_id, message_id,
         session_name, agent_id, permission, object_type, object_id,
         subject_kind, subject_contact_id, subject_identity_id, subject_agent_id, subject_channel, subject_raw_id,
-        grant_json, caller_context_id, elicitation_json,
+        caller_context_id, elicitation_json,
         status, decision, decided_by, reason, created_at, expires_at, decided_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL)`,
     )
     .run(
       input.id,
@@ -204,7 +184,6 @@ export function createApprovalRequest(input: CreateApprovalRequestInput): Approv
       subject.subjectAgentId,
       subject.subjectChannel,
       subject.subjectRawId,
-      input.grant ? JSON.stringify(input.grant) : null,
       emptyToNull(input.callerContextId),
       elicitation ? JSON.stringify(elicitation) : null,
       input.createdAt,
@@ -282,8 +261,6 @@ export function claimApprovalDecision(input: ClaimApprovalDecisionInput): Approv
             decision = ?,
             decided_by = ?,
             reason = ?,
-            grant_intent = ?,
-            grant_scope = ?,
             decided_at = ?
         WHERE id = ?
           AND type != 'elicitation'
@@ -291,16 +268,7 @@ export function claimApprovalDecision(input: ClaimApprovalDecisionInput): Approv
           AND expires_at > ?
           AND ${CALLER_LIVE_AT_WRITE}`,
     )
-    .run(
-      input.decision,
-      input.decidedBy,
-      emptyToNull(input.reason),
-      emptyToNull(input.grantIntent),
-      emptyToNull(input.grantScope),
-      input.now,
-      input.id,
-      input.now,
-    );
+    .run(input.decision, input.decidedBy, emptyToNull(input.reason), input.now, input.id, input.now);
   if (result.changes !== 1) return null;
   return getApprovalRequest(input.id);
 }
@@ -377,20 +345,6 @@ export function releaseElicitationApprovalCaller(id: string): boolean {
     )
     .run(id);
   return result.changes === 1;
-}
-
-/** Persist only the trusted executor's terminal result, never provider errors or message text. */
-export function recordApprovalGrantOutcome(id: string, outcome: ApprovalGrantOutcome): ApprovalRequestRecord | null {
-  if (outcome !== "applied" && outcome !== "failed") throw new Error("Invalid approval grant outcome.");
-  ensureApprovalRequestTable();
-  const result = getDb()
-    .prepare(
-      `UPDATE approval_requests SET grant_outcome = ?
-     WHERE id = ? AND status = 'decided' AND decision = 'approved'
-       AND grant_json IS NOT NULL AND grant_outcome IS NULL`,
-    )
-    .run(outcome, id);
-  return result.changes === 1 ? getApprovalRequest(id) : null;
 }
 
 export function expireApprovalRequest(id: string, now: number): ApprovalRequestRecord | null {
@@ -505,38 +459,6 @@ export function listOpenApprovalRequestsForChannelChat(
   return rows.map(rowToRecord);
 }
 
-/**
- * Which scope a person picked on their own card. Slack sends the select change
- * as its own interaction, so the choice has to survive until the button click.
- */
-export function setApprovalCardScope(input: {
-  readonly requestId: string;
-  readonly userId: string;
-  readonly scope: string;
-  readonly now?: number;
-}): void {
-  ensureApprovalRequestTable();
-  const userId = input.userId.trim().toUpperCase();
-  if (!userId) return;
-  getDb()
-    .prepare(
-      `INSERT INTO approval_card_scopes (request_id, user_id, scope, updated_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(request_id, user_id) DO UPDATE SET scope = excluded.scope, updated_at = excluded.updated_at`,
-    )
-    .run(input.requestId, userId, input.scope, input.now ?? Date.now());
-}
-
-export function getApprovalCardScope(requestId: string, userId: string | null | undefined): string | null {
-  ensureApprovalRequestTable();
-  const normalized = userId?.trim().toUpperCase();
-  if (!normalized) return null;
-  const row = getDb()
-    .prepare("SELECT scope FROM approval_card_scopes WHERE request_id = ? AND user_id = ?")
-    .get(requestId, normalized) as { scope: string } | undefined;
-  return row?.scope?.trim() || null;
-}
-
 interface ApprovalDeliveryRow {
   request_id: string;
   user_id: string;
@@ -592,10 +514,6 @@ export function ensureApprovalRequestTable(db: Database = getDb()): void {
       "subject_agent_id",
       "subject_channel",
       "subject_raw_id",
-      "grant_json",
-      "grant_intent",
-      "grant_scope",
-      "grant_outcome",
       "caller_context_id",
       "elicitation_json",
     ]) {
@@ -629,15 +547,6 @@ export function ensureApprovalRequestTable(db: Database = getDb()): void {
       "CREATE INDEX IF NOT EXISTS idx_approval_requests_subject_contact ON approval_requests(subject_contact_id)",
     );
     db.prepare(
-      `CREATE TABLE IF NOT EXISTS approval_card_scopes (
-      request_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      scope TEXT NOT NULL,
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (request_id, user_id)
-    )`,
-    ).run();
-    db.prepare(
       `CREATE TABLE IF NOT EXISTS approval_request_deliveries (
       request_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
@@ -652,7 +561,6 @@ export function ensureApprovalRequestTable(db: Database = getDb()): void {
 }
 
 function rowToRecord(row: ApprovalRequestRow): ApprovalRequestRecord {
-  const grant = parseGrantJson(row.grant_json);
   const elicitation = row.type === "elicitation" ? parseElicitationJson(row.elicitation_json) : null;
   return {
     id: row.id,
@@ -672,11 +580,7 @@ function rowToRecord(row: ApprovalRequestRow): ApprovalRequestRecord {
     status: row.status as ApprovalRequestStatus,
     decision: (row.decision as ApprovalDecisionValue | null) ?? null,
     ...(fromSubjectColumns(row) ? { subject: fromSubjectColumns(row) } : {}),
-    ...(grant ? { grant } : {}),
     ...(elicitation ? { elicitation } : {}),
-    ...(row.grant_intent ? { grantIntent: row.grant_intent } : {}),
-    ...(row.grant_scope ? { grantScope: row.grant_scope } : {}),
-    ...(row.grant_outcome === "applied" || row.grant_outcome === "failed" ? { grantOutcome: row.grant_outcome } : {}),
     decidedBy: row.decided_by,
     reason: row.reason,
     createdAt: row.created_at,
@@ -688,17 +592,6 @@ function rowToRecord(row: ApprovalRequestRow): ApprovalRequestRecord {
 function emptyToNull(value: string | undefined | null): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
-}
-
-function parseGrantJson(value: string | null): PermissionGrantMetadata | null {
-  if (!value) return null;
-  try {
-    const parsed = JSON.parse(value) as PermissionGrantMetadata;
-    if (!parsed || typeof parsed !== "object" || !parsed.capability) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
 }
 
 const ELICITATION_NAME_PATTERN = /^[A-Za-z0-9_.:/-]{1,128}$/;
