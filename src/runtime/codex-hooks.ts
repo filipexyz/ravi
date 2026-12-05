@@ -245,6 +245,9 @@ function launchesBunWithoutCwdConfigGuard(command: string): boolean {
   return !(command.includes("--no-env-file") && command.includes("--config=/dev/null"));
 }
 
+/** Bundled minimal entry of the Codex Bash hook, next to `dist/bundle/index.js`. */
+export const CODEX_HOOK_ENTRY_FILE = "codex-hook.js";
+
 export function buildRaviCodexHookCommand(): string {
   const configuredRaviBin = process.env.RAVI_BIN?.trim();
   if (configuredRaviBin) {
@@ -253,7 +256,13 @@ export function buildRaviCodexHookCommand(): string {
 
   const bundlePath = process.argv[1];
   if (isRunnableRaviCliEntrypoint(bundlePath)) {
-    return [...hookRuntimeArgv(), bundlePath, "context", RAVI_CODEX_BASH_HOOK_COMMAND].map(shellEscape).join(" ");
+    // The installed bundle ships a small entry for this hook (`codex-hook.js`, src/cli/codex-hook-entry.ts): the same
+    // gateway path and fail-closed answers, without loading the whole command registry on every Bash call.
+    const hookEntry = bundlePath.endsWith("/dist/bundle/index.js")
+      ? join(dirname(bundlePath), CODEX_HOOK_ENTRY_FILE)
+      : null;
+    const entry = hookEntry && existsSync(hookEntry) ? hookEntry : bundlePath;
+    return [...hookRuntimeArgv(), entry, "context", RAVI_CODEX_BASH_HOOK_COMMAND].map(shellEscape).join(" ");
   }
 
   const sourceRaviBin = resolveSourceRaviBinPath();

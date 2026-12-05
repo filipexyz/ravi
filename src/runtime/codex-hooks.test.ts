@@ -130,6 +130,62 @@ describe("codex hook commands ignore the turn cwd's Bun configuration (#1089 B1b
     expect(existsSync(marker)).toBe(false);
   });
 
+  // The installed bundle's hook runs the minimal entry next to index.js (codex-hook.js), with the same guard
+  // and the same `context codex-bash-hook` arguments; without that file it keeps the full bundle.
+  it("points the installed bundle's hook at codex-hook.js, guarded, and falls back to index.js", () => {
+    const root = mkdtempSync(join(tmpdir(), "ravi-hook-bundle-"));
+    const bundleDir = join(root, "dist", "bundle");
+    mkdirSync(bundleDir, { recursive: true });
+    const indexPath = join(bundleDir, "index.js");
+    writeFileSync(
+      indexPath,
+      'console.log("FULL", process.argv.slice(2).join(" "), String(process.env.FROM_DOTENV));\n',
+    );
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-held-turn-cwd-"));
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+
+    const previousBin = process.env.RAVI_BIN;
+    const previousArgv1 = process.argv[1];
+    delete process.env.RAVI_BIN;
+    process.argv[1] = indexPath;
+    const build = () => {
+      const config = upsertRaviCodexBashHook({ hooks: {} });
+      return { config, command: buildRaviCodexHookCommand() };
+    };
+    let withoutEntry: ReturnType<typeof build>;
+    let withEntry: ReturnType<typeof build>;
+    try {
+      withoutEntry = build();
+      writeFileSync(
+        join(bundleDir, "codex-hook.js"),
+        'console.log("MINIMAL", process.argv.slice(2).join(" "), String(process.env.FROM_DOTENV));\n',
+      );
+      withEntry = build();
+    } finally {
+      process.argv[1] = previousArgv1!;
+      if (previousBin === undefined) delete process.env.RAVI_BIN;
+      else process.env.RAVI_BIN = previousBin;
+    }
+
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    const run = (command: string) =>
+      spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8", env }).stdout.trim();
+    expect(run(withoutEntry.command)).toBe(`FULL context ${RAVI_CODEX_BASH_HOOK_COMMAND} undefined`);
+    expect(run(withEntry.command)).toBe(`MINIMAL context ${RAVI_CODEX_BASH_HOOK_COMMAND} undefined`);
+    expect(existsSync(marker)).toBe(false);
+    for (const { config, command } of [withoutEntry, withEntry]) {
+      expect(command).toContain("--no-env-file");
+      expect(command).toContain("--config=/dev/null");
+      const inspection = inspectParsedCodexHookConfig(config, "/tmp/hooks.json");
+      expect(inspection.reasons).toEqual([]);
+      expect(inspection.ok).toBe(true);
+    }
+  });
+
   it("asks to rewrite a hooks.json whose command starts Bun without the guard", () => {
     const unguarded = {
       hooks: {

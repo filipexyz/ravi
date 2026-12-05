@@ -1,0 +1,45 @@
+// Minimal entry for Codex's PreToolUse Bash hook (`<bundle dir>/codex-hook.js context codex-bash-hook`).
+//
+// Codex starts one process per Bash tool call. Through the full CLI bundle that process loads the whole
+// command registry (about 1.8 s of CPU and 400 MiB at peak, daemon study of 05/12/2026) only to forward the
+// payload to the gateway. This entry runs the same gateway path the full CLI runs for this command
+// (`registry.ts`, `isCodexBashHookCommand`) and nothing else:
+//   - gateway configuration that cannot be read            -> deny ("invalid gateway configuration")
+//   - a gateway                                            -> `dispatchRemoteCodexBashHook` (deny on any failure)
+//   - no gateway but a runtime context key                 -> deny ("gateway unavailable")
+//   - neither (an operator running the hook by hand)       -> deny: the hook only ever authorizes a runtime
+//     context through the gateway, so there is nothing local to authorize against.
+// It never allows anything by itself: the only allow is the gateway's own `{}` validated by the return schema.
+// Arguments other than `context codex-bash-hook` (or the `codex-tool-hook` alias) are refused, so a wrong
+// hooks.json fails closed instead of authorizing something else.
+import { codexHookTransportFailure, dispatchRemoteCodexBashHook } from "./codex-hook-transport.js";
+import { requiresRemoteGateway, resolveRemoteGatewayConfig } from "./remote-gateway.js";
+
+const HOOK_OPERATION = "context codex-bash-hook";
+const HOOK_COMMANDS = new Set(["codex-bash-hook", "codex-tool-hook"]);
+
+export async function runCodexHookEntry(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Record<string, unknown>> {
+  try {
+    if (argv[0] !== "context" || !HOOK_COMMANDS.has(argv[1] ?? "") || argv.length !== 2) {
+      return codexHookTransportFailure(`unexpected hook arguments: ${argv.join(" ")}`);
+    }
+    let config: Awaited<ReturnType<typeof resolveRemoteGatewayConfig>>;
+    try {
+      config = await resolveRemoteGatewayConfig(env, HOOK_OPERATION);
+    } catch {
+      return codexHookTransportFailure("invalid gateway configuration");
+    }
+    if (config) return await dispatchRemoteCodexBashHook(config, {});
+    if (requiresRemoteGateway(env)) return codexHookTransportFailure("gateway unavailable");
+    return codexHookTransportFailure("runtime context key is missing");
+  } catch {
+    return codexHookTransportFailure("hook entry failed");
+  }
+}
+
+if (import.meta.main) {
+  console.log(JSON.stringify(await runCodexHookEntry(process.argv.slice(2))));
+}

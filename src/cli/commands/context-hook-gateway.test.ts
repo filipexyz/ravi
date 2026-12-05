@@ -68,17 +68,25 @@ afterAll(async () => {
 
 async function callHook(
   stdin: string,
-  options: { alias?: boolean; contextKey?: string; gatewayUrl?: string; autoGateway?: boolean } = {},
+  options: {
+    alias?: boolean;
+    contextKey?: string;
+    gatewayUrl?: string;
+    autoGateway?: boolean;
+    noContextKey?: boolean;
+    script?: string;
+    args?: string[];
+  } = {},
 ) {
   const env: NodeJS.ProcessEnv = { ...process.env, RAVI_CONTEXT_KEY: options.contextKey ?? allowedContext.contextKey };
+  if (options.noContextKey) delete env.RAVI_CONTEXT_KEY;
   if (options.autoGateway) delete env.RAVI_GATEWAY_URL;
   else env.RAVI_GATEWAY_URL = options.gatewayUrl ?? `unix://${socketPath}`;
   const child = spawn({
     cmd: [
       process.execPath,
-      join(import.meta.dir, "../fixtures/codex-hook-cli.ts"),
-      "context",
-      options.alias ? "codex-tool-hook" : "codex-bash-hook",
+      options.script ?? join(import.meta.dir, "../fixtures/codex-hook-cli.ts"),
+      ...(options.args ?? ["context", options.alias ? "codex-tool-hook" : "codex-bash-hook"]),
     ],
     env,
     stdin: new Blob([stdin]),
@@ -104,138 +112,167 @@ function expectDeny(value: unknown) {
   expect(value).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
 }
 
-describe("Codex hook through the host gateway", () => {
-  it("preserves stdin through automatic host socket dispatch", async () => {
-    expect(await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), { autoGateway: true })).toEqual({});
-  }, 20_000);
+// Every case runs against the full CLI and against the minimal entry the installed hook uses
+// (src/cli/codex-hook-entry.ts, bundled as dist/bundle/codex-hook.js): the entry must give the same answer.
+const HOOK_ENTRIES = [
+  { name: "full CLI", script: join(import.meta.dir, "../fixtures/codex-hook-cli.ts") },
+  { name: "minimal hook entry", script: join(import.meta.dir, "../codex-hook-entry.ts") },
+] as const;
 
-  it("preserves stdin through the compatibility alias and explicit gateway", async () => {
-    expect(await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), { alias: true })).toEqual({});
-  }, 20_000);
+for (const hookEntry of HOOK_ENTRIES) {
+  describe(`Codex hook through the host gateway (${hookEntry.name})`, () => {
+    const call = (stdin: string, options: Parameters<typeof callHook>[1] = {}) =>
+      callHook(stdin, { ...options, script: hookEntry.script });
 
-  for (const stdin of ["", "{invalid", "{}", "null", "[]"]) {
-    it(`denies invalid hook input ${JSON.stringify(stdin)}`, async () => {
-      expectDeny(await callHook(stdin));
+    it("preserves stdin through automatic host socket dispatch", async () => {
+      expect(await call(JSON.stringify({ tool_input: { command: "pwd" } }), { autoGateway: true })).toEqual({});
     }, 20_000);
-  }
 
-  it("keeps Bash permission checks for a context allowed to invoke the hook", async () => {
-    expectDeny(
-      await callHook(JSON.stringify({ tool_input: { command: "node --version" } }), {
-        contextKey: contexts.restricted!.contextKey,
-      }),
-    );
-  }, 20_000);
+    it("preserves stdin through the compatibility alias and explicit gateway", async () => {
+      expect(await call(JSON.stringify({ tool_input: { command: "pwd" } }), { alias: true })).toEqual({});
+    }, 20_000);
 
-  for (const kind of ["denied", "expired", "revoked", "unknown"]) {
-    it(`fails closed when gateway authorization is ${kind}`, async () => {
+    for (const stdin of ["", "{invalid", "{}", "null", "[]"]) {
+      it(`denies invalid hook input ${JSON.stringify(stdin)}`, async () => {
+        expectDeny(await call(stdin));
+      }, 20_000);
+    }
+
+    it("keeps Bash permission checks for a context allowed to invoke the hook", async () => {
       expectDeny(
-        await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), {
-          contextKey: contexts[kind]?.contextKey ?? "rctx_hook_unknown",
+        await call(JSON.stringify({ tool_input: { command: "node --version" } }), {
+          contextKey: contexts.restricted!.contextKey,
         }),
       );
     }, 20_000);
-  }
 
-  // Only live credentials reach command access, even though the context group is open.
-  for (const kind of ["denied", "ungranted"]) {
-    it(`names the denied capability instead of a gateway HTTP status (${kind})`, async () => {
-      const output = await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), {
-        contextKey: contexts[kind]?.contextKey ?? "rctx_hook_unknown",
-      });
-      expectDeny(output);
-      const reason = output.hookSpecificOutput.permissionDecisionReason as string;
-      expect(reason).toContain("Ravi denied tool use in this turn (missing capability: read:context:codex-bash-hook)");
-      expect(reason).toContain("PERMISSION_DENIED");
-      expect(reason).toContain("cause=Permission denied:");
-      expect(reason).toContain("HTTP 403");
+    for (const kind of ["denied", "expired", "revoked", "unknown"]) {
+      it(`fails closed when gateway authorization is ${kind}`, async () => {
+        expectDeny(
+          await call(JSON.stringify({ tool_input: { command: "pwd" } }), {
+            contextKey: contexts[kind]?.contextKey ?? "rctx_hook_unknown",
+          }),
+        );
+      }, 20_000);
+    }
+
+    // Only live credentials reach command access, even though the context group is open.
+    for (const kind of ["denied", "ungranted"]) {
+      it(`names the denied capability instead of a gateway HTTP status (${kind})`, async () => {
+        const output = await call(JSON.stringify({ tool_input: { command: "pwd" } }), {
+          contextKey: contexts[kind]?.contextKey ?? "rctx_hook_unknown",
+        });
+        expectDeny(output);
+        const reason = output.hookSpecificOutput.permissionDecisionReason as string;
+        expect(reason).toContain(
+          "Ravi denied tool use in this turn (missing capability: read:context:codex-bash-hook)",
+        );
+        expect(reason).toContain("PERMISSION_DENIED");
+        expect(reason).toContain("cause=Permission denied:");
+        expect(reason).toContain("HTTP 403");
+      }, 20_000);
+    }
+
+    for (const [kind, code, cause] of [
+      ["expired", "CONTEXT_EXPIRED", "The runtime context credential has expired."],
+      ["revoked", "AUTH_REQUIRED", "context has been revoked"],
+      ["unknown", "AUTH_REQUIRED", "unknown context key"],
+    ] as const) {
+      it(`reports rejected context authority before capability access (${kind})`, async () => {
+        const output = await call(JSON.stringify({ tool_input: { command: "pwd" } }), {
+          contextKey: contexts[kind]?.contextKey ?? "rctx_hook_unknown",
+        });
+        expectDeny(output);
+        const reason = output.hookSpecificOutput.permissionDecisionReason as string;
+        expect(reason).toContain("Ravi refused this turn's context.");
+        expect(reason).toContain(`code=${code}`);
+        expect(reason).toContain("operation=context codex-bash-hook");
+        expect(reason).toContain("HTTP 401");
+        expect(reason).toContain(`cause=${cause}`);
+        expect(reason).toContain("Stop retrying and report the refusal.");
+        expect(reason).not.toContain("missing capability");
+        expect(reason).not.toContain("PERMISSION_DENIED");
+        expect(reason).not.toContain("rctx_");
+      }, 20_000);
+    }
+
+    it("fails closed when the configured gateway is unavailable", async () => {
+      expectDeny(
+        await call(JSON.stringify({ tool_input: { command: "pwd" } }), {
+          gatewayUrl: `unix://${join(stateDir, "missing.sock")}`,
+        }),
+      );
     }, 20_000);
-  }
 
-  for (const [kind, code, cause] of [
-    ["expired", "CONTEXT_EXPIRED", "The runtime context credential has expired."],
-    ["revoked", "AUTH_REQUIRED", "context has been revoked"],
-    ["unknown", "AUTH_REQUIRED", "unknown context key"],
-  ] as const) {
-    it(`reports rejected context authority before capability access (${kind})`, async () => {
-      const output = await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), {
-        contextKey: contexts[kind]?.contextKey ?? "rctx_hook_unknown",
-      });
-      expectDeny(output);
-      const reason = output.hookSpecificOutput.permissionDecisionReason as string;
-      expect(reason).toContain("Ravi refused this turn's context.");
-      expect(reason).toContain(`code=${code}`);
-      expect(reason).toContain("operation=context codex-bash-hook");
-      expect(reason).toContain("HTTP 401");
-      expect(reason).toContain(`cause=${cause}`);
-      expect(reason).toContain("Stop retrying and report the refusal.");
-      expect(reason).not.toContain("missing capability");
-      expect(reason).not.toContain("PERMISSION_DENIED");
-      expect(reason).not.toContain("rctx_");
+    it("fails closed on invalid gateway configuration", async () => {
+      expectDeny(await call(JSON.stringify({ tool_input: { command: "pwd" } }), { gatewayUrl: "invalid-gateway" }));
     }, 20_000);
-  }
 
-  it("fails closed when the configured gateway is unavailable", async () => {
-    expectDeny(
-      await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), {
-        gatewayUrl: `unix://${join(stateDir, "missing.sock")}`,
-      }),
-    );
-  }, 20_000);
+    for (const body of ["not-json", '{"ok":true}', '{"hookSpecificOutput":{"permissionDecision":"allow"}}']) {
+      it(`rejects a successful HTTP response with invalid hook output ${body}`, async () => {
+        const server = serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(body) });
+        try {
+          const output = await call(JSON.stringify({ tool_input: { command: "pwd" } }), {
+            gatewayUrl: server.url.href,
+          });
+          expectDeny(output);
+          expect(JSON.stringify(output)).not.toContain(body);
+        } finally {
+          await server.stop(true);
+        }
+      }, 20_000);
+    }
 
-  it("fails closed on invalid gateway configuration", async () => {
-    expectDeny(await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), { gatewayUrl: "invalid-gateway" }));
-  }, 20_000);
-
-  for (const body of ["not-json", '{"ok":true}', '{"hookSpecificOutput":{"permissionDecision":"allow"}}']) {
-    it(`rejects a successful HTTP response with invalid hook output ${body}`, async () => {
-      const server = serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(body) });
+    it("carries the exact denied operation and provider reason with credential values redacted", async () => {
+      const server = serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () =>
+          Response.json(
+            {
+              success: false,
+              op: "context codex-bash-hook",
+              exitCode: 1,
+              outcome: "denied",
+              error: {
+                code: "PERMISSION_DENIED",
+                message:
+                  "Policy provider fixture denied agent:worker: executable ffmpeg is blocked; api_key=fixture-token",
+                retryable: false,
+              },
+            },
+            { status: 403 },
+          ),
+      });
       try {
-        const output = await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), {
+        const output = await call(JSON.stringify({ tool_input: { command: "ffmpeg --version" } }), {
           gatewayUrl: server.url.href,
         });
         expectDeny(output);
-        expect(JSON.stringify(output)).not.toContain(body);
+        const reason = output.hookSpecificOutput.permissionDecisionReason;
+        expect(reason).toContain("executable ffmpeg is blocked");
+        expect(reason).toContain("agent:worker");
+        expect(reason).toContain("HTTP 403");
+        expect(reason).toContain("api_key=[redacted:api_key]");
+        expect(reason).not.toContain("fixture-token");
       } finally {
         await server.stop(true);
       }
     }, 20_000);
-  }
 
-  it("carries the exact denied operation and provider reason with credential values redacted", async () => {
-    const server = serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () =>
-        Response.json(
-          {
-            success: false,
-            op: "context codex-bash-hook",
-            exitCode: 1,
-            outcome: "denied",
-            error: {
-              code: "PERMISSION_DENIED",
-              message:
-                "Policy provider fixture denied agent:worker: executable ffmpeg is blocked; api_key=fixture-token",
-              retryable: false,
-            },
-          },
-          { status: 403 },
-        ),
-    });
-    try {
-      const output = await callHook(JSON.stringify({ tool_input: { command: "ffmpeg --version" } }), {
-        gatewayUrl: server.url.href,
-      });
-      expectDeny(output);
-      const reason = output.hookSpecificOutput.permissionDecisionReason;
-      expect(reason).toContain("executable ffmpeg is blocked");
-      expect(reason).toContain("agent:worker");
-      expect(reason).toContain("HTTP 403");
-      expect(reason).toContain("api_key=[redacted:api_key]");
-      expect(reason).not.toContain("fixture-token");
-    } finally {
-      await server.stop(true);
+    it("fails closed with no runtime context key and no gateway", async () => {
+      expectDeny(
+        await call(JSON.stringify({ tool_input: { command: "pwd" } }), { noContextKey: true, autoGateway: true }),
+      );
+    }, 20_000);
+  });
+}
+
+describe("Codex hook through the host gateway", () => {
+  it("minimal entry refuses arguments other than the hook command", async () => {
+    const script = HOOK_ENTRIES[1].script;
+    for (const args of [[], ["context"], ["context", "info"], ["context", "codex-bash-hook", "--payload", "{}"]]) {
+      expectDeny(await callHook(JSON.stringify({ tool_input: { command: "pwd" } }), { script, args }));
     }
   }, 20_000);
 
