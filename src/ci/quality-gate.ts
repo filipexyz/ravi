@@ -27,6 +27,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/whatsapp-native-loop/full-loop.test.ts",
     // An app is told about a finished tool call through the real host loop (tool-after hook).
     "src/whatsapp-native-loop/app-tool-after.test.ts",
+    // A Slack thread asked for from a WhatsApp DM: its completion back to WhatsApp, refused, cut, or resent after a restart.
+    "src/whatsapp-native-loop/thread-return.test.ts",
   ],
   "src/channels/": [
     // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
