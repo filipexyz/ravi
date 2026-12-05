@@ -1,8 +1,11 @@
 import "reflect-metadata";
 import { z } from "zod";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { ContractError } from "../agent-contract.js";
-import { getCallerCwd } from "../caller-cwd.js";
+import { isAbsolute, resolve as resolvePath } from "node:path";
+import { parseCallerCwd } from "../caller-cwd.js";
+import { getContext } from "../context.js";
 import { jsonObjectSchema } from "../return-schemas.js";
 import { CloudAuthError, cloudAuthErrorFromUnknown } from "../../cloud-auth/errors.js";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
@@ -46,7 +49,7 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const scope = await resolveConsoleScope({ consoleUrl }, this.deps);
+      const scope = await resolveConsoleScope({ consoleUrl }, callerScopeDeps(this.deps).deps);
       const payload = { success: true as const, scope };
       printPayload(payload, asJson, () => printScope(scope));
       return payload;
@@ -61,7 +64,10 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const payload = await explainConsoleScope({ consoleUrl, explicitProject: projectRef }, this.deps);
+      const payload = await explainConsoleScope(
+        { consoleUrl, explicitProject: projectRef },
+        callerScopeDeps(this.deps).deps,
+      );
       printPayload(payload, asJson, () => printExplanation(payload));
       return payload;
     });
@@ -89,10 +95,7 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const target = defaultScopeTarget(
-        { session, agent, workspace, global },
-        { ...this.deps, cwd: this.deps.cwd ?? getCallerCwd() },
-      );
+      const target = scopeWriteTarget({ session, agent, workspace, global }, this.deps);
       const saved = await saveConsoleScopeDefault(
         {
           ...target,
@@ -130,10 +133,7 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const target = defaultScopeTarget(
-        { session, agent, workspace, global },
-        { ...this.deps, cwd: this.deps.cwd ?? getCallerCwd() },
-      );
+      const target = scopeWriteTarget({ session, agent, workspace, global }, this.deps);
       const cleared = clearConsoleScopeDefault(target, consoleUrl, this.deps);
       const payload = { success: true as const, action: "clear" as const, target, cleared };
       printPayload(payload, asJson, () => {
@@ -143,6 +143,46 @@ export class CloudScopeCommands {
       return payload;
     });
   }
+}
+
+/**
+ * The working directory scope commands resolve against. A command the daemon
+ * runs for a remote caller must use the caller's cwd (`x-ravi-cwd`), the same
+ * one for set, clear, show and explain, never the daemon's own directory.
+ * `known: false` means a gateway call that carried no cwd.
+ */
+function callerScopeDeps(deps: CloudScopeCommandDeps): { deps: CloudScopeCommandDeps; known: boolean } {
+  if (deps.cwd) return { deps, known: true };
+  const context = getContext({ localOnly: true });
+  if (context?.transport !== "gateway") return { deps, known: true };
+  const parsed = parseCallerCwd(context.cwd);
+  if (parsed.ok && parsed.cwd) return { deps: { ...deps, cwd: parsed.cwd }, known: true };
+  return { deps, known: false };
+}
+
+function scopeWriteTarget(
+  input: { session?: string | boolean; agent?: string | boolean; workspace?: string | boolean; global?: boolean },
+  baseDeps: CloudScopeCommandDeps,
+): ConsoleScopeTarget {
+  const { deps, known } = callerScopeDeps(baseDeps);
+  // An empty value is the bare flag; a relative path is relative to the caller.
+  let workspace = input.workspace;
+  if (workspace === "") workspace = true;
+  if (typeof workspace === "string" && deps.cwd && !isAbsolute(workspace)) workspace = resolvePath(deps.cwd, workspace);
+  const target = defaultScopeTarget({ ...input, workspace }, deps);
+  if (!known && target.scopeKind === "workspace" && !(typeof workspace === "string" && isAbsolute(workspace))) {
+    // Fail closed: the daemon's own directory is never the caller's workspace.
+    const message =
+      "This call carried no caller working directory, so the workspace cannot be resolved. Pass an absolute --workspace <path>, or send the caller cwd (x-ravi-cwd).";
+    throw new ContractError(
+      "cloud scope",
+      "CALLER_CWD_REQUIRED",
+      message,
+      2,
+      errorDiagnostic(message, { operation: "cloud scope" }),
+    );
+  }
+  return target;
 }
 
 function defaultCloudScopeDeps(): CloudScopeCommandDeps {

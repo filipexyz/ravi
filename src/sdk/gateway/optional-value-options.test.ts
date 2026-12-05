@@ -95,6 +95,18 @@ describe("gateway input for options with an optional value", () => {
     expect(text).not.toContain(process.cwd());
   });
 
+  it("cloud scope clear: a bare --workspace with no caller cwd fails closed instead of using the daemon's", async () => {
+    const result = await dispatch(
+      find("cloud.scope.clear"),
+      { workspace: true },
+      {},
+      { contextRecord: context(ALL), emitAudit: () => {} },
+    );
+    const text = await result.response.clone().text();
+    expect(text).toContain("no caller working directory");
+    expect(text).not.toContain(process.cwd());
+  });
+
   it("a required-value option still refuses the bare flag", async () => {
     const cmd = find("projects.create");
     const result = await dispatch(

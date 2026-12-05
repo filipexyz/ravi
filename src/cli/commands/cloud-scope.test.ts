@@ -5,6 +5,7 @@ import type { CloudCredentials } from "../../cloud-auth/types.js";
 import { closeConsoleScopeStore } from "../../console-scope/store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { ContractError } from "../agent-contract.js";
+import { runWithContext } from "../context.js";
 import { getReturnsMetadata } from "../decorators.js";
 import { CloudScopeCommands } from "./cloud-scope.js";
 
@@ -188,6 +189,63 @@ describe("cloud scope CLI commands", () => {
         source: "global_default",
         project: { ref: "rbbt-ravi" },
       },
+    });
+  });
+
+  describe("through the gateway (caller cwd)", () => {
+    const TWO = [
+      { id: "proj_1", slug: "known", name: "Known" },
+      { id: "proj_2", slug: "duplicate", name: "Duplicate" },
+    ];
+    const build = () => new CloudScopeCommands({ client: makeClient(TWO), readCredentials: makeReadCredentials() });
+    const gateway = <T>(cwd: string | undefined, fn: () => T) =>
+      runWithContext({ transport: "gateway", ...(cwd ? { cwd } : {}) }, fn);
+
+    it("set then show use the same caller cwd, over an existing global default", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-gateway-seq-");
+      const command = build();
+      await captureConsole(() => command.set("known", undefined, undefined, undefined, true, undefined, true));
+      const { output: setOut } = await captureConsole(() =>
+        gateway("/tmp/caller-ws-a", () =>
+          command.set("duplicate", undefined, undefined, true, undefined, undefined, true),
+        ),
+      );
+      expect(JSON.parse(setOut).target).toEqual({ scopeKind: "workspace", scopeKey: "/tmp/caller-ws-a" });
+      const { output: showOut } = await captureConsole(() =>
+        gateway("/tmp/caller-ws-a", () => command.show(undefined, true)),
+      );
+      expect(JSON.parse(showOut).scope).toMatchObject({ source: "workspace_default", project: { ref: "duplicate" } });
+    });
+
+    it("a gateway call with no caller cwd never writes or clears the daemon's directory", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-gateway-nocwd-");
+      const command = build();
+      const runs: Array<() => Promise<unknown>> = [
+        () => command.set("duplicate", undefined, undefined, true, undefined, undefined, true),
+        () => command.set("duplicate", undefined, undefined, undefined, undefined, undefined, true),
+        () => command.clear(undefined, undefined, true, undefined, undefined, true),
+      ];
+      for (const run of runs) {
+        await expect(captureConsole(() => gateway(undefined, run))).rejects.toThrow(/no caller working directory/);
+      }
+      // an absolute workspace path needs no caller cwd
+      const { output } = await captureConsole(() =>
+        gateway(undefined, () =>
+          command.set("duplicate", undefined, undefined, "/tmp/explicit-ws", undefined, undefined, true),
+        ),
+      );
+      expect(JSON.parse(output).target).toEqual({ scopeKind: "workspace", scopeKey: "/tmp/explicit-ws" });
+    });
+
+    it("a relative workspace resolves against the caller cwd, not the daemon's", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-gateway-rel-");
+      const command = build();
+      const { output } = await captureConsole(() =>
+        gateway("/tmp/caller-ws-a", () =>
+          command.set("duplicate", undefined, undefined, "sub", undefined, undefined, true),
+        ),
+      );
+      expect(JSON.parse(output).target).toEqual({ scopeKind: "workspace", scopeKey: "/tmp/caller-ws-a/sub" });
     });
   });
 
