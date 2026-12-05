@@ -130,6 +130,18 @@ The credentials domain MUST NOT depend on:
 - `runtime.credentials` grows Slack/Gmail semantics and becomes ambiguous.
 - Vault write overwrites sibling keys stored at the same KV v2 path.
 - Keychain write leaks secret through process args in production.
+- Keychain read returns a different string than was written: `security
+  find-generic-password -w` prints a value with a line break or another
+  non-printable byte as bare hex, indistinguishable from a secret made of hex
+  digits (a two-line Slack secret read back as hex and the adapter failed to
+  start, 05/12/2026). The backend MUST read with `-g` and parse the `password:`
+  line (`0x<HEX>` = bytes, `"<text>"` = printable text, empty = empty); an
+  unknown shape fails closed with `secret_unavailable`, never as other text.
+  Items written before this rule read back correctly: only the read changed.
+- A provider secret that does not parse fails the adapter with a stable,
+  non-secret code (for Slack `slack_secret_empty`, `slack_secret_json_invalid`,
+  `slack_secret_tokens_missing`) that `ravi channels status` shows next to
+  `startup_failed`; the message never quotes the secret.
 - Audit/log rows include authorization headers, provider tokens or raw backend
   response bodies.
 - Implementation satisfies broker behavior but lacks lifecycle/evidence fields,

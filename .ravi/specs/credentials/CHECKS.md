@@ -97,6 +97,14 @@ Expected result:
 - Broker exec returns `secretResolved=true`.
 - Remove returns `secretDeleted=true`.
 - Direct Keychain lookup returns item not found after cleanup.
+- Round trip with a dummy secret that has a line break, one with non-ASCII
+  bytes and one made only of hex digits: each reads back byte for byte
+  (`src/credentials/backends.test.ts`, "Keychain secret reads", with the stderr
+  shape probed on macOS; a missing, odd-length or non-UTF-8 password line fails
+  closed).
+- A Slack connection whose secret parses to neither form shows
+  `startup_failed: slack_secret_tokens_missing` (no secret text) in
+  `ravi channels status` (`src/channels/slack/credentials.test.ts`).
 
 ## Vault Checks
 
