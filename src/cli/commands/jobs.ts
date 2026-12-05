@@ -144,14 +144,14 @@ export function resolveSessionName(explicit?: string): string | null {
     contextKey = context?.sessionKey;
     contextName = context?.sessionName;
   } catch {
-    // No context: only an explicit name can name the session.
+    // no-cause: Without a readable context only an explicit name can name the session; the job is then written without one.
   }
   let current: string | undefined;
   if (contextKey) {
     try {
       current = getSession(contextKey)?.name;
     } catch {
-      // The session store is not readable here: keep what the context says.
+      // no-cause: An unreadable session store only means the name falls back to the one the context carries.
     }
   }
   if (explicit) return current && contextName && explicit === contextName ? current : explicit;
