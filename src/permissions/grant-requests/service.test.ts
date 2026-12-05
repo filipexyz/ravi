@@ -303,17 +303,29 @@ describe("grant requests (core, no channel)", () => {
       expect(() => previewGrantRequest(plan, deps([onlyOther]))).toThrow(GrantRequestError);
     });
 
-    it("never offers the owner's own access to another admin: with the owner as the grantee, nobody is asked", async () => {
+    // 24/11: a request for the owner's own access went to another admin. The owner holds admin, so a request for their own
+    // access is already held and asks nobody, in a chat with no grants and in a governed one; another admin is never asked.
+    it("never offers the owner's own access to another admin: it is already held, and nobody is asked", async () => {
       const ownAccess = { ...plan, contactId: admin.id, contactLabel: "Admin" };
-      addContactTag(admin.id, "permission-owner");
       const both = fakeAdapter("chan-a", [
         { contactId: admin.id, address: {} },
         { contactId: secondAdmin.id, address: {} },
       ]);
-      const error = await requestGrant({ plan: ownAccess, requester }, deps([both])).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(GrantRequestError);
-      expect(["no_eligible_grantor", "already_held"]).toContain((error as { code: string }).code);
-      expect(both.delivered).toEqual([]);
+      for (const governed of [false, true]) {
+        if (governed) {
+          dbEnsureContactChatGrant({
+            contactId: bystander.id,
+            profileSlug: "permission-image",
+            scopeType: "chat",
+            scopeId: plan.chatId,
+          });
+        }
+        const error = await requestGrant({ plan: ownAccess, requester }, deps([both])).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(GrantRequestError);
+        expect(error).toMatchObject({ code: "already_held" });
+        expect(both.delivered).toEqual([]);
+        expect(findOpenGrantRequest(ownAccess, nowMs)).toBeNull();
+      }
     });
 
     it("previews the approvers without asking anyone", () => {

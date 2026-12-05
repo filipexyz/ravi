@@ -348,7 +348,7 @@ Semantics:
   installation owner (another admin is `not_grantor`), and who is not the grantee. A request that is applied, rejected, failed or
   expired MUST NOT be decided again, and the claim is a single atomic write.
   Agents are never grantors, so an agent cannot approve its own request; the human
-  whose message drove the turn may approve as an admin, as in a one-admin install.
+  whose message drove the turn may approve only if they are the installation owner.
 - The operator never needs a terminal to widen an agent (Luis, 02/12/2026:
   "eu nem deveria ter que executar algo no terminal em nenhum caso"). An executor
   named by `--agent` that does not hold admin on its own is raised in the SAME

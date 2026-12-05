@@ -688,7 +688,7 @@ export class PermissionsCommands {
   @Command({
     name: "request",
     description:
-      "Ask, on any channel that can reach them, for full access: for one contact in one chat (the admins approve), or for an agent's own profile (only the owner approves); applies only when approved",
+      "Ask, on any channel that can reach them, for full access: for one contact in one chat or for an agent's own profile; only the installation owner approves; applies only when approved",
     requiredAnyOfOptions: ["to", "chat", "agent"],
   })
   @CommandAccess({
@@ -1532,7 +1532,7 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     return policy(
       code,
       error.message,
-      "Nothing was requested. An installation needs at least one contact with admin that a connected channel can reach.",
+      "Nothing was requested. Only the installation owner approves, and a connected channel must reach them: link the owner's Slack user or WhatsApp direct chat to their contact (ravi contacts check <owner>).",
       error,
     );
   };
