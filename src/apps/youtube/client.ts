@@ -3,7 +3,18 @@ import {
   type CredentialActionTarget,
   type CredentialBrokerAuthority,
 } from "../../credentials/broker.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 import { getCredentialConnection } from "../../credentials/store.js";
+import { registerYouTubeProviderReads } from "./provider-reads.js";
+
+registerYouTubeProviderReads();
+
+/** Broker failures that mean the connection is not set up (as opposed to a refusal of this call). */
+const BROKER_SETUP_CODES: ReadonlySet<string> = new Set([
+  "connection_not_found",
+  "secret_unavailable",
+  "backend_unavailable",
+]);
 
 export interface YouTubeCredential {
   accessToken: string;
@@ -715,9 +726,20 @@ export class YouTubeClient {
     if (this.#credential) return this.#credential;
     try {
       return await this.#credentialResolver(this.#connection, action, target);
-    } catch {
+    } catch (error) {
+      // A broker refusal keeps its code, its cause and its detail (a fixed, non-secret text that says what
+      // to do): the caller must read why, not "configure the provider". Only a setup problem, or an error
+      // that is not the broker's (it may carry backend text), gets the generic onboarding message.
+      if (error instanceof CredentialBrokerError && !BROKER_SETUP_CODES.has(error.code)) {
+        throw new CredentialBrokerError(
+          error.code,
+          `YouTube credential refused for connection "${this.#connection}" (${error.code}): ${error.message}${error.detail ? ` ${error.detail}` : ""}`,
+          { cause: error, ...(error.detail ? { detail: error.detail } : {}) },
+        );
+      }
+      const code = error instanceof CredentialBrokerError ? ` (${error.code})` : "";
       throw new Error(
-        `YouTube credential unavailable for connection "${this.#connection}". ` +
+        `YouTube credential unavailable for connection "${this.#connection}"${code}. ` +
           'Configure provider "youtube" in the Ravi credential broker; OAuth onboarding is outside Phase 1.',
       );
     }

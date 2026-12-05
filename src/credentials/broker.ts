@@ -124,7 +124,7 @@ export async function resolveCredentialSecret(input: {
     // show the way out without echoing an exception or a person's words.
     const detail =
       code === "caller_invalid"
-        ? "O chamador da operação não está mais válido. Inicie uma nova tentativa; a aprovação anterior não pode ser aplicada."
+        ? "O chamador da operação não está mais válido. Inicie uma nova tentativa."
         : error instanceof CredentialBrokerError && (code === "approval_denied" || code === "approval_required")
           ? error.detail
           : undefined;

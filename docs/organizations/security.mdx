@@ -134,7 +134,7 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. That refusal posts no permission request in the chat, so nobody in a group, a Slack channel or a thread sees a capability prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
 
 - **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
-- Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them.
+- Other paths still ask for approval (leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
 
@@ -162,7 +162,7 @@ ravi credentials broker exec --provider slack --connection main --action auth.ch
 - `broker exec` is braked. With `--execute` it resolves the secret inside the process and never prints it.
 - Native Slack reads its tokens through the broker when its channel names a connection.
 
-`policies explain` prints the policy the broker applies to an action. Using a connection needs `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`. The broker applies that policy when it resolves a secret; the credential broker contract describes it.
+`policies explain` prints the policy the broker applies to an action. Using a connection needs `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`. The broker applies that policy when it resolves a secret; the credential broker contract describes it. A write that needs approval fails in an agent turn, before the secret is read, and nobody is asked in a chat; the operator runs it from their own terminal.
 
 <Warning>
 These checks do not stop an agent that can run any code, such as a `bootstrap` agent through `bun <file>` on a file its file tools wrote: it can read a secret from its backend directly, without the broker. Give agents that untrusted people reach `chat-only`, or `explicit-only` without file or shell tools.

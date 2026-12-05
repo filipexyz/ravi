@@ -2,7 +2,8 @@ import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { z } from "zod";
 import { YouTubeClient } from "../../apps/youtube/client.js";
-import { ContractError, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
+import { CONTRACT_EXIT_POLICY, ContractError, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
 import { fail } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { jsonPrimitiveSchema } from "../return-schemas.js";
@@ -1393,9 +1394,28 @@ export class YouTubeCommands {
       // carries the exit taxonomy — never let the legacy provider-error funnel
       // swallow it into a generic exit-1 message.
       if (error instanceof ContractError) throw error;
+      if (isBrokerRefusal(error)) {
+        return contractFail("yt", `YOUTUBE_CREDENTIAL_${error.code.toUpperCase()}`, error.message, {
+          asJson,
+          exitCode: CONTRACT_EXIT_POLICY,
+          details: {
+            suggestedAction:
+              error.code === "approval_required"
+                ? "Nothing was run. The operator can run this write from their own terminal; nobody is asked in the chat."
+                : "Nothing was run. Read the cause in the message; the connection itself is configured.",
+            retryable: false,
+          },
+          diagnostic: errorDiagnostic(error, { operation: "yt" }),
+        });
+      }
       return fail(youtubeError(error));
     }
   }
+}
+
+/** A refusal of this call by the credential broker (the YouTube client marks it "YouTube credential refused"). */
+function isBrokerRefusal(error: unknown): error is CredentialBrokerError {
+  return error instanceof CredentialBrokerError && error.message.startsWith("YouTube credential refused");
 }
 
 function integer(value: string | undefined, fallback: number, min: number, max: number): number {

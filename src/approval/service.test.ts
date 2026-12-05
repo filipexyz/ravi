@@ -27,11 +27,9 @@ import {
   type ApprovalFinalizeSlackInput,
   type ApprovalRespondSlackInput,
   type ApprovalServiceDependencies,
-  APPROVAL_REFUSAL_REASON,
   buildCapabilityMissingReason,
   requestCascadingApproval,
   type ApprovalTarget,
-  isFixedApprovalRefusalReason,
   MAX_PERSON_ANSWER_OPTION_LENGTH,
   MAX_PERSON_ANSWER_QUESTION_LENGTH,
   requestPersonAnswer,
@@ -1396,37 +1394,6 @@ describe("approval service", () => {
     expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })[0]?.notifiedAt).toEqual(
       expect.any(Number),
     );
-  });
-});
-
-describe("isFixedApprovalRefusalReason", () => {
-  const options = { permission: "execute", objectType: "slack", objectId: "conversations.create" };
-
-  it("accepts fixed text this service writes, including the no-grantor reason for the same request", () => {
-    expect(isFixedApprovalRefusalReason("Timeout — nenhuma resposta em 5 minutos.", "permission", options)).toBe(true);
-    expect(isFixedApprovalRefusalReason("Não há chat de origem para pedir aprovação.", "permission", options)).toBe(
-      true,
-    );
-    const noGrantor =
-      "Ninguém neste Slack pode aprovar execute:slack:conversations.create: nenhuma pessoa vinculada a um usuário do Slack tem a permissão execute:slack:conversations.create. Nenhum pedido foi enviado. Quem tem essa permissão precisa vincular o próprio usuário do Slack ao seu contato, ou conceder a permissão direto ao agente.";
-    expect(isFixedApprovalRefusalReason(noGrantor, "permission", options)).toBe(true);
-  });
-
-  it("accepts every shared refusal constant and nothing else fixed", () => {
-    for (const reason of Object.values(APPROVAL_REFUSAL_REASON)) {
-      expect(isFixedApprovalRefusalReason(reason, "permission", options)).toBe(true);
-    }
-    expect(isFixedApprovalRefusalReason(`${APPROVAL_REFUSAL_REASON.timeout} `, "permission", options)).toBe(false);
-  });
-
-  it("rejects exception text, a person's words and a no-grantor reason for another request", () => {
-    expect(isFixedApprovalRefusalReason("Error: connect ECONNREFUSED 10.0.0.1:8200", "permission", options)).toBe(
-      false,
-    );
-    expect(isFixedApprovalRefusalReason("não, isso apaga o canal do cliente", "permission", options)).toBe(false);
-    const other =
-      "Ninguém neste Slack pode aprovar execute:slack:chat.delete: nenhuma pessoa vinculada a um usuário do Slack tem a permissão execute:slack:chat.delete. Nenhum pedido foi enviado. Quem tem essa permissão precisa vincular o próprio usuário do Slack ao seu contato, ou conceder a permissão direto ao agente.";
-    expect(isFixedApprovalRefusalReason(other, "permission", options)).toBe(false);
   });
 });
 

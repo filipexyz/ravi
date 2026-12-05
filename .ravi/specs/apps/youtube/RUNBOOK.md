@@ -38,7 +38,7 @@
    - the parent context key and synthetic agent/session identity variables were
      not forwarded.
 
-5. If a command fails with `YouTube credential unavailable`, do not read or import the SDE token. Credential onboarding belongs to a later approved phase.
+5. If a command fails with `YouTube credential unavailable`, do not read or import the SDE token. Credential onboarding belongs to a later approved phase. If it fails with `YouTube credential refused (<code>)`, read the broker's reason in the message: `approval_required` is a write from an agent turn, which the operator runs from their own terminal.
 
 6. If a fake-fetch unit test fails, inspect the exact official endpoint, method, query and body recorded by the test. The implementation constants are in `src/apps/youtube/client.ts`.
 

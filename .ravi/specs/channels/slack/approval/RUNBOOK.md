@@ -8,8 +8,8 @@ sqlite3 ~/.ravi/ravi.db "SELECT id, type, channel, message_id, status, permissio
 
 ## Confirm Slack delivery used buttons
 
-Approval cards of this mechanism on Slack (plan, spec and credential broker
-approvals) MUST include `blocks` with
+Approval cards of this mechanism on Slack (plan and spec approvals) MUST
+include `blocks` with
 `ravi.approval.v1.approve` / `ravi.approval.v1.reject` and MUST NOT include
 “Reaja com 👍”. The card of `ravi permissions request` is built elsewhere,
 with its own buttons, and an MCP question (`type` `elicitation` in this table)
