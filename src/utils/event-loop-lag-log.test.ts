@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
-import { QUERY_PACKAGE_ROOT, createQueryTimeWindow, normalizeSql } from "../db/query-time-window.js";
+import { QUERY_PACKAGE_ROOT, createQueryTimeWindow, normalizeSql, routerQueryTime } from "../db/query-time-window.js";
 import { startEventLoopLagMonitor, type EventLoopLagReport } from "./event-loop-lag.js";
 import {
   TOP_SQL_FIELD_LIMIT,
@@ -318,5 +318,56 @@ describe("long call sites at error level (Codex review of a9135ca9, B2)", () => 
     } finally {
       stderr.mockRestore();
     }
+  });
+});
+
+describe("the largest report, through the real logger (correctness review of a9135ca9: per value or per line?)", () => {
+  it("prints every field whole at info and warn even when the line passes 2,048; error keeps only its typed fields", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      const window = createQueryTimeWindow(() => 0);
+      window.setRecording(true);
+      const deep = `${"a-rather-long-directory-name/".repeat(14)}`;
+      for (const table of ["alpha", "beta", "gamma"]) {
+        for (let i = 0; i < 5; i += 1) {
+          const file = `src/${deep}lookup-${table}-${i}.ts`;
+          window.record(
+            `SELECT x FROM ${table} WHERE ${"col = 1 AND ".repeat(30)}y = 2`,
+            60,
+            () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`,
+          );
+        }
+      }
+      const fields = topSqlFields(window.report(3));
+      for (const key of ["topSql1", "topSql2", "topSql3"]) expect(fields[key]!.length).toBe(TOP_SQL_FIELD_LIMIT);
+      const at = callSiteForLog(`src/${"a-valid-directory-name/".repeat(40)}lookup.ts:3`);
+      for (const level of ["info", "warn"] as const) {
+        logger[level]("Daemon event loop is running late", { maxLagMs: 4000, ...fields, at });
+        const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+        expect(line.length).toBeGreaterThan(3 * TOP_SQL_FIELD_LIMIT);
+        expect(line).not.toContain("[redacted:oversize]");
+        for (const key of ["topSql1", "topSql2", "topSql3"]) expect(line).toContain(`${key}=${fields[key]}`);
+        expect(line).toContain(`at=${at}`);
+      }
+      logger.error("Daemon event loop is running late", { maxLagMs: 4000, ...fields, at });
+      const errorLine = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+      expect(errorLine).not.toContain("[redacted:oversize]");
+      expect(errorLine).toContain(`at=${at}`);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
+
+describe("the daemon's default window", () => {
+  it("is the router's: a router statement shows up in the daemon's lag fields", () => {
+    routerQueryTime.reset();
+    routerQueryTime.setRecording(true);
+    routerQueryTime.record("SELECT * FROM daemon_default_probe", 80);
+    const fields = daemonEventLoopLagOptions({ warn: () => {} }).attribution!();
+    expect(JSON.stringify(fields)).toContain("SELECT * FROM daemon_default_probe");
+    routerQueryTime.reset();
   });
 });
