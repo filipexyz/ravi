@@ -134,10 +134,16 @@ The credentials domain MUST NOT depend on:
   find-generic-password -w` prints a value with a line break or another
   non-printable byte as bare hex, indistinguishable from a secret made of hex
   digits (a two-line Slack secret read back as hex and the adapter failed to
-  start, 05/12/2026). The backend MUST read with `-g` and parse the `password:`
-  line (`0x<HEX>` = bytes, `"<text>"` = printable text, empty = empty); an
-  unknown shape fails closed with `secret_unavailable`, never as other text.
-  Items written before this rule read back correctly: only the read changed.
+  start, 05/12/2026). The backend MUST read with `-g` and parse the single
+  `password:` line in Apple's exact shape: empty, `"<printable text without a
+  backslash>"`, or `0x<UPPER HEX>` followed by ` ` and, when a byte is
+  printable, ` "<render>"` matching the bytes (`\ooo` for each non-printable
+  byte or backslash). The value is returned byte for byte: no trim, no
+  line-ending change. No line, more than one line, an unknown suffix, an empty
+  or odd hex marker, an annotation that does not match, or non-UTF-8 bytes fail
+  closed with `secret_unavailable`, never as other text. A missing item is exit
+  status 44, never matched by message text. Items written before this rule read
+  back correctly: only the read changed.
 - A provider secret that does not parse fails the adapter with a stable,
   non-secret code (for Slack `slack_secret_empty`, `slack_secret_json_invalid`,
   `slack_secret_tokens_missing`) that `ravi channels status` shows next to

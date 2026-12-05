@@ -100,8 +100,11 @@ Expected result:
 - Round trip with a dummy secret that has a line break, one with non-ASCII
   bytes and one made only of hex digits: each reads back byte for byte
   (`src/credentials/backends.test.ts`, "Keychain secret reads", with the stderr
-  shape probed on macOS; a missing, odd-length or non-UTF-8 password line fails
-  closed).
+  shape probed on macOS): the value comes back byte for byte, including spaces
+  at the ends and a CRLF ending; two password lines, an unknown suffix, an
+  empty, odd or lowercase hex marker, an annotation that does not match the
+  hex, quoted text Apple would have printed as hex, or non-UTF-8 bytes fail
+  closed; a missing item is exit 44 whatever the message language.
 - A Slack connection whose secret parses to neither form shows
   `startup_failed: slack_secret_tokens_missing` (no secret text) in
   `ravi channels status` (`src/channels/slack/credentials.test.ts`).
