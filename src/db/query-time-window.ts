@@ -301,15 +301,15 @@ export function createQueryTimeWindow(now: () => number = Date.now): QueryTimeWi
         top,
       };
     },
-    reset() {
-      current = { startedAt: periodStart(now()), statements: new Map() };
-      previous = null;
-    },
     tap(window) {
       taps.add(window);
       return () => {
         taps.delete(window);
       };
+    },
+    reset() {
+      current = { startedAt: periodStart(now()), statements: new Map() };
+      previous = null;
     },
     setRecording(value) {
       recording = value;

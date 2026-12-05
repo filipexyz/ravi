@@ -176,3 +176,56 @@ describe("call sites under valid names that look odd (Codex review of be47bc32, 
     }
   });
 });
+
+describe("call sites past the cut and with invisible characters (Codex review of 7664a3d8, B2 and B5)", () => {
+  it("keep file and line when the cut meets an emoji, and are left out at both levels with a tab or a zero-width space", async () => {
+    const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { QUERY_PACKAGE_ROOT } = await import("../db/query-time-window.js");
+    const fixture = `.callsite-cut-${process.pid}`;
+    const base = join(QUERY_PACKAGE_ROOT, "src", "router", fixture);
+    // From the first unit kept to the end, 598 units follow the emoji: a 600-unit cut (… + 599) would start on its
+    // second half. `ab` has the same length in UTF-16 and is the control.
+    const tail = ["a".repeat(200), "b".repeat(200), "c".repeat(184)].join("/");
+    const cases: Array<{ dir: string; kept: boolean }> = [
+      { dir: `\u{1F600}${tail}`, kept: true },
+      { dir: `ab${tail}`, kept: true },
+      { dir: "tab\there", kept: false },
+      { dir: "zero​width", kept: false },
+    ];
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    try {
+      for (const { dir } of cases) {
+        mkdirSync(join(base, dir), { recursive: true });
+        writeFileSync(
+          join(base, dir, "lookup.ts"),
+          `import { getDb } from "${"../".repeat(dir.split("/").length + 1)}router-db.js";\nexport function lookup() { getDb().exec("SELECT 1"); return 1; }\n`,
+        );
+      }
+      for (const { dir, kept } of cases) {
+        const { lookup } = (await import(join(base, dir, "lookup.ts"))) as { lookup: () => void };
+        expect(`src/router/${fixture}/${dir}/lookup.ts:2`.length).toBeGreaterThan(kept ? 600 : 0);
+        for (const step of [400, 6_000]) {
+          let reads = 0;
+          const start = realNow();
+          Date.now = () => start + step * reads++;
+          lookup();
+          Date.now = realNow;
+          const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+          expect(line).toContain(step >= 5_000 ? "very slow db query" : "slow db query");
+          if (kept) {
+            expect(line).toMatch(/ at=….*\/lookup\.ts:2/);
+            expect(line).not.toMatch(/[\uD800-\uDFFF](?![\uDC00-\uDFFF])/u);
+          } else expect(line).not.toContain(" at=");
+        }
+      }
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});

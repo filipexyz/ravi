@@ -308,28 +308,22 @@ function errorText(error: unknown): string {
 // Handler
 
 /**
- * A Slack command and how it got here: a typed `/ravi` (the runner's event) or a click on a thread
- * card (thread-controls.ts). Both become the same engine command, answered in Slack the same way.
+ * A Slack command and how it got here: a typed `/ravi` (the runner's event) or the status shortcut
+ * (thread-shortcuts.ts). Both become the same engine command, answered in Slack the same way.
  */
 export interface SlackCommandSource extends SlackCommandLocation {
   readonly accountId: string;
-  /** The text after the command word: typed, or built from the button that was clicked. */
+  /** The text after the command word: typed, or built from the shortcut that was picked. */
   readonly text: string;
   readonly receivedAt: number;
   readonly envelopeId?: string;
   readonly responseUrlId?: string;
   /** The command as typed, with its slash, for the answers that name it. */
   readonly command: string;
-  /** How the person reached it, for the audit: `command`, `button` or `shortcut`. */
-  readonly surface: "command" | "button" | "shortcut";
+  /** How the person reached it, for the audit: `command` or `shortcut`. */
+  readonly surface: "command" | "shortcut";
   /** The runner already answered static text inside the ack. */
   readonly ackedWithHelp?: boolean;
-  /**
-   * The answer takes the place of the message that was clicked, instead of adding a private one.
-   * Only the confirmation card of a shortcut asks for it: that card is its own ephemeral message.
-   * Anything else keeps the message it came from, so a button on the thread card leaves the card alone.
-   */
-  readonly replaceOriginal?: boolean;
   /**
    * The answer is a private card in the thread with this root ts, and not a reply on a
    * `response_url`: a shortcut's own response handle posts at channel level, where a person
@@ -356,7 +350,7 @@ export function slackCommandChannel(source: SlackCommandSource, deps: SlackComma
     contactId: () => (deps.contactForSlackUser ?? slackUserContactId)(source.userId, source.instanceId),
     resolveSession: (config) => (deps.resolveSession ?? resolveSlackCommandSession)(source, config),
     threads: (session) => (deps.threads ?? defaultThreadIndex)(session),
-    // A shortcut and a button name the thread by the message they were used on: its root `ts`, in this
+    // A shortcut names the thread by the message it was used on: its root `ts`, in this
     // chat. A typed command names it by any of its names, among every thread of the session.
     findThread: (session, threadRef) =>
       (deps.findThread ?? defaultFindThread)(slackThreadParentSessionKey(session.sessionKey), threadRef, scopeChat),
@@ -400,12 +394,9 @@ export function slackCommandChannel(source: SlackCommandSource, deps: SlackComma
       try {
         await (deps.respond ?? respondToSlackInteraction)({
           responseUrlId: source.responseUrlId,
-          // Always said out loud: on a button's `response_url` Slack replaces the clicked message when the
-          // field is missing, and the thread card had already been refreshed to "closed" by then.
-          payload: { ...message, replace_original: source.replaceOriginal === true } as unknown as Record<
-            string,
-            unknown
-          >,
+          // Always said out loud: when the field is missing Slack may replace the message the response
+          // handle came from, and an answer must never overwrite what the person was looking at.
+          payload: { ...message, replace_original: false } as unknown as Record<string, unknown>,
         });
       } catch (error) {
         log.warn("Slack command answer was not delivered", { error: errorText(error) });
