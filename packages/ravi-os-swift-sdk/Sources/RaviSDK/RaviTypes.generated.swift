@@ -10331,13 +10331,13 @@ public struct CloudKeyStatusReturn: Codable, Sendable {
 
 public struct CloudProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -27162,13 +27162,13 @@ public struct PrPublishReturn: Codable, Sendable {
 
 public struct ProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description

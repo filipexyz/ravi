@@ -3531,7 +3531,7 @@ export class RaviClient {
       /** Create a project in Console */
       create: async (slug: string, options?: {
         console?: string;
-        defaultPageSite?: string;
+        defaultPageSite?: string | true;
         description?: string;
         execute?: boolean;
         name?: string;
@@ -8167,7 +8167,7 @@ export class RaviClient {
     /** Create a project in Console */
     create: async (slug: string, options?: {
       console?: string;
-      defaultPageSite?: string;
+      defaultPageSite?: string | true;
       description?: string;
       execute?: boolean;
       name?: string;

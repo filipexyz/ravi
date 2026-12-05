@@ -8603,7 +8603,7 @@ class CloudProjectsCreateOptions {
   const CloudProjectsCreateOptions({this.console, this.defaultPageSite, this.description, this.execute, this.name, this.visibility});
 
   final String? console;
-  final String? defaultPageSite;
+  final RaviJson? defaultPageSite;
   final String? description;
   final bool? execute;
   final String? name;
@@ -23061,7 +23061,7 @@ class ProjectsCreateOptions {
   const ProjectsCreateOptions({this.console, this.defaultPageSite, this.description, this.execute, this.name, this.visibility});
 
   final String? console;
-  final String? defaultPageSite;
+  final RaviJson? defaultPageSite;
   final String? description;
   final bool? execute;
   final String? name;
