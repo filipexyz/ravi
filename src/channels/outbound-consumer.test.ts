@@ -386,12 +386,12 @@ describe("channel outbound consumer", () => {
     await processChannelOutboundJob(kept, {
       deliveries: [delivery],
       emitEvent: mock(async () => {}),
-      persistDeliveredMessage: () => null,
+      persistDeliveredMessage: () => ({}),
     });
     await processChannelOutboundJob(plain, {
       deliveries: [delivery],
       emitEvent: mock(async () => {}),
-      persistDeliveredMessage: () => null,
+      persistDeliveredMessage: () => ({}),
     });
 
     const later = Date.now() + 60 * 24 * 60 * 60_000;
