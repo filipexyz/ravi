@@ -119,6 +119,17 @@ describe("cloudErrorToContractError carries the Console's reason to the agent", 
     }
   });
 
+  it("the reasons that hide who owns what read the same on both sides of the hiding", () => {
+    const missing = envelopeOf("PROJECT_ACCESS_DENIED", { status: 403, details: { reason: "project_unavailable" } });
+    expect(missing.message).toContain("the project does not exist or you do not have access to it");
+    const domain = envelopeOf("PAYLOAD_INVALID", {
+      status: 400,
+      details: { reason: "domain_unavailable", field: "domain" },
+    });
+    expect(domain.message).toContain("that domain is not available");
+    expect(domain.message).not.toContain("organization");
+  });
+
   it("an error built on this machine (no HTTP status) never reads as a Console refusal", () => {
     const envelope = envelopeOf("PAYLOAD_INVALID", { details: { reason: "not_a_page_host" } });
     expect(envelope.message).not.toContain("Console refused it");
