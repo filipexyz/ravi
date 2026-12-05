@@ -689,7 +689,8 @@ describe("runtime request durable attempt preparation", () => {
         },
       });
       const yielded = await built.runtimeRequest.prompt.next();
-      expect(yielded.value?.message.content).toBe("successor");
+      // The request builder puts this session's `[runtime]` line on top of every turn.
+      expect(String(yielded.value?.message.content).replace(/^\[runtime\] [^\n]*\n/, "")).toBe("successor");
       expect(resolved).toHaveLength(2);
       expect(resolved[1]!.turnId).not.toBe(resolved[0]!.turnId);
       expect(built.runtimeCredentialAttempt).toMatchObject({
