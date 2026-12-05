@@ -16,13 +16,15 @@ import type { MessageTarget } from "../runtime/message-types.js";
  * the consumer below it.
  */
 
-type Call = [installation: string, chat: string, anchor: string, op: "set" | "clear"];
+type Call = [installation: string, chat: string, anchor: string, op: "set" | "clear" | "clear-refused"];
 
 interface Scenario {
   name: string;
   requests: Array<Omit<ChannelPresenceRequest, "channelId" | "sessionName" | "timestamp">>;
   expected: Call[];
   changed?: string;
+  /** The platform refuses the first clear of this anchor (a transient API error), then recovers. */
+  refuseFirstClearOf?: string;
 }
 
 const SLACK_1 = { channel: "slack", accountId: "ravi-slack", instanceId: "ravi-slack" };
@@ -37,6 +39,7 @@ const D3: MessageTarget = {
   chatId: "DC",
   sourceMessageId: "100.003",
 };
+const M: MessageTarget = { ...SLACK_1, chatId: "C0CPBU86RAB", sourceMessageId: "1796474140.200000" };
 const W: MessageTarget = { channel: "whatsapp", accountId: "hana", chatId: "15550000001@s.whatsapp.net" };
 
 const on = (target: MessageTarget, reason: string) => ({ target, active: true, reason });
@@ -118,6 +121,55 @@ const SCENARIOS: Scenario[] = [
     ],
   },
   {
+    name: "clear refused while switching to an installation with no adapter; the terminal retries it",
+    refuseFirstClearOf: "1796474133.371679",
+    requests: [
+      on(L, "runtime-prompt.received"),
+      on(L_ANCHORLESS, "fallback-renew"),
+      on(D3, "runtime-prompt.received"),
+      off(D3, "terminal-stop"),
+    ],
+    expected: [
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "set"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear-refused"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+    ],
+    changed: "dev cleared L at the anchorless renew; there the refusal lands on that clear instead",
+  },
+  {
+    name: "clear refused while switching away, then back to the first installation",
+    refuseFirstClearOf: "1796474133.371679",
+    requests: [
+      on(L, "runtime-prompt.received"),
+      on(L_ANCHORLESS, "fallback-renew"),
+      on(D3, "runtime-prompt.received"),
+      on(M, "runtime-prompt.received"),
+      off(M, "terminal-stop"),
+    ],
+    expected: [
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "set"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear-refused"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474140.200000", "set"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474140.200000", "clear"],
+    ],
+    changed: "dev cleared L at the anchorless renew; there the refusal lands on that clear instead",
+  },
+  {
+    name: "clear refused while switching to another served installation; the terminal retries it",
+    refuseFirstClearOf: "1796474133.371679",
+    requests: [on(L, "runtime-prompt.received"), on(C, "runtime-prompt.received"), off(C, "terminal-stop")],
+    expected: [
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "set"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear-refused"],
+      ["other-slack", "DB", "100.002", "set"],
+      ["ravi-slack", "C0CPBU86RAB", "1796474133.371679", "clear"],
+      ["other-slack", "DB", "100.002", "clear"],
+    ],
+    changed: "dev forgot L after the refused clear: L stayed lit",
+  },
+  {
     name: "quiet single-chat turn",
     requests: [on(L, "runtime-prompt.received"), on(L, "runtime-tool.started"), off(L, "terminal-stop")],
     expected: [
@@ -128,8 +180,9 @@ const SCENARIOS: Scenario[] = [
   },
 ];
 
-function harness() {
+function harness(refuseFirstClearOf?: string) {
   const calls: Call[] = [];
+  let refused = false;
   const slack = (installation: string) =>
     new SlackPresenceStack(
       new SlackAssistantThreadPresence(
@@ -137,6 +190,11 @@ function harness() {
           setAssistantThreadStatus: async (input: { channelId: string; threadTs: string; status: string }) => {
             if (installation === "other-slack" && input.channelId !== "DB") {
               throw new Error("channel_not_found");
+            }
+            if (!input.status && input.threadTs === refuseFirstClearOf && !refused) {
+              refused = true;
+              calls.push([installation, input.channelId, input.threadTs, "clear-refused"]);
+              throw new Error("internal_error");
             }
             calls.push([installation, input.channelId, input.threadTs, input.status ? "set" : "clear"]);
             return { ok: true };
@@ -160,7 +218,7 @@ function harness() {
 describe("channel presence consumer: presence table (dev vs #1387)", () => {
   for (const scenario of SCENARIOS) {
     it(scenario.changed ? `${scenario.name} [changed]` : scenario.name, async () => {
-      const { calls, deliveries, presenceState } = harness();
+      const { calls, deliveries, presenceState } = harness(scenario.refuseFirstClearOf);
       let timestamp = 1;
       for (const request of scenario.requests) {
         await processChannelPresenceRequest(
