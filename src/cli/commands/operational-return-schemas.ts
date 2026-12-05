@@ -4000,7 +4000,8 @@ const profileShareEntrySchema = z.object({ name: z.string(), samples: z.number()
 const profileFrameEntrySchema = z
   .object({
     at: z.string(),
-    resolved: z.literal(false),
+    // Kept, always false in this version: frames are not attributed to source files. A later resolver may set it.
+    resolved: z.literal(false).describe("Always false in this version: the frame is reported as sampled."),
     samples: z.number(),
     share: z.number(),
   })

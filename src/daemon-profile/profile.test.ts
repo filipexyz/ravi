@@ -293,8 +293,25 @@ async function bundleOf(entry: string): Promise<string> {
 }
 
 async function profileWhile(work: () => void, ms = 450) {
-  const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
-  return runDaemonProfile(ms, {
+  // The real sampler, with its last batch counted here: how many samples had a JavaScript frame, as the
+  // sampler returned them (the run reads twice; the second read is the window).
+  let lastJsSamples = 0;
+  const sampler = createJsSampler({
+    load: async () => {
+      const jsc = (await import("bun:jsc")) as unknown as JscSamplingApi;
+      return {
+        startSamplingProfiler: () => jsc.startSamplingProfiler(),
+        samplingProfilerStackTraces: () => {
+          const raw = jsc.samplingProfilerStackTraces();
+          lastJsSamples = (raw.traces ?? []).filter((trace) =>
+            trace.frames.some((f) => !(f.sourceID === NATIVE || f.sourceID < 0 || f.line === NATIVE)),
+          ).length;
+          return raw;
+        },
+      };
+    },
+  });
+  const report = await runDaemonProfile(ms, {
     sampler,
     queryTime: createQueryTimeWindow(),
     sleep: async (forMs) => {
@@ -302,6 +319,7 @@ async function profileWhile(work: () => void, ms = 450) {
       while (Date.now() < until) work();
     },
   });
+  return { ...report, observedJsSamples: lastJsSamples };
 }
 
 /** No frame is attributed to a source file, every frame is marked unresolved, and the frame samples add up. */
@@ -312,7 +330,9 @@ function expectRawFrames(report: Awaited<ReturnType<typeof profileWhile>>) {
     // Only the file the sampler says was loaded: a bundle's frames never name a source file of the bundle.
     expect(entry.at).not.toMatch(/fixtures\/|hot-opener\.ts|method-(worker|sibling)\.ts|external\.ts/);
   }
-  expect(report.js.frames.reduce((sum, entry) => sum + entry.samples, 0)).toBeLessThanOrEqual(report.js.samples);
+  // Every sample with a JavaScript frame is in exactly one entry (the ten shown and `(other frames)`).
+  expect(report.observedJsSamples).toBeGreaterThan(0);
+  expect(report.js.frames.reduce((sum, entry) => sum + entry.samples, 0)).toBe(report.observedJsSamples);
   expect(JSON.stringify(report.js.frames)).not.toContain(tmpdir());
 }
 

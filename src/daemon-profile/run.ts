@@ -49,7 +49,7 @@ export interface DaemonProfileReport {
     samplerActiveSince: number | null;
     /** The native call on top of the stack (file opens, reads, SQLite, JSON). */
     native: ProfileEntry[];
-    /** The innermost JavaScript function of each sample, with its source file when certain. */
+    /** The innermost JavaScript function of each sample, as sampled; never attributed to a source file (`FRAMES_NOTE`). */
     frames: ProfileFrameEntry[];
     /** What `frames` is (`FRAMES_NOTE`). */
     note: string;

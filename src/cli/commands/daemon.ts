@@ -870,7 +870,7 @@ export class DaemonCommands {
   @Command({
     name: "profile",
     description:
-      "Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls and source files)",
+      "Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls, and frames as sampled: function @ loaded file:line:column, not attributed to source files)",
     remoteTimeoutMs: (PROFILE_MAX_SECONDS + 60) * 1000,
   })
   // mutate: the first run turns JavaScript sampling on until the daemon restarts (correctness review of 3ba2442d, N6).

@@ -72380,6 +72380,7 @@ class RaviSchemas {
               },
               "resolved": {
                 "const": false,
+                "description": "Always false in this version: the frame is reported as sampled.",
                 "type": "boolean"
               },
               "samples": {

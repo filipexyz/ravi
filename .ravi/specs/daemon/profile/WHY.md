@@ -5,7 +5,8 @@
 On 04/12 the daemon's event loop stalled for seconds all day and the lag warning named no cause. Attributing it took
 hours: slow-query logs aggregated by hand and a native `sample` of the process, whose JavaScript frames are invisible
 (stripped binary, minified bundle). A profile that reads the loop lag, the database time by statement and caller, and
-JavaScript samples resolved to source files answers the same question in one command.
+JavaScript samples (the native call on top, and the frame as sampled) answers most of that question in one command;
+naming the source file of a JavaScript frame is left to a later version (see Tradeoffs).
 
 It runs inside the daemon because it samples the process it runs in; the operator's CLI is another process.
 

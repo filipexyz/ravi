@@ -5416,7 +5416,7 @@ export class RaviClient {
         body: { ...(options ?? {}) },
       });
     },
-    /** Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls and source files) */
+    /** Profile the daemon's main thread for a few seconds: event-loop lag, database time by statement and caller, and JavaScript sampling (native calls, and frames as sampled: function @ loaded file:line:column, not attributed to source files) */
     profile: async (options?: {
       for?: string;
     }): Promise<DaemonProfileReturn> => {
