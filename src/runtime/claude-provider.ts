@@ -722,12 +722,11 @@ export const CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS: ReadonlyS
 /** Whether this process will run a Claude Code proved to load the project's instruction file (see above). */
 export function claudeCodeReadsProjectInstructionsHere(
   env: Record<string, string | undefined> = process.env,
-  nativePackageVersion: string | undefined = resolveNativeClaudeCodePackageVersion(),
+  nativePackageVersion: string | null = resolveNativeClaudeCodePackageVersion() ?? null,
 ): boolean {
   if (CLAUDE_CODE_EXECUTABLE_ENV_KEYS.some((key) => env[key]?.trim())) return false;
   return (
-    nativePackageVersion !== undefined &&
-    CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS.has(nativePackageVersion)
+    nativePackageVersion !== null && CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS.has(nativePackageVersion)
   );
 }
 
