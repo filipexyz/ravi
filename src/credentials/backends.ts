@@ -267,10 +267,14 @@ function readKeychainSecret(secretRef: string, spawn: typeof spawnSync): string 
     );
   }
   const stderr = typeof result.stderr === "string" ? result.stderr : "";
-  if (result.error || result.signal || result.status !== 0) {
-    if (stderr.includes("could not be found")) {
-      throw new CredentialBrokerError("secret_unavailable", "The Keychain item for this connection was not found.");
-    }
+  if (result.error || result.signal) {
+    // no-cause: a process error can carry the captured output; only the fixed failure may escape.
+    throw new CredentialBrokerError("backend_unavailable", "The Keychain read failed or timed out.");
+  }
+  if (result.status === SECURITY_ITEM_NOT_FOUND_STATUS) {
+    throw new CredentialBrokerError("secret_unavailable", "The Keychain item for this connection was not found.");
+  }
+  if (result.status !== 0) {
     // no-cause: stderr of a find can carry the item; only the fixed failure and the exit status may escape.
     throw new CredentialBrokerError(
       "backend_unavailable",
@@ -279,33 +283,69 @@ function readKeychainSecret(secretRef: string, spawn: typeof spawnSync): string 
   }
   const secret = parseSecurityPasswordLine(stderr);
   if (secret === undefined) {
-    throw new CredentialBrokerError("secret_unavailable", "The Keychain read returned no password line.");
+    throw new CredentialBrokerError(
+      "secret_unavailable",
+      "The Keychain read returned a password output this backend does not recognize; refusing to guess the secret.",
+    );
   }
-  return secret.trim();
+  // Byte for byte what was stored: no trim, no line-ending change. A caller
+  // that wants trimmed input trims it before writing.
+  return secret;
 }
 
+/** `security` exits 44 (errSecItemNotFound) when the item does not exist, whatever the locale of its message. */
+const SECURITY_ITEM_NOT_FOUND_STATUS = 44;
+
 /**
- * The `password:` line of `security find-generic-password -g`. Returns undefined
- * when the line is missing or in a shape this parser does not know, so a read
- * fails closed instead of returning text that is not the stored secret.
+ * The `password:` line of `security find-generic-password -g`, in the exact
+ * shape Apple's SecurityTool prints (`print_buffer`, keychain_utilities.c):
+ *   - empty value: `password: `
+ *   - only printable bytes (0x20-0x7e, no backslash): `password: "<text>"`
+ *   - otherwise: `password: 0x<UPPER HEX> ` followed, when at least one byte
+ *     is printable, by ` "<render>"`, where each byte is itself if printable
+ *     and not a backslash, else `\ooo` (3-digit octal).
+ * Anything else (no line, more than one line, an unknown suffix, an empty or
+ * odd hex marker, an annotation that does not match the hex, non-UTF-8 bytes)
+ * returns undefined so the read fails closed instead of guessing.
  */
 export function parseSecurityPasswordLine(stderr: string): string | undefined {
-  const line = stderr.split("\n").find((candidate) => candidate.startsWith("password:"));
-  if (line === undefined) return undefined;
-  const value = line.slice("password:".length).replace(/^ /, "").replace(/\r$/, "");
-  if (value.trim() === "") return "";
-  const hex = /^0x([0-9A-Fa-f]*)(?:\s|$)/.exec(value);
-  if (hex) {
-    const digits = hex[1] ?? "";
-    if (digits.length % 2 !== 0) return undefined;
-    const bytes = Buffer.from(digits, "hex");
-    const text = bytes.toString("utf8");
-    // The writer only stores valid UTF-8; anything else is not a secret this backend wrote.
-    if (Buffer.from(text, "utf8").compare(bytes) !== 0) return undefined;
+  const lines = stderr.split("\n").filter((candidate) => candidate.startsWith("password:"));
+  if (lines.length !== 1) return undefined;
+  const rest = (lines[0] as string).slice("password:".length);
+  if (!rest.startsWith(" ")) return rest === "" ? "" : undefined;
+  const value = rest.slice(1);
+  if (value === "") return "";
+  if (value.startsWith('"')) {
+    if (value.length < 2 || !value.endsWith('"')) return undefined;
+    const text = value.slice(1, -1);
+    // Apple quotes only all-printable values without a backslash; anything else would have come as hex.
+    for (const char of text) if (!isSecurityPrintable(char.charCodeAt(0))) return undefined;
     return text;
   }
-  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return value.slice(1, -1);
-  return undefined;
+  const hex = /^0x([0-9A-F]+)( .*)$/.exec(value);
+  if (!hex) return undefined;
+  const digits = hex[1] as string;
+  if (digits.length % 2 !== 0) return undefined;
+  const bytes = Buffer.from(digits, "hex");
+  const hasPrintable = bytes.some((byte) => isSecurityPrintable(byte));
+  const expectedSuffix = hasPrintable ? `  "${renderSecurityBytes(bytes)}"` : " ";
+  if (hex[2] !== expectedSuffix) return undefined;
+  const text = bytes.toString("utf8");
+  // The writer only stores valid UTF-8; anything else is not a secret this backend wrote.
+  if (Buffer.from(text, "utf8").compare(bytes) !== 0) return undefined;
+  return text;
+}
+
+function isSecurityPrintable(byte: number): boolean {
+  return byte >= 0x20 && byte < 0x7f && byte !== 0x5c;
+}
+
+function renderSecurityBytes(bytes: Buffer): string {
+  let out = "";
+  for (const byte of bytes) {
+    out += isSecurityPrintable(byte) ? String.fromCharCode(byte) : `\\${byte.toString(8).padStart(3, "0")}`;
+  }
+  return out;
 }
 
 function deleteKeychainSecret(secretRef: string): boolean {

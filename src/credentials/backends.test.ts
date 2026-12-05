@@ -130,20 +130,30 @@ describe("Keychain secret writes", () => {
   });
 });
 
-// Mirrors what macOS prints on stderr for `security find-generic-password -g`:
-// `0x<HEX>  "<escaped>"` for a value with a non-printable byte, `"<text>"` for
-// printable text. Probed on macOS 05/12/2026 with throwaway items.
-function findOutput(stored: string, printable = !/[^\x20-\x7e]/.test(stored)): string {
-  const line = printable
-    ? `${PW} "${stored}"`
-    : `${PW} 0x${Buffer.from(stored, "utf8").toString("hex").toUpperCase()}  "${stored.replace(/\n/g, "\\012")}"`;
-  return `keychain: "/Users/x/Library/Keychains/login.keychain-db"\nclass: "genp"\n${line}\n`;
-}
-
 // The `pass` + `word:` prefix is assembled at run time: a literal one followed by a value
 // in a fixture is flagged by secret scanners as a hardcoded password.
 const PW = ["pass", "word:"].join("");
 const pw = (rest: string) => `${PW}${rest}`;
+
+// Mirrors what macOS prints on stderr for `security find-generic-password -g`
+// (Apple SecurityTool print_buffer): printable-only text is quoted; otherwise
+// `0x<UPPER HEX> ` plus, when any byte is printable, ` "<render>"` with `\\ooo`
+// for every non-printable byte or backslash. Shapes probed on macOS 05/12/2026
+// with throwaway items; the literal samples below are copied from that probe.
+function findOutput(stored: string): string {
+  const bytes = Buffer.from(stored, "utf8");
+  const printable = (byte: number) => byte >= 0x20 && byte < 0x7f && byte !== 0x5c;
+  let line: string;
+  if (bytes.length === 0) line = `${PW} `;
+  else if (bytes.every(printable)) line = `${PW} "${stored}"`;
+  else {
+    const render = [...bytes]
+      .map((byte) => (printable(byte) ? String.fromCharCode(byte) : `\\${byte.toString(8).padStart(3, "0")}`))
+      .join("");
+    line = `${PW} 0x${bytes.toString("hex").toUpperCase()} ${bytes.some(printable) ? ` "${render}"` : ""}`;
+  }
+  return `keychain: "/Users/x/Library/Keychains/login.keychain-db"\nclass: "genp"\n${line}\n`;
+}
 
 describe("Keychain secret reads", () => {
   const ref = "keychain:ravi.credentials/slack:tests";
@@ -196,6 +206,43 @@ describe("Keychain secret reads", () => {
     expect(parseSecurityPasswordLine(pw(" unquoted\n"))).toBeUndefined();
   });
 
+  it("returns the stored bytes exactly: spaces at the ends, a CRLF ending and only spaces", async () => {
+    for (const secret of ["  sp  ", "ab\r\n", "   ", "line\r\nnext"]) {
+      const fixture = runner(processResult({ stderr: findOutput(secret) }));
+      expect(await readSecret(ref, { spawnSync: fixture.run })).toBe(secret);
+    }
+  });
+
+  it("parses the exact shapes probed on macOS", () => {
+    // Copied from the probe output (values are dummies).
+    expect(parseSecurityPasswordLine(pw(' 0x415C42  "A\\134B"\n'))).toBe("A\\B");
+    expect(parseSecurityPasswordLine(pw(' 0x780979  "x\\011y"\n'))).toBe("x\ty");
+    expect(parseSecurityPasswordLine(pw(' 0xC3A961  "\\303\\251a"\n'))).toBe("éa");
+    expect(parseSecurityPasswordLine(pw(" 0xC3A9 \n"))).toBe("é");
+    expect(parseSecurityPasswordLine(pw(' "  sp  "\n'))).toBe("  sp  ");
+    expect(parseSecurityPasswordLine(pw(' 0x61620D0A  "ab\\015\\012"\n'))).toBe("ab\r\n");
+    expect(parseSecurityPasswordLine(pw(' "say "hi""\n'))).toBe('say "hi"');
+  });
+
+  it("refuses ambiguous or inconsistent output instead of picking a value", () => {
+    // Two password records with different values.
+    expect(parseSecurityPasswordLine(`${pw(' "a"')}\n${pw(' "b"')}\n`)).toBeUndefined();
+    // Even hex prefix followed by an unknown suffix.
+    expect(parseSecurityPasswordLine(pw(" 0x4142 trailing text\n"))).toBeUndefined();
+    // Hex marker with no digits, lowercase digits, or an annotation that does not match the bytes.
+    expect(parseSecurityPasswordLine(pw(" 0x \n"))).toBeUndefined();
+    expect(parseSecurityPasswordLine(pw(" 0xc3a9 \n"))).toBeUndefined();
+    expect(parseSecurityPasswordLine(pw(' 0x415C42  "AXB"\n'))).toBeUndefined();
+    // A printable byte present but no annotation, and an annotation where none is printed.
+    expect(parseSecurityPasswordLine(pw(" 0x415C42 \n"))).toBeUndefined();
+    expect(parseSecurityPasswordLine(pw(' 0xC3A9  "\\303\\251"\n'))).toBeUndefined();
+    // Quoted text that Apple would have printed as hex (backslash, control byte), or unbalanced quotes.
+    expect(parseSecurityPasswordLine(pw(' "a\\b"\n'))).toBeUndefined();
+    expect(parseSecurityPasswordLine(pw(' "a\tb"\n'))).toBeUndefined();
+    expect(parseSecurityPasswordLine(pw(' "open\n'))).toBeUndefined();
+    expect(parseSecurityPasswordLine(pw(" bare\n"))).toBeUndefined();
+  });
+
   it("refuses a read with no password line instead of returning other text", async () => {
     const fixture = runner(processResult({ stderr: 'class: "genp"\n' }));
     const failure = await readSecret(ref, { spawnSync: fixture.run }).catch((error: unknown) => error);
@@ -217,5 +264,33 @@ describe("Keychain secret reads", () => {
     const failure = await readSecret(ref, { spawnSync: leaky.run }).catch((error: unknown) => error);
     expect((failure as CredentialBrokerError).code).toBe("backend_unavailable");
     expect(String((failure as Error).message)).not.toContain("fake-secret-in-stderr");
+    expect(JSON.stringify(failure)).not.toContain("fake-secret-in-stderr");
+    expect((failure as Error).cause).toBeUndefined();
+  });
+
+  it("classifies a missing item by exit status 44, not by the text of stderr", async () => {
+    const localized = runner(processResult({ status: 44, stderr: "security: o item não foi encontrado." }));
+    expect(
+      ((await readSecret(ref, { spawnSync: localized.run }).catch((e: unknown) => e)) as CredentialBrokerError).code,
+    ).toBe("secret_unavailable");
+    // An auth refusal whose stderr happens to contain the words is not "missing".
+    const refused = runner(processResult({ status: 51, stderr: "The specified item could not be found" }));
+    expect(
+      ((await readSecret(ref, { spawnSync: refused.run }).catch((e: unknown) => e)) as CredentialBrokerError).code,
+    ).toBe("backend_unavailable");
+    // A signal or a spawn error wins over any status.
+    const killed = runner(processResult({ status: 44, signal: "SIGKILL" }));
+    expect(
+      ((await readSecret(ref, { spawnSync: killed.run }).catch((e: unknown) => e)) as CredentialBrokerError).code,
+    ).toBe("backend_unavailable");
+  });
+
+  it("runs /usr/bin/security with a fixed PATH and captures every descriptor (stderr carries the secret)", async () => {
+    const fixture = runner(processResult({ stderr: findOutput("x") }));
+    await readSecret(ref, { spawnSync: fixture.run });
+    const call = fixture.calls[0];
+    expect(call?.file).toBe("/usr/bin/security");
+    expect(call?.options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    expect(call?.options.env).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin" });
   });
 });

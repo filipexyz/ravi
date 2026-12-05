@@ -158,7 +158,6 @@ export class SlackCredentialSecretError extends Error {
 export type SlackCredentialSecretErrorCode =
   | "slack_secret_empty"
   | "slack_secret_json_invalid"
-  | "slack_secret_json_not_object"
   | "slack_secret_tokens_missing";
 
 export function parseSlackSecretPayload(secret: string): SlackSecretPayload {
@@ -190,8 +189,9 @@ function parseJsonSecret(secret: string): Record<string, unknown> {
     throw new SlackCredentialSecretError("slack_secret_json_invalid", "Slack credential JSON secret is invalid.");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    // Unreachable for input that starts with "{" (only an object parses); kept as a guard.
     throw new SlackCredentialSecretError(
-      "slack_secret_json_not_object",
+      "slack_secret_json_invalid",
       "Slack credential JSON secret must be an object.",
     );
   }
