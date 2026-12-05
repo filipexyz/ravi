@@ -9,6 +9,8 @@ import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from ".
 
 const NOW = Date.now();
 const READ_FOOTER = "detalhe completo: repita com --json";
+const WRITE_FOOTER =
+  "detalhe completo: passe --json na próxima chamada; este comando muda estado, não o repita só para ver detalhes";
 
 function render(op: string, payload: unknown, input: Record<string, unknown> = {}): string {
   const text = renderAgentSuccessText(op, JSON.stringify(payload), input);
@@ -415,7 +417,7 @@ const CASES: Case[] = [
     payload: { job: cronJob },
     first: ['cron 82ecf930 "relatorio-manha" · ativo · once at 12/5/2026, 8:30:00 AM · apaga depois de rodar'],
     anywhere: [
-      "roda como: operador · agente main · agent · responde em agent:main:main",
+      "roda como: operador · agente main · responde em agent:main:main",
       "última: error em 2026-12-05 11:30Z (Agent turn interrupted)",
       "mensagem:\n│ Relatório da madrugada.\n│ Segunda linha.",
     ],
@@ -447,7 +449,8 @@ describe("fatia 2: the reads agents call most", () => {
       for (const fact of testCase.anywhere) expect(text).toContain(fact);
       for (const secret of NEVER) expect(text).not.toContain(secret);
       expect(text).not.toContain("\u001b");
-      expect(text.trimEnd().split("\n").at(-1)).toBe(READ_FOOTER);
+      // `apps run` already ran an operation that may have written: never offered as a repeatable read (Codex B1).
+      expect(text.trimEnd().split("\n").at(-1)).toBe(testCase.op === "apps run" ? WRITE_FOOTER : READ_FOOTER);
     });
 
     it(`${testCase.op}: a payload without the expected shape keeps the JSON`, () => {
@@ -615,6 +618,7 @@ describe("fatia 2: third-party content cannot forge the frame", () => {
       expect(
         unmarked(text, [
           "app ",
+          "a operação já rodou",
           "saída do app:",
           "resultado do app:",
           "stderr do app:",
@@ -706,5 +710,182 @@ describe("fatia 2: what the correctness review asked", () => {
       route: { status: "ok", data: { boundRoute: { id: 7, pattern: "slack:ravi-slack:D1" } } },
     });
     expect(text).toContain("rota: slack:ravi-slack:D1 (id 7)");
+  });
+});
+
+// Review of #1383 (Codex, correctness and input enumeration): B1–B8, N1–N4.
+describe("fatia 2: what the Codex review asked", () => {
+  it("B1: apps run never invites a second run, declared or not", () => {
+    for (const payload of [appsRun, { ...appsRun, mutating: true }]) {
+      const text = render("apps run", payload);
+      expect(text).not.toContain(READ_FOOTER);
+      expect(text).toContain("a operação já rodou");
+      expect(text.trimEnd().split("\n").at(-1)).toBe(WRITE_FOOTER);
+    }
+    expect(isReadResult("apps run", appsRun)).toBe(false);
+  });
+
+  it("B2: skills show --raw keeps the bytes path (no frame), --file and the plain read keep theirs", () => {
+    const withFile = {
+      ...skillShow,
+      files: ["SKILL.md", "refs/guia.md"],
+      file: { path: "refs/guia.md", content: "# Guia" },
+    };
+    expect(
+      renderAgentSuccessText("skills show", JSON.stringify(withFile), { raw: true, file: "refs/guia.md" }),
+    ).toBeNull();
+    expect(render("skills show", withFile, { file: "refs/guia.md" })).toContain("│ # Guia");
+    expect(render("skills show", { ...skillShow, files: ["SKILL.md", "refs/guia.md"] })).toContain(
+      "arquivos desta skill: SKILL.md, refs/guia.md",
+    );
+  });
+
+  it("B3: a call with --fields keeps the JSON for every renderer", () => {
+    expect(renderAgentSuccessText("skills list", JSON.stringify(skillsList), { fields: "name,path" })).toBeNull();
+    expect(
+      renderAgentSuccessText("cron list", JSON.stringify(cronList), { fields: "id,enabled,nextRunAt" }),
+    ).toBeNull();
+    expect(renderAgentSuccessText("skills list", JSON.stringify(skillsList), {})).not.toBeNull();
+  });
+
+  it("B4: cron list and show say what keeps a job from running or delivering, and the next run", () => {
+    const shell = {
+      ...cronJob,
+      executionType: "shell",
+      shellCommand: "echo PLANTED_SHELL",
+      onError: "notify",
+      shellTimeoutDescription: "5m",
+      ownershipError: "CRON_SHELL_NOT_OPERATOR",
+      runsAsOperator: false,
+      ownerPrincipal: "contact:c1",
+      nextRunAt: Date.UTC(2026, 11, 6, 11, 30),
+    };
+    const list = render("cron list", { ...cronList, items: [shell] });
+    expect(list).toContain("ativo · NÃO RODA OU NÃO ENTREGA: dono: CRON_SHELL_NOT_OPERATOR");
+    expect(list).toContain("próxima 2026-12-06 11:30Z");
+    const show = render("cron show", { job: shell });
+    expect(show).toContain("NÃO RODA OU NÃO ENTREGA: dono: CRON_SHELL_NOT_OPERATOR");
+    expect(show).toContain("comando, ação de erro e timeout (5m): ravi cron show 82ecf930 --json");
+    expect(show).not.toContain("PLANTED_SHELL");
+    const missing = {
+      ...cronJob,
+      replySession: "missing-dest",
+      targetResolution: { state: "reply_session_missing", detail: "no live session" },
+    };
+    const text = render("cron show", { job: missing });
+    expect(text).not.toContain("responde em missing-dest");
+    expect(text).toContain("NÃO RODA OU NÃO ENTREGA: destino: reply_session_missing (no live session)");
+    const ok = render("cron show", { job: { ...cronJob, targetResolution: { state: "ok" } } });
+    expect(ok).toContain("responde em agent:main:main");
+    expect(ok).not.toContain("NÃO RODA");
+  });
+
+  it("B5: an uncertain answer points at the trace before any resend", () => {
+    const text = render("sessions threads", {
+      ...threads,
+      threads: [{ ...threads.threads[0], pendingAnswerCount: 1, uncertainAnswerCount: 1 }],
+    });
+    expect(text).toContain("1 resposta(s) pendente(s)");
+    expect(text).toContain(
+      "1 resposta(s) com entrega INCERTA (inspecione ravi sessions trace main-t-11 antes de reenviar",
+    );
+  });
+
+  it("B6: sessions read names the source message id and the --visibility skill catalog, nothing else of the params", () => {
+    const payload = {
+      session: {
+        name: "main",
+        runtimeSessionParams: {
+          sessionId: "PLANTED_RUNTIME_SESSION",
+          skillVisibility: { skills: [{ id: "ravi-system-events", state: "advertised" }] },
+        },
+      },
+      totalMessages: 1,
+      messages: [{ id: 17, role: "user", text: "oi", source: { channel: "slack", sourceMessageId: "origem-42" } }],
+    };
+    const text = render("sessions read", payload, { visibility: true });
+    expect(text).toContain("id 17 · mensagem de origem origem-42");
+    expect(text).toContain("skills desta sessão (--visibility): ravi-system-events (advertised)");
+    expect(text).not.toContain("PLANTED_RUNTIME_SESSION");
+  });
+
+  it("B7: the trace marks a new UTC day and keeps the turn, run and message keys of each event", () => {
+    const payload = {
+      trace: {
+        sessionName: "main",
+        filters: { limit: 5 },
+        turns: [],
+        events: [
+          { eventType: "turn.failed", timestamp: Date.UTC(2026, 11, 4, 23, 59), turnId: "turn_a", runId: "run_a" },
+          {
+            eventType: "turn.failed",
+            timestamp: Date.UTC(2026, 11, 5, 0, 1),
+            turnId: "turn_b",
+            runId: "run_b",
+            messageId: "msg_b",
+          },
+        ],
+      },
+    };
+    const lines = render("sessions trace", payload).split("\n");
+    expect(lines[0]).toContain("2026-12-04, horários UTC");
+    const dayLine = lines.indexOf("dia 2026-12-05 (UTC)");
+    expect(dayLine).toBeGreaterThan(0);
+    expect(lines[dayLine + 1]).toContain("00:01:00Z turn.failed · turno turn_b run run_b mensagem msg_b");
+    expect(lines[dayLine - 1]).toContain("23:59:00Z turn.failed · turno turn_a run run_a");
+  });
+
+  it("B8: a whoami with only the source of the turn says partial and names it", () => {
+    const text = render("self whoami", {
+      identity: { kind: "agent-runtime", agentId: "main", sessionName: "main" },
+      actor: { status: "ok", data: { actorType: "user", contactId: "c1" } },
+      chat: {
+        status: "partial",
+        reason: "using source fallback only",
+        data: { chat: null, sourceFallback: { channel: "slack", accountId: "ravi-slack", chatId: "D1" } },
+      },
+      route: { status: "unavailable" },
+    });
+    expect(text).toContain("chat: parcial, sem registro canônico; origem do turno: slack · conta ravi-slack · chat D1");
+    expect(text).not.toContain("chat: indisponível");
+  });
+
+  it("N1: a context key or token inside a log line or a trace preview is redacted", () => {
+    const logs = render("daemon logs", {
+      ...daemonLogs,
+      records: [{ stream: "stdout", line: "key rctx_PLANTEDKEY1 Bearer abc.def" }],
+    });
+    expect(logs).not.toContain("rctx_PLANTEDKEY1");
+    expect(logs).not.toContain("abc.def");
+    const traced = render("sessions trace", {
+      trace: {
+        sessionName: "main",
+        turns: [],
+        events: [{ eventType: "x", timestamp: NOW, preview: "uses rctx_PLANTEDKEY2" }],
+      },
+    });
+    expect(traced).not.toContain("rctx_PLANTEDKEY2");
+  });
+
+  it("N2: one warning reported by both processes is printed once", () => {
+    const text = render("daemon status", {
+      ...daemonStatus,
+      warnings: ["restart pending"],
+      ravi: { ...daemonStatus.ravi, warnings: ["restart pending"] },
+    });
+    expect(text.split("\n").filter((line) => line === "AVISO: restart pending")).toHaveLength(1);
+  });
+
+  it("N3: an inventory without its totals keeps the JSON", () => {
+    const data = inventory.data as Record<string, Record<string, unknown>>;
+    const broken = { ...inventory, data: { ...data, agents: { ...data.agents, total: null } } };
+    expect(renderAgentSuccessText("permissions inventory", JSON.stringify(broken))).toBeNull();
+  });
+
+  it("N4: a cut never splits a surrogate pair", () => {
+    const text = render("skills list", { ...skillsList, items: [{ name: `${"a".repeat(78)}🌱bc`, description: "" }] });
+    expect(text).toContain(`- ${"a".repeat(78)}🌱…`);
+    expect(text).not.toContain("�");
+    expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
 });

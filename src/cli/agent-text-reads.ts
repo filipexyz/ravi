@@ -4,14 +4,20 @@
  * permissions inventory, cron). Same contract as `agent-text.ts`: only fields of the JSON the caller already received,
  * the fact on the first line, JSON as before when the shape is not the expected one, `--json` untouched.
  *
- * What a renderer never prints, even when the JSON carries it: context ids and keys, credential ids or fingerprints,
- * runtime session parameters, bundle paths and cwd of other processes. Those stay behind `--json`.
+ * What a renderer never prints from a structured field, even when the JSON carries it: context ids and keys,
+ * credential ids or fingerprints, runtime session parameters (except the skill catalog `--visibility` asked for),
+ * bundle paths and cwd of other processes. Those stay behind `--json`. Free text (a message, a log line, a trace
+ * preview) is printed as written, with context keys, bearer tokens and API tokens redacted.
+ *
+ * A call that projects columns (`--fields`) or asks for raw bytes (`skills show --raw`) keeps the JSON or the bytes:
+ * the text never drops a column the caller asked for (review of #1383, B2/B3).
  *
  * Content written by someone else (a message, a log line, a skill, an app's stdout and stderr, a cron message) goes
  * through `quoted()`: multi-line as written, every line opening with the quote mark, so it can never pass for a line of
  * the frame (a header, a label, the footer).
  */
 
+import { redactSecretsInText } from "./redaction.js";
 import {
   quoted,
   count,
@@ -80,7 +86,10 @@ const renderThreads: Renderer = (p) => {
     if (answers) parts.push(`${answers} resposta(s) pendente(s)`);
     // An answer whose delivery is uncertain may or may not have reached the thread: say so before anyone resends.
     const uncertain = count(thread.uncertainAnswerCount);
-    if (uncertain) parts.push(`${uncertain} resposta(s) com entrega INCERTA (confira antes de reenviar)`);
+    if (uncertain)
+      parts.push(
+        `${uncertain} resposta(s) com entrega INCERTA (inspecione ravi sessions trace ${name} antes de reenviar; decisions retry recusa enquanto incerta)`,
+      );
     if (isRec(thread.parentReturn) && thread.parentReturn.pending === true) parts.push("retorno ao pai pendente");
     const updated = minutesSince(thread.updatedAt, now);
     if (updated) parts.push(`atualizada ${updated}`);
@@ -104,6 +113,17 @@ const renderRead: Renderer = (p) => {
   const lines = [
     `${messages.length}${total !== null ? ` de ${total}` : ""} mensagem(ns)${session ? ` da sessão ${one(session, 120)}` : ""}${messages.length > 0 ? " (da mais antiga para a mais nova)" : ""}`,
   ];
+  // `--visibility` asked for the skill catalog of the session: only that part of the runtime parameters is printed.
+  const params = isRec(p.session) && isRec(p.session.runtimeSessionParams) ? p.session.runtimeSessionParams : null;
+  const visibility = params && isRec(params.skillVisibility) ? params.skillVisibility : null;
+  if (visibility) {
+    const skills = Array.isArray(visibility.skills) ? visibility.skills.filter(isRec) : [];
+    lines.push(
+      skills.length > 0
+        ? `skills desta sessão (--visibility): ${skills.map((skill) => `${one(skill.id ?? skill.name ?? "?", 80)}${str(skill.state) ? ` (${one(skill.state, 20)})` : ""}`).join(", ")}`
+        : "skills desta sessão (--visibility): nenhuma no catálogo",
+    );
+  }
   if (isRec(p.transcript) && p.transcript.available === false)
     lines.push(`histórico indisponível${str(p.transcript.reason) ? `: ${one(p.transcript.reason, 200)}` : ""}`);
   for (const message of messages) {
@@ -121,6 +141,8 @@ const renderRead: Renderer = (p) => {
       origin ? `de ${origin}` : null,
       when ? one(when, 40) : null,
       message.id !== undefined ? `id ${one(message.id, 40)}` : null,
+      // `sessions read --message-id` and the trace filter take the id of the source message, not the local row id.
+      source && str(source.sourceMessageId) ? `mensagem de origem ${one(source.sourceMessageId, 120)}` : null,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -138,7 +160,14 @@ const renderRead: Renderer = (p) => {
 function traceEventLine(event: Rec): string {
   const parts = [`${utcTime(event.timestamp) ?? "?"} ${one(event.eventType, 60)}`];
   if (str(event.status)) parts.push(one(event.status, 20));
-  if (str(event.preview)) parts.push(one(event.preview, 160));
+  // The keys that tie an event to its turn, run and message, so a failure can be followed without a new query.
+  const keys = [
+    str(event.turnId) ? `turno ${one(event.turnId, 60)}` : null,
+    str(event.runId) ? `run ${one(event.runId, 60)}` : null,
+    str(event.messageId) ? `mensagem ${one(event.messageId, 80)}` : null,
+  ].filter(Boolean);
+  if (keys.length > 0) parts.push(keys.join(" "));
+  if (str(event.preview)) parts.push(one(redactSecretsInText(event.preview as string), 160));
   if (typeof event.durationMs === "number") parts.push(`${Math.round(event.durationMs)} ms`);
   if (str(event.error)) parts.push(`erro: ${one(event.error, 240)}`);
   return parts.join(" · ");
@@ -177,7 +206,14 @@ const renderTrace: Renderer = (p) => {
     `trace de ${one(session, 120)}: ${events.length} evento(s), ${turns.length} turno(s)${typeof filters.limit === "number" ? ` (limite ${filters.limit})` : ""}${day ? ` · ${day}, horários UTC` : ""}`,
   ];
   if (items.length === 0) lines.push("nenhuma linha no trace para esse filtro");
-  for (const item of items) lines.push(item.line);
+  // A new UTC day gets its own line, so a time after midnight is never read as the day of the header (review B7).
+  let current = day;
+  for (const item of items) {
+    const itemDay = new Date(item.at).toISOString().slice(0, 10);
+    if (itemDay !== current) lines.push(`dia ${itemDay} (UTC)`);
+    current = itemDay;
+    lines.push(item.line);
+  }
   if (isRec(p.explanation)) {
     const explanation = p.explanation;
     const findings = Array.isArray(explanation.findings) ? explanation.findings.filter(isRec) : [];
@@ -234,7 +270,17 @@ const renderWhoami: Renderer = (p) => {
     lines.push(
       `chat: ${[one(chatData.channel, 20), one(chatData.chatType, 20), one(chatData.id, 80), str(chatData.instanceId) ? `instância ${one(chatData.instanceId, 60)}` : null].filter(Boolean).join(" · ")}`,
     );
-  else lines.push(`chat: indisponível${chat.reason ? ` (${one(chat.reason, 160)})` : ""}`);
+  else if (chat.data && isRec(chat.data.sourceFallback)) {
+    // Partial: no canonical chat record, but the turn knows where it came from (review B8).
+    const source = chat.data.sourceFallback;
+    const known = [
+      str(source.channel) ? one(source.channel, 20) : null,
+      str(source.accountId) ? `conta ${one(source.accountId, 60)}` : null,
+      str(source.chatId) ? `chat ${one(source.chatId, 120)}` : null,
+      str(source.threadId) ? `thread ${one(source.threadId, 80)}` : null,
+    ].filter(Boolean);
+    lines.push(`chat: parcial, sem registro canônico; origem do turno: ${known.length > 0 ? known.join(" · ") : "?"}`);
+  } else lines.push(`chat: indisponível${chat.reason ? ` (${one(chat.reason, 160)})` : ""}`);
   const route = sectionStatus(p.route);
   const routeData = route.data && isRec(route.data.boundRoute) ? route.data.boundRoute : null;
   if (route.ok && routeData)
@@ -303,8 +349,14 @@ const renderDaemonStatus: Renderer = (p) => {
     ...(Array.isArray(p.ravi.warnings) ? p.ravi.warnings : []),
     ...(isRec(runtime.channels) && Array.isArray(runtime.channels.warnings) ? runtime.channels.warnings : []),
   ];
-  for (const warning of warnings)
-    lines.push(`AVISO: ${one(isRec(warning) ? (warning.message ?? JSON.stringify(warning)) : warning, 300)}`);
+  // The top-level list already gathers the warnings of both processes: print each distinct warning once, in order.
+  const seen = new Set<string>();
+  for (const warning of warnings) {
+    const text = one(isRec(warning) ? (warning.message ?? JSON.stringify(warning)) : warning, 300);
+    if (seen.has(text)) continue;
+    seen.add(text);
+    lines.push(`AVISO: ${text}`);
+  }
   if (p.pm2Available === false) lines.push("PM2 indisponível: estado dos processos não lido");
   return lines;
 };
@@ -338,6 +390,13 @@ const renderAppsRun: Renderer = (p) => {
     `app ${one(p.appId, 60)} ${one(p.operation, 60)}: ${one(p.status, 30)}${exit}${typeof p.durationMs === "number" ? ` em ${Math.round(p.durationMs)} ms` : ""}${p.mutating === true ? " · muda estado" : ""}`,
   ];
   // The app's own output, quoted. A result the app gave only as JSON (empty stdout) is printed as quoted JSON.
+  // The operation already ran once. Whether it wrote is only what the manifest declares, and an omitted `mutating`
+  // reads as false: the text never invites a second run (review of #1383, B1).
+  lines.push(
+    p.mutating === true
+      ? "a operação já rodou e gravou estado: confira o efeito com a leitura do próprio app, não rode de novo"
+      : "a operação já rodou uma vez: confira o efeito antes de qualquer nova chamada; não a repita para ver detalhes",
+  );
   if (p.stdout.length > 0) lines.push("saída do app:", quoted(p.stdout));
   else if (p.result !== undefined && p.result !== null)
     lines.push("resultado do app:", quoted(JSON.stringify(p.result, null, 2)));
@@ -348,7 +407,9 @@ const renderAppsRun: Renderer = (p) => {
 
 // ------------------------------------------------------------------------------------------------------------- skills
 
-const renderSkillShow: Renderer = (p) => {
+const renderSkillShow: Renderer = (p, input) => {
+  // `--raw` asked for the bytes of one file (often redirected to a file): no frame around them.
+  if (input.raw === true) return null;
   const skill = p.skill;
   if (!isRec(skill) || !str(skill.name) || typeof skill.content !== "string") return null;
   // `--file` (and `--raw` with it) asked for one file of the skill: that file is the answer, not the SKILL.md (review B1).
@@ -405,6 +466,22 @@ function cronLastRun(job: Rec): string | null {
   return `última: ${one(job.lastStatus, 20)}${at ? ` em ${at}` : ""}${str(job.lastError) ? ` (${one(job.lastError, 200)})` : ""}`;
 }
 
+/** What keeps a job from running or delivering, or null when nothing does (review of #1383, B4). */
+function cronProblem(job: Rec): string | null {
+  const problems: string[] = [];
+  if (str(job.ownershipError)) problems.push(`dono: ${one(job.ownershipError, 160)}`);
+  const target = isRec(job.targetResolution) ? job.targetResolution : null;
+  if (target && str(target.state) && target.state !== "ok" && target.state !== "derived_key")
+    problems.push(`destino: ${one(target.state, 40)}${str(target.detail) ? ` (${one(target.detail, 160)})` : ""}`);
+  return problems.length > 0 ? problems.join("; ") : null;
+}
+
+function cronNextRun(job: Rec): string | null {
+  if (job.enabled !== true) return null;
+  const at = utcDateTime(job.nextRunAt);
+  return at ? `próxima ${at}` : null;
+}
+
 function isCronJob(value: unknown): value is Rec {
   return isRec(value) && !!str(value.id) && typeof value.enabled === "boolean";
 }
@@ -422,8 +499,10 @@ const renderCronList: Renderer = (p) => {
       one(job.id, 40),
       str(job.name) ? `"${one(job.name, 80)}"` : null,
       job.enabled ? "ativo" : "desligado",
+      cronProblem(job) ? `NÃO RODA OU NÃO ENTREGA: ${cronProblem(job)}` : null,
       cronScheduleLabel(job),
       str(job.executionType) ? one(job.executionType, 20) : null,
+      cronNextRun(job),
       cronLastRun(job),
     ].filter(Boolean);
     lines.push(`- ${parts.join(" · ")}`);
@@ -446,10 +525,18 @@ const renderCronShow: Renderer = (p) => {
       : str(job.ownerPrincipal)
         ? one(job.ownerPrincipal, 80)
         : "dono não definido";
+  const problem = cronProblem(job);
+  const shell = job.executionType === "shell";
   lines.push(
-    `roda como: ${runsAs} · agente ${one(job.effectiveAgentId ?? job.agentId ?? "?", 60)} · ${one(job.executionType ?? "?", 20)}${str(job.replySession) ? ` · responde em ${one(job.replySession, 120)}` : ""}`,
+    `roda como: ${runsAs} · ${shell ? `shell (dono ${one(job.ownerAgentId ?? job.agentId ?? "?", 60)})` : `agente ${one(job.effectiveAgentId ?? job.agentId ?? "?", 60)}`}${!problem && !shell && str(job.replySession) ? ` · responde em ${one(job.replySession, 120)}` : ""}`,
   );
-  if (str(job.ownershipError)) lines.push(`AVISO de dono: ${one(job.ownershipError, 240)}`);
+  if (problem) lines.push(`NÃO RODA OU NÃO ENTREGA: ${problem}`);
+  if (shell)
+    lines.push(
+      `comando, ação de erro${str(job.shellTimeoutDescription) ? ` e timeout (${one(job.shellTimeoutDescription, 40)})` : " e timeout"}: ravi cron show ${one(job.id, 40)} --json`,
+    );
+  const next = cronNextRun(job);
+  if (next) lines.push(next);
   const last = cronLastRun(job);
   lines.push(last ?? "ainda não rodou");
   if (typeof job.message === "string" && job.message.length > 0) lines.push("mensagem:", quoted(job.message));
@@ -472,6 +559,9 @@ const renderPermissionsInventory: Renderer = (p) => {
   if (!isRec(data) || !isRec(data.agents) || !isRec(data.chatGrants) || !isRec(data.contacts) || !isRec(data.owners))
     return null;
   const { agents, chatGrants, contacts, owners } = data;
+  // Without the three totals the first line would be blank numbers: keep the JSON (review N3).
+  if (count(agents.total) === null || count(chatGrants.total) === null || count(owners.withOwnerTag) === null)
+    return null;
   const lines = [
     `inventário de permissões: ${one(agents.total, 10)} agente(s), ${one(chatGrants.total, 10)} grant(s) de chat, ${one(owners.withOwnerTag, 10)} dono(s) com tag`,
   ];
@@ -510,9 +600,10 @@ export const READ_RENDERERS: Record<string, Renderer> = {
 
 /**
  * Whether the answer is a read (repeat with --json to see the detail) or a write (do not repeat it for that). Every
- * fatia 2 command is a read except `apps run`, which is whatever the app operation declares.
+ * fatia 2 command is a read except `apps run`, which may have written whatever it declares (review of #1383, B1).
  */
-export function isReadResult(op: string, payload: Rec): boolean {
-  if (op === "apps run") return payload.mutating === false;
+export function isReadResult(op: string, _payload: Rec): boolean {
+  // `mutating: false` is also what an omitted declaration reads as, so `apps run` is never offered as a repeatable read.
+  if (op === "apps run") return false;
   return Object.hasOwn(READ_RENDERERS, op);
 }

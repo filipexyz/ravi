@@ -5,6 +5,7 @@
  */
 
 import { stripVTControlCharacters } from "node:util";
+import { redactSecretsInText } from "./redaction.js";
 
 export type Rec = Record<string, unknown>;
 /**
@@ -25,7 +26,9 @@ export function one(value: unknown, max = 240): string {
     .replace(/[\u0000-\u001f\u007f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  // Cut on a code point, never inside a surrogate pair (review of #1383, N4).
+  const points = Array.from(flat);
+  return points.length > max ? `${points.slice(0, max - 1).join("")}…` : flat;
 }
 
 /** A present string field, already flattened to one bounded line (ids, names, urls, shas). */
@@ -47,9 +50,10 @@ export const QUOTE_MARK = "│ ";
  * frame (review of #1383, B1: a contact's message carrying `--- assistant · …` read as a real assistant message).
  * Terminal control sequences and the other C0 controls are dropped; every line break (CR, VT, FF, NEL, U+2028,
  * U+2029) becomes a newline first, so it is marked too. Empty content prints the `empty` placeholder, also marked.
+ * Context keys, bearer tokens and API tokens inside it are redacted (review of #1383, N1); `--json` keeps the bytes.
  */
 export function quoted(value: string, empty = "(vazio)"): string {
-  const text = stripVTControlCharacters(value)
+  const text = stripVTControlCharacters(redactSecretsInText(value))
     .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, "\n")
     .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "")
     .replace(/\n+$/, "");

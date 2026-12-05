@@ -432,6 +432,8 @@ export function hasAgentTextRenderer(op: string): boolean {
 export function renderAgentSuccessText(op: string, body: string, input: Rec = {}): string | null {
   const renderer = RENDERERS[op];
   if (!renderer) return null;
+  // A projection the caller chose (`--fields`) is printed as asked: no renderer drops one of its columns (review B3).
+  if (input.fields !== undefined && input.fields !== null && input.fields !== false) return null;
   let payload: unknown;
   try {
     payload = JSON.parse(body);

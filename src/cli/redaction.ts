@@ -218,6 +218,11 @@ function isStandalonePath(value: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|\\\\|\/|\.\.?[\\/])/.test(value);
 }
 
+/** Context keys (`rctx_`), bearer tokens and API tokens inside free text, replaced by a marker. */
+export function redactSecretsInText(value: string): string {
+  return sanitizePublicString(value);
+}
+
 function sanitizePublicString(value: string): string {
   return value
     .replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]")
