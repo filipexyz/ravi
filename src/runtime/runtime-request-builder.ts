@@ -41,6 +41,7 @@ import {
   withoutSharedTriggerAuthority,
   withoutTriggerAuthority,
 } from "./delivery-queue.js";
+import type { RuntimeRestartNotices } from "./restart-notice.js";
 import { commitRenderedSignals, releaseRenderedSignals, renderSignalsForTurn } from "../signals/render.js";
 import {
   INBOX_DRAIN_ON_HEARTBEAT_SETTING,
@@ -334,6 +335,7 @@ export interface RuntimeStartRequestBuildOptions {
   approvalSource?: RuntimeMessageTarget;
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
   modelBrokerPlanClaim?: ClaimedRuntimeModelBrokerPlan;
@@ -1298,6 +1300,7 @@ async function buildRuntimeStartRequestInternal(
     sessionName,
     session: streamingSession,
     stashedMessages,
+    restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
     beforeTurnStart: (input) => {

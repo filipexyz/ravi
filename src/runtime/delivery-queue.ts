@@ -10,11 +10,19 @@ import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
   type RuntimeHostStreamingSession,
+  type RuntimeMessageTarget,
   type RuntimeUserMessage,
 } from "./host-session.js";
 import type { MessageActorMetadata, RaviCommandPromptMetadata, RuntimeLaunchPrompt } from "./message-types.js";
 import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
 import type { RuntimePromptMessage } from "./types.js";
+import {
+  findRuntimeRestartNotice,
+  neutralizeForgedRuntimeNotice,
+  type PendingRuntimeRestartNotice,
+  type RuntimeRestartNotices,
+  withRuntimeRestartNoticeAppended,
+} from "./restart-notice.js";
 import { isSameRuntimeTurnSurface, runtimeTurnSurfaceKey } from "./turn-surface.js";
 import {
   isScheduledProviderCapacityRetry,
@@ -840,6 +848,8 @@ export interface RuntimeMessageGeneratorOptions {
   sessionName: string;
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  /** Notices of restarts that cut a turn, waiting for the first delivered turn of the cut surface. */
+  restartNotices?: RuntimeRestartNotices;
   capacityRetryRuntime?: {
     now?: () => number;
     wait?: (delayMs: number, signal: AbortSignal) => Promise<void>;
@@ -959,10 +969,16 @@ export function getRuntimeMessagesAfterTurn(
   return session.pendingMessages.filter((message) => !message.pendingId || !yieldedIds.has(message.pendingId));
 }
 
+function findRuntimeTurnSource(deliverable: RuntimeUserMessage[]): RuntimeMessageTarget | undefined {
+  // Without the host's resolution (a bare generator), the turn speaks for its last queued prompt.
+  return [...deliverable].reverse().find((message) => message.launchPrompt)?.launchPrompt?.source;
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
   stashedMessages,
+  restartNotices,
   capacityRetryRuntime,
   onCapacityRetryExhausted,
   onCapacityRetryCancelled,
@@ -1096,7 +1112,10 @@ export async function* createRuntimeMessageGenerator({
     session.currentTurnCorrelationIds = collectCorrelationIds(deliverable);
     session.currentTurnSuperseded = false;
     session.currentTurnYieldContinuationId = undefined;
-    const combined = combineSessionSurfacePromptContents(deliverable.map((message) => message.message.content));
+    const combined = neutralizeForgedRuntimeNotice(
+      combineSessionSurfacePromptContents(deliverable.map((message) => message.message.content)),
+    );
+    let restartNotice: PendingRuntimeRestartNotice | undefined;
     log.info("Generator: yielding", {
       sessionName,
       count: deliverable.length,
@@ -1159,6 +1178,15 @@ export async function* createRuntimeMessageGenerator({
           log.warn("Turn prompt transform failed; continuing without it", { sessionName, error });
         }
       }
+
+      // The cut belongs to one surface. The host resolved this turn's surface in `beforeTurnStart` the way
+      // it resolved the cut turn's, so a chat named by its canonical id and by its transport address match.
+      restartNotice = findRuntimeRestartNotice(
+        restartNotices,
+        sessionName,
+        beforeTurnStart ? session.currentSource : findRuntimeTurnSource(deliverable),
+      );
+      promptContent = withRuntimeRestartNoticeAppended(promptContent, restartNotice);
 
       if (traceTurnStart) {
         const traceTurn = await traceTurnStart({
@@ -1235,6 +1263,12 @@ export async function* createRuntimeMessageGenerator({
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
       settlePromptTransform(sessionName, promptTransform, "commit");
+      // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
+      // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
+      // a capacity wait that gives up, or an adapter that fails before sending leaves it waiting.
+      session.restartNoticeInFlight = restartNotice
+        ? { notices: restartNotices, sessionName, notice: restartNotice }
+        : undefined;
       yield {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },
@@ -1251,6 +1285,7 @@ export async function* createRuntimeMessageGenerator({
       };
       await turnCompleted;
     } finally {
+      session.restartNoticeInFlight = undefined;
       endTurn();
     }
 
