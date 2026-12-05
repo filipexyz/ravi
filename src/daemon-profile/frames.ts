@@ -15,7 +15,8 @@
  * thread, once per profile and only for the positions that profile asks about.
  */
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { QUERY_PACKAGE_ROOT } from "../db/query-time-window.js";
 
@@ -57,7 +58,7 @@ function realPath(path: string): string {
   let rest = "";
   for (let depth = 0; depth < 64; depth += 1) {
     try {
-      return rest ? join(realpathSync.native(head), rest) : realpathSync.native(head);
+      return rest ? join(safeRealpathSync(head), rest) : safeRealpathSync(head);
     } catch {
       // no-cause: this part does not exist on the host; try its parent and keep the rest as written.
       const parent = dirname(head);
