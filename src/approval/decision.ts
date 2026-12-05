@@ -1,4 +1,5 @@
 import "../channels/slack/grantors.js";
+import { isInstallationOwnerContact } from "../permissions/source/owner-contacts.js";
 import { actorCanGrantRequestedPermission } from "./grantor.js";
 import { slackApprovalDecisionFromActionId } from "./slack-blocks.js";
 import {
@@ -106,6 +107,14 @@ export function evaluateApprovalInboundEvent(event: ApprovalInboundEvent, now: n
     objectId: request.objectId,
   });
   if (!grantor.allowed) return { kind: "ignore", reason: "unauthorized_grantor" };
+  // The exit of a plan or a spec is the installation owner's to answer: another admin who holds the capability is not
+  // the person it was asked of (it is asked in the owner's private chat and nowhere else, so this is the second lock).
+  if (
+    (request.type === "plan" || request.type === "spec") &&
+    !(grantor.subjectType === "contact" && isInstallationOwnerContact(grantor.subjectId))
+  ) {
+    return { kind: "ignore", reason: "unauthorized_grantor" };
+  }
 
   return {
     kind: "decide",

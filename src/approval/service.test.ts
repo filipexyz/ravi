@@ -193,6 +193,16 @@ async function askThroughCard(input: {
 }) {
   const ctx = input.context;
   const target = (ctx.metadata?.approvalSource ?? ctx.source) as ApprovalTarget | undefined;
+  // This shim drives the card machinery with a request that has a chat; with none there is nobody to ask.
+  if (!target?.channel || !target.chatId) {
+    return {
+      allowed: false,
+      approved: false,
+      inherited: false,
+      reason: "Não há chat de origem para pedir aprovação.",
+      context: ctx,
+    };
+  }
   const result = await requestCascadingApproval({
     approvalSource: target,
     callerContextId: ctx.contextId,
@@ -200,7 +210,6 @@ async function askThroughCard(input: {
     sessionName: ctx.sessionName ?? ctx.contextId,
     agentId: ctx.agentId ?? "unknown",
     text: "Permission request",
-    autoApproveWithoutSource: false,
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     ...(input.beforeExternalApproval ? { beforeExternalApproval: input.beforeExternalApproval } : {}),
     eventData: {
@@ -275,7 +284,9 @@ describe("approval service", () => {
   });
 
   it("default Slack finalizer sends only durable ids to the gateway without borrowing the caller's authority", async () => {
-    seedSlackOwner();
+    // A plan answer is the installation owner's alone (`evaluateApprovalInboundEvent`), so this person is the owner.
+    const slackOwner = seedSlackOwner();
+    updateContact(slackOwner.id, { tags: ["permission.admin", "permission-owner"] });
     subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, messageTs: "msg_1" })];
     const dependencies = { ...serviceDependencies };
     delete dependencies.finalizeSlackApproval;

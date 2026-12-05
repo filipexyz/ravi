@@ -24,6 +24,13 @@
   and DM cards updated with `chat.update`; legacy single-message requests keep
   `chat.update`.
 - A click that decides nothing MUST get a private answer and MUST NOT grant.
+- The exit of a plan or a spec MUST be asked of the verified installation owner alone, in the owner's own private chat on the
+  turn's instance and never in the chat of the turn; a turn that is not the owner's and an owner with no provable private chat
+  MUST be refused at once with nothing delivered; a turn with no chat passes and the audit event `ravi.approval.exit` says so;
+  an answer is taken only from the installation owner, and on Slack the private cards go only to the owner's linked user. Each
+  of these rules has a mutant that fails `src/approval/exit-approval.test.ts` (the owner check, asking in the turn's chat, the
+  unreachable refusal, the decision gate, the Slack recipients, the no-source audit) and the hook hand-off of the turn's owner
+  and the refusal text are pinned by `src/runtime/host-hooks.test.ts`.
 - An approval wait signalled to the runtime MUST extend the
   running tool's inactivity window and give it back when the wait ends
   (`src/runtime/tool-liveness.test.ts`).

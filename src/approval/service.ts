@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { authorizeBridgeAction } from "../bridge/native.js";
 import { nats as runtimeNats } from "../nats.js";
 import { isChatOnlyAgent, isToolOrExecCapability } from "../permissions/agent-default-capabilities-provider.js";
@@ -32,7 +32,8 @@ import {
 } from "./store.js";
 import { DEFAULT_APPROVAL_DELIVERY_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS } from "./timeouts.js";
 import { resolveVerifiedSenderOwner } from "./grantor.js";
-import { targetIsPersonDirectChat } from "./direct-chat-target.js";
+import { resolvePersonDirectChatTarget, targetIsPersonDirectChat } from "./direct-chat-target.js";
+import { isInstallationOwnerContact } from "../permissions/source/owner-contacts.js";
 import { getContactById } from "../contacts.js";
 
 const log = logger.child("approval:service");
@@ -141,7 +142,12 @@ export interface CascadingApprovalOptions {
   agentId: string;
   text: string;
   timeoutMs?: number;
-  autoApproveWithoutSource?: boolean;
+  /**
+   * The installation owner whose authority the turn carries (`ownerContactOfTurn`), read by the caller from the turn's
+   * context: never from text. A plan or spec exit is asked of the verified owner alone and only in the owner's own
+   * private chat on the instance of the turn, so a turn of anybody else is refused and nothing is posted.
+   */
+  turnOwnerContactId?: string;
   eventData?: Record<string, unknown>;
   beforeExternalApproval?: () => void;
 }
@@ -174,6 +180,11 @@ export interface RequestApprovalOptions {
   objectType?: string;
   objectId?: string;
   delegated?: boolean;
+  /**
+   * Ask this one contact and nobody else: on Slack the private cards go only to their linked Slack user, and the
+   * decision gate (`evaluateApprovalInboundEvent`) takes a plan or spec answer only from the installation owner.
+   */
+  onlyContactId?: string;
 }
 
 interface ApprovalDeliveryReply {
@@ -210,7 +221,18 @@ export async function requestApproval(
         objectId: options?.objectId,
       })
     : [];
-  const recipients = grantors;
+  const onlyContactId = options?.onlyContactId?.trim();
+  const recipients = onlyContactId
+    ? grantors.filter(
+        (userId) =>
+          resolveVerifiedSenderOwner({
+            channel: "slack",
+            instanceId: source.instanceId ?? source.accountId,
+            accountId: source.accountId,
+            senderId: userId,
+          })?.ownerId === onlyContactId,
+      )
+    : grantors;
   if (slack && recipients.length === 0) {
     const reason = buildNoSlackGrantorReason(type, options);
     log.warn("No Slack grantor for approval request", {
@@ -349,8 +371,21 @@ export const APPROVAL_REFUSAL_REASON = {
     "Não foi possível entregar o pedido de aprovação no canal de origem. Verifique a disponibilidade do canal e do adaptador de aprovação.",
   correlationFailed: "Falha ao correlacionar pedido de aprovação.",
   timeout: "Timeout — nenhuma resposta em 5 minutos.",
-  noSource: "Não há chat de origem para pedir aprovação.",
   callerInvalid: APPROVAL_CALLER_INVALID_REASON,
+  /**
+   * A plan or spec exit asked from a turn that is not the verified installation owner's (a contact, a group member, an
+   * agent relay with no owner behind it). Nothing was posted anywhere: the cause, the way on and that retrying changes
+   * nothing are all in the text, because the agent reads it as the tool's answer.
+   */
+  exitNotOwner:
+    "Saída de plano/spec recusada: só o dono verificado da instalação aprova, e este turno não é dele. Nada foi postado em nenhum chat. Repetir não muda isso. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato, para o dono decidir na própria conversa dele.",
+  /**
+   * The owner's turn, but Ravi cannot prove a private chat of the owner on this turn's instance (no direct chat seen,
+   * the chat is not the owner's alone, or the owner has no linked address there). The pedido is never posted in the
+   * chat of the turn instead.
+   */
+  exitOwnerUnreachable:
+    "Saída de plano/spec recusada: o dono verificado não tem uma conversa privada comprovada nesta instância para receber o pedido, e o pedido nunca é postado no chat do turno. Nada foi postado. Repetir não muda isso até o dono falar uma vez com este agente em privado nesta instância. O agente continua no modo e entrega o plano ou a spec como resposta ou artefato.",
 } as const;
 
 function buildNoSlackGrantorReason(type: ApprovalCardRequestType, options: RequestApprovalOptions | undefined): string {
@@ -788,19 +823,52 @@ async function waitForPersonAnswer(input: {
   });
 }
 
+/**
+ * The exit of a plan or spec: the one question the host asks a person about a turn that is already running.
+ *
+ * It is asked of the verified installation owner alone, and only in the owner's own private chat on the instance of
+ * the turn (`resolvePersonDirectChatTarget`), never in the chat of the turn: a group, a contact's chat or another
+ * admin's DM never sees the plan, and nobody but the owner can answer it (the decision gate and the Slack recipients
+ * both hold that line). A turn that is not the owner's, and an owner Ravi cannot reach privately, are refused on the
+ * spot with a text that names the cause and the way on. A turn with no source at all (cron, job, automation) has nobody
+ * to ask and passes, as it always did; the audit event says so.
+ *
+ * Every outcome emits `ravi.approval.exit` with who decided, the session and the sha256 of the text, never the text.
+ */
 export async function requestCascadingApproval(
   opts: CascadingApprovalOptions,
 ): Promise<{ approved: boolean; reason?: string; isDelegated: boolean }> {
   const targetSource = opts.resolvedSource ?? opts.approvalSource;
+  const isDelegated = !opts.resolvedSource && !!opts.approvalSource;
+  const exitAsk = opts.type === "plan" || opts.type === "spec";
   if (!targetSource?.channel || !targetSource.chatId) {
-    if (opts.autoApproveWithoutSource !== false) {
-      log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
-      return { approved: true, isDelegated: false };
-    }
-    return { approved: false, reason: APPROVAL_REFUSAL_REASON.noSource, isDelegated: false };
+    log.info(`${opts.type} auto-approved (no source available)`, { sessionName: opts.sessionName });
+    if (exitAsk) emitExitApprovalAudit(opts, "auto_approved", { reason: "no_source" });
+    return { approved: true, isDelegated: false };
   }
 
-  const isDelegated = !opts.resolvedSource && !!opts.approvalSource;
+  let askSource = targetSource;
+  let onlyContactId: string | undefined;
+  if (exitAsk) {
+    const ownerContactId = opts.turnOwnerContactId?.trim();
+    if (!ownerContactId || !isInstallationOwnerContact(ownerContactId)) {
+      emitExitApprovalAudit(opts, "refused", { reason: "not_owner" });
+      return { approved: false, reason: APPROVAL_REFUSAL_REASON.exitNotOwner, isDelegated };
+    }
+    const privateChat = resolvePersonDirectChatTarget({
+      channel: targetSource.channel,
+      accountId: targetSource.accountId,
+      instanceId: targetSource.instanceId ?? null,
+      contactId: ownerContactId,
+    });
+    if (!privateChat) {
+      emitExitApprovalAudit(opts, "refused", { reason: "owner_unreachable", ownerContactId });
+      return { approved: false, reason: APPROVAL_REFUSAL_REASON.exitOwnerUnreachable, isDelegated };
+    }
+    askSource = privateChat;
+    onlyContactId = ownerContactId;
+  }
+
   opts.beforeExternalApproval?.();
   log.info(`${opts.type} approval requested`, { sessionName: opts.sessionName, isDelegated });
 
@@ -810,14 +878,14 @@ export async function requestCascadingApproval(
       sessionName: opts.sessionName,
       agentId: opts.agentId,
       delegated: isDelegated,
-      channel: targetSource.channel,
-      chatId: targetSource.chatId,
+      channel: askSource.channel,
+      chatId: askSource.chatId,
       timestamp: Date.now(),
       ...(opts.eventData ?? {}),
     })
     .catch(() => {});
 
-  const result = await requestApproval(targetSource, opts.text, {
+  const result = await requestApproval(askSource, opts.text, {
     timeoutMs: opts.timeoutMs,
     callerContextId: opts.callerContextId,
     type: opts.type,
@@ -827,6 +895,7 @@ export async function requestCascadingApproval(
     permission: stringField(opts.eventData, "permission"),
     objectType: stringField(opts.eventData, "objectType"),
     objectId: stringField(opts.eventData, "objectId"),
+    ...(onlyContactId ? { onlyContactId } : {}),
   });
 
   await emitApprovalResponseOnce({
@@ -839,7 +908,41 @@ export async function requestCascadingApproval(
     ...(opts.eventData ?? {}),
   }).catch(() => {});
 
+  if (exitAsk) {
+    emitExitApprovalAudit(opts, result.approved ? "approved" : "rejected", {
+      ...(result.reason ? { reason: result.reason } : {}),
+      ownerContactId: onlyContactId,
+    });
+  }
+
   return { ...result, isDelegated };
+}
+
+function emitExitApprovalAudit(
+  opts: CascadingApprovalOptions,
+  outcome: "auto_approved" | "refused" | "approved" | "rejected",
+  detail: { reason?: string; ownerContactId?: string },
+): void {
+  approvalServiceDependencies.nats
+    .emit("ravi.approval.exit", {
+      type: opts.type,
+      outcome,
+      sessionName: opts.sessionName,
+      agentId: opts.agentId,
+      textSha256: createHash("sha256").update(opts.text).digest("hex"),
+      ...(detail.reason ? { reason: detail.reason } : {}),
+      ...(detail.ownerContactId ? { ownerContactId: detail.ownerContactId } : {}),
+      timestamp: Date.now(),
+    })
+    .catch((error) => {
+      // The decision already stands; a lost audit line is named in the log with its cause rather than hidden.
+      log.warn("Exit approval audit event was not published", {
+        type: opts.type,
+        outcome,
+        sessionName: opts.sessionName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
 }
 
 export async function authorizeRuntimeContext(opts: ContextAuthorizationOptions): Promise<ContextAuthorizationResult> {

@@ -91,6 +91,7 @@ export function buildRuntimeHostAttachments(options: RuntimeHostAttachmentsOptio
     approvalSource: options.approvalSource,
     streamingSession: options.streamingSession,
     crashRecovery: options.crashRecovery,
+    ...(getTurnContext ? { getTurnContext } : {}),
     hostMcpServers,
     // The facades of the current turn (spec mcp, Claude Facade). A name listed
     // here is checked by name, never exempt.

@@ -41,7 +41,7 @@ normative: true
 A runtime turn that lacks a capability is refused at once and asks nobody
 (owner decision, 04/12/2026: "essas autorizações não podem mais chegar. ou
 passa, ou falha"; see `permissions/provider-runtime`): it never produces a
-permission card. Other paths still ask for approval (leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); they change in later PRs. The approvals that still use this mechanism MUST resolve
+permission card. Leaving plan or spec mode asks only the verified installation owner, in the owner's own private chat, and refuses every other turn with nothing posted (D-005); `ravi permissions request` and a write after a turn read unapproved Knowledge content still ask for approval, and they change in later PRs. The approvals that still use this mechanism MUST resolve
 through authorized Block Kit Approve/Reject buttons, sent privately to the people
 who can grant the request and to nobody else. WhatsApp/Omni keep
 reaction/reply UX. Every channel MUST enforce the same server-side grantor
@@ -67,7 +67,9 @@ grant fails at once instead of holding the turn.
   (`canWithCapabilities`). Button values, emoji, and client claims MUST NOT
   be treated as authority. Admin contact tags (`permission-admin`,
   `permission-owner`, `permission-superadmin`) keep granting `admin:system:*`.
-  Plan/spec requests without a permission triple MUST require `admin:system:*`.
+  Plan/spec requests without a permission triple MUST require `admin:system:*` AND the installation owner: the private cards of a
+  plan or spec go to the owner's linked Slack user only, and an answer to one is taken only from the installation owner
+  (`evaluateApprovalInboundEvent`), so another admin holding the same capability neither receives nor decides it.
 - Unauthorized, stale, expired, wrong-message, wrong-account, or wrong-chat
   events MUST fail closed: no grant, no runtime turn, no first-valid claim.
 - Correlation MUST use request id + message id + account/chat + authorized

@@ -13,6 +13,7 @@ import { startHttpFixture } from "../mcp/test-fixtures/servers.js";
 import { setMcpTraceSinksForTests } from "../mcp/trace.js";
 import { disableAppHooks, enableAppHook } from "../apps/hooks/bindings.js";
 import { manifestFileSha256 } from "../apps/trust.js";
+import { APPROVAL_REFUSAL_REASON } from "../approval/service.js";
 import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -33,6 +34,7 @@ function createHarness(
     attemptId?: string;
     marker?: (input: { attemptId: string; startedTool?: true; materializedOutput?: true }) => void;
     services?: Partial<RuntimeHostHookApprovalServices>;
+    turnMetadata?: Record<string, unknown>;
   } = {},
 ) {
   const streamingSession: { currentCrashRecoveryAttemptId?: string; currentTurnToolStarted?: boolean } = {
@@ -63,6 +65,9 @@ function createHarness(
       markTurnAttemptSafety,
     } as unknown as Pick<RuntimeCrashRecoveryCoordinator, "markTurnAttemptSafety">,
     approvalServices,
+    ...(options.turnMetadata
+      ? { getTurnContext: () => ({ metadata: options.turnMetadata }) as unknown as ContextRecord }
+      : {}),
   });
 
   const hook = (event: string, matcher?: string) => {
@@ -196,6 +201,59 @@ describe("runtime host hook crash recovery fences", () => {
     expect(result).toEqual({});
     expect(order).toEqual(["marker:output", "external:plan", "marker:started"]);
     expect(harness.streamingSession.currentTurnToolStarted).toBe(true);
+  });
+
+  it("hands the owner of the turn's context to a plan exit and to a spec exit, and nobody when the turn has none", async () => {
+    const asked: Array<{ type: string; turnOwnerContactId?: string }> = [];
+    const services = {
+      requestCascadingApproval: mock(async (request: { type: string; turnOwnerContactId?: string }) => {
+        asked.push({ type: request.type, turnOwnerContactId: request.turnOwnerContactId });
+        return { approved: true, isDelegated: false };
+      }),
+    } as unknown as Partial<RuntimeHostHookApprovalServices>;
+    const owned = createHarness({
+      attemptId: "attempt-owner",
+      services,
+      turnMetadata: { ownerAuthority: "contact:owner_1" },
+    });
+    await owned.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    await owned.hook("PreToolUse", "mcp__spec__exit_spec_mode")({ tool_input: { spec: "the spec" } });
+    const plain = createHarness({ attemptId: "attempt-plain", services, turnMetadata: { ownerAuthority: true } });
+    await plain.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    const noContext = createHarness({ attemptId: "attempt-none", services });
+    await noContext.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+
+    expect(asked).toEqual([
+      { type: "plan", turnOwnerContactId: "owner_1" },
+      { type: "spec", turnOwnerContactId: "owner_1" },
+      { type: "plan", turnOwnerContactId: undefined },
+      { type: "plan", turnOwnerContactId: undefined },
+    ]);
+  });
+
+  it("gives the agent a refused exit as it is, and a decision somebody made with the rejection prefix", async () => {
+    for (const reason of [APPROVAL_REFUSAL_REASON.exitNotOwner, APPROVAL_REFUSAL_REASON.exitOwnerUnreachable]) {
+      const harness = createHarness({
+        attemptId: "attempt-refused",
+        services: { requestCascadingApproval: mock(async () => ({ approved: false, reason, isDelegated: false })) },
+      });
+      for (const [matcher, input] of [
+        ["ExitPlanMode", { tool_input: { plan: "ship it" } }],
+        ["mcp__spec__exit_spec_mode", { tool_input: { spec: "the spec" } }],
+      ] as const) {
+        const result: any = await harness.hook("PreToolUse", matcher)(input);
+        expect(result.hookSpecificOutput.permissionDecision).toBe("deny");
+        expect(result.hookSpecificOutput.permissionDecisionReason).toBe(reason);
+      }
+    }
+    const decided = createHarness({
+      attemptId: "attempt-decided",
+      services: {
+        requestCascadingApproval: mock(async () => ({ approved: false, reason: "falta o teste", isDelegated: false })),
+      },
+    });
+    const planResult: any = await decided.hook("PreToolUse", "ExitPlanMode")({ tool_input: { plan: "ship it" } });
+    expect(planResult.hookSpecificOutput.permissionDecisionReason).toBe("Plano rejeitado: falta o teste");
   });
 
   it("denies ExitPlan when attempt ownership changes while approval is pending", async () => {
