@@ -122,7 +122,7 @@ export async function sendOwnerRequest(
       {
         ...plan,
         approverMode: "owner",
-        approvers: preview.grantors.length,
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect:
           "The owner is asked on the channel where they can be reached (a card on Slack, a reply 'aprovo' on WhatsApp). Nothing changes unless they approve this exact plan, once, within 10 minutes.",

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   APPROVAL_TEST_SLACK_OWNER_PHONE,
   APPROVAL_TEST_STRANGER_PHONE,
+  APPROVAL_TEST_SUPERADMIN_PHONE,
   APPROVAL_TEST_WA_OWNER_PHONE,
   seedApprovalContact,
 } from "../../approval/test-support.js";
@@ -656,6 +657,7 @@ describe("permissions request: who may still decide, with two owners, and what t
   let failFor: Set<string>;
   let reachable: () => string[];
   let hold: Promise<void> | null;
+  let holdFor: Map<string, Promise<void>>;
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-permissions-request-two-owners-");
@@ -664,6 +666,7 @@ describe("permissions request: who may still decide, with two owners, and what t
     delivered = [];
     failFor = new Set();
     hold = null;
+    holdFor = new Map();
     ownerA = seedApprovalContact({ phone: APPROVAL_TEST_WA_OWNER_PHONE, name: "Owner A", tags: ["permission-owner"] });
     ownerB = seedApprovalContact({
       phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
@@ -687,6 +690,8 @@ describe("permissions request: who may still decide, with two owners, and what t
       listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
       deliver: async ({ request, contactId }) => {
         if (hold) await hold;
+        const held = holdFor.get(contactId);
+        if (held) await held;
         if (failFor.has(contactId)) throw new Error(`channel is down for ${contactId}`);
         delivered.push({ contactId, requestId: request.id });
         return { ref: { messageId: `m-${contactId}` } };
@@ -764,6 +769,73 @@ describe("permissions request: who may still decide, with two owners, and what t
     expect(first).toMatchObject({ status: "pending", reused: false });
     expect(second.requestId).toBe(first.requestId);
     expect(listOpenGrantRequests(Date.now())).toHaveLength(1);
+  });
+
+  const gate = () => {
+    let open = () => {};
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open };
+  };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it("a prompt still going only to someone who lost the owner tag is not reused: the plan goes to the owner now", async () => {
+    reachable = () => [ownerA.id];
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    // A stops being the owner while its prompt is still going out; B is the owner now.
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    reachable = () => [ownerA.id, ownerB.id];
+    const repeat = await ask();
+    expect(repeat).toMatchObject({ status: "pending", reused: false, deliveries: [{ contactId: ownerB.id }] });
+    aGate.open();
+    const original = await first;
+    // The first call answers with what is stored now: its request was closed and replaced by B's.
+    expect(original).toMatchObject({ status: "pending", reused: true, requestId: repeat.requestId });
+    expect(listOpenGrantRequests(Date.now()).map((request) => request.id)).toEqual([repeat.requestId]);
+  });
+
+  it("a prompt still going to an owner keeps the request while the delivered one lost the tag: one card each, one request", async () => {
+    const bGate = gate();
+    holdFor.set(ownerB.id, bGate.promise);
+    const first = ask();
+    await tick();
+    // A got its prompt; B's is still going out. A stops being an owner.
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    const repeat = await ask();
+    expect(repeat).toMatchObject({ status: "pending", reused: true, deliveries: [] });
+    bGate.open();
+    const original = await first;
+    expect(original).toMatchObject({ status: "pending", reused: false, requestId: repeat.requestId });
+    expect(getGrantRequest(repeat.requestId)?.status).toBe("pending");
+    expect(delivered.filter((entry) => entry.contactId === ownerB.id)).toHaveLength(1);
+    expect(listOpenGrantRequests(Date.now())).toHaveLength(1);
+  });
+
+  it("once a request is closed while its prompts go out, its remaining prompts are not sent", async () => {
+    const aGate = gate();
+    holdFor.set(ownerA.id, aGate.promise);
+    const first = ask();
+    await tick();
+    // Neither offered owner can decide any more; C is the owner now.
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    removeContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+    const ownerC = seedApprovalContact({
+      phone: APPROVAL_TEST_SUPERADMIN_PHONE,
+      name: "Owner C",
+      tags: ["permission-owner"],
+    });
+    reachable = () => [ownerA.id, ownerB.id, ownerC.id];
+    const repeat = await ask();
+    expect(repeat).toMatchObject({ reused: false, deliveries: [{ contactId: ownerC.id }] });
+    aGate.open();
+    const original = await first;
+    expect(original).toMatchObject({ reused: true, requestId: repeat.requestId });
+    // B was next in line for the closed request and never got it.
+    expect(delivered.filter((entry) => entry.contactId === ownerB.id)).toEqual([]);
   });
 
   it("an owner's own access is asked of nobody, not even the other owner", async () => {

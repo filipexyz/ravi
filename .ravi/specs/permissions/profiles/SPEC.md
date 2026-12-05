@@ -328,12 +328,15 @@ Semantics:
   nobody. The refusal names its cause and its next step: no owner (the operator
   runs `ravi owner claim` on the host), the owner is the grantee (no chat
   approval exists), no connected channel reaches an owner (link a direct chat of
-  the owner), or the prompt did not go out (the transport's cause is kept).
-- An open identical request is reused only while a prompt that went out is
-  with someone who can still decide it; otherwise it is closed (`failed`) and
-  the plan is offered again. A request with no recorded delivery, created less
-  than `GRANT_REQUEST_DELIVERY_WINDOW_MS` ago, is still being delivered: the
-  same request is returned with no delivery reported.
+  the owner), or no delivery was confirmed (the transport's cause is kept and
+  the request is closed).
+- An open identical request is reused only while a prompt that went out, or
+  one still going out in this process, is with someone who can still decide
+  it; otherwise it is closed (`failed`) and the plan is offered again. A prompt
+  still going out only to people who can no longer decide does not keep it.
+  Once a request is closed, its remaining prompts are not sent, and the call
+  that was delivering it answers with the request that replaced it, or fails
+  with nothing pending; it never answers `pending` for a closed request.
 - A request for a contact whose own turns in that chat already hold full access
   MUST be refused before anyone is asked (`FULL_ACCESS_ALREADY_HELD`, exit 3),
   even with an identical request open, which is closed (`failed`) so its prompts

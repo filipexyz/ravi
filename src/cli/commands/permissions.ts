@@ -1663,7 +1663,7 @@ async function requestAgentFullAccessApproval(
         beforeProfile,
         afterProfile: "full-access",
         approverMode: "owner",
-        approvers: preview.grantors.length,
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect:
           "The owner is asked on the channel where they can be reached; the agent becomes full-access in every chat it serves only if they approve.",
@@ -1771,7 +1771,7 @@ async function requestAgentContactSandboxApproval(
         beforeContactSandbox,
         afterContactSandbox: "agent",
         approverMode: "owner",
-        approvers: preview.grantors.length,
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect:
           "The owner is asked on the channel where they can be reached; only if they approve, the people who talk to this agent run in its own sandbox, with its disk.",

@@ -117,8 +117,13 @@ export type GrantRequestErrorCode =
  */
 export type NoEligibleGrantorCause = "no_owner" | "owner_is_grantee" | "owner_unreachable";
 
-/** How long a request with no recorded delivery is treated as still being delivered (a few prompts of up to 30 s each). */
-export const GRANT_REQUEST_DELIVERY_WINDOW_MS = 120_000;
+/**
+ * Requests whose prompts are going out now, with the contacts not yet reached.
+ * Adapters are registered only in the process that delivers, so this is the
+ * whole truth for "still being delivered"; a process that dies mid-delivery
+ * leaves nothing here, and a repeat then closes the request and offers again.
+ */
+const deliveringRequests = new Map<string, Set<string>>();
 
 export class GrantRequestError extends Error {
   constructor(
@@ -414,11 +419,12 @@ export async function requestGrant(
     const live = listGrantRequestDeliveries(open.id).filter((delivery) =>
       canDecideNow(open.plan, delivery.contactId, owners),
     );
-    if (live.length > 0) return { request: open, deliveries: live, reused: true };
-    // Still being delivered (nothing recorded yet, created moments ago): the same request, nothing confirmed.
-    if (listGrantRequestDeliveries(open.id).length === 0 && now - open.createdAt < GRANT_REQUEST_DELIVERY_WINDOW_MS) {
-      return { request: open, deliveries: [], reused: true };
-    }
+    // A prompt still on its way to someone who can decide it now counts too: the same request, nothing
+    // reported as delivered. A prompt on its way only to people who can no longer decide does not.
+    const goingOut = [...(deliveringRequests.get(open.id) ?? [])].some((contactId) =>
+      canDecideNow(open.plan, contactId, owners),
+    );
+    if (live.length > 0 || goingOut) return { request: open, deliveries: live, reused: true };
     failGrantRequest(open.id, "no prompt it sent is with someone who can still decide it", now);
   }
 
@@ -448,28 +454,62 @@ export async function requestGrant(
   });
 
   const failures: string[] = [];
-  for (const target of targets) {
-    try {
-      const delivered = await target.adapter.deliver({
-        request,
-        contactId: target.contact.contactId,
-        address: target.contact.address,
-      });
-      recordGrantRequestDelivery({
-        requestId: request.id,
-        contactId: target.contact.contactId,
-        channel: target.adapter.channel,
-        ref: delivered.ref,
-        createdAt: dependencies.now(),
-      });
-    } catch (error) {
-      log.warn("Grant request could not be delivered", {
-        requestId: request.id,
-        channel: target.adapter.channel,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      failures.push(`${target.adapter.channel}: ${error instanceof Error ? error.message : String(error)}`);
+  const pendingContacts = new Set(grantorContactIds);
+  deliveringRequests.set(request.id, pendingContacts);
+  try {
+    for (const [index, target] of targets.entries()) {
+      // A repeat may have closed this request while earlier prompts went out: send no more of it.
+      if (getGrantRequest(request.id)?.status !== "pending") break;
+      try {
+        const delivered = await target.adapter.deliver({
+          request,
+          contactId: target.contact.contactId,
+          address: target.contact.address,
+        });
+        recordGrantRequestDelivery({
+          requestId: request.id,
+          contactId: target.contact.contactId,
+          channel: target.adapter.channel,
+          ref: delivered.ref,
+          createdAt: dependencies.now(),
+        });
+      } catch (error) {
+        log.warn("Grant request could not be delivered", {
+          requestId: request.id,
+          channel: target.adapter.channel,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        failures.push(`${target.adapter.channel}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // This contact is settled once none of its remaining targets is still to be tried.
+      const contactId = target.contact.contactId;
+      if (!targets.slice(index + 1).some((next) => next.contact.contactId === contactId)) {
+        pendingContacts.delete(contactId);
+      }
     }
+  } finally {
+    deliveringRequests.delete(request.id);
+  }
+
+  // Answer from what is stored now, not from the record created before the prompts went out.
+  const current = getGrantRequest(request.id) ?? request;
+  if (current.status === "failed" || current.status === "expired") {
+    // A repeat closed it while it was being delivered and offered the plan again: that request is the answer.
+    const replacement = findOpenGrantRequest(input.plan, dependencies.now());
+    if (replacement && replacement.id !== request.id) {
+      return {
+        request: replacement,
+        deliveries: listGrantRequestDeliveries(replacement.id).filter((delivery) =>
+          canDecideNow(replacement.plan, delivery.contactId, decidingOwnerContactIds()),
+        ),
+        reused: true,
+      };
+    }
+    throw new GrantRequestError(
+      "undeliverable",
+      `Request ${request.id} was closed (${current.status}) while its prompts went out, and no other request is open for this plan.`,
+      { nextStep: "Nothing is pending. Ask again." },
+    );
   }
 
   const deliveries = listGrantRequestDeliveries(request.id);
@@ -477,14 +517,14 @@ export async function requestGrant(
     failGrantRequest(request.id, "no approver could be reached", dependencies.now());
     throw new GrantRequestError(
       "undeliverable",
-      `The owner exists but no prompt went out (${failures.join("; ") || "no detail"}).`,
+      `The owner exists but no delivery was confirmed (${failures.join("; ") || "no detail"}); the request is closed.`,
       {
         nextStep:
           "Nothing was requested. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
       },
     );
   }
-  return { request, deliveries, reused: false };
+  return { request: current, deliveries, reused: false };
 }
 
 // ---------------------------------------------------------------------------
