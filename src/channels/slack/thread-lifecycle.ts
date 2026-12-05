@@ -970,13 +970,20 @@ async function reconcileThreadAutoClose(
 }
 
 /**
- * A detached job of the thread's session that has not finished (`jobs.session_name` holds the session name).
- * Fail closed: when the name cannot be resolved the thread is taken as having one.
+ * A detached job of the thread's session that has not finished. Jobs hold the session NAME and a rename moves the
+ * live ones with it (`renameSessionName`), but the thread record can still carry the old name, so both names are
+ * asked. Fail closed: when no name can be resolved the thread is taken as having one.
  */
 function threadHasLiveJob(childSessionKey: string, childSessionName: string | undefined): boolean {
-  const sessionName = childSessionName ?? getSession(childSessionKey)?.name;
-  if (!sessionName) return true;
-  return dbListPendingJobIdsForSession(sessionName).length > 0;
+  const names = new Set<string>();
+  if (childSessionName) names.add(childSessionName);
+  const current = getSession(childSessionKey)?.name;
+  if (current) names.add(current);
+  if (names.size === 0) return true;
+  for (const name of names) {
+    if (dbListPendingJobIdsForSession(name).length > 0) return true;
+  }
+  return false;
 }
 
 /** An active trigger that replies to the thread and is not a PR follow (a follow is a CI wait, read by `readThreadWait`). */

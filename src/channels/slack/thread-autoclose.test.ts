@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { askDecisionRecord } from "../../decisions/store.js";
-import { dbRegisterJob } from "../../jobs/store.js";
+import { dbFinishJob, dbListPendingJobIdsForSession, dbRegisterJob } from "../../jobs/store.js";
 import { acknowledgeHandoff, listHandoffs, openHandoff } from "../../handoffs/store.js";
-import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
+import { closeSessionStore, getOrCreateSession, renameSessionName } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
@@ -555,6 +555,45 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
     ]) {
       expect(status(thread.requestId)).toBe("open");
     }
+  });
+
+  it("a detached job still running keeps the thread open across a rename of the session", async () => {
+    const thread = seedThread();
+    seedDelivered(thread, now - 20 * 60_000, "rn-d");
+    seedTurn(thread, {
+      turnId: "rn-0",
+      startedAt: now - 19 * 60_000,
+      completedAt: now - 19 * 60_000 + 3_000,
+      origin: "background",
+      silent: true,
+    });
+    for (const [id, running] of [
+      ["job_rn_done", false],
+      ["job_rn_live", true],
+    ] as const) {
+      dbRegisterJob({
+        id,
+        sessionName: thread.childName,
+        command: "sleep 1",
+        logPath: `/tmp/${id}.log`,
+        pid: 1,
+        ...(running ? {} : { exit: { status: "succeeded", exitCode: 0, signal: null } }),
+      });
+    }
+    await tick();
+    expect(status(thread.requestId)).toBe("open");
+
+    // The job holds the name; `sessions rename` moves the session, its thread record and the live job together.
+    renameSessionName(thread.childKey, `${thread.childName}-renamed`);
+    await tick(now + 5 * 60_000);
+    expect(status(thread.requestId)).toBe("open");
+    expect(dbListPendingJobIdsForSession(`${thread.childName}-renamed`)).toEqual(["job_rn_live"]);
+    expect(dbListPendingJobIdsForSession(thread.childName)).toEqual([]);
+
+    // The job ends: nothing alive is left and the thread closes.
+    dbFinishJob("job_rn_live", { status: "succeeded", exitCode: 0, signal: null });
+    await tick(now + 10 * 60_000);
+    expect(status(thread.requestId)).toBe("closed");
   });
 
   it("closes the backlog of delivered threads in batches on the first ticks, without notices to the parent", async () => {
