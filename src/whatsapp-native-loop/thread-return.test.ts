@@ -5,9 +5,11 @@ import {
   finalizeSlackThreadCreation,
   readSlackThreadCompletionDelivery,
   reconcileSlackThreadLifecycle,
+  reconcileThreadCompletionDeliveries,
   reportSlackThreadProgress,
 } from "../channels/slack/thread-lifecycle.js";
 import { getSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
+import { THREAD_COMPLETION_HELD_AFTER_MS } from "../channels/slack/thread-completion-delivery.js";
 import { listInboxItems } from "../session-inbox/store.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
 import { getOrCreateSession, getSession, listSessionSubscriptions } from "../router/index.js";
@@ -138,6 +140,16 @@ async function threadAskedFromWhatsApp(requestId: string, options: { teamId?: st
   return { child, ownerChat: chat.platformChatId };
 }
 
+const pendingCompletionTitles = () =>
+  listInboxItems({ targetSessionName: `${AGENT}-main`, states: ["pending"] })
+    .filter((item) => item.title.includes(": conclusão"))
+    .map((item) => item.title.split(": ").at(-1));
+
+const lifecycleDefaults = () => ({
+  publishPrompt: async () => {},
+  publishEvent: async () => {},
+});
+
 const textsTo = (chat: string) => loop!.server.sentTo(chat).map((message) => JSON.stringify(message.args));
 
 /** Runs the lifecycle reconciliation (the gateway runs it every 30 s) until the completion has an outcome. */
@@ -212,7 +224,7 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
   );
 
   it(
-    "records a completion WhatsApp refuses for good as failed, with the cause, and tells the operator once in Slack",
+    "records a completion WhatsApp refuses for good as refused, with the cause, and tells the operator once",
     async () => {
       const requestId = "slack-thread:tr-refused";
       const { child, ownerChat } = await threadAskedFromWhatsApp(requestId);
@@ -227,10 +239,14 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
 
       expect(loop!.server.requestsOf("sendText").length - sendsBefore).toBe(1);
       expect(loop!.server.sentTo(ownerChat).length).toBe(before);
-      expect(outcome.state).toBe("failed");
+      expect(outcome.state).toBe("refused");
       expect(outcome.cause).toContain("recipient refused");
-      const told = readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!;
-      expect(told.noticedState).toBe("failed");
+      // Terminal: a pass past the hold time never turns the refusal into "held".
+      await reconcileThreadCompletionDeliveries({
+        ...lifecycleDefaults(),
+        now: () => Date.now() + THREAD_COMPLETION_HELD_AFTER_MS + 60_000,
+      });
+      expect(readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!.state).toBe("refused");
       const notices = listInboxItems({ targetSessionName: `${AGENT}-main` }).filter((item) =>
         item.title.includes("conclusão não entregue"),
       );
@@ -271,6 +287,40 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
       expect(text).toContain("resultado cortado aqui");
       expect(text).toContain("slack://channel?team=T0WORKSPACE");
       expect(text).not.toContain("\uFFFD");
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "reports a completion WhatsApp holds as held, then withdraws the hold when it arrives late",
+    async () => {
+      const requestId = "slack-thread:tr-late";
+      const { child, ownerChat } = await threadAskedFromWhatsApp(requestId);
+      const before = loop!.server.sentTo(ownerChat).length;
+      // Two refusals: the hold is decided while the channel still retries.
+      loop!.server.failNext("sendText", { code: "not_connected", message: "phone offline", retryable: true });
+      loop!.server.failNext("sendText", { code: "not_connected", message: "phone offline", retryable: true });
+      const pastHold = {
+        ...lifecycleDefaults(),
+        now: () => Date.now() + THREAD_COMPLETION_HELD_AFTER_MS + 60_000,
+      };
+
+      await closeSlackThread(child, "Trabalho que chega tarde");
+      await until("the refused first send", () =>
+        loop!.server.requestsOf("sendText").some((r) => r.args.to === ownerChat),
+      );
+      // The hold is decided while the channel still retries (clock past the hold time).
+      await reconcileThreadCompletionDeliveries(pastHold);
+      expect(readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!.state).toBe("held");
+      expect(pendingCompletionTitles()).toContain("conclusão retida");
+      await until("the late completion on WhatsApp", () => loop!.server.sentTo(ownerChat).length > before, 120_000);
+      for (let pass = 0; pass < 3; pass++) await reconcileThreadCompletionDeliveries(pastHold);
+
+      const final = readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!;
+      expect(final.state).toBe("delivered");
+      expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
+      expect(pendingCompletionTitles()).not.toContain("conclusão retida");
+      expect(pendingCompletionTitles()).toContain("conclusão entregue");
     },
     LOOP_TEST_TIMEOUT_MS,
   );

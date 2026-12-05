@@ -16,20 +16,20 @@ import {
   threadNoticeDelivery,
   threadNoticeSupersedeKey,
 } from "../../session-inbox/policy.js";
-import { enqueueInboxItem, listInboxItems } from "../../session-inbox/store.js";
+import { enqueueInboxItem } from "../../session-inbox/store.js";
 import { publishChannelSessionPrompt } from "../session-prompt.js";
 import { bindChildRunSession, isChildRunSurfaceRef, markChildRunLaunched } from "../../automation/child-runs.js";
 import { handOffClosingThreadFollows } from "../../triggers/follow-owner.js";
 import { clearTriggersRefreshPending, markTriggersRefreshPending } from "../../triggers/refresh-intent.js";
 import { frozenThreadAttentionCallerContextId, prepareThreadAttentionNotice } from "./thread-attention-admission.js";
-import { publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
+import { getChannelOutboundPublishJob, publishChannelOutboundJobDurably } from "../outbound-publish-outbox.js";
 import { getChannelOutboundFinalFailure, getChannelOutboundReceipt } from "../outbound-receipts.js";
 import {
+  completionNoticeState,
   decideThreadCompletionDelivery,
   getThreadCompletionDelivery,
-  listOpenThreadCompletionDeliveries,
+  listThreadCompletionDeliveriesToReconcile,
   markThreadCompletionHandedOff,
-  markThreadCompletionNoticed,
   prepareThreadCompletion,
   settleThreadCompletionDelivery,
   type ThreadCompletionDelivery,
@@ -1779,51 +1779,49 @@ async function publishCompletionToAskingChat(
 
 /**
  * Follows every completion handed to the outbox to its outcome, from the outbound receipt and the record of a final
- * refusal, for every close. A refusal or a completion not confirmed in time is told to the operator once per state,
- * where they can see it: in the Slack thread (a system message, no agent turn) and in the parent's inbox; a held
- * completion that arrives after all is told too. Never in the asking chat, which is exactly the one that did not get
- * it. The state is written before the notice and the notice is marked told only after it was published, so a
- * reconciler that dies in between leaves it owed; the notice keys make the repeat a no-op.
+ * refusal, for every close, and shows the operator the state that needs them. The state moves first (one guarded
+ * UPDATE, forward only); the notices are derived from the row on every pass and written with keys of the close and
+ * the state, so a pass that dies anywhere leaves the next pass to finish, and a repeat writes nothing new:
+ *
+ * - the parent's inbox holds one current item per close (held, refused, or delivered after a hold); a later state
+ *   replaces the pending item of the earlier one, so a late delivery withdraws the "retida" item;
+ * - the Slack thread holds ONE notice message per close; a later state edits it in place once the channel says where
+ *   the message is, so the thread shows the current state, never a stale "retida".
+ *
+ * Never in the asking chat, which is exactly the one that did not get the completion.
  */
 export async function reconcileThreadCompletionDeliveries(
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<number> {
   let failures = 0;
-  for (const delivery of listOpenThreadCompletionDeliveries()) {
+  const now = dependencies.now?.() ?? Date.now();
+  for (const listed of listThreadCompletionDeliveriesToReconcile(now)) {
     try {
-      const now = dependencies.now?.() ?? Date.now();
-      let { state, cause } = delivery;
-      // A refusal is final; a held completion can still be delivered or refused.
-      if ((state === "pending" || state === "held") && delivery.handedOffAt !== null) {
+      let delivery = listed;
+      if ((delivery.state === "pending" || delivery.state === "held") && delivery.handedOffAt !== null) {
         const outcome = decideThreadCompletionDelivery({
           now,
           handedOffAt: delivery.handedOffAt,
           receipt: getChannelOutboundReceipt(delivery.idempotencyKey),
           finalFailure: getChannelOutboundFinalFailure(delivery.idempotencyKey),
         });
-        if (outcome && outcome.state !== state) {
+        if (outcome && outcome.state !== delivery.state) {
           settleThreadCompletionDelivery({
             ...outcome,
             requestId: delivery.requestId,
             closeSequence: delivery.closeSequence,
             now,
           });
-          const current = getThreadCompletionDelivery(delivery.requestId, delivery.closeSequence);
-          if (current) ({ state, cause } = current);
+          delivery = getThreadCompletionDelivery(delivery.requestId, delivery.closeSequence) ?? delivery;
         }
       }
-      const owed: ThreadCompletionNoticeState | null =
-        (state === "held" || state === "failed") && delivery.noticedState !== state
-          ? state
-          : state === "delivered" && delivery.noticedState === "held"
-            ? "delivered"
-            : null;
-      if (owed) await noticeThreadCompletionState(delivery, owed, cause, now, dependencies);
+      const notice = completionNoticeState(delivery);
+      if (notice) await showThreadCompletionState(delivery, notice, dependencies);
     } catch (error) {
       failures++;
       log.warn("Failed to reconcile a Slack thread completion delivery", {
-        requestId: delivery.requestId,
-        closeSequence: delivery.closeSequence,
+        requestId: listed.requestId,
+        closeSequence: listed.closeSequence,
         error: errorMessage(error),
       });
     }
@@ -1837,81 +1835,108 @@ function completionNoticeText(
   cause: string | null,
 ): string {
   const where = record.origin ? `${record.origin.channel} (${record.origin.chatId})` : "o chat que pediu";
-  if (state === "failed") {
+  if (state === "refused") {
     return `A conclusão desta thread NÃO chegou em ${where}: o canal recusou a mensagem (${cause ?? "sem causa registrada"}). Nada mais será tentado; o resultado está nesta thread.`;
   }
   if (state === "held") {
     return `A conclusão desta thread ainda não chegou em ${where}: ${cause ?? "o canal não confirmou o envio"}. O canal segue tentando; o resultado está nesta thread.`;
   }
-  return `A conclusão desta thread chegou em ${where} (depois do aviso de que estava retida).`;
+  return `A conclusão desta thread chegou em ${where} (depois de ficar retida).`;
 }
 
 const COMPLETION_NOTICE_TITLE: Record<ThreadCompletionNoticeState, string> = {
-  failed: "conclusão não entregue",
+  refused: "conclusão não entregue",
   held: "conclusão retida",
   delivered: "conclusão entregue",
 };
 
+function completionNoticeKey(delivery: ThreadCompletionDelivery): string {
+  return `slack-thread-completion-notice:${delivery.requestId}:${delivery.closeSequence}`;
+}
+
+function publishedText(job: ChannelOutboundJob | undefined): string | undefined {
+  const content = job?.request.content as { text?: unknown } | undefined;
+  return typeof content?.text === "string" ? content.text : undefined;
+}
+
+async function handOff(
+  publish: NonNullable<SlackThreadLifecycleDependencies["publishOutbound"]>,
+  job: ChannelOutboundJob,
+  what: string,
+): Promise<void> {
+  const result = await publish(job);
+  if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false) {
+    throw new Error(`${what} not handed off: OUTBOUND_PENDING`);
+  }
+}
+
 /**
- * Tells the operator the completion's state, in the Slack thread and in the parent's inbox, then records it told.
- * Both writes repeat safely: the Slack message is one outbox job per close and state, and the inbox item is skipped
- * when this close already has one for this state (and replaces the pending item of the close's previous state).
+ * Shows the operator the completion's current state, in the Slack thread and in the parent's inbox. Every write is
+ * keyed by the close (and the state), so this runs on every pass and changes nothing once both show the state.
  */
-async function noticeThreadCompletionState(
+async function showThreadCompletionState(
   delivery: ThreadCompletionDelivery,
   state: ThreadCompletionNoticeState,
-  cause: string | null,
-  now: number,
   dependencies: SlackThreadLifecycleDependencies,
 ): Promise<void> {
   const record = getSlackThreadLifecycle(delivery.requestId);
   if (!record?.providerThreadId) return;
-  const text = completionNoticeText(record, state, cause);
+  const text = completionNoticeText(record, state, delivery.cause);
   const publish = dependencies.publishOutbound ?? publishChannelOutboundJobDurably;
-  const key = `slack-thread-completion-notice:${delivery.requestId}:${delivery.closeSequence}:${state}`;
-  const result = await publish(
-    buildChannelTextOutboundJob({
-      requestId: key,
-      emitId: key,
-      idempotencyKey: key,
-      sessionName: record.childSessionName ?? record.childSessionKey ?? record.parentSessionName,
-      text,
-      target: {
-        channel: "slack",
-        accountId: record.accountId,
-        instanceId: record.instanceId,
-        chatId: record.platformChatId,
-        ...(record.threadCanonicalChatId ? { canonicalChatId: record.threadCanonicalChatId } : {}),
-        threadId: record.providerThreadId,
-        actorType: "system",
-        suppressPresence: true,
-      },
-    }),
-  );
-  if (result && typeof result === "object" && "ok" in result && (result as { ok: unknown }).ok === false) {
-    throw new Error(`Slack thread completion notice not handed off (${delivery.requestId}): OUTBOUND_PENDING`);
+  const sessionName = record.childSessionName ?? record.childSessionKey ?? record.parentSessionName;
+  const target = {
+    channel: "slack",
+    accountId: record.accountId,
+    instanceId: record.instanceId,
+    chatId: record.platformChatId,
+    ...(record.threadCanonicalChatId ? { canonicalChatId: record.threadCanonicalChatId } : {}),
+    threadId: record.providerThreadId,
+    actorType: "system" as const,
+    suppressPresence: true,
+  };
+
+  // Slack: one notice message per close. The first state that needs it posts it (the outbox freezes that text); a
+  // later state edits the same message once its receipt says where it is.
+  const noticeKey = completionNoticeKey(delivery);
+  const posted = getChannelOutboundPublishJob(noticeKey);
+  if (!posted) {
+    await handOff(
+      publish,
+      buildChannelTextOutboundJob({
+        requestId: noticeKey,
+        emitId: noticeKey,
+        idempotencyKey: noticeKey,
+        sessionName,
+        text,
+        target,
+      }),
+      `Slack thread completion notice (${delivery.requestId})`,
+    );
+  } else if (publishedText("job" in posted ? posted.job : undefined) !== text) {
+    const messageId = getChannelOutboundReceipt(noticeKey)?.platformMessageId;
+    if (messageId) {
+      const edit = buildChannelChatActionJob({
+        sessionName,
+        requestId: `${noticeKey}:${state}`,
+        target,
+        content: { type: "chat_action", actionId: "message.edit", providerMessageId: messageId, text },
+      });
+      if (!getChannelOutboundPublishJob(edit.request.idempotencyKey)) {
+        await handOff(publish, edit, `Slack thread completion notice edit (${delivery.requestId})`);
+      }
+    }
+    // Not sent yet: the edit waits for the message's receipt (a later pass), so it never lands before the post.
   }
-  const targetSessionName = record.parentSessionName ?? record.parentSessionKey;
-  const supersedeKey = `slack-thread-completion-notice:${delivery.requestId}:${delivery.closeSequence}`;
-  const title = `Slack thread ${slackThreadTitle(record) ?? record.requestId}: ${COMPLETION_NOTICE_TITLE[state]}`;
-  const told = listInboxItems({ targetSessionName, limit: 1000 }).some(
-    (item) => item.supersedeKey === supersedeKey && item.title === title,
-  );
-  if (!told) {
-    enqueueInboxItem({
-      targetSessionName,
-      sourceKind: "thread",
-      sourceRef: record.childSessionName ?? record.childSessionKey ?? record.requestId,
-      title,
-      body: withThreadLink(record, text),
-      supersedeKey,
-    });
-  }
-  markThreadCompletionNoticed({
-    requestId: delivery.requestId,
-    closeSequence: delivery.closeSequence,
-    state,
-    now,
+
+  // Inbox: one current item per close; a later state supersedes the pending item of the earlier one.
+  enqueueInboxItem({
+    targetSessionName: record.parentSessionName ?? record.parentSessionKey,
+    sourceKind: "thread",
+    sourceRef: record.childSessionName ?? record.childSessionKey ?? record.requestId,
+    title: `Slack thread ${slackThreadTitle(record) ?? record.requestId}: ${COMPLETION_NOTICE_TITLE[state]}`,
+    body: withThreadLink(record, text),
+    supersedeKey: noticeKey,
+    onceKey: `${noticeKey}:${state}`,
   });
 }
 

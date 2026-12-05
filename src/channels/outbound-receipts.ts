@@ -144,6 +144,8 @@ export interface ChannelOutboundReceiptStore {
    * Releases the claim of a send the channel refused for good AND records the refusal, in one write: either both
    * land or neither does (the caller then keeps the job instead of acknowledging it).
    */
+  /** The refusal recorded for this key, if the channel refused it for good. */
+  getFinalFailure?(idempotencyKey: string): ChannelOutboundFinalFailure | null;
   releaseClaimAsFinal?(input: {
     idempotencyKey: string;
     requestFingerprint: string;
@@ -166,6 +168,7 @@ export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
   recordError: recordChannelOutboundReceiptError,
   pruneExpired: pruneExpiredChannelOutboundReceipts,
   releaseClaimAsFinal: releaseChannelOutboundReceiptClaimAsFinal,
+  getFinalFailure: getChannelOutboundFinalFailure,
 };
 
 export function getChannelOutboundReceipt(idempotencyKey: string): ChannelOutboundReceipt | null {
@@ -347,13 +350,31 @@ export function releaseChannelOutboundReceiptClaimAsFinal(input: {
 }): ChannelOutboundReceipt {
   const releasedAt = finiteNumber(input.releasedAt) ?? Date.now();
   return getDb().transaction(() => {
-    const receipt = releaseChannelOutboundReceiptClaim({ ...input, releasedAt });
+    // The claim is released when this owner still holds it; the refusal is recorded either way (a claim this owner
+    // lost cannot turn a refusal the channel gave into a send to retry).
+    getDb()
+      .prepare(
+        `UPDATE channel_outbound_receipts
+         SET claim_expires_at = ?, last_error_phase = 'send', last_error_message = ?,
+             last_error_at = ?, updated_at = ?
+         WHERE idempotency_key = ? AND request_fingerprint = ?
+           AND state = 'claimed' AND claim_owner = ?`,
+      )
+      .run(
+        releasedAt,
+        requireText(input.error, "error"),
+        releasedAt,
+        releasedAt,
+        requireText(input.idempotencyKey, "idempotencyKey"),
+        requireText(input.requestFingerprint, "requestFingerprint"),
+        requireText(input.owner, "owner"),
+      );
     recordChannelOutboundFinalFailure({
       idempotencyKey: input.idempotencyKey,
       error: input.error,
       failedAt: releasedAt,
     });
-    return receipt;
+    return requireReceipt(input.idempotencyKey);
   })();
 }
 

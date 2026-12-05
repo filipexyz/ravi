@@ -5,27 +5,28 @@ import type { ChannelOutboundFinalFailure, ChannelOutboundReceipt } from "../out
 /**
  * Delivery of the completion of a thread asked for from a chat outside Slack (#1369).
  *
- * The completion is ONE outbound message to the asking chat per close. Its row is keyed by request and close
- * sequence (a reopened thread's next close has its own row; an earlier close keeps its outcome and its notice), and
- * is written BEFORE the message is handed to the outbox, with the message text frozen: a retry of the hand-off
- * publishes exactly the request the outbox already holds, even if what the text would say changed since (a Slack
- * link recorded later). Handing the message to the outbox is not delivering it:
+ * ONE row per close (request and close sequence) holds the completion and its state. It is written before the
+ * message is handed to the outbox, with the text frozen, so a retry publishes exactly the request the outbox holds.
+ * The state moves forward only, each move one guarded UPDATE:
  *
  * - `pending`: no outcome yet (or not handed off yet: `handedOffAt` null);
- * - `delivered`: the channel accepted it (the outbound receipt says sent);
- * - `failed`: the channel refused it for good, or a policy suppressed it; never retried;
- * - `held`: not confirmed after `THREAD_COMPLETION_HELD_AFTER_MS`; the channel may still deliver it later.
+ * - `held`: not confirmed after `THREAD_COMPLETION_HELD_AFTER_MS`; the channel may still deliver or refuse it;
+ * - `delivered`: the channel accepted it (terminal);
+ * - `refused`: the channel refused it for good, or a policy suppressed it (terminal; never sent again).
  *
- * The operator is told once per state that needs them (`held`, `failed`, and `delivered` after `held`). The state is
- * written first, the notice is published with keys that make a repeat a no-op, and only then is it marked told: a
- * reconciler that dies in between leaves the notice owed, and the next pass publishes it again.
+ * What the operator is shown is DERIVED from the row, never kept beside it: `completionNoticeState` says which
+ * notice the current state owes (none, held, refused, or delivered after a hold), and each destination is written
+ * with a key of that close and state, so a repeat after any crash is a no-op and a later state replaces the earlier
+ * one (thread-lifecycle.ts, `reconcileThreadCompletionDeliveries`).
  */
 
 /** A completion not confirmed by the channel after this long is reported as held (the channel may still send it). */
 export const THREAD_COMPLETION_HELD_AFTER_MS = 15 * 60_000;
+/** How long after its last move a completion's notices are still checked and repaired. */
+export const THREAD_COMPLETION_NOTICE_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
-export type ThreadCompletionDeliveryState = "pending" | "delivered" | "held" | "failed";
-export type ThreadCompletionNoticeState = "held" | "failed" | "delivered";
+export type ThreadCompletionDeliveryState = "pending" | "held" | "delivered" | "refused";
+export type ThreadCompletionNoticeState = "held" | "refused" | "delivered";
 
 export interface ThreadCompletionDelivery {
   requestId: string;
@@ -36,9 +37,10 @@ export interface ThreadCompletionDelivery {
   state: ThreadCompletionDeliveryState;
   cause: string | null;
   handedOffAt: number | null;
+  /** When the completion was reported held; kept after a later delivery or refusal. */
+  heldAt: number | null;
   settledAt: number | null;
-  noticedState: ThreadCompletionNoticeState | null;
-  noticedAt: number | null;
+  updatedAt: number;
 }
 
 interface Row {
@@ -49,9 +51,9 @@ interface Row {
   state: ThreadCompletionDeliveryState;
   cause: string | null;
   handed_off_at: number | null;
+  held_at: number | null;
   settled_at: number | null;
-  noticed_state: ThreadCompletionNoticeState | null;
-  noticed_at: number | null;
+  updated_at: number;
 }
 
 function fromRow(row: Row): ThreadCompletionDelivery {
@@ -63,10 +65,17 @@ function fromRow(row: Row): ThreadCompletionDelivery {
     state: row.state,
     cause: row.cause,
     handedOffAt: row.handed_off_at,
+    heldAt: row.held_at,
     settledAt: row.settled_at,
-    noticedState: row.noticed_state,
-    noticedAt: row.noticed_at,
+    updatedAt: row.updated_at,
   };
+}
+
+/** The notice the completion's current state owes the operator, if any. */
+export function completionNoticeState(delivery: ThreadCompletionDelivery): ThreadCompletionNoticeState | null {
+  if (delivery.state === "held" || delivery.state === "refused") return delivery.state;
+  if (delivery.state === "delivered" && delivery.heldAt !== null) return "delivered";
+  return null;
 }
 
 /**
@@ -83,17 +92,17 @@ export function decideThreadCompletionDelivery(input: {
   if (receipt && (receipt.state === "sent" || receipt.state === "persisted" || receipt.state === "complete")) {
     // A complete receipt with a send-phase error never reached the platform (outbound-consumer.ts).
     if (receipt.state === "complete" && receipt.lastErrorPhase === "send") {
-      return { state: "failed", cause: receipt.lastErrorMessage ?? "o canal recusou o envio" };
+      return { state: "refused", cause: receipt.lastErrorMessage ?? "o canal recusou o envio" };
     }
     return { state: "delivered", cause: null };
   }
   if (receipt?.state === "suppressed") {
     return {
-      state: "failed",
+      state: "refused",
       cause: `suprimida pela política do canal (${receipt.suppressionReason ?? "sem motivo"})`,
     };
   }
-  if (input.finalFailure) return { state: "failed", cause: input.finalFailure.error };
+  if (input.finalFailure) return { state: "refused", cause: input.finalFailure.error };
   if (input.now - input.handedOffAt >= THREAD_COMPLETION_HELD_AFTER_MS) {
     const minutes = Math.round((input.now - input.handedOffAt) / 60_000);
     const last = receipt?.lastErrorMessage ? `; último erro do canal: ${receipt.lastErrorMessage}` : "";
@@ -152,26 +161,29 @@ export function getThreadCompletionDelivery(requestId: string, closeSequence: nu
 }
 
 /**
- * Completions the reconciliation still owes something, for every close: handed off with no outcome yet, held (the
- * channel may still deliver or refuse it), refused without the operator told, or delivered after the operator was
- * told it was held.
+ * Completions the reconciliation looks at, for every close: handed off and still open (pending or held), and those
+ * whose state owes a notice and moved within the notice window (the notice is repaired after any crash).
  */
-export function listOpenThreadCompletionDeliveries(): ThreadCompletionDelivery[] {
+export function listThreadCompletionDeliveriesToReconcile(now: number): ThreadCompletionDelivery[] {
   return (
     getDb()
       .prepare(
         `SELECT * FROM slack_thread_completion_delivery
          WHERE handed_off_at IS NOT NULL
            AND (state IN ('pending','held')
-             OR (state = 'failed' AND (noticed_state IS NULL OR noticed_state != 'failed'))
-             OR (state = 'delivered' AND noticed_state = 'held'))
+             OR (state = 'refused' AND updated_at >= ?)
+             OR (state = 'delivered' AND held_at IS NOT NULL AND updated_at >= ?))
          ORDER BY handed_off_at, request_id, close_sequence`,
       )
-      .all() as Row[]
+      .all(now - THREAD_COMPLETION_NOTICE_WINDOW_MS, now - THREAD_COMPLETION_NOTICE_WINDOW_MS) as Row[]
   ).map(fromRow);
 }
 
-/** Moves this close's completion to an outcome; false when another reconciler already did. A refusal is final. */
+/**
+ * Moves this close's completion forward, in one guarded UPDATE: `pending → held`, `pending|held → delivered` and
+ * `pending|held → refused`. A terminal state (delivered, refused) never moves again. False when the move does not
+ * apply (already there, terminal, or another reconciler moved it first).
+ */
 export function settleThreadCompletionDelivery(input: {
   requestId: string;
   closeSequence: number;
@@ -179,39 +191,26 @@ export function settleThreadCompletionDelivery(input: {
   cause: string | null;
   now: number;
 }): boolean {
+  const from = input.state === "held" ? "('pending')" : "('pending','held')";
   return (
     executeWrite(getDb(), (db) =>
       db
         .prepare(
           `UPDATE slack_thread_completion_delivery
-           SET state = ?, cause = ?, settled_at = ?, updated_at = ?
-           WHERE request_id = ? AND close_sequence = ? AND state IN ('pending','held') AND state != ?`,
+           SET state = ?, cause = ?, settled_at = ?, updated_at = ?,
+               held_at = CASE WHEN ? = 'held' THEN ? ELSE held_at END
+           WHERE request_id = ? AND close_sequence = ? AND state IN ${from}`,
         )
-        .run(input.state, input.cause, input.now, input.now, input.requestId, input.closeSequence, input.state),
-    ).changes > 0
-  );
-}
-
-/**
- * Records that the operator was told about the completion's current state. Called only AFTER the notice was
- * published; false when the state moved on or another reconciler already recorded it.
- */
-export function markThreadCompletionNoticed(input: {
-  requestId: string;
-  closeSequence: number;
-  state: ThreadCompletionNoticeState;
-  now: number;
-}): boolean {
-  return (
-    executeWrite(getDb(), (db) =>
-      db
-        .prepare(
-          `UPDATE slack_thread_completion_delivery
-           SET noticed_state = ?, noticed_at = ?, updated_at = ?
-           WHERE request_id = ? AND close_sequence = ? AND state = ?
-             AND (noticed_state IS NULL OR noticed_state != ?)`,
-        )
-        .run(input.state, input.now, input.now, input.requestId, input.closeSequence, input.state, input.state),
+        .run(
+          input.state,
+          input.cause,
+          input.now,
+          input.now,
+          input.state,
+          input.now,
+          input.requestId,
+          input.closeSequence,
+        ),
     ).changes > 0
   );
 }

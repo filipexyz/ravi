@@ -9,7 +9,7 @@
  * `pending` by delivery or by an explicit `supersede_key`, and the superseded row is kept.
  */
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { initializeStateSchema } from "../db/schema-owner.js";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
 
@@ -33,6 +33,11 @@ export interface InboxItemInput {
   body: string;
   /** Only the newest pending item with the same key is delivered; older ones become `superseded`. */
   supersedeKey?: string | null;
+  /**
+   * The item's identity: an item with this key is written once per target session, whatever its state now (pending,
+   * delivered, superseded). A repeat returns the stored item and supersedes nothing.
+   */
+  onceKey?: string;
   createdAt?: number;
 }
 
@@ -150,9 +155,14 @@ export function enqueueInboxItem(input: InboxItemInput): InboxItem {
       : rawBody;
   const supersedeKey = input.supersedeKey?.trim() || null;
   const createdAt = input.createdAt ?? Date.now();
-  const id = `inbox_${randomUUID()}`;
+  const onceKey = input.onceKey?.trim();
+  const id = onceKey
+    ? `inbox_once_${createHash("sha256").update(`${target}\u0000${onceKey}`).digest("hex").slice(0, 32)}`
+    : `inbox_${randomUUID()}`;
   const db = getDb();
   db.transaction(() => {
+    // The identity is the primary key: the check and the write are one transaction, so a repeat never adds a second.
+    if (onceKey && db.prepare("SELECT 1 FROM session_inbox WHERE id = ?").get(id)) return;
     if (supersedeKey) {
       // Only pending rows are superseded: a reserved row is already in a turn's block.
       db.prepare(

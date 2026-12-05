@@ -5509,7 +5509,7 @@ describe("close-thread return status", () => {
     expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: false, pending: true });
     completionDelivery = { state: "delivered" };
     expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: true, pending: false });
-    completionDelivery = { state: "failed" };
+    completionDelivery = { state: "refused" };
     expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: false, pending: false });
   });
 });

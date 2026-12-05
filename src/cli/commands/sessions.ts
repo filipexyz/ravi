@@ -4051,7 +4051,7 @@ export function closeParentReturnStatus(result: CloseSlackThreadResult): {
   const completion = readSlackThreadCompletionDelivery(result.record);
   if (completion === undefined) return { requested, delivered: handedOff, pending: requested && !handedOff };
   const delivered = completion?.state === "delivered";
-  return { requested, delivered, pending: requested && !delivered && completion?.state !== "failed" };
+  return { requested, delivered, pending: requested && !delivered && completion?.state !== "refused" };
 }
 
 function rethrowSlackThreadError(error: unknown): never {

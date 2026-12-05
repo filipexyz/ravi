@@ -2134,26 +2134,25 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     );
 
     -- The completion of a thread asked for from a chat outside Slack, one row per close
-    -- (thread-completion-delivery.ts): the text frozen before the outbox hand-off, then delivered, held (not
-    -- confirmed in time) or failed (refused), and the state the operator was last told about. Written only by this
-    -- release; no legacy writer.
+    -- (thread-completion-delivery.ts): the text frozen before the outbox hand-off and a state that only moves forward
+    -- (pending, held, then delivered or refused). The operator's notices are derived from it, not stored here.
+    -- Written only by this release; no legacy writer.
     CREATE TABLE IF NOT EXISTS slack_thread_completion_delivery (
       request_id      TEXT NOT NULL REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
       close_sequence  INTEGER NOT NULL,
       idempotency_key TEXT NOT NULL,
       text            TEXT NOT NULL,
-      state           TEXT NOT NULL CHECK(state IN ('pending','delivered','held','failed')),
+      state           TEXT NOT NULL CHECK(state IN ('pending','held','delivered','refused')),
       cause           TEXT,
       created_at      INTEGER NOT NULL,
       handed_off_at   INTEGER,
+      held_at         INTEGER,
       settled_at      INTEGER,
-      noticed_state   TEXT CHECK(noticed_state IN ('held','failed','delivered')),
-      noticed_at      INTEGER,
       updated_at      INTEGER NOT NULL,
       PRIMARY KEY (request_id, close_sequence)
     );
     CREATE INDEX IF NOT EXISTS idx_slack_thread_completion_delivery_open
-      ON slack_thread_completion_delivery(state, handed_off_at);
+      ON slack_thread_completion_delivery(state, updated_at);
 
     CREATE TABLE IF NOT EXISTS slack_thread_stall_watch (
       request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
