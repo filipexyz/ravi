@@ -17,6 +17,7 @@ import {
   type GrantRequestServiceDependencies,
 } from "../permissions/grant-requests/service.js";
 import { getGrantRequest, listGrantRequestDeliveries } from "../permissions/grant-requests/store.js";
+import { addContactTag } from "../contacts.js";
 import { dbCreateAgent, dbUpsertChat, dbUpsertChatParticipant, dbUpsertInstance } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createSlackGrantApprovalAdapter, handleSlackGrantRequestInteraction } from "./slack/grant-request-adapter.js";
@@ -80,7 +81,8 @@ describe("grant requests across channels", () => {
     slackResponses = [];
     dbUpsertInstance({ name: "main", channel: "slack" });
     dbUpsertInstance({ name: "wa", channel: "whatsapp" });
-    // One admin reachable only on Slack, another reachable only on WhatsApp.
+    // The installation owner, reachable on Slack and on WhatsApp, and another admin reachable only on WhatsApp.
+    // A grant request is offered to the owner only (04/12/2026): the other admin is never asked.
     slackAdmin = seedApprovalContact({
       phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
       name: "Slack admin",
@@ -100,6 +102,20 @@ describe("grant requests across channels", () => {
       title: "dm",
     });
     dbUpsertChatParticipant({ chatId: dm.id, contactId: whatsappAdmin.id, role: "member", source: "inbound_message" });
+    addContactTag(slackAdmin.id, "permission-owner");
+    const ownerDm = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "wa",
+      platformChatId: `${APPROVAL_TEST_SLACK_OWNER_PHONE}@s.whatsapp.net`,
+      chatType: "dm",
+      title: "owner dm",
+    });
+    dbUpsertChatParticipant({
+      chatId: ownerDm.id,
+      contactId: slackAdmin.id,
+      role: "member",
+      source: "inbound_message",
+    });
     grantee = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["lead"] });
     targetChatId = dbUpsertChat({
       channel: "whatsapp",
@@ -151,41 +167,41 @@ describe("grant requests across channels", () => {
     responseUrlId: "resp",
   });
 
-  it("asked from a Slack turn, answered by the WhatsApp-only admin", async () => {
+  it("asked from a Slack turn, answered by the owner on WhatsApp; another admin gets nothing", async () => {
     const { request, deliveries } = await requestGrant(
       { plan: plan(), requester: { agentId: "main", channel: "slack" } },
       serviceDeps(),
     );
 
-    // Offered on both channels, to each admin where they can be reached.
+    // Offered on both channels, to the owner only; the other admin's WhatsApp gets nothing.
     expect(deliveries.map((delivery) => [delivery.channel, delivery.contactId]).sort()).toEqual(
       [
         ["slack", slackAdmin.id],
-        ["whatsapp", whatsappAdmin.id],
+        ["whatsapp", slackAdmin.id],
       ].sort(),
     );
     expect(slackSent).toHaveLength(1);
     expect(whatsappSent).toHaveLength(1);
 
     const outcome = await handleWhatsAppGrantRequestReply(
-      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SUPERADMIN_PHONE },
+      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SLACK_OWNER_PHONE },
       whatsappDeps(),
     );
 
     expect(outcome).toEqual({ handled: true, result: "approved" });
     expect(granted()).toBe(true);
     expect(getGrantRequest(request.id)).toMatchObject({
-      decidedByContactId: whatsappAdmin.id,
+      decidedByContactId: slackAdmin.id,
       decidedVia: "whatsapp",
       requester: { channel: "slack" },
     });
-    // The other admin's Slack card is now stale: a click on it is told so and grants nothing more.
+    // The owner's Slack card is now stale: a click on it is told so and grants nothing more.
     const late = await handleSlackGrantRequestInteraction(slackClick(request.id), slackDeps());
     expect(late).toEqual({ handled: true, result: "already_decided" });
     expect(dbListContactChatGrants({ contactId: grantee.id })).toHaveLength(1);
   });
 
-  it("asked from a WhatsApp turn, answered by the Slack-only admin", async () => {
+  it("asked from a WhatsApp turn, answered by the owner on Slack; another admin is refused", async () => {
     const { request } = await requestGrant(
       { plan: plan(), requester: { agentId: "main", channel: "whatsapp" } },
       serviceDeps(),
@@ -200,12 +216,18 @@ describe("grant requests across channels", () => {
       decidedVia: "slack",
       requester: { channel: "whatsapp" },
     });
-    // The WhatsApp admin answering afterwards is told it was already decided.
+    // The owner answering on WhatsApp afterwards is told it was already decided.
     const late = await handleWhatsAppGrantRequestReply(
-      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SUPERADMIN_PHONE },
+      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SLACK_OWNER_PHONE },
       whatsappDeps(),
     );
     expect(late).toMatchObject({ handled: true, result: "already_decided" });
+    // The other admin, who was never offered the request, is refused when quoting the owner's prompt.
+    const other = await handleWhatsAppGrantRequestReply(
+      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SUPERADMIN_PHONE },
+      whatsappDeps(),
+    );
+    expect(other).toMatchObject({ handled: true, result: "not_grantor" });
     expect(dbListContactChatGrants({ contactId: grantee.id })).toHaveLength(1);
   });
 
@@ -225,7 +247,7 @@ describe("grant requests across channels", () => {
 
     nowMs += GRANT_REQUEST_TTL_MS + 1;
     const lateWhatsapp = await handleWhatsAppGrantRequestReply(
-      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SUPERADMIN_PHONE },
+      { targetMessageId: "wamid-1", text: "aprovo", senderId: APPROVAL_TEST_SLACK_OWNER_PHONE },
       whatsappDeps(),
     );
     const lateSlack = await handleSlackGrantRequestInteraction(slackClick(request.id), slackDeps());
