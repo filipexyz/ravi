@@ -238,3 +238,10 @@ describe("call sites that climb out of the package", () => {
     expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/threads/wait.ts:7");
   });
 });
+
+describe("escaped quotes inside a string", () => {
+  it("are part of the string, so it is one literal", () => {
+    expect(normalizeSql("SELECT 'it''s' FROM t")).toBe("SELECT ? FROM t");
+    expect(normalizeSql('SELECT "a""b" FROM t')).toBe("SELECT ? FROM t");
+  });
+});
