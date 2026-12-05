@@ -154,13 +154,17 @@ Agents MUST be guided toward explainable least-privilege requests.
     needs approval from an agent turn (`credentials/broker`, until #1364): on
     Slack a card sent privately to the people who can grant it; on WhatsApp
     and other channels the request text is posted in the turn's own chat, so
-    everyone in a group can read it, and only a grantor's reaction counts;
+    everyone in a group can read it, and only a grantor's reaction or reply
+    counts (a reply rejects). A plan or spec grantor holds `admin:system:*`; a
+    broker grantor holds the action's `execute:<provider>:<action>`;
   - a Console bridge turn: in the Console conversation, to a holder of the
     delegation with `canApprove`;
   - `ravi permissions request`: in private (Slack user, WhatsApp DM) to the
-    owner when the plan widens an agent, and to the other admins who can
-    grant it (the beneficiary excluded) when it grants a contact access in a
-    chat whose executor already holds admin. See
+    owner for every plan (widening an agent, app trust/install/allow, owner
+    commands, contact sandbox, a contact's access that also raises the
+    executor), except a contact's access in a chat whose executor already
+    holds admin, which goes to the admins who can grant it (the beneficiary
+    excluded, the owner included). See
   `permissions/provider-runtime`.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,
