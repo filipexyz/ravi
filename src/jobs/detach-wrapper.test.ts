@@ -15,7 +15,16 @@ it("a RAVI_JOBS_DEADLINE_MS=0 prefix turns the deadline off even when the enviro
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getDb } from "../router/router-db.js";
@@ -461,14 +470,57 @@ describe("detach deadline", () => {
       out += String(chunk);
     });
     const exited = new Promise<number | null>((resolve) => proc.on("close", (code) => resolve(code)));
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Sincroniza por arquivo, não por relógio: para o wrapper assim que o runner publicou o pid
+    // (antes do timer de destaque) e só o libera depois de o runner ter gravado o exit.
+    const runsRoot = join(process.env.RAVI_STATE_DIR ?? "", "jobs", "runs");
+    const findRunDir = (): string | null => {
+      try {
+        const name = readdirSync(runsRoot).find((entry) => entry.startsWith(`run_${proc.pid}_`));
+        return name ? join(runsRoot, name) : null;
+      } catch {
+        // no-cause: o diretório da run ainda não existe; o laço de espera tenta de novo.
+        return null;
+      }
+    };
+    const waitFor = async (predicate: () => boolean, label: string) => {
+      const limit = Date.now() + 10_000;
+      while (!predicate()) {
+        if (Date.now() > limit) throw new Error(`timeout waiting for ${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    await waitFor(() => {
+      const dir = findRunDir();
+      return dir !== null && existsSync(join(dir, "pid"));
+    }, "runner pid");
+    const runDir = findRunDir() as string;
     process.kill(proc.pid as number, "SIGSTOP");
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await waitFor(() => existsSync(join(runDir, "log.exit")), "runner exit file");
     process.kill(proc.pid as number, "SIGCONT");
     const code = await exited;
     for (const job of jobsForSession()) trackJob(job);
     expect(code).toBe(37);
     expect(out).not.toContain("[detached]");
+  }, 30_000);
+
+  it("a huge prefix deadline is capped at 30 days, not wrapped around into an immediate kill", async () => {
+    const { id } = await runDetached("RAVI_JOBS_DEADLINE_MS=9223372036854775807 sleep 2; printf ok");
+    const finished = await settled(id);
+    expect(finished.status).toBe("succeeded");
+    expect(finished.exitCode).toBe(0);
+  }, 30_000);
+
+  it("says so when the host ps cannot identify the runner, and runs without a deadline instead of staying silent", () => {
+    const shims = tempDir("ravi-psblind-");
+    writeFileSync(join(shims, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const scriptPath = scriptPathFor(25_000);
+    const result = runWrapper(scriptPath, "sleep 1.5; printf ok", {
+      detachAfterMs: 25_000,
+      env: { RAVI_JOBS_DEADLINE_MS: "400", PATH: `${shims}:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("ok");
+    expect(result.stdout).toContain("NÃO será aplicado");
   }, 30_000);
 
   it("refuses to start the command when there is no setsid and no perl to supervise the deadline", () => {

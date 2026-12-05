@@ -236,6 +236,20 @@ if [ "${1:-}" = "--__runner" ]; then
     fi
   fi
 
+  # O prazo depende de `ps -ww -o command= -p`: se ele não identifica este runner (BusyBox),
+  # não dá para aplicar o prazo com segurança. Em vez de calar, o aviso vai para a saída e o
+  # comando roda SEM prazo.
+  if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
+    self_cmd=$(ps -ww -o command= -p "$$" 2>/dev/null || true)
+    case "$self_cmd" in
+      *" --__runner "*) ;;
+      *)
+        printf '%s\n' "ravi-jobs-exec: aviso: o ps deste host não identifica o runner (-ww/-p), então o prazo de ${deadline_ms} ms NÃO será aplicado a este job." >&2
+        deadline_ms=0
+        ;;
+    esac
+  fi
+
   # O comando é filho direto do runner e seu pid é PUBLICADO (`<exit>.cmdpid`) antes de o
   # watchdog existir: o prazo só vale com prova positiva de que ESSE pid está vivo.
   sh -c "$runner_command" </dev/null &

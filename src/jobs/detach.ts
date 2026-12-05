@@ -36,16 +36,14 @@ export const DEFAULT_DETACH_AFTER_MS = 25_000;
 export const MIN_DETACH_AFTER_MS = 200;
 
 /**
- * Prazo de relógio de um job destacado. Passado o prazo o runner mata o grupo do
- * comando e o job fecha `failed` (exit 124, `DEADLINE_EXCEEDED`). Visto em 05/12:
+ * Prazo de relógio de um job destacado. Passado o prazo o watchdog mata o grupo do
+ * runner e o job fecha `failed` (exit 124, `DEADLINE_EXCEEDED`). Visto em 05/12:
  * um `bun test` preso girou ~0,94 núcleo por 81 min sem saída. 30 min cobre build e
  * suíte legítimos; `RAVI_JOBS_DEADLINE_MS=0` desliga, outro valor troca o prazo.
  */
 export const DEFAULT_DEADLINE_MS = 1_800_000;
-export const DEADLINE_EXIT_CODE = 124;
-export const DEADLINE_MS_ENV = "RAVI_JOBS_DEADLINE_MS";
 
-/** Prazo estourado e CPU gasta, gravados pelo runner ao lado do arquivo de exit. */
+/** Prazo estourado e CPU gasta, gravados pelo watchdog ao lado do arquivo de exit. */
 export function readJobDeadlineState(
   logPath: string,
 ): { deadlineMs: number; cpu: string | null; survivors: boolean } | null {

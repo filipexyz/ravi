@@ -393,7 +393,7 @@ export function buildJobOutcomeSummary(job: JobRecord, tailChars = JOB_RESULT_TA
       ? `\nAtenção: ${job.authDenials} chamada(s) \`ravi\` dentro do job foram recusadas porque o turno que o lançou terminou` +
         ` (última: ${job.lastAuthDenial ?? "sem detalhe"}). O resultado não é confiável: rode de novo num turno aberto ou num cron.`
       : "";
-  // Prazo estourado: o motivo vem do marcador do runner, nunca de exit 0.
+  // Prazo estourado: o motivo vem do marcador do watchdog, nunca de exit 0.
   const deadline = readJobDeadlineState(job.logPath);
   const groupLine = deadline?.survivors
     ? "NÃO foi possível encerrar todo o grupo: ainda restam processos vivos depois do KILL (confira com ps)."

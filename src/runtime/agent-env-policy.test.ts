@@ -186,6 +186,20 @@ describe("agent runtime env policy", () => {
     });
   });
 
+  it("carries the operator's detached job switches, deadline included, to the wrapper the agent's shell runs", () => {
+    const env = filterAgentRuntimeBaseEnv({
+      RAVI_JOBS_DETACH: "1",
+      RAVI_JOBS_DETACH_AFTER_MS: "25000",
+      RAVI_JOBS_DEADLINE_MS: "0",
+    });
+
+    expect(env).toEqual({
+      RAVI_JOBS_DETACH: "1",
+      RAVI_JOBS_DETACH_AFTER_MS: "25000",
+      RAVI_JOBS_DEADLINE_MS: "0",
+    });
+  });
+
   it("keeps the operator's Codex transport choice in the env Codex starts from", () => {
     const runtimeEnv = buildRuntimeEnv(
       { PATH: "/usr/bin", RAVI_CODEX_TRANSPORT: "stdio" },
