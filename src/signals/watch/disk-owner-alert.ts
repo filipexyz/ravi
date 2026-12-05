@@ -135,8 +135,10 @@ export const DISK_OWNER_FUTURE_TOLERANCE_MS = 10 * 60_000;
  * left without a record counts as never told: it speaks now and is stamped with the real time. If the
  * database keeps refusing the save, each daemon restart can speak once more (the base spoke on every
  * cycle). A clock that merely went back a few minutes (inside the tolerance, 10 min) is kept as it is;
- * a stamp that crosses into the tolerance only after a restart with a refused save can still hold a
- * band for up to that tolerance plus the part of the 24 h it was ahead (known residual).
+ * a stamp that is only a few minutes behind (or ahead) at a restart whose earlier save was refused is
+ * kept and reads as "told then". Known ceiling: with a refused save until a restart and a clock that
+ * had been ahead by between 10 min and 24 h, the next reminder can wait up to 48 h from the last
+ * delivery (pinned by a test); the base repeated the notice on every cycle in that situation.
  */
 export function dropFutureStamps(last: DiskOwnerNoticeState | null, sampleNow: number): DiskOwnerNoticeState | null {
   if (!last) return null;

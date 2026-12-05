@@ -970,6 +970,88 @@ describe("disk owner alert with signals off", () => {
     expect(sent).toEqual([fixed, fixed + 24 * hour]);
   });
 
+  it("known ceiling: a refused save until a restart and a clock that was 24 h 15 min ahead hold the reminder to 48 h (review B1, round 8)", async () => {
+    const sent: number[] = [];
+    const hour = 3_600_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    const ahead = 24 * hour + 15 * min;
+    await tick(start);
+    await tick(start + ahead);
+    await tick(start + ahead + 10 * min);
+    sent.length = 0;
+    const fixed = start + 20 * min;
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_FULL: database or disk is full");
+    });
+    try {
+      for (let at = fixed; at < fixed + 24 * hour; at += 10 * min) await tick(at);
+    } finally {
+      spy.mockRestore();
+    }
+    // The restart comes when the stamp from the jump is already 5 minutes in the past: nothing drops it, it
+    // reads as "told then", and the next reminder waits for it. This is the documented ceiling (48 h from
+    // the last delivery, not 24 h + 10 min): it needs a refused save, a clock error between 10 min and
+    // 24 h, and a restart, and the base repeated the notice on every cycle in the same situation.
+    resetDiskOwnerAlertProcessState();
+    for (let at = fixed + 24 * hour; at <= fixed + 50 * hour; at += 10 * min) await tick(at);
+    expect(sent.map((at) => (at - fixed) / hour)).toEqual([0, 48]);
+  });
+
+  it("a dry run never saves the drop of a stamp from the future (review N1, round 8)", async () => {
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const marker = JSON.stringify({
+      notified: { critical: start + 30 * 86_400_000 },
+      seenAt: start + 30 * 86_400_000,
+      rev: 1,
+      below: true,
+    });
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, marker);
+    await runDiskOwnerAlert({
+      now: start,
+      probe: diskProbe(3) as never,
+      measureUsage: noUsage,
+      notifyOwner: async () => true,
+    });
+    expect(dbGetSetting(DISK_OWNER_ALERT_SETTING)).toBe(marker);
+  });
+
+  it("a seenAt from the future alone is dropped and saved (review N2, round 8)", async () => {
+    const hour = 3_600_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    dbSetSetting(
+      DISK_OWNER_ALERT_SETTING,
+      JSON.stringify({
+        notified: { critical: start },
+        seenAt: start + 30 * 86_400_000,
+        rev: 1,
+        below: true,
+        minFreeBytes: 3 * GIB,
+      }),
+    );
+    await runDiskOwnerAlert({
+      execute: true,
+      now: start + hour,
+      probe: diskProbe(3) as never,
+      measureUsage: noUsage,
+      notifyOwner: async () => true,
+    });
+    const saved = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { seenAt: number; rev: number };
+    expect(saved.seenAt).toBe(start + hour);
+    expect(saved.rev).toBe(2);
+  });
+
   it("still warns the owner when the marker cannot be written", async () => {
     const sent: string[] = [];
     const at = Date.UTC(2026, 11, 5, 8, 0, 0);
