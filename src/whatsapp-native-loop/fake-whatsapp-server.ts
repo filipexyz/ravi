@@ -389,7 +389,7 @@ export class FakeWhatsAppServer {
         return { result: {} };
       case "sendText": {
         // The sidecar's own validation (sidecars/whatsapp/session.go): a final refusal, never retried.
-        if (typeof request.args.text !== "string" || Buffer.byteLength(request.args.text, "utf8") > 65_536) {
+        if (typeof request.args.text !== "string" || new TextEncoder().encode(request.args.text).length > 65_536) {
           return {
             error: {
               code: "invalid_args",

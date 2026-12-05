@@ -1666,13 +1666,20 @@ function returnsToAskingChatOutsideSlack(record: SlackThreadLifecycleRecord): bo
 export const COMPLETION_MAX_BYTES = 64_000;
 const COMPLETION_CUT_NOTE = "\n… (resultado cortado aqui; a íntegra está na thread do Slack)";
 
+const utf8 = new TextEncoder();
+
+/** UTF-8 bytes of `text`, counted from its encoding (never from the runtime's string representation). */
+function utf8Bytes(text: string): number {
+  return utf8.encode(text).length;
+}
+
 /** The longest prefix of `text` that fits in `maxBytes` of UTF-8, never splitting a character. */
 function utf8Prefix(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  if (utf8Bytes(text) <= maxBytes) return text;
   let bytes = 0;
   let end = 0;
   for (const char of text) {
-    const size = Buffer.byteLength(char, "utf8");
+    const size = utf8Bytes(char);
     if (bytes + size > maxBytes) break;
     bytes += size;
     end += char.length;
@@ -1683,7 +1690,8 @@ function utf8Prefix(text: string, maxBytes: number): string {
 /**
  * What the asking chat outside Slack receives when the thread closes: the result and how to open the thread. The
  * whole message fits in `COMPLETION_MAX_BYTES`: the title line and the link line are kept, and only the result is
- * cut (the result stays whole in the Slack thread), so the channel never refuses the completion for its size.
+ * cut (the result stays whole in the Slack thread), so the channel never refuses the completion for its size. The
+ * composed message is measured again from its encoding, and the result cut further if it is still over.
  */
 export function buildCompletionForAskingChat(record: SlackThreadLifecycleRecord): string {
   const title = utf8Prefix(slackThreadTitle(record) ?? record.requestId, 512);
@@ -1694,12 +1702,17 @@ export function buildCompletionForAskingChat(record: SlackThreadLifecycleRecord)
   const head = `Thread "${title}" concluída.\n`;
   const tail = `\n${where}`;
   const result = record.closeResult ?? "";
-  const room = COMPLETION_MAX_BYTES - Buffer.byteLength(head + tail, "utf8");
-  const body =
-    Buffer.byteLength(result, "utf8") <= room
-      ? result
-      : `${utf8Prefix(result, room - Buffer.byteLength(COMPLETION_CUT_NOTE, "utf8"))}${COMPLETION_CUT_NOTE}`;
-  return `${head}${body}${tail}`;
+  let room = COMPLETION_MAX_BYTES - utf8Bytes(head + tail);
+  for (;;) {
+    const body =
+      utf8Bytes(result) <= room
+        ? result
+        : `${utf8Prefix(result, Math.max(0, room - utf8Bytes(COMPLETION_CUT_NOTE)))}${COMPLETION_CUT_NOTE}`;
+    const message = `${head}${body}${tail}`;
+    const over = utf8Bytes(message) - COMPLETION_MAX_BYTES;
+    if (over <= 0 || room <= 0) return message;
+    room -= over;
+  }
 }
 
 /** The outbox key of a close's completion: one message per request and close. */

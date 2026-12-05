@@ -247,13 +247,13 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
       const before = loop!.server.sentTo(ownerChat).length;
       // 65,480 bytes of two-byte characters: under the sidecar's limit alone, over it with the title and the link.
       const result = "çã".repeat(16_370);
-      expect(Buffer.byteLength(result, "utf8")).toBe(65_480);
+      expect(new TextEncoder().encode(result).length).toBe(65_480);
 
       await closeSlackThread(child, result);
       expect((await completionOutcome(requestId)).state).toBe("delivered");
       expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
       const text = String(loop!.server.sentTo(ownerChat).at(-1)!.args.text);
-      const bytes = Buffer.byteLength(text, "utf8");
+      const bytes = new TextEncoder().encode(text).length;
       if (bytes > 64_000) {
         // Say what arrived: a size failure alone does not tell which part grew.
         throw new Error(

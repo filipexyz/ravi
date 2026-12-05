@@ -1420,7 +1420,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     seedPendingCreation({ origin });
     const record = { ...getSlackThreadLifecycle("slack-thread:req-1")!, closeResult: "çã".repeat(16_370) };
     const text = buildCompletionForAskingChat(record as any);
-    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(COMPLETION_MAX_BYTES);
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(COMPLETION_MAX_BYTES);
     expect(text).toContain("resultado cortado aqui");
     expect(text).toContain("Link indisponível");
     expect(text).not.toContain("\uFFFD");
