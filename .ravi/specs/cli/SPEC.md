@@ -260,6 +260,18 @@ details and policy outcome:
 - Process CLI: `--json` writes the envelope to stdout and exits with the
   canonical code without adding stderr output. Text mode stays concise and
   keeps the same exit code.
+- Agent-turn text (`src/cli/agent-text.ts`): when the process runs for an
+  agent turn (a runtime context key plus a runtime session; not an app, not a
+  spawned automation, not `RAVI_CLI_OUTPUT=json`) and `--json` is absent, the
+  commands in its renderer table print text rendered by the client from the
+  same gateway JSON: the fact on the first line (receipt, id, state), then what
+  makes a repeat safe and the next step. The text MUST NOT carry a field the
+  JSON did not, a payload without the expected shape MUST fall back to the
+  JSON, and an error prints its code first, then whether it may have run and
+  what to check before repeating, with the same exit code. `--json` output, the
+  gateway, the SDK and the OpenAPI do not change; `--json` stays the only
+  contract for scripts, crons and apps. The operator's terminal keeps its
+  output.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution

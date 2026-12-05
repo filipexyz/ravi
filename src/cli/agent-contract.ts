@@ -23,6 +23,7 @@ import { isStateNotReadyError, PREPARE_STATE_COMMAND } from "../db/state-readine
 import { isSqliteCapacityError, SQLITE_CAPACITY_USER_MESSAGE } from "../db/write-retry.js";
 import { isRuntimeContextError } from "../runtime/context-errors.js";
 import { classifyInfrastructureFailure } from "../utils/infrastructure-failure.js";
+import { isAgentTurnTextOutput, renderAgentErrorText } from "./agent-text.js";
 import { getContext } from "./context.js";
 import { CliExpectedError } from "./expected-error.js";
 import {
@@ -939,6 +940,11 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
   const envelope = error.envelope();
   if (asJson) {
     console.log(JSON.stringify(envelope, null, 2));
+    return;
+  }
+  if (isAgentTurnTextOutput()) {
+    const context = envelope.error.context ? projectDiagnosticContext(envelope.error.context) : {};
+    console.error(renderAgentErrorText(envelope, context as Record<string, string | number | boolean>));
     return;
   }
   console.error(envelope.error.message);

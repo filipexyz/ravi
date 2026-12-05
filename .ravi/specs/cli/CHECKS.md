@@ -290,3 +290,11 @@ test identity and platform evidence, not only totals.
   or id owned by another job, and that `--exit` records no unchecked pid; and
   that the real wrapper's run passes those checks. Re-adding `@CliOnly()` or
   removing any check makes a test fail.
+- Agent-turn text: `bun test src/cli/agent-text.test.ts src/cli/agent-text-cli.test.ts`
+  proves, for the fatia 1 commands (`sessions create-thread|thread-send|handoffs|handoff-ack|report|close-thread`,
+  `pr publish`, `jobs list|show|tail|wait|kill`), fixtures parsed by the real return schemas print the fact on the
+  first line and keep every needed fact; `--json` from the real CLI process is byte for byte the gateway JSON; an
+  app, a shell cron, a key without a session and `RAVI_CLI_OUTPUT=json` keep JSON; an empty gateway answer exits
+  non-zero saying it may have run; a secret in an error cause does not reach the text. Turning the gate off,
+  ignoring `--json`, dropping the error text or the may-have-run line, or printing the outbox key as the caller's
+  `--idempotency-key` makes a test fail.
