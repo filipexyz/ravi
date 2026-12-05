@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serve, spawn } from "bun";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContextRecord } from "../../router/router-db.js";
@@ -337,6 +337,100 @@ for (const hookEntry of HOOK_ENTRIES) {
     }, 20_000);
   });
 }
+
+// Where the minimal entry is deliberately STRICTER than the full CLI (spec runtime/providers/codex, "stricter than
+// dev"): the full CLI exits 1 or 3 with no PreToolUse decision, which Codex 0.174 treats as a failed hook and, under
+// its default failure policy, lets the Bash call run; the entry answers deny. Each case also proves the gateway is
+// never asked: a counting gateway that would allow everything sees zero requests.
+describe("minimal hook entry: stricter than the full CLI (deny, no gateway request)", () => {
+  const entry = HOOK_ENTRIES[1].script;
+  const stdin = JSON.stringify({ tool_input: { command: "pwd" } });
+
+  async function withCountingGateway(run: (url: string) => Promise<void>): Promise<number> {
+    let requests = 0;
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        requests += 1;
+        return new Response("{}");
+      },
+    });
+    try {
+      await run(server.url.href);
+    } finally {
+      await server.stop(true);
+    }
+    return requests;
+  }
+
+  function defaultCredentialsFile(): string {
+    const path = join(mkdtempSync(join(stateDir, "strict-creds-")), "credentials.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        default: allowedContext.contextKey,
+        contexts: {
+          [allowedContext.contextKey]: {
+            context_id: allowedContext.contextId,
+            agent_id: "hook-fixture",
+            label: "test",
+            kind: "admin-bootstrap",
+            issued_at: Date.now(),
+            expires_at: null,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    return path;
+  }
+
+  it("an unreadable installation env file denies (the full CLI exits 1 while loading it)", async () => {
+    const installState = mkdtempSync(join(stateDir, "strict-unreadable-env-"));
+    const envFile = join(installState, ".env");
+    writeFileSync(envFile, "RAVI_SOMETHING=1\n");
+    chmodSync(envFile, 0o000);
+    try {
+      // A root runner can still read a 0000 file; the case needs a real EACCES.
+      if (process.getuid?.() === 0) return;
+      const requests = await withCountingGateway(async (url) => {
+        const result = await callHook(stdin, { script: entry, stateDir: installState, gatewayUrl: url });
+        expectDeny(result);
+        expect(JSON.stringify(result)).toContain("EACCES");
+      });
+      expect(requests).toBe(0);
+    } finally {
+      chmodSync(envFile, 0o600);
+    }
+  }, 20_000);
+
+  for (const variant of [
+    { name: "with a valid default credential", contextKey: undefined, defaultCredential: true },
+    { name: "with no default credential", contextKey: undefined, defaultCredential: false },
+    { name: "with a context key of blanks", contextKey: "   ", defaultCredential: true },
+  ]) {
+    it(`an app hook child without its own key denies ${variant.name} (the full CLI exits 3)`, async () => {
+      const env: Record<string, string> = { RAVI_APP_HOOK: "1" };
+      env.RAVI_CREDENTIALS_PATH = variant.defaultCredential
+        ? defaultCredentialsFile()
+        : join(mkdtempSync(join(stateDir, "strict-no-creds-")), "credentials.json");
+      if (variant.contextKey !== undefined) env.RAVI_CONTEXT_KEY = variant.contextKey;
+      const requests = await withCountingGateway(async (url) => {
+        const result = await callHook(stdin, {
+          script: entry,
+          gatewayUrl: url,
+          noContextKey: variant.contextKey === undefined,
+          env,
+        });
+        expectDeny(result);
+        expect(JSON.stringify(result)).toContain("APP_HOOK_NO_RAVI_ACCESS");
+      });
+      expect(requests).toBe(0);
+    }, 20_000);
+  }
+});
 
 describe("Codex hook through the host gateway", () => {
   it("minimal entry refuses arguments other than the hook command", async () => {

@@ -134,6 +134,11 @@ export function inspectParsedCodexHookConfig(value: unknown, hooksPath: string):
     listHookCommands(group).some((command) => commandIncludesHookName(command, RAVI_CODEX_LEGACY_TOOL_HOOK_COMMAND)),
   );
   const unguardedBun = raviGroups.some((group) => listHookCommands(group).some(launchesBunWithoutCwdConfigGuard));
+  const failsOpen = raviGroups.some(
+    (group) =>
+      asRecord(group)?.matcher === RAVI_CODEX_BASH_HOOK_MATCHER &&
+      listHookHandlers(group).some((handler) => handler.onFailure !== RAVI_CODEX_BASH_HOOK_ON_FAILURE),
+  );
   const staleStatus = raviGroups.some((group) =>
     listHookStatusMessages(group).includes(RAVI_CODEX_LEGACY_TOOL_HOOK_STATUS),
   );
@@ -150,6 +155,11 @@ export function inspectParsedCodexHookConfig(value: unknown, hooksPath: string):
   if (unguardedBun) {
     reasons.push(
       "PreToolUse command runs Bun without `--no-env-file --config=/dev/null` and would load the turn cwd's bunfig.toml",
+    );
+  }
+  if (failsOpen) {
+    reasons.push(
+      `PreToolUse governance hook must set \`onFailure: "${RAVI_CODEX_BASH_HOOK_ON_FAILURE}"\`: without it a failed hook lets the Bash call run`,
     );
   }
   if (!preferredCommand && !staleCommand) {
@@ -183,6 +193,10 @@ export function upsertRaviCodexBashHook(config: Record<string, unknown>, humanBr
         command: humanBridge ? buildBridgeCodexHookCommand() : buildRaviCodexHookCommand(),
         ...(humanBridge ? { timeout: 600 } : {}),
         statusMessage: RAVI_CODEX_BASH_HOOK_STATUS,
+        // Codex 0.174 lets a Bash call proceed when a PreToolUse hook fails (exit other than 0/2, no status,
+        // invalid JSON) unless the handler says `onFailure: "block"`. The governance hook must fail closed: a missing
+        // entry after a downgrade (`Module not found`, exit 1) or a crash blocks the call instead of skipping Ravi.
+        ...(humanBridge ? {} : { onFailure: RAVI_CODEX_BASH_HOOK_ON_FAILURE }),
       },
     ],
   };
@@ -248,6 +262,9 @@ function launchesBunWithoutCwdConfigGuard(command: string): boolean {
 /** Bundled minimal entry of the Codex Bash hook, next to `dist/bundle/index.js`. */
 export const CODEX_HOOK_ENTRY_FILE = "codex-hook.js";
 
+/** Codex hook failure policy for the governance hook: a failed run blocks the call (`HookFailurePolicy::Block`). */
+export const RAVI_CODEX_BASH_HOOK_ON_FAILURE = "block";
+
 export function buildRaviCodexHookCommand(): string {
   const configuredRaviBin = process.env.RAVI_BIN?.trim();
   if (configuredRaviBin) {
@@ -301,6 +318,15 @@ function listPreToolUseGroups(value: unknown): unknown[] | null {
     return null;
   }
   return hooks.PreToolUse;
+}
+
+function listHookHandlers(group: unknown): Record<string, unknown>[] {
+  const record = asRecord(group);
+  const handlers = Array.isArray(record?.hooks) ? record.hooks : [];
+  return handlers.flatMap((handler) => {
+    const entry = asRecord(handler);
+    return entry ? [entry] : [];
+  });
 }
 
 function listHookCommands(group: unknown): string[] {
