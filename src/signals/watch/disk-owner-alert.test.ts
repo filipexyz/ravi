@@ -388,6 +388,88 @@ describe("disk owner alert with signals off", () => {
     expect(sent[2]).not.toContain("vezes");
   });
 
+  it("a clock that goes back over midnight UTC does not release a second critical of the day (review B1)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const tick = (at: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(3) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(Date.UTC(2026, 11, 5, 17, 0, 0));
+    await tick(Date.UTC(2026, 11, 6, 0, 1, 0));
+    expect(sent).toHaveLength(2);
+    // Two minutes back, on the previous UTC day: the same disk, no new notice.
+    await tick(Date.UTC(2026, 11, 5, 23, 59, 0));
+    expect(sent).toHaveLength(2);
+    // Hours later on the new day the clock is past the 6 h gap again, and only then it speaks.
+    await tick(Date.UTC(2026, 11, 6, 6, 2, 0));
+    expect(sent).toHaveLength(2);
+    await tick(Date.UTC(2026, 11, 7, 0, 5, 0));
+    expect(sent).toHaveLength(3);
+  });
+
+  it("keeps the notice state in memory while the marker cannot be written, and saves it when it can (review B4)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_FULL: database or disk is full");
+    });
+    try {
+      // Critical goes out once; the next sweeps still know it was told although nothing could be saved.
+      await tick(start + 10 * 60_000, 3);
+      await tick(start + 20 * 60_000, 3);
+      await tick(start + 30 * 60_000, 3);
+      expect(sent).toHaveLength(2);
+      expect((JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { band: string }).band).toBe("warn");
+    } finally {
+      spy.mockRestore();
+    }
+    // The write works again: the next sweep saves the pending state, still without a new notice.
+    await tick(start + 40 * 60_000, 3);
+    expect(sent).toHaveLength(2);
+    expect((JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { band: string }).band).toBe("critical");
+    await tick(start + 50 * 60_000, 3);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("prefers a newer marker written by another process over a stale unsaved state (review B4)", async () => {
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(gib) as never,
+        notifyOwner: async () => true,
+        measureDiskUsage: noUsage,
+      });
+    await tick(start, 14);
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_FULL: database or disk is full");
+    });
+    try {
+      await tick(start + 10 * 60_000, 3);
+    } finally {
+      spy.mockRestore();
+    }
+    // The CLI (another process) saved a newer, recovered marker meanwhile.
+    dbSetSetting(
+      DISK_OWNER_ALERT_SETTING,
+      JSON.stringify({ band: "critical", day: "2026-12-05", at: start + 20 * 60_000, below: false, dips: 0 }),
+    );
+    await tick(start + 25 * 60_000, 3);
+    const marker = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { dips: number; at: number };
+    expect(marker.at).toBe(start + 20 * 60_000);
+    expect(marker.dips).toBe(1);
+  });
+
   it("still warns the owner when the marker cannot be written", async () => {
     const sent: string[] = [];
     const at = Date.UTC(2026, 11, 5, 8, 0, 0);
@@ -446,9 +528,10 @@ describe("disk owner alert with signals off", () => {
     // Same band, same day: quiet. Worse band: at once, the critical notice never waits.
     expect(shouldNotifyDiskBand("warn", warn, at + 7 * h)).toBe(false);
     expect(shouldNotifyDiskBand("critical", warn, at + 60_000)).toBe(true);
-    // A clock that went back reads as long ago, not as just told.
+    // A clock that went back never releases a second notice of the same band, nor delays a worse one.
     expect(shouldNotifyDiskBand("critical", warn, at - h)).toBe(true);
-    expect(shouldNotifyDiskBand("warn", { ...warn, day: "2026-12-01" }, at - 7 * h)).toBe(true);
+    expect(shouldNotifyDiskBand("warn", warn, at - 7 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", { ...warn, band: "critical" }, at - 25 * h)).toBe(false);
     // A better band than the last notice never speaks on the same day.
     expect(shouldNotifyDiskBand("warn", { ...warn, band: "critical" }, at + 7 * h)).toBe(false);
     // New day: needs 6 h too (23:50 -> 00:10 is not a daily reminder).

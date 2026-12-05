@@ -119,10 +119,41 @@ export function shouldNotifyDiskBand(band: DiskBand, last: DiskOwnerNoticeState 
   if (band === "ok") return false;
   if (!last) return true;
   if (diskBandRank(band) > diskBandRank(last.band)) return true;
-  // A clock that went back (NTP, a resumed VM) reads as "long ago", never as "just told".
-  const gap = now >= last.at ? now - last.at : Number.POSITIVE_INFINITY;
-  if (gap < DISK_OWNER_SAME_BAND_MIN_GAP_MS) return false;
+  // A sample older than the last notice (a clock that went back: NTP, a resumed VM) has a negative
+  // gap, so it is silent: it can never release a second notice of the same band on the same UTC day.
+  if (now - last.at < DISK_OWNER_SAME_BAND_MIN_GAP_MS) return false;
   return last.day !== utcDay(now);
+}
+
+/**
+ * States the database refused to take (a full disk, a locked file), by state directory. While one
+ * is here it is the truth for this process: without it the next sweep would read the old marker and
+ * tell the owner the same thing every few minutes. Every sweep retries the write until it lands.
+ */
+const unsavedNoticeStates = new Map<string, DiskOwnerNoticeState>();
+
+function loadNoticeState(): { last: DiskOwnerNoticeState | null; unsaved: boolean } {
+  const persisted = readDiskOwnerNoticeState(dbGetSetting(DISK_OWNER_ALERT_SETTING));
+  const key = getRaviStateDir();
+  const pending = unsavedNoticeStates.get(key);
+  if (pending && (!persisted || pending.at >= persisted.at)) return { last: pending, unsaved: true };
+  unsavedNoticeStates.delete(key);
+  return { last: persisted, unsaved: false };
+}
+
+function saveNoticeState(state: DiskOwnerNoticeState): void {
+  const key = getRaviStateDir();
+  try {
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
+    unsavedNoticeStates.delete(key);
+  } catch (error) {
+    // The owner must still hear about the disk, so a failed save is kept in memory and retried.
+    unsavedNoticeStates.set(key, state);
+    log.error("Could not record the disk notice state; keeping it in memory and retrying", {
+      band: state.band,
+      error: errorDiagnostic(error),
+    });
+  }
 }
 
 /**
@@ -151,7 +182,7 @@ function recordRecovery(last: DiskOwnerNoticeState | null, freeBytes: number, th
   if (!last || last.below === false) return;
   // Strictly above the edge: exactly 20 GiB is still the same episode.
   if (freeBytes <= diskRecoveryEdgeBytes(thresholds)) return;
-  dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify({ ...last, below: false }));
+  saveNoticeState({ ...last, below: false });
 }
 
 const KIND_LABEL: Record<StorageAreaKind, string> = {
@@ -270,7 +301,8 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   const band = classifyDiskFree(freeBytes, thresholds);
   const value = Number.isFinite(freePct) ? freePct : undefined;
   const base = { id: "signals.watch.disk.owner" as const, ...(value !== undefined ? { value } : {}), band };
-  const last = readDiskOwnerNoticeState(dbGetSetting(DISK_OWNER_ALERT_SETTING));
+  const { last, unsaved } = loadNoticeState();
+  if (last && unsaved && input.execute) saveNoticeState(last);
   if (band === "ok") {
     // The episode ends only above the recovery edge, not at the warn line.
     if (input.execute) recordRecovery(last, freeBytes, thresholds);
@@ -278,12 +310,7 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   }
   const tracked = last ? trackDiskObservation(last, freeBytes) : null;
   if (last && tracked && input.execute && !sameNoticeState(last, tracked)) {
-    try {
-      dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(tracked));
-    } catch (error) {
-      // A full disk can refuse this write; the owner must still be told, so the tracking is dropped for this sweep.
-      log.error("Could not record the disk observation", { error: errorDiagnostic(error) });
-    }
+    saveNoticeState(tracked);
   }
   if (!shouldNotifyDiskBand(band, tracked, now)) {
     return { ...base, notified: false, skipped: "already_notified" };
@@ -329,12 +356,7 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
     dips: 0,
     // The next summary counts what happens after this notice, never the sample it just told.
   };
-  try {
-    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
-  } catch (error) {
-    // The owner was told; a marker that cannot be saved on a full disk must not turn that into a failed sweep.
-    log.error("Could not record the disk notice", { freeBytes, band, error: errorDiagnostic(error) });
-  }
+  saveNoticeState(state);
   return { ...base, notified: true };
 }
 
@@ -347,7 +369,7 @@ export function clearDiskOwnerAlertOnRecovery(
   input: Pick<DiskOwnerAlertInput, "execute" | "probe" | "thresholds"> = {},
 ): void {
   if (!input.execute) return;
-  const last = readDiskOwnerNoticeState(dbGetSetting(DISK_OWNER_ALERT_SETTING));
+  const { last } = loadNoticeState();
   if (!last || last.below === false) return;
   const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
   const result = probe("host.disk");
