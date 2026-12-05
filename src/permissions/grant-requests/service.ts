@@ -110,15 +110,34 @@ export type GrantRequestErrorCode =
   | "undeliverable"
   | "recently_rejected";
 
+/**
+ * Why nobody could be offered a request (`no_eligible_grantor`): the
+ * installation has no owner, the only owners are the contact who would get the
+ * access, or owners exist but no connected channel reaches them.
+ */
+export type NoEligibleGrantorCause = "no_owner" | "owner_is_grantee" | "owner_unreachable";
+
+/** How long a request with no recorded delivery is treated as still being delivered (a few prompts of up to 30 s each). */
+export const GRANT_REQUEST_DELIVERY_WINDOW_MS = 120_000;
+
 export class GrantRequestError extends Error {
   constructor(
     readonly code: GrantRequestErrorCode,
     message: string,
-    options?: { cause?: unknown },
+    options?: {
+      cause?: unknown;
+      /** What to do next, for this exact cause. */
+      readonly nextStep?: string;
+      readonly grantorCause?: NoEligibleGrantorCause;
+    },
   ) {
-    super(message, options);
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "GrantRequestError";
+    this.nextStep = options?.nextStep;
+    this.grantorCause = options?.grantorCause;
   }
+  readonly nextStep?: string;
+  readonly grantorCause?: NoEligibleGrantorCause;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,26 +212,48 @@ interface GrantorTarget {
   readonly contact: ReachableContact;
 }
 
+/** The owners who can decide a request now: tagged owner, allowed, holding admin. */
+function decidingOwnerContactIds(): Set<string> {
+  const owners = new Set<string>();
+  for (const contactId of installationOwnerContactIds()) {
+    if (contactHoldsAdmin(contactId)) owners.add(contactId);
+  }
+  return owners;
+}
+
+/**
+ * A request for an owner's own access is asked of nobody, even when the
+ * installation has another owner: only the person who asked or the verified
+ * operator is involved (owner decision, 04/12/2026), never a second person.
+ */
+function grantsAccessToAnOwner(plan: GrantRequestPlan, owners: ReadonlySet<string>): boolean {
+  return isContactChatGrantPlan(plan) && owners.has(plan.contactId);
+}
+
+/** Whether this contact may decide this plan now: a deciding owner who is not the one who gets the access. */
+function canDecideNow(plan: GrantRequestPlan, contactId: string, owners: ReadonlySet<string>): boolean {
+  if (!owners.has(contactId)) return false;
+  if (grantsAccessToAnOwner(plan, owners)) return false;
+  return !(isContactChatGrantPlan(plan) && contactId === plan.contactId);
+}
+
 /**
  * The installation owners that hold admin and that at least one adapter can
  * reach. Only the owner is ever asked, whatever the plan (owner decision,
  * 04/12/2026: no authorization reaches another person); another admin is never
- * a candidate. The grantee is never a candidate: nobody grants themselves access.
+ * a candidate. The grantee is never a candidate, and a request for an owner's
+ * own access has no candidate at all, even with a second owner.
  */
-function resolveGrantorTargets(plan: GrantRequestPlan, candidates: readonly GrantApprovalChannelAdapter[]) {
+function resolveGrantorTargets(
+  plan: GrantRequestPlan,
+  candidates: readonly GrantApprovalChannelAdapter[],
+  owners: ReadonlySet<string> = decidingOwnerContactIds(),
+) {
   const targets: GrantorTarget[] = [];
-  const adminByContact = new Map<string, boolean>();
-  const owners = installationOwnerContactIds();
+  if (grantsAccessToAnOwner(plan, owners)) return targets;
   for (const adapter of candidates) {
     for (const contact of adapter.listReachableContacts()) {
-      if (isContactChatGrantPlan(plan) && contact.contactId === plan.contactId) continue;
-      if (!owners.has(contact.contactId)) continue;
-      let holdsAdmin = adminByContact.get(contact.contactId);
-      if (holdsAdmin === undefined) {
-        holdsAdmin = contactHoldsAdmin(contact.contactId);
-        adminByContact.set(contact.contactId, holdsAdmin);
-      }
-      if (holdsAdmin) targets.push({ adapter, contact });
+      if (canDecideNow(plan, contact.contactId, owners)) targets.push({ adapter, contact });
     }
   }
   return targets;
@@ -233,8 +274,9 @@ export function previewGrantRequest(
   if (planAlreadyHeld(plan)) throw alreadyHeldError(plan);
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
-  const targets = resolveGrantorTargets(plan, channelAdapters);
-  if (targets.length === 0) throw noEligibleGrantorError(plan);
+  const owners = decidingOwnerContactIds();
+  const targets = resolveGrantorTargets(plan, channelAdapters, owners);
+  if (targets.length === 0) throw noEligibleGrantorError(plan, owners);
   return {
     grantors: targets.map((target) => ({ contactId: target.contact.contactId, channel: target.adapter.channel })),
   };
@@ -292,16 +334,45 @@ function noAdapterError(): GrantRequestError {
   );
 }
 
-function noEligibleGrantorError(plan: GrantRequestPlan): GrantRequestError {
+function planSubject(plan: GrantRequestPlan): string {
+  if (isOwnerCommandGrantPlan(plan)) return `Running ${plan.command} from a turn`;
+  if (isAppGrantPlan(plan)) return "Installing, updating, rolling back, trusting or showing an app to an agent";
+  if (isContactChatGrantPlan(plan)) return "Giving a contact access";
+  return "Widening an agent";
+}
+
+function noEligibleGrantorError(plan: GrantRequestPlan, owners: ReadonlySet<string>): GrantRequestError {
+  const subject = planSubject(plan);
+  if (owners.size === 0) {
+    return new GrantRequestError(
+      "no_eligible_grantor",
+      `${subject} is approved only by the installation owner, and this installation has no owner (a contact tagged as owner, allowed, holding admin). No other admin is asked, so nobody was asked.`,
+      {
+        grantorCause: "no_owner",
+        nextStep:
+          "Nothing was requested. The operator makes the owner first, from a terminal on the host: `ravi owner claim --execute` (see the owner-claim runbook). Then ask again.",
+      },
+    );
+  }
+  if (grantsAccessToAnOwner(plan, owners)) {
+    return new GrantRequestError(
+      "no_eligible_grantor",
+      `${subject} is approved only by the installation owner, and the contact who would get it is an owner: nobody approves an owner's own access, not even another owner. Nobody was asked.`,
+      {
+        grantorCause: "owner_is_grantee",
+        nextStep:
+          "Nothing was requested. The owner makes this change themself, from a terminal on the host; no chat approval exists for an owner's own access.",
+      },
+    );
+  }
   return new GrantRequestError(
     "no_eligible_grantor",
-    isOwnerCommandGrantPlan(plan)
-      ? `Running ${plan.command} from a turn is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked.`
-      : isAppGrantPlan(plan)
-        ? "Installing, updating, rolling back, trusting or showing an app to an agent is for the installation owner (a contact tagged permission-owner that holds admin), and no owner can be reached on any channel. Nobody was asked."
-        : isContactChatGrantPlan(plan)
-          ? "Giving a contact access is for the installation owner, and no owner other than the contact who would get the access can be reached on any channel. No other admin is asked, so nobody was asked. Link the owner's Slack user or WhatsApp direct chat to their contact (ravi contacts check <owner>) and ask again."
-          : "This widens an agent, so only the installation owner (a contact tagged permission-owner that holds admin) may approve it, and no owner can be reached on any channel. Nobody was asked.",
+    `${subject} is approved only by the installation owner, and no connected channel reaches an owner in a direct chat. No other admin is asked, so nobody was asked.`,
+    {
+      grantorCause: "owner_unreachable",
+      nextStep:
+        "Nothing was requested. Link a direct chat of the owner, on a channel connected to this runtime, to the owner's contact, then ask again.",
+    },
   );
 }
 
@@ -332,14 +403,21 @@ export async function requestGrant(
     throw alreadyHeldError(input.plan, open !== null);
   }
 
+  const owners = decidingOwnerContactIds();
   const open = findOpenGrantRequest(input.plan, now);
   if (open) {
-    // An open request nobody can decide any more (its approvers lost the owner tag) is closed, not reused.
-    const owners = installationOwnerContactIds();
-    if (open.grantorContactIds.some((contactId) => owners.has(contactId))) {
-      return { request: open, deliveries: listGrantRequestDeliveries(open.id), reused: true };
+    // Reused only while a prompt that went out is in the hands of someone who can decide it now.
+    // Offered is not enough: an owner whose delivery failed has no prompt, and an approver who lost
+    // the owner tag (or is now the grantee's fellow owner) can no longer answer it.
+    const live = listGrantRequestDeliveries(open.id).filter((delivery) =>
+      canDecideNow(open.plan, delivery.contactId, owners),
+    );
+    if (live.length > 0) return { request: open, deliveries: live, reused: true };
+    // Still being delivered (nothing recorded yet, created moments ago): the same request, nothing confirmed.
+    if (listGrantRequestDeliveries(open.id).length === 0 && now - open.createdAt < GRANT_REQUEST_DELIVERY_WINDOW_MS) {
+      return { request: open, deliveries: [], reused: true };
     }
-    failGrantRequest(open.id, "no approver it was offered to is still the owner", now);
+    failGrantRequest(open.id, "no prompt it sent is with someone who can still decide it", now);
   }
 
   const cooldownMs = dependencies.rejectionCooldownMs ?? GRANT_REQUEST_REJECTION_COOLDOWN_MS;
@@ -354,8 +432,8 @@ export async function requestGrant(
 
   const channelAdapters = dependencies.adapters();
   if (channelAdapters.length === 0) throw noAdapterError();
-  const targets = resolveGrantorTargets(input.plan, channelAdapters);
-  if (targets.length === 0) throw noEligibleGrantorError(input.plan);
+  const targets = resolveGrantorTargets(input.plan, channelAdapters, owners);
+  if (targets.length === 0) throw noEligibleGrantorError(input.plan, owners);
 
   const grantorContactIds = [...new Set(targets.map((target) => target.contact.contactId))];
   const request = createGrantRequest({
@@ -397,7 +475,11 @@ export async function requestGrant(
     failGrantRequest(request.id, "no approver could be reached", dependencies.now());
     throw new GrantRequestError(
       "undeliverable",
-      `Eligible approvers exist but none could be reached (${failures.join("; ") || "no detail"}).`,
+      `The owner exists but no prompt went out (${failures.join("; ") || "no detail"}).`,
+      {
+        nextStep:
+          "Nothing was requested. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
+      },
     );
   }
   return { request, deliveries, reused: false };
@@ -460,7 +542,7 @@ export function decideGrantRequest(
   }
   // Every request is decided by the owner as they are NOW: a contact who lost the owner tag (or was
   // blocked) since the request was offered no longer decides it, and another admin never does.
-  if (!installationOwnerContactIds().has(approverContactId)) {
+  if (!canDecideNow(record.plan, approverContactId, decidingOwnerContactIds())) {
     return { kind: "refused", reason: "not_grantor", request: record };
   }
 

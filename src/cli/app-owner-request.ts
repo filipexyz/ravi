@@ -105,7 +105,7 @@ export async function sendOwnerRequest(
       exitCode: error.code === "undeliverable" ? 1 : CONTRACT_EXIT_POLICY,
       diagnostic: errorDiagnostic(error, { operation: op }),
       details: {
-        suggestedAction: APP_REQUEST_NEXT_STEP[error.code],
+        suggestedAction: error.nextStep ?? APP_REQUEST_NEXT_STEP[error.code],
         retryable: error.code === "undeliverable",
       },
     });

@@ -1532,7 +1532,7 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     return policy(
       code,
       error.message,
-      "Nothing was requested. Only the installation owner approves, and a connected channel must reach them: link the owner's Slack user or WhatsApp direct chat to their contact (ravi contacts check <owner>).",
+      error.nextStep ?? "Nothing was requested. Only the installation owner approves.",
       error,
     );
   };
@@ -1552,13 +1552,15 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
         chat: { id: chatScope.chatId, label: plan.chatLabel },
         executor: executorAgent,
         ...(plan.raiseExecutorCeiling
-          ? { raiseExecutorCeiling: true, executorBeforeProfile: plan.executorBeforeProfile, approverMode: "owner" }
+          ? { raiseExecutorCeiling: true, executorBeforeProfile: plan.executorBeforeProfile }
           : {}),
-        approvers: preview.grantors.length,
+        approverMode: "owner",
+        // People, not prompts: one owner reached on two channels is one approver.
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect: plan.raiseExecutorCeiling
           ? `The executor ${executorAgent} does not hold admin, so the same approval also gives it admin in every chat it serves. Only the owner is asked, on the channel where they can be reached; nothing is written unless they approve.`
-          : "Every eligible approver is asked on the channel where they can be reached; the grant is written only if one approves.",
+          : "Only the owner is asked, on the channel where they can be reached; the grant is written only if they approve.",
       },
       { asJson: input.asJson },
     );
@@ -1641,7 +1643,7 @@ async function requestAgentFullAccessApproval(
     return fail.policy(
       code,
       error.message,
-      "Nothing was requested. Raising an agent needs the owner: a contact tagged permission-owner, holding admin, that a connected channel can reach.",
+      error.nextStep ?? "Nothing was requested. Raising an agent needs the installation owner.",
       error,
     );
   };
@@ -1749,7 +1751,7 @@ async function requestAgentContactSandboxApproval(
     return fail.policy(
       code,
       error.message,
-      "Nothing was requested. An agent's contact sandbox needs the owner: a contact tagged permission-owner, holding admin, that a connected channel can reach.",
+      error.nextStep ?? "Nothing was requested. An agent's contact sandbox needs the installation owner.",
       error,
     );
   };

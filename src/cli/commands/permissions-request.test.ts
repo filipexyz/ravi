@@ -20,6 +20,7 @@ import {
   resetGrantApprovalAdaptersForTest,
 } from "../../permissions/grant-requests/service.js";
 import type { GrantApprovalChannelAdapter } from "../../permissions/grant-requests/types.js";
+import { getGrantRequest, listOpenGrantRequests } from "../../permissions/grant-requests/store.js";
 import { dbCreateAgent, dbGetAgent, dbUpdateAgent, dbUpsertChat } from "../../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext } from "../context.js";
@@ -644,5 +645,180 @@ describe("permissions request: the owner approves widening an agent", () => {
     // The typed scope is the one that opens it.
     runApprovedAgentContactSandboxChange("pgr_typed_scope", () => attempt());
     expect(agentContactSandboxOf("plain")).toBe("agent");
+  });
+});
+
+describe("permissions request: who may still decide, with two owners, and what to do when nobody can", () => {
+  let ownerA: ReturnType<typeof seedApprovalContact>;
+  let ownerB: ReturnType<typeof seedApprovalContact>;
+  let grantee: ReturnType<typeof seedApprovalContact>;
+  let chatId: string;
+  let failFor: Set<string>;
+  let reachable: () => string[];
+  let hold: Promise<void> | null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-permissions-request-two-owners-");
+    setPermissionAuditPublisherForTest(async () => {});
+    resetGrantApprovalAdaptersForTest();
+    delivered = [];
+    failFor = new Set();
+    hold = null;
+    ownerA = seedApprovalContact({ phone: APPROVAL_TEST_WA_OWNER_PHONE, name: "Owner A", tags: ["permission-owner"] });
+    ownerB = seedApprovalContact({
+      phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
+      name: "Owner B",
+      tags: ["permission-owner"],
+    });
+    grantee = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["lead"] });
+    reachable = () => [ownerA.id, ownerB.id];
+    chatId = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "120363000000000003@g.us",
+      chatType: "group",
+      title: "Cliente",
+    }).id;
+    dbCreateAgent({ id: "xone", cwd: "/tmp/xone" });
+    dbUpdateAgent("xone", { defaults: { runtimePermissions: { profile: "full-access" } } });
+    dbCreateAgent({ id: "plain", cwd: "/tmp/plain" });
+    registerGrantApprovalAdapter({
+      channel: "test-channel",
+      listReachableContacts: () => reachable().map((contactId) => ({ contactId, address: {} })),
+      deliver: async ({ request, contactId }) => {
+        if (hold) await hold;
+        if (failFor.has(contactId)) throw new Error(`channel is down for ${contactId}`);
+        delivered.push({ contactId, requestId: request.id });
+        return { ref: { messageId: `m-${contactId}` } };
+      },
+    });
+  });
+
+  afterEach(async () => {
+    setPermissionAuditPublisherForTest();
+    resetGrantApprovalAdaptersForTest();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  const ask = (input: Partial<Parameters<typeof requestFullAccessApproval>[0]> = {}) =>
+    runWithContext(
+      {
+        agentId: "main",
+        sessionName: "main",
+        suppressCliOutput: true,
+        source: { channel: "whatsapp", accountId: "main", chatId: "120363000000000003@g.us" },
+      },
+      () =>
+        requestFullAccessApproval({
+          profile: "full-access",
+          to: `contact:${grantee.id}`,
+          chat: chatId,
+          agentId: "xone",
+          execute: true,
+          ...input,
+        }),
+    ).catch((error: unknown) => error) as Promise<Record<string, any>>;
+  const suggested = (error: Record<string, any>) => String(error?.details?.suggestedAction ?? "");
+
+  it("reuses an open request only while a prompt that went out is with someone who can still decide it", async () => {
+    // A's channels fail; only B's prompt goes out.
+    failFor.add(ownerA.id);
+    const first = await ask();
+    expect(first).toMatchObject({ status: "pending", reused: false, deliveries: [{ contactId: ownerB.id }] });
+
+    // B stops being an owner. A was offered the request but never got a prompt: it cannot be reused.
+    removeContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+    const again = await ask();
+    expect(again).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNREACHABLE" });
+    expect(String(again.message)).toContain(`channel is down for ${ownerA.id}`);
+    expect(suggested(again)).toContain("Check the connection of the channel");
+    expect(getGrantRequest(first.requestId)?.status).toBe("failed");
+    expect(listOpenGrantRequests(Date.now())).toEqual([]);
+
+    // A's channel is back: a new request goes to A, the only one who can decide it now.
+    failFor.clear();
+    const fresh = await ask();
+    expect(fresh).toMatchObject({ status: "pending", reused: false, deliveries: [{ contactId: ownerA.id }] });
+    expect(fresh.requestId).not.toBe(first.requestId);
+    // And that one is reused while A holds its prompt.
+    expect(await ask()).toMatchObject({
+      reused: true,
+      requestId: fresh.requestId,
+      deliveries: [{ contactId: ownerA.id }],
+    });
+  });
+
+  it("a request still being delivered is the same request, with nothing reported as delivered yet", async () => {
+    let release = () => {};
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inFlight = ask();
+    // Let the first ask reach the adapter before the second one.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await ask();
+    expect(second).toMatchObject({ status: "pending", reused: true, deliveries: [] });
+    release();
+    const first = await inFlight;
+    expect(first).toMatchObject({ status: "pending", reused: false });
+    expect(second.requestId).toBe(first.requestId);
+    expect(listOpenGrantRequests(Date.now())).toHaveLength(1);
+  });
+
+  it("an owner's own access is asked of nobody, not even the other owner", async () => {
+    // A is the grantee; the executor lacks admin, so the plan is not already in place.
+    const own = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });
+    expect(own).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    expect(String(own.message)).toContain("nobody approves an owner's own access");
+    expect(suggested(own)).toContain("no chat approval exists for an owner's own access");
+    expect(delivered).toEqual([]);
+    // The plan says the same, asking nobody.
+    const plan = await ask({ to: `contact:${ownerA.id}`, agentId: "plain", execute: false });
+    expect(plan).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE" });
+    expect(delivered).toEqual([]);
+  });
+
+  it("an open request for a contact who became an owner is decided by nobody", async () => {
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    reachable = () => [ownerB.id];
+    const asked = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });
+    expect(asked).toMatchObject({ status: "pending", deliveries: [{ contactId: ownerB.id }] });
+    addContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    expect(
+      decideGrantRequest({
+        requestId: asked.requestId,
+        decision: "approve",
+        deliveredTo: ownerB.id,
+        actor: { channel: "test-channel", senderId: APPROVAL_TEST_SLACK_OWNER_PHONE },
+      }),
+    ).toMatchObject({ kind: "refused", reason: "not_grantor" });
+    expect(dbListContactChatGrants({ contactId: ownerA.id })).toEqual([]);
+    // Asking again closes it instead of reusing it: nobody can decide it.
+    expect(await ask({ to: `contact:${ownerA.id}`, agentId: "plain" })).toMatchObject({
+      code: "FULL_ACCESS_APPROVER_UNAVAILABLE",
+    });
+    expect(getGrantRequest(asked.requestId)?.status).toBe("failed");
+  });
+
+  it("says what to do for each reason nobody can be asked", async () => {
+    // Owners exist but no connected channel reaches them.
+    reachable = () => [];
+    const unreachable = await ask();
+    expect(unreachable).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    expect(String(unreachable.message)).toContain("no connected channel reaches an owner");
+    expect(suggested(unreachable)).toContain("Link a direct chat of the owner");
+
+    // No owner at all, even with an admin reachable.
+    removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+    removeContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");
+    addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission.admin");
+    reachable = () => [ownerB.id];
+    const ownerless = await ask();
+    expect(ownerless).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE", exitCode: 3 });
+    expect(String(ownerless.message)).toContain("has no owner");
+    expect(suggested(ownerless)).toContain("ravi owner claim --execute");
+    expect(suggested(ownerless)).not.toContain("Link a direct chat");
+    expect(delivered).toEqual([]);
   });
 });
