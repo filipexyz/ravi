@@ -402,6 +402,10 @@
       "count": 1,
       "reason": "runs `ps -o ppid= -p <pid>` for a numeric pid of the daemon's own process tree walk; the spawn reads no file the caller names"
     },
+    "cli/env-file.ts::applyRaviEnvFile": {
+      "count": 2,
+      "reason": "reads <state dir>/.env, the installation's own settings file, at process start (the existsSync/readFileSync that src/cli/env.ts ran at module top level before #1382 moved them into this shared function); the path comes from RAVI_STATE_DIR of the starting process, never from a command argument or a turn, and the daemon never calls it for a caller"
+    },
     "cli/host-cli-gateway.ts::startHostCliGateway": {
       "count": 1,
       "reason": "checks the daemon's own host CLI socket path from its state directory; not a caller argument"

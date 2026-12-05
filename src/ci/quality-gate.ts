@@ -440,6 +440,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Chat presentation of runtime tools, MCP tools as server and tool.
     "src/runtime/tool-presentation.test.ts",
     "src/runtime/codex-provider.test.ts",
+    // Codex hooks.json: the Bash permission hook command (minimal entry, Bun guard) and its inspection.
+    "src/runtime/codex-hooks.test.ts",
     "src/runtime/grok-provider.test.ts",
     "src/runtime/pi-provider.test.ts",
     "src/runtime/pi-tool-permissions.test.ts",
