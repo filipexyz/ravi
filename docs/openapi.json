@@ -67668,7 +67668,7 @@
           }
         },
         "security": [],
-        "summary": "Request approval and extend the current runtime context if approved",
+        "summary": "Check a capability on the current runtime context: refused when missing, nobody is asked",
         "tags": [
           "context"
         ]

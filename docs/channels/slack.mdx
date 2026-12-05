@@ -292,17 +292,9 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 ## Approvals
 
-When a turn asks for something the agent's ceiling does not cover and the request goes to approval, Ravi sends a card with **Approve** and **Reject** buttons privately to each person who can grant it: an ephemeral message in the chat the request came from, which only that person sees, or a message in their DM with the app when they are not in that chat. Nobody else sees the card. Only agents on the Pi and Grok providers ask. On Claude and Codex, a shell command outside the ceiling is refused at once, and on every provider a `ravi` command group outside it is refused without asking.
+When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-- A person can grant a request when their Slack user is linked to their contact on this instance and their capabilities cover it, or they have `admin:system:*` (your `permission-owner` tag).
-- When nobody can grant it, no card is sent and the request is refused at once, with that reason. Link your Slack user to your contact to receive the cards.
-- An approved command runs, and the approval lasts for that turn. For recurring access, add the executable to the agent's ceiling.
-- Only clicks count; reactions and text replies are ignored.
-- Every click gets a private answer: your card shows the decision, and a click on a card that someone else already decided, that expired, or that you lack the permission for says so.
-- No click within 5 minutes means not approved.
-- Buttons need **Interactivity** on. The daemon sends the cards, so it must read the tokens too (Keychain, or the Vault variables in `~/.ravi/.env`).
-
-At `full-access` few requests need approval. See [Permissions](/guides/permissions).
+Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them. See [Permissions](/guides/permissions).
 
 ## Control Ravi from Slack
 
@@ -361,7 +353,7 @@ ravi channels status                               # health: ready ... connected
 1. **DM.** In the app's Messages tab, send `hi`; the agent answers. Ask it to run `ravi agents list`; it runs, because you are the owner.
 2. **Channel.** In the routed channel, send `@Ravi hi`. The answer appears at the channel root.
 3. **Thread.** Reply in a thread under that answer. The agent answers in the thread, and `ravi sessions list --agent main` shows a new session for the thread: its name contains `-t-` followed by the thread timestamp without the dot, and its key ends in `:thread:<ts>`.
-4. **Ceiling.** Lower the ceiling with `ravi agents permissions main bootstrap` (it applies at once) and ask the agent in the DM to run `uname -a`. The command is refused, because `uname` is outside `bootstrap` (on Pi or Grok, Ravi first sends you a private card with **Approve** and **Reject**; click **Reject**). Restore it with `ravi agents permissions main full-access --execute`.
+4. **Ceiling.** Lower the ceiling with `ravi agents permissions main bootstrap` (it applies at once) and ask the agent in the DM to run `uname -a`. The command is refused at once, because `uname` is outside `bootstrap`; no card is sent. Restore it with `ravi agents permissions main full-access --execute`.
 
 ## If it does not answer
 
@@ -374,6 +366,6 @@ ravi channels status                               # health: ready ... connected
 - **Approve does nothing:** Interactivity is off in the Slack app.
 - **`/ravi` fails in Slack or shows nothing:** the command is not registered on that app, the runner is not connected, or the command came from a workspace this instance does not serve. `ravi channels logs` names the refusal ([Control Ravi from Slack](#control-ravi-from-slack)).
 - **The Home tab stays empty or loading:** subscribe the `app_home_opened` event and turn on the Home Tab (step 1), reinstall the app, run `ravi channels restart`, then open the tab again.
-- **No approval card arrives and the request is refused:** nobody who can grant it has their Slack user linked to their contact on `slack-main`. Check with `ravi contacts check <your contact>` (see [Approvals](#approvals)).
+- **A command is refused with a reason that names a capability the agent does not hold:** the agent's ceiling does not cover it. Add the capability ahead of time (see [Approvals](#approvals)).
 
 More in [Troubleshooting](/guides/troubleshooting).

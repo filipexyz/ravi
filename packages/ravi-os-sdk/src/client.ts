@@ -4360,7 +4360,7 @@ export class RaviClient {
   };
 
   readonly context = {
-    /** Request approval and extend the current runtime context if approved */
+    /** Check a capability on the current runtime context: refused when missing, nobody is asked */
     authorize: async (permission: string, objectType: string, objectId: string): Promise<ContextAuthorizeReturn> => {
       return this.transport.call({
         groupSegments: ["context"],
