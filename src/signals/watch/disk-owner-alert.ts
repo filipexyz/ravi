@@ -4,7 +4,6 @@ import {
   type DiskBand,
   type DiskThresholds,
   classifyDiskFree,
-  diskBandRank,
   formatGib,
   resolveDiskThresholds,
 } from "../../runtime/disk-space.js";
@@ -23,19 +22,24 @@ import { probeSignal } from "../probes.js";
 const log = logger.child("signals:disk-owner-alert");
 
 /**
- * The last notice the owner got about disk space, plus what the disk did since:
- * `{"band","day","at","below","dips","minFreeBytes"}`. Never cleared: a recovery only
- * flips `below` to false, so a disk that bounces around the warn line cannot reopen an
- * episode on every dip (05/12: 14.77 <-> 20.57 GiB alerted every time). Durable across
- * restarts. A bare timestamp (the format before bands) reads as a warn notice.
+ * What the owner was told about disk space and what the disk did since:
+ * `{"notified":{"warn","critical"},"seenAt","rev","below","dips","minFreeBytes"}`. Never cleared:
+ * a recovery only flips `below` to false, so a disk that bounces around the warn line cannot
+ * reopen an episode on every dip (05/12: 14.77 <-> 20.57 GiB alerted every time). Durable across
+ * restarts. The markers before this one (`{"band","day","at"}` and a bare timestamp, a warn notice)
+ * still read. There is no calendar day anywhere: a band speaks again only after an elapsed interval.
  */
 export const DISK_OWNER_ALERT_SETTING = "signals.disk.owner_alert_at";
 
+export type DiskNoticeBand = Exclude<DiskBand, "ok">;
+
 export interface DiskOwnerNoticeState {
-  band: Exclude<DiskBand, "ok">;
-  /** UTC day (YYYY-MM-DD) of the notice. */
-  day: string;
-  at: number;
+  /** When each band was last told to the owner (the highest clock the sweep trusted at that moment). */
+  notified: Partial<Record<DiskNoticeBand, number>>;
+  /** The highest clock any sweep trusted: a later sample with an older clock is read as this one. */
+  seenAt?: number;
+  /** Bumped on every save; a state kept in memory is valid only while the database still holds the rev it came from. */
+  rev?: number;
   /** True from the drop under the warn band until free space is back above the recovery edge. */
   below?: boolean;
   /** Times the disk fell under the warn band again since the last notice. */
@@ -44,8 +48,8 @@ export interface DiskOwnerNoticeState {
   minFreeBytes?: number;
 }
 
-/** Same band again needs this long since the last notice (and a new UTC day while still short). */
-export const DISK_OWNER_SAME_BAND_MIN_GAP_MS = 6 * 3_600_000;
+/** The same band speaks again only after this much elapsed time since it last spoke. */
+export const DISK_OWNER_SAME_BAND_MIN_GAP_MS = 24 * 3_600_000;
 
 /**
  * Free space that ends an episode: a third above the warn band (15 -> 20 GiB). Between the
@@ -79,78 +83,122 @@ export interface DiskOwnerAlertInput {
   deliver?: (target: OwnerDirectTarget, text: string) => Promise<void>;
 }
 
-export function utcDay(now: number): string {
-  return new Date(now).toISOString().slice(0, 10);
-}
-
 export function readDiskOwnerNoticeState(raw: string | null | undefined): DiskOwnerNoticeState | null {
   if (!raw || raw.trim() === "") return null;
   const trimmed = raw.trim();
   if (/^\d+$/.test(trimmed)) {
     const at = Number(trimmed);
-    return { band: "warn", day: utcDay(at), at };
+    return { notified: { warn: at }, seenAt: at };
   }
   try {
-    const parsed = JSON.parse(trimmed) as Partial<DiskOwnerNoticeState>;
-    if ((parsed.band === "warn" || parsed.band === "critical") && typeof parsed.day === "string") {
-      const state: DiskOwnerNoticeState = { band: parsed.band, day: parsed.day, at: Number(parsed.at ?? 0) };
-      if (typeof parsed.below === "boolean") state.below = parsed.below;
-      if (typeof parsed.dips === "number" && Number.isFinite(parsed.dips)) state.dips = parsed.dips;
-      if (typeof parsed.minFreeBytes === "number" && Number.isFinite(parsed.minFreeBytes)) {
-        state.minFreeBytes = parsed.minFreeBytes;
-      }
-      return state;
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    const state: DiskOwnerNoticeState = { notified: {} };
+    const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+    const told = parsed.notified as Record<string, unknown> | undefined;
+    if (told && typeof told === "object") {
+      if (finite(told.warn)) state.notified.warn = told.warn;
+      if (finite(told.critical)) state.notified.critical = told.critical;
+    } else if ((parsed.band === "warn" || parsed.band === "critical") && finite(Number(parsed.at))) {
+      // The marker before `notified`: one band and one time.
+      state.notified[parsed.band] = Number(parsed.at);
+    } else {
+      return null;
     }
+    if (finite(parsed.seenAt)) state.seenAt = parsed.seenAt;
+    if (finite(parsed.rev)) state.rev = parsed.rev;
+    if (typeof parsed.below === "boolean") state.below = parsed.below;
+    if (finite(parsed.dips)) state.dips = parsed.dips;
+    if (finite(parsed.minFreeBytes)) state.minFreeBytes = parsed.minFreeBytes;
+    return state;
   } catch {
     // no-cause: An unreadable marker is treated as "never told", so the owner gets the notice again.
   }
   return null;
 }
 
+/** The latest time this band, or a worse one, was told: a critical notice also covers the warn band. */
+function lastToldAt(band: DiskNoticeBand, last: DiskOwnerNoticeState): number | undefined {
+  const times = [last.notified[band]];
+  if (band === "warn") times.push(last.notified.critical);
+  const told = times.filter((value): value is number => value !== undefined);
+  return told.length > 0 ? Math.max(...told) : undefined;
+}
+
+/** The highest clock this state ever trusted. */
+function stateClock(last: DiskOwnerNoticeState | null): number {
+  if (!last) return 0;
+  return Math.max(last.seenAt ?? 0, last.notified.warn ?? 0, last.notified.critical ?? 0);
+}
+
 /**
- * Whether the owner hears about this band now:
- * - the first notice ever;
- * - a worse band than the last notice, at once (a warn notice is followed by at most one critical
- *   notice, and the critical notice is the one that must never wait);
- * - the same band again (or a better one) only after 6 h, and then only on a new UTC day,
- *   whatever the disk did in between: at most one notice per band per UTC day, recovery or not.
+ * Whether the owner hears about this band now, by elapsed time and never by calendar day:
+ * - a band nobody told yet speaks at once, so a worse band (warn -> critical) is never held;
+ * - a band that spoke speaks again only after 24 h, whatever the disk did in between (a disk that
+ *   bounces around the line is one notice a day), and a critical notice also covers the warn band.
+ * `now` must already be the trusted clock (`trustedNow`): it never goes back.
  */
 export function shouldNotifyDiskBand(band: DiskBand, last: DiskOwnerNoticeState | null, now: number): boolean {
   if (band === "ok") return false;
   if (!last) return true;
-  if (diskBandRank(band) > diskBandRank(last.band)) return true;
-  // A sample older than the last notice (a clock that went back: NTP, a resumed VM) has a negative
-  // gap, so it is silent: it can never release a second notice of the same band on the same UTC day.
-  if (now - last.at < DISK_OWNER_SAME_BAND_MIN_GAP_MS) return false;
-  return last.day !== utcDay(now);
+  const toldAt = lastToldAt(band, last);
+  if (toldAt === undefined) return true;
+  return now - toldAt >= DISK_OWNER_SAME_BAND_MIN_GAP_MS;
+}
+
+/** Test hook: forget a state the database refused to take, as a new process would. */
+export function resetDiskOwnerAlertProcessState(): void {
+  unsavedNoticeStates.clear();
 }
 
 /**
- * States the database refused to take (a full disk, a locked file), by state directory. While one
- * is here it is the truth for this process: without it the next sweep would read the old marker and
- * tell the owner the same thing every few minutes. Every sweep retries the write until it lands.
+ * The clock a sweep may trust: the highest of the sample's own clock and the one the state recorded
+ * (every notice and every save records the clock it trusted; a state kept in memory after a failed
+ * save counts too). A sample older than that (NTP, a resumed VM, a time fix) is read as taken at the
+ * recorded one, so it cannot release a notice that already went out.
  */
-const unsavedNoticeStates = new Map<string, DiskOwnerNoticeState>();
+export function trustedNow(now: number, last: DiskOwnerNoticeState | null): number {
+  return Math.max(now, stateClock(last));
+}
 
-function loadNoticeState(): { last: DiskOwnerNoticeState | null; unsaved: boolean } {
+/**
+ * A state the database refused to take (a full disk, a locked file), by state directory, with the
+ * rev the database held when it was made. While the database still holds that rev this is the truth
+ * for the process: without it the next sweep would read the old marker and tell the owner the same
+ * thing every few minutes. A different rev means another process saved since: the database wins.
+ */
+const unsavedNoticeStates = new Map<string, { state: DiskOwnerNoticeState; dbRev: number }>();
+
+interface LoadedNoticeState {
+  last: DiskOwnerNoticeState | null;
+  unsaved: boolean;
+  /** The rev the database holds now (0 when there is no marker). */
+  dbRev: number;
+}
+
+function loadNoticeState(): LoadedNoticeState {
   const persisted = readDiskOwnerNoticeState(dbGetSetting(DISK_OWNER_ALERT_SETTING));
   const key = getRaviStateDir();
   const pending = unsavedNoticeStates.get(key);
-  if (pending && (!persisted || pending.at >= persisted.at)) return { last: pending, unsaved: true };
+  const dbRev = persisted?.rev ?? 0;
+  if (pending && pending.dbRev === dbRev) return { last: pending.state, unsaved: true, dbRev };
   unsavedNoticeStates.delete(key);
-  return { last: persisted, unsaved: false };
+  return { last: persisted, unsaved: false, dbRev };
 }
 
-function saveNoticeState(state: DiskOwnerNoticeState): void {
+function saveNoticeState(state: DiskOwnerNoticeState, dbRev: number, clock: number): void {
   const key = getRaviStateDir();
+  const next: DiskOwnerNoticeState = {
+    ...state,
+    rev: (state.rev ?? 0) + 1,
+    seenAt: Math.max(clock, state.seenAt ?? 0),
+  };
   try {
-    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(next));
     unsavedNoticeStates.delete(key);
   } catch (error) {
     // The owner must still hear about the disk, so a failed save is kept in memory and retried.
-    unsavedNoticeStates.set(key, state);
+    unsavedNoticeStates.set(key, { state: next, dbRev });
     log.error("Could not record the disk notice state; keeping it in memory and retrying", {
-      band: state.band,
       error: errorDiagnostic(error),
     });
   }
@@ -178,11 +226,17 @@ function sameNoticeState(a: DiskOwnerNoticeState, b: DiskOwnerNoticeState): bool
 }
 
 /** Ends the episode only above the recovery edge; between the warn band and the edge nothing changes. */
-function recordRecovery(last: DiskOwnerNoticeState | null, freeBytes: number, thresholds: DiskThresholds): void {
+function recordRecovery(
+  last: DiskOwnerNoticeState | null,
+  dbRev: number,
+  clock: number,
+  freeBytes: number,
+  thresholds: DiskThresholds,
+): void {
   if (!last || last.below === false) return;
   // Strictly above the edge: exactly 20 GiB is still the same episode.
   if (freeBytes <= diskRecoveryEdgeBytes(thresholds)) return;
-  saveNoticeState({ ...last, below: false });
+  saveNoticeState({ ...last, below: false }, dbRev, clock);
 }
 
 const KIND_LABEL: Record<StorageAreaKind, string> = {
@@ -281,14 +335,15 @@ async function defaultMeasureUsage(): Promise<MeasuredStorageArea[]> {
  * Disk-full is the one condition that must reach a person even when the
  * signals system is off: a full disk stalls every turn and the owner hears
  * nothing. The bands are absolute free space (`disk.warn_free_gib`, default
- * 15; `disk.critical_free_gib`, default 5). The owner hears when it first drops
- * into a band, at once when it gets worse, and at most once per band per UTC day
- * (and never twice within 6 h) while it stays short or bounces around the warn
- * line, recovery or not: an episode ends only above the recovery edge (a third above the warn band),
- * and the dips in between are counted into the next notice. No model in the path.
+ * 15; `disk.critical_free_gib`, default 5). The owner hears when a band first
+ * speaks (a worse band at once) and then at most once per band every 24 h of
+ * trusted clock, while it stays short or bounces around the warn line, recovery
+ * or not: an episode ends only above the recovery edge (a third above the warn
+ * band), and the dips in between are counted into the next notice. No calendar
+ * day, no model in the path.
  */
 export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promise<DiskOwnerAlertResult> {
-  const now = input.now ?? Date.now();
+  const sampleNow = input.now ?? Date.now();
   const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
   const result = probe("host.disk");
   if (result.error) return { id: "signals.watch.disk.owner", notified: false, error: result.error };
@@ -301,16 +356,17 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   const band = classifyDiskFree(freeBytes, thresholds);
   const value = Number.isFinite(freePct) ? freePct : undefined;
   const base = { id: "signals.watch.disk.owner" as const, ...(value !== undefined ? { value } : {}), band };
-  const { last, unsaved } = loadNoticeState();
-  if (last && unsaved && input.execute) saveNoticeState(last);
+  const { last, unsaved, dbRev } = loadNoticeState();
+  const now = trustedNow(sampleNow, last);
+  if (last && unsaved && input.execute) saveNoticeState(last, dbRev, now);
   if (band === "ok") {
     // The episode ends only above the recovery edge, not at the warn line.
-    if (input.execute) recordRecovery(last, freeBytes, thresholds);
+    if (input.execute) recordRecovery(last, dbRev, now, freeBytes, thresholds);
     return { ...base, notified: false, skipped: "above_threshold" };
   }
   const tracked = last ? trackDiskObservation(last, freeBytes) : null;
   if (last && tracked && input.execute && !sameNoticeState(last, tracked)) {
-    saveNoticeState(tracked);
+    saveNoticeState(tracked, dbRev, now);
   }
   if (!shouldNotifyDiskBand(band, tracked, now)) {
     return { ...base, notified: false, skipped: "already_notified" };
@@ -349,14 +405,14 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
     return { ...base, notified: false, error: failures.join("; ") };
   }
   const state: DiskOwnerNoticeState = {
-    band,
-    day: utcDay(now),
-    at: now,
+    ...(tracked ?? { notified: {} }),
+    notified: { ...(tracked?.notified ?? {}), [band]: now },
     below: true,
     dips: 0,
     // The next summary counts what happens after this notice, never the sample it just told.
   };
-  saveNoticeState(state);
+  delete state.minFreeBytes;
+  saveNoticeState(state, dbRev, now);
   return { ...base, notified: true };
 }
 
@@ -369,12 +425,12 @@ export function clearDiskOwnerAlertOnRecovery(
   input: Pick<DiskOwnerAlertInput, "execute" | "probe" | "thresholds"> = {},
 ): void {
   if (!input.execute) return;
-  const { last } = loadNoticeState();
+  const { last, dbRev } = loadNoticeState();
   if (!last || last.below === false) return;
   const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
   const result = probe("host.disk");
   if (result.error) return;
   const freeBytes = Number(result.fields.free_bytes);
   if (!Number.isFinite(freeBytes)) return;
-  recordRecovery(last, freeBytes, input.thresholds ?? resolveDiskThresholds());
+  recordRecovery(last, dbRev, trustedNow(Date.now(), last), freeBytes, input.thresholds ?? resolveDiskThresholds());
 }

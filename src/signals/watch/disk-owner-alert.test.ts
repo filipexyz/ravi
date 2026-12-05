@@ -6,7 +6,12 @@ import * as routerDb from "../../router/router-db.js";
 import { closeRouterDb, dbGetSetting, dbSetSetting } from "../../router/router-db.js";
 import type { OwnerDirectTarget } from "../../knowledge/owner.js";
 import { tickSignals } from "../tick.js";
-import { DISK_OWNER_ALERT_SETTING, runDiskOwnerAlert, shouldNotifyDiskBand } from "./disk-owner-alert.js";
+import {
+  DISK_OWNER_ALERT_SETTING,
+  resetDiskOwnerAlertProcessState,
+  runDiskOwnerAlert,
+  shouldNotifyDiskBand,
+} from "./disk-owner-alert.js";
 
 const GIB = 1024 ** 3;
 const noUsage = async () => [];
@@ -100,11 +105,13 @@ describe("disk owner alert with signals off", () => {
     });
     expect(sent).toHaveLength(2);
 
-    // Still short the next day: one reminder for the day.
-    await tickSignals({ execute: true, now: now + day, probe: diskProbe(9) as never, notifyOwner, measureDiskUsage });
+    // 24 h after the first warn notice the critical one (11:00) still covers the warn band; 24 h after
+    // that (next day 11:00) the owner hears one reminder.
+    const day2 = now + day + 2 * 3_600_000;
+    await tickSignals({ execute: true, now: day2, probe: diskProbe(9) as never, notifyOwner, measureDiskUsage });
     await tickSignals({
       execute: true,
-      now: now + day + 60_000,
+      now: day2 + 60_000,
       probe: diskProbe(9) as never,
       notifyOwner,
       measureDiskUsage,
@@ -114,14 +121,14 @@ describe("disk owner alert with signals off", () => {
     // Recovered above the edge, then short again minutes later: the same bounce, not a new notice.
     await tickSignals({
       execute: true,
-      now: now + day + 120_000,
+      now: day2 + 120_000,
       probe: diskProbe(40) as never,
       notifyOwner,
       measureDiskUsage,
     });
     await tickSignals({
       execute: true,
-      now: now + day + 180_000,
+      now: day2 + 180_000,
       probe: diskProbe(13) as never,
       notifyOwner,
       measureDiskUsage,
@@ -131,14 +138,14 @@ describe("disk owner alert with signals off", () => {
     // Recovered again and short again 7 h later, still the same UTC day: still one notice for the day.
     await tickSignals({
       execute: true,
-      now: now + day + 3_600_000,
+      now: day2 + 3_600_000,
       probe: diskProbe(40) as never,
       notifyOwner,
       measureDiskUsage,
     });
     await tickSignals({
       execute: true,
-      now: now + day + 7 * 3_600_000,
+      now: day2 + 7 * 3_600_000,
       probe: diskProbe(13) as never,
       notifyOwner,
       measureDiskUsage,
@@ -148,7 +155,7 @@ describe("disk owner alert with signals off", () => {
     // The next day: one notice that says how many times it fell in between.
     await tickSignals({
       execute: true,
-      now: now + 2 * day,
+      now: day2 + day,
       probe: diskProbe(13) as never,
       notifyOwner,
       measureDiskUsage,
@@ -388,25 +395,166 @@ describe("disk owner alert with signals off", () => {
     expect(sent[2]).not.toContain("vezes");
   });
 
-  it("a clock that goes back over midnight UTC does not release a second critical of the day (review B1)", async () => {
+  it("a clock that goes back never releases a second notice (review B1, decision: elapsed time, no calendar day)", async () => {
     const sent: string[] = [];
     const notifyOwner = async (text: string) => {
       sent.push(text);
       return true;
     };
-    const tick = (at: number) =>
-      tickSignals({ execute: true, now: at, probe: diskProbe(3) as never, notifyOwner, measureDiskUsage: noUsage });
-    await tick(Date.UTC(2026, 11, 5, 17, 0, 0));
-    await tick(Date.UTC(2026, 11, 6, 0, 1, 0));
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    // Two minutes back over midnight UTC, in the same process.
+    await tick(Date.UTC(2026, 11, 5, 23, 59, 0), 3);
+    await tick(Date.UTC(2026, 11, 6, 0, 1, 0), 3);
+    await tick(Date.UTC(2026, 11, 5, 23, 57, 0), 3);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("the review sequence, one new process per sample, notifies once in 24 h (review B1)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    for (const [at, gib] of [
+      [Date.UTC(2026, 11, 5, 17, 0, 0), 3],
+      [Date.UTC(2026, 11, 6, 0, 1, 0), 14],
+      [Date.UTC(2026, 11, 5, 23, 59, 0), 3],
+      [Date.UTC(2026, 11, 6, 6, 2, 0), 14],
+      [Date.UTC(2026, 11, 6, 6, 3, 0), 3],
+    ] as const) {
+      resetDiskOwnerAlertProcessState();
+      await tick(at, gib);
+    }
+    expect(sent).toHaveLength(1);
+    // 24 h of trusted clock after the critical it speaks again.
+    resetDiskOwnerAlertProcessState();
+    await tick(Date.UTC(2026, 11, 6, 17, 1, 0), 3);
     expect(sent).toHaveLength(2);
-    // Two minutes back, on the previous UTC day: the same disk, no new notice.
-    await tick(Date.UTC(2026, 11, 5, 23, 59, 0));
+  });
+
+  it("records the clock a save trusted and reads an older sample as that one (review B1)", async () => {
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(gib) as never,
+        notifyOwner: async () => true,
+        measureDiskUsage: noUsage,
+      });
+    const marker = () =>
+      JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+        seenAt: number;
+        notified: { warn?: number; critical?: number };
+      };
+    await tick(start, 14);
+    // A silent sweep that only moves the minimum saves the clock it saw.
+    await tick(start + 3_600_000, 12);
+    expect(marker().seenAt).toBe(start + 3_600_000);
+    // 30 minutes after the notice the clock reads half an hour before the last save: still trusted at 10:00.
+    resetDiskOwnerAlertProcessState();
+    await tick(start + 1_800_000, 3);
+    expect(marker().notified.critical).toBe(start + 3_600_000);
+    expect(marker().notified.warn).toBe(start);
+  });
+
+  it("reads a bare timestamp as a warn notice at that time", async () => {
+    const sent: string[] = [];
+    const at = Date.UTC(2026, 11, 2, 9, 0, 0);
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, String(at));
+    const run = (offset: number) =>
+      runDiskOwnerAlert({
+        execute: true,
+        now: at + offset,
+        probe: diskProbe(14) as never,
+        measureUsage: noUsage,
+        notifyOwner: async (text: string) => {
+          sent.push(text);
+          return true;
+        },
+      });
+    await run(3_600_000);
+    expect(sent).toHaveLength(0);
+    await run(24 * 3_600_000);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reads the marker before bands: one band, one time, no day", async () => {
+    const sent: string[] = [];
+    const at = Date.UTC(2026, 11, 2, 9, 0, 0);
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify({ band: "critical", day: "2026-12-02", at }));
+    const run = (offset: number, gib: number) =>
+      runDiskOwnerAlert({
+        execute: true,
+        now: at + offset,
+        probe: diskProbe(gib) as never,
+        measureUsage: noUsage,
+        notifyOwner: async (text: string) => {
+          sent.push(text);
+          return true;
+        },
+      });
+    await run(3_600_000, 3);
+    await run(3_600_000, 14);
+    expect(sent).toHaveLength(0);
+    await run(24 * 3_600_000, 3);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a clock that goes back after a warn notice still sends the critical at once, once (review B1)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    await tick(start - 2 * 60_000, 3);
+    await tick(start - 60_000, 3);
+    await tick(start, 3);
     expect(sent).toHaveLength(2);
-    // Hours later on the new day the clock is past the 6 h gap again, and only then it speaks.
-    await tick(Date.UTC(2026, 11, 6, 6, 2, 0));
+    expect(sent[1]).toContain("Disco CRÍTICO");
+    const told = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+      notified: { warn?: number; critical?: number };
+    };
+    // The critical is recorded at the trusted clock (09:00), not at the sample's 08:58; the warn stays.
+    expect(told.notified).toEqual({ warn: start, critical: start });
+  });
+
+  it("a failing save and a clock that goes back send one critical, then save it (review B4)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    const marker = () =>
+      JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+        notified: { warn?: number; critical?: number };
+      };
+    await tick(start, 14);
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_CONSTRAINT_TRIGGER: refused");
+    });
+    try {
+      await tick(start - 2 * 60_000, 3);
+      await tick(start - 60_000, 3);
+      await tick(start, 3);
+      expect(sent).toHaveLength(2);
+      expect(marker().notified.critical).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    await tick(start + 60_000, 3);
     expect(sent).toHaveLength(2);
-    await tick(Date.UTC(2026, 11, 7, 0, 5, 0));
-    expect(sent).toHaveLength(3);
+    expect(marker().notified.critical).toBe(start);
   });
 
   it("keeps the notice state in memory while the marker cannot be written, and saves it when it can (review B4)", async () => {
@@ -428,14 +576,20 @@ describe("disk owner alert with signals off", () => {
       await tick(start + 20 * 60_000, 3);
       await tick(start + 30 * 60_000, 3);
       expect(sent).toHaveLength(2);
-      expect((JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { band: string }).band).toBe("warn");
+      expect(
+        (JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { notified: { critical?: number } }).notified
+          .critical,
+      ).toBeUndefined();
     } finally {
       spy.mockRestore();
     }
     // The write works again: the next sweep saves the pending state, still without a new notice.
     await tick(start + 40 * 60_000, 3);
     expect(sent).toHaveLength(2);
-    expect((JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { band: string }).band).toBe("critical");
+    expect(
+      (JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { notified: { critical?: number } }).notified
+        .critical,
+    ).toBe(start + 10 * 60_000);
     await tick(start + 50 * 60_000, 3);
     expect(sent).toHaveLength(2);
   });
@@ -462,11 +616,14 @@ describe("disk owner alert with signals off", () => {
     // The CLI (another process) saved a newer, recovered marker meanwhile.
     dbSetSetting(
       DISK_OWNER_ALERT_SETTING,
-      JSON.stringify({ band: "critical", day: "2026-12-05", at: start + 20 * 60_000, below: false, dips: 0 }),
+      JSON.stringify({ notified: { critical: start + 20 * 60_000 }, rev: 7, below: false, dips: 0 }),
     );
     await tick(start + 25 * 60_000, 3);
-    const marker = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { dips: number; at: number };
-    expect(marker.at).toBe(start + 20 * 60_000);
+    const marker = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+      dips: number;
+      notified: { critical?: number };
+    };
+    expect(marker.notified.critical).toBe(start + 20 * 60_000);
     expect(marker.dips).toBe(1);
   });
 
@@ -521,30 +678,24 @@ describe("disk owner alert with signals off", () => {
     expect(sent[0]).toContain("Nunca apague `~/.ravi/jetstream`");
   });
 
-  it("decides by band, gap and episode", () => {
+  it("decides by band and elapsed time, never by calendar day", () => {
     const h = 3_600_000;
     const at = Date.UTC(2026, 11, 2, 9, 0, 0);
-    const warn = { band: "warn" as const, day: "2026-12-02", at };
-    // Same band, same day: quiet. Worse band: at once, the critical notice never waits.
-    expect(shouldNotifyDiskBand("warn", warn, at + 7 * h)).toBe(false);
+    const warn = { notified: { warn: at } };
+    const critical = { notified: { warn: at, critical: at + h } };
+    // A band that spoke is quiet for 24 h; a worse band nobody told speaks at once.
+    expect(shouldNotifyDiskBand("warn", warn, at + 23 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("warn", warn, at + 24 * h)).toBe(true);
     expect(shouldNotifyDiskBand("critical", warn, at + 60_000)).toBe(true);
-    // A clock that went back never releases a second notice of the same band, nor delays a worse one.
-    expect(shouldNotifyDiskBand("critical", warn, at - h)).toBe(true);
-    expect(shouldNotifyDiskBand("warn", warn, at - 7 * h)).toBe(false);
-    expect(shouldNotifyDiskBand("critical", { ...warn, band: "critical" }, at - 25 * h)).toBe(false);
-    // A better band than the last notice never speaks on the same day.
-    expect(shouldNotifyDiskBand("warn", { ...warn, band: "critical" }, at + 7 * h)).toBe(false);
-    // New day: needs 6 h too (23:50 -> 00:10 is not a daily reminder).
-    const late = { band: "warn" as const, day: "2026-12-02", at: Date.UTC(2026, 11, 2, 23, 50, 0) };
+    // 23:50 -> 00:10 is not a daily reminder: no midnight in the rule.
+    const late = { notified: { warn: Date.UTC(2026, 11, 2, 23, 50, 0) } };
     expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 0, 10, 0))).toBe(false);
-    expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 6, 0, 0))).toBe(true);
-    // A confirmed recovery buys no second notice of the band the same day, critical included.
-    expect(shouldNotifyDiskBand("warn", { ...warn, below: false }, at + 7 * h)).toBe(false);
-    const critical = { ...warn, band: "critical" as const };
-    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 7 * h)).toBe(false);
-    expect(shouldNotifyDiskBand("critical", { ...critical, below: true }, at + 7 * h)).toBe(false);
-    expect(shouldNotifyDiskBand("critical", critical, at + 16 * h)).toBe(true);
-    expect(shouldNotifyDiskBand("critical", critical, at + 7 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("warn", late, Date.UTC(2026, 11, 3, 23, 50, 0))).toBe(true);
+    // A critical notice also covers the warn band; a recovery in between buys nothing.
+    expect(shouldNotifyDiskBand("warn", critical, at + 24 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("warn", { ...critical, below: false }, at + 24 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", { ...critical, below: false }, at + 24 * h)).toBe(false);
+    expect(shouldNotifyDiskBand("critical", critical, at + 25 * h)).toBe(true);
     expect(shouldNotifyDiskBand("ok", null, at)).toBe(false);
     expect(shouldNotifyDiskBand("warn", null, at)).toBe(true);
   });

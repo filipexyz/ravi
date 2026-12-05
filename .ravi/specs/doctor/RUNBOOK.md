@@ -46,19 +46,23 @@ The bands are absolute free space on the disk that holds `~/.ravi`:
 `disk.warn_free_gib` (default 15) and `disk.critical_free_gib` (default 5),
 both set with `ravi settings set`. The same bands drive:
 
-- the owner notice (`signals.watch.disk.owner`): one direct message when the
-  disk first drops into a band, one at once when it gets worse (warn ->
-  critical), and otherwise at most one per band per UTC day (never twice
-  within 6 h) while it stays short or bounces around the warn line, whatever
-  it recovered in between. An episode ends only when free space is strictly
+- the owner notice (`signals.watch.disk.owner`): one direct message when a band
+  first speaks (a worse band, warn -> critical, speaks at once) and then at most
+  one per band every 24 h of elapsed time, whatever the disk recovered in
+  between; a critical notice also covers the warn band. No calendar day and no
+  midnight: the clock the rule trusts never goes back (a sample older than the
+  last save or notice is read as taken at that one), so a clock fix cannot
+  release a second notice. An episode ends only when free space is strictly
   above a third over the warn band (20 GiB by default; exactly 20 GiB does not
   end it). Dips under the warn band after a recovery are counted and folded
   into the next notice ("fell once / N times since the last notice, minimum
-  Y"); the count and the minimum start again after every delivered notice. It
-  names what uses the disk and which areas must never be deleted. Marker:
-  `signals.disk.owner_alert_at`, never cleared
-  (`{"band","day","at","below","dips","minFreeBytes"}`; the old
-  `{"band","day","at"}` and a bare timestamp still read).
+  Y"); the count and the minimum start again after every delivered notice. A
+  notice state the database refuses to save (full disk) is kept in memory and
+  retried every sweep, valid while the database still holds the `rev` it came
+  from. It names what uses the disk and which areas must never be deleted.
+  Marker: `signals.disk.owner_alert_at`, never cleared
+  (`{"notified":{"warn","critical"},"seenAt","rev","below","dips","minFreeBytes"}`;
+  the old `{"band","day","at"}` and a bare timestamp still read).
 - the heavy-command guard: in the critical band, commands that write a lot
   (`bun install`, `bun test`, `bun run test|build`, `npm|pnpm|yarn install`,
   `git clone`, `git worktree add`, `docker build|pull`, `terraform init`,
