@@ -22,24 +22,23 @@ Once per Slack app, at api.slack.com/apps (the reference manifest in
 `docs/channels/slack.mdx` has them):
 
 1. **Interactivity & Shortcuts:** with Interactivity on, **Create New Shortcut**,
-   **On messages**, three times, with these callback IDs (the names are only what
-   people read in the "..." menu):
-   - `ravi_status_thread` ("Ravi: status da thread")
-   - `ravi_close_thread` ("Ravi: fechar a thread")
-   - `ravi_stop_thread` ("Ravi: parar a thread")
+   **On messages**, once, with this callback ID (the name is only what people read
+   in the "..." menu): `ravi_status_thread` ("Ravi: status da thread"). A shortcut
+   created before for closing or stopping a thread (`ravi_close_thread`,
+   `ravi_stop_thread`) can be deleted: a tap on it answers with the typed command
+   and does nothing else.
 2. Reinstall the app when Slack asks (a new shortcut may need it).
 3. `ravi channels restart`: from this release the runner publishes the callback id
    of a shortcut, and the daemon answers it.
 
 Check: open the "..." menu of any message in a Ravi thread, pick **Ravi: status
-da thread**. A card only you see appears in the thread with its state. Then
-**Ravi: fechar a thread**: a card asks first; Cancelar changes nothing.
+da thread**. A card only you see appears in the thread with its state.
 
 ### A shortcut shows nothing
 
 - The thread has no replies yet: Slack shows an ephemeral message in a thread only
-  once it has some. Use `/ravi status <thread>` or the buttons on the thread's card.
-- The shortcut is not in the app, or its callback ID is not one of the three: Slack
+  once it has some. Use `/ravi status <thread>`.
+- The shortcut is not in the app, or its callback ID is not `ravi_status_thread`: Slack
   runs it and Ravi ignores it. `ravi channels logs` shows nothing for an id Ravi
   does not read; check the ID at api.slack.com/apps.
 - "I don't recognize you": the same as for `/ravi`, link the Slack user to a contact.
