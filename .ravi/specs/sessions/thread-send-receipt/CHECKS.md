@@ -84,3 +84,10 @@ normative: false
 - `normalizeSql` ends on any input: every branch moves the index forward, and text past `SQL_INPUT_LIMIT` (64 KiB) is
   withheld before any scan; unclosed, lone and repeated tokens near the limit finish in linear time. Mutant killed:
   the input limit removed.
+- Round after `be47bc32` (Codex B1, B2, B4): the input limit counts UTF-8 bytes (65,536 read, 65,537 withheld, with
+  ASCII, `é`, `€` and `😀` padding); termination is proved by counted work (`normalizeSqlCounted` steps at most one per
+  unit plus one, for twelve hostile shapes with their exact output), with a progress guard and a work budget inside
+  the loop; the call site at error level is checked by structure, so `a` + U+0301 and `duas..partes` keep file and
+  line on warning and error lines through the real router and logger. Mutants killed: bytes not counted; `>=` at the
+  limit; a branch that does not advance (with and without the progress guard); the old character list at error
+  level; no segment check. Equivalent mutant: a budget of one turn per unit (the pass never needs more).

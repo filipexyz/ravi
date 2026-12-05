@@ -133,3 +133,46 @@ describe("a $ parameter next to a string holding the same text (security review 
     }
   });
 });
+
+describe("call sites under valid names that look odd (Codex review of be47bc32, B2)", () => {
+  it("are named on the warning and on the error line, by the real router and logger", async () => {
+    const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { QUERY_PACKAGE_ROOT } = await import("../db/query-time-window.js");
+    const base = join(QUERY_PACKAGE_ROOT, "src", "router", `.callsite-fixture-${process.pid}`);
+    // a + U+0301 (combining acute, as macOS writes it), `..` inside a name, and a plain control.
+    const dirs = ["normal", "área", "duas..partes"];
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    try {
+      for (const dir of dirs) {
+        mkdirSync(join(base, dir), { recursive: true });
+        writeFileSync(
+          join(base, dir, "lookup.ts"),
+          // Not a tail call: JSC drops the frame of a function whose last act is the call.
+          'import { getDb } from "../../router-db.js";\nexport function lookup() { getDb().exec("SELECT 1"); return 1; }\n',
+        );
+      }
+      for (const dir of dirs) {
+        const { lookup } = (await import(join(base, dir, "lookup.ts"))) as { lookup: () => void };
+        const expected = `at=src/router/.callsite-fixture-${process.pid}/${dir}/lookup.ts:2`;
+        for (const step of [400, 6_000]) {
+          let reads = 0;
+          const start = realNow();
+          Date.now = () => start + step * reads++;
+          lookup();
+          Date.now = realNow;
+          const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+          expect(line).toContain(step >= 5_000 ? "very slow db query" : "slow db query");
+          expect(line.normalize("NFD")).toContain(expected.normalize("NFD"));
+        }
+      }
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
