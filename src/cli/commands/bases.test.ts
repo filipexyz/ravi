@@ -29,6 +29,7 @@ const {
   BasesChartsCommands,
   subscriptionEventTypes,
   subscriptionTriggerFilter,
+  withImportProgress,
 } = await import("./bases.js");
 const { ContractError } = await import("../agent-contract.js");
 const { getReturnsMetadata } = await import("../decorators.js");
@@ -498,6 +499,21 @@ describe("ravi bases rows import", () => {
     expect(error).toMatchObject({ code: "PAYLOAD_INVALID", exitCode: 2 });
     expect(JSON.parse(output).error.issues[0]).toMatchObject({ path: ["rows", 2, "amount"] });
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
+  });
+});
+
+describe("the import progress wrapper keeps what the Console said about the failure", () => {
+  it("keeps the named-reason fact and the Console's own code, and adds the progress", () => {
+    const original = new CloudAuthError("PAYLOAD_INVALID", "Batch rejected", {
+      status: 422,
+      consoleNamedReason: true,
+      consoleCode: "A_NEW_CONSOLE_CODE",
+    });
+    const wrapped = withImportProgress(original, { batch: 2 });
+    expect(wrapped.consoleNamedReason).toBe(true);
+    expect(wrapped.consoleCode).toBe("A_NEW_CONSOLE_CODE");
+    expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
+    expect(wrapped.status).toBe(422);
   });
 });
 

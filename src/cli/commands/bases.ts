@@ -3060,7 +3060,7 @@ function normalizeChartBody(input: BasesJsonObject): BasesJsonObject {
   return input;
 }
 
-function withImportProgress(error: CloudAuthError, progress: Record<string, unknown>): CloudAuthError {
+export function withImportProgress(error: CloudAuthError, progress: Record<string, unknown>): CloudAuthError {
   return new CloudAuthError(error.code, error.message, {
     status: error.status,
     issues: error.issues,

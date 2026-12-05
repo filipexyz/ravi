@@ -39,8 +39,9 @@
   a length cap on the reason, the stamp read or relayed on a code outside the six,
   the stamp kept as a control field or on a non-`true` value, the wrappers
   (`withTurnLinkFlow`, `withImportProgress`) dropping `consoleNamedReason` or
-  `consoleCode`, the Bases and Library adapters putting the HTTP message back as
-  title, and a `details` of a Console response carrying the stamp. Surviving by design: none known.
+  `consoleCode` (each field has its own test), the Bases adapter putting the HTTP
+  message back as title, the Library conflict carrying the stamp over the Console's own
+  words, and a `details` of a Console response carrying the stamp. Surviving by design: none known.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.

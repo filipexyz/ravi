@@ -382,8 +382,17 @@ carries no stamp changes nothing. The stamp is written only by the CLI: it is re
 six refusal codes alone (one list shared by the producer and the reader), it is exactly the
 boolean `true` on the local envelope (it is not a control field copied from `details`), a
 `details` object that came from a Console response never carries it (`CloudAuthError`
-drops it), and the adapters that rewrite a refusal's title (Bases, the Library conflict)
-keep the shared projection's title when it is present. The wrappers that rebuild a
+drops it), and the Bases adapter keeps the shared projection's title when the stamp is
+present. The Library conflict is the one adapter that keeps the Console's own words: when
+this side has no copy sentence for the reason (`libraryConflictCopy` returns no `message`;
+that is every reason outside `stale_base`, `unchanged`, `slug_taken_in_org`,
+`slug_taken_in_project`, `slug_reserved`, `proposal_closed`, `not_published`,
+`agent_out_of_scope`, `no_installation`, `same_installation` and `not_accepting`, a reason
+of the shared catalog such as `slug_unavailable` included) and the sanitized Console message
+is usable, the title is the Console's, and the stamp does not travel with that envelope, so the
+gateway reads it exactly as it always did. When the reason has a copy sentence the title is
+the CLI's own and the stamp stays; when the Console message is not usable the title is the
+shared projection's and the stamp stays. The wrappers that rebuild a
 `CloudAuthError` keep `consoleNamedReason` and `consoleCode`. The message of the HTTP
 response decides nothing for a projected refusal: it is neither the title, nor a
 source of issues, nor a reason to omit the marker (a response message can start
