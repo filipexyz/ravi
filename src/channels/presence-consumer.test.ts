@@ -341,6 +341,106 @@ describe("channel presence consumer", () => {
     expect(calls).toEqual(["slow:true", "fast:true", "slow:false"]);
   });
 
+  it("never clears the shown indicator for an active request the channel cannot show (05/12 12:35Z)", async () => {
+    const calls: Array<{ active: boolean; reason?: string; anchor?: string }> = [];
+    const adapter: NativePresenceDelivery = {
+      channelId: "slack",
+      supports: (target) => target.channel === "slack",
+      canShow: (target) => Boolean(target.sourceMessageId ?? target.statusAnchorMessageId ?? target.threadId),
+      sendPresence: async (request) => {
+        calls.push({ active: request.active, reason: request.reason, anchor: request.target.sourceMessageId });
+        return {
+          provider: "slack",
+          status: request.target.sourceMessageId ? ("active" as const) : ("skipped" as const),
+        };
+      },
+    };
+    const presenceState = { activeTargetsBySession: new Map() };
+    const anchored = { channel: "slack", accountId: "ravi-slack", chatId: "C123", sourceMessageId: "owner-msg" };
+    const anchorless = { channel: "slack", accountId: "ravi-slack", chatId: "C123" };
+
+    // The owner's message lights the indicator under it.
+    await processChannelPresenceRequest(
+      {
+        channelId: "slack",
+        sessionName: "clone",
+        active: true,
+        reason: "runtime-prompt.received",
+        timestamp: 1,
+        target: anchored,
+      },
+      { deliveries: [adapter], presenceState },
+    );
+    // The interrupted turn's renew names no message: it must not wipe the owner's indicator.
+    await processChannelPresenceRequest(
+      {
+        channelId: "slack",
+        sessionName: "clone",
+        active: true,
+        reason: "fallback-renew",
+        timestamp: 2,
+        target: anchorless,
+      },
+      { deliveries: [adapter], presenceState },
+    );
+
+    expect(calls).toEqual([{ active: true, reason: "runtime-prompt.received", anchor: "owner-msg" }]);
+    expect(presenceState.activeTargetsBySession.get("clone")).toMatchObject({ sourceMessageId: "owner-msg" });
+
+    // The stop, even anchorless, still clears what is shown.
+    await processChannelPresenceRequest(
+      {
+        channelId: "slack",
+        sessionName: "clone",
+        active: false,
+        reason: "terminal-stop",
+        timestamp: 3,
+        target: anchorless,
+      },
+      { deliveries: [adapter], presenceState },
+    );
+    expect(calls).toContainEqual({ active: false, reason: "terminal-stop:current-anchor", anchor: "owner-msg" });
+    expect(presenceState.activeTargetsBySession.has("clone")).toBe(false);
+  });
+
+  it("keeps the old replace-anchor order for adapters that do not declare canShow", async () => {
+    const calls: Array<{ active: boolean; anchor?: string }> = [];
+    const adapter: NativePresenceDelivery = {
+      channelId: "whatsapp",
+      supports: (target) => target.channel === "whatsapp",
+      sendPresence: async (request) => {
+        calls.push({ active: request.active, anchor: request.target.sourceMessageId });
+        return { provider: "whatsapp", status: "active" as const };
+      },
+    };
+    const presenceState = { activeTargetsBySession: new Map() };
+    await processChannelPresenceRequest(
+      {
+        channelId: "whatsapp",
+        sessionName: "s",
+        active: true,
+        timestamp: 1,
+        target: { channel: "whatsapp", accountId: "w", chatId: "c", sourceMessageId: "m1" },
+      },
+      { deliveries: [adapter], presenceState },
+    );
+    await processChannelPresenceRequest(
+      {
+        channelId: "whatsapp",
+        sessionName: "s",
+        active: true,
+        timestamp: 2,
+        target: { channel: "whatsapp", accountId: "w", chatId: "c" },
+      },
+      { deliveries: [adapter], presenceState },
+    );
+    expect(calls).toEqual([
+      { active: true, anchor: "m1" },
+      { active: false, anchor: "m1" },
+      { active: true, anchor: undefined },
+    ]);
+  });
+
   it("normalizes native presence subjects", () => {
     expect(subjectForChannelPresence("Slack Connect")).toBe("ravi.channel.presence.slack_connect");
     expect(subjectForChannelPresence("")).toBe("ravi.channel.presence.unknown");

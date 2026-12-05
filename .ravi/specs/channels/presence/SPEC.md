@@ -81,3 +81,7 @@ Adapters MUST project the canonical anchor through the native semantics of each 
 WhatsApp typing/recording/presence behavior MUST be modeled separately from Slack presence because availability, scopes and semantics differ.
 
 Slack assistant thread status is thread-scoped. The Slack adapter MUST call native assistant status APIs with the stable Slack thread timestamp (`threadId` or source/root message) and MUST NOT pass a latest outbound message id as the assistant `thread_ts`, because doing so creates independent status indicators for intermediate assistant messages.
+
+## An active request the channel cannot show
+
+An active presence request for a target the channel cannot show (for Slack: no thread, source message or status anchor to attach the status to) MUST NOT replace the indicator already shown for that session: the channel presence consumer MUST leave the shown anchor and its state untouched and skip the request. Each adapter declares this with `canShow(target)` (core stays channel-agnostic; an adapter that omits it keeps the replace-then-set order). A stop request, anchored or not, still clears what is shown. Why: on 05/12/2026 12:35Z an interrupted turn of a cloned session renewed presence with its own anchorless source; the consumer cleared the status under the owner's message before skipping the anchorless set, so the owner saw no indicator for 2 min 25 s while the session worked.

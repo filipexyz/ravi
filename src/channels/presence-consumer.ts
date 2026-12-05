@@ -114,6 +114,20 @@ export async function processChannelPresenceRequest(
   const state = options.presenceState;
   const currentTarget = state?.activeTargetsBySession.get(request.sessionName);
 
+  // An active request the channel cannot show (no message or thread to anchor it to) must not replace
+  // the indicator already shown: clearing the shown anchor and then skipping the new one leaves the
+  // person with no indicator while the turn runs (05/12 12:35Z, a clone's anchorless renew wiped the
+  // status under the owner's message for 2 min 25 s). It changes nothing; the stop still clears it.
+  if (request.active && adapter.canShow && !adapter.canShow(request.target)) {
+    log.debug("Skipping active presence the channel cannot show; the shown indicator stays", {
+      channelId: request.channelId,
+      sessionName: request.sessionName,
+      reason: request.reason,
+      keptCurrentTarget: Boolean(currentTarget),
+    });
+    return;
+  }
+
   try {
     const cleanupTargets: MessageTarget[] = [];
 
