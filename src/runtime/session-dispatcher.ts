@@ -3791,6 +3791,7 @@ export function runtimeModelBrokerRouteRequiresRestart(
 /** The abort reasons of a session reset: the history is gone, so is a notice waiting to describe it. */
 const SESSION_RESET_ABORT_REASONS: ReadonlySet<string> = new Set([
   "slash_reset",
+  "tui_reset",
   "cli_session_reset",
   "cli_agent_session_reset",
   "cli_interactive_session_reset",

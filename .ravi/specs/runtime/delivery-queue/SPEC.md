@@ -120,7 +120,10 @@ and by its transport address on the other is the same chat.
 
 A waiting notice that is still valid is never pushed out by a newer one. It
 goes only when its turn is taken, when it is 24 hours old, when the session
-resets (manually or automatically, when the context overflows), or when a
+resets (`tui_reset`, `slash_reset`, `cli_session_reset`,
+`cli_agent_session_reset`, `cli_interactive_session_reset`, or automatically
+when the context overflows; a test reads every `*_reset` abort reason in the
+source and requires it in that list), or when a
 person stops a turn of the session (`user_interrupt`, `explicit_abort`,
 `nats_abort_request`, `channel_runtime_interrupt`, `voice_cancel_turn`): the
 provider writes the same cut results for that stop, and a waiting notice
@@ -129,11 +132,14 @@ reclaim collects expired notices of sessions that never come back. At most 64
 surfaces of one session wait at once; past that the newest cut is not recorded
 and the host logs it.
 
-The notice is consumed when the provider takes the turn: its first event for
-the turn that is not `turn.failed` or `turn.interrupted`. A turn that fails to
-prepare, a capacity wait that gives up, or an adapter that fails before
-sending the prompt (a transport that does not open) leaves it waiting, and the
-next turn of that surface carries it. A restart that is not admitted (its limit
+The notice is consumed when the provider takes the turn, and only then: on the
+turn's first event that only a provider holding the prompt emits (`turn.started`,
+model output, a tool or approval event, `turn.complete`). Status, activity and
+raw events, and failures, never consume it: an adapter can report a status while
+it still prepares the send (a Pi context check), and a failure can be the
+rejection of the prompt. A turn that fails to prepare, a capacity wait that
+gives up, or an adapter that fails or is rejected before the provider takes the
+prompt leaves it waiting, and the next turn of that surface carries it. A restart that is not admitted (its limit
 reached) records nothing. Restarts that cut nothing (a model change) carry no
 notice.
 
@@ -157,7 +163,9 @@ spacing, zero-width, soft-hyphen or tag characters, also inside a word;
 full-width letters and brackets; a parenthesis or a colon for the brackets;
 punctuation between or around the words (`,` `.` `;` `-` `_` `*` `~` and quotes);
 Cyrillic and Greek look-alike letters; a missing, decomposed or spacing accent;
-the phrase without the "[Runtime]" prefix. Neutralizing twice is a no-op. The
+the phrase without the "[Runtime]" prefix. The phrase is whole: a letter right
+after it makes another word ("nadar") and the text stays as written.
+Neutralizing twice is a no-op. The
 search MUST be linear in the text length and MUST NOT use a backtracking
 pattern: a contact controls the whole text of a turn, and the search runs in
 the daemon's loop. It folds each character to one skeleton character (or to

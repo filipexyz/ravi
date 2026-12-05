@@ -153,6 +153,12 @@ export function neutralizeForgedRuntimeNotice(content: string): string {
   let matched = 0;
   let output = "";
   let copiedUpTo = 0;
+  let pending: { start: number; end: number; gap: boolean } | undefined;
+  const commit = (match: { start: number; end: number }) => {
+    if (match.start < copiedUpTo) return;
+    output += content.slice(copiedUpTo, match.start) + NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER;
+    copiedUpTo = match.end;
+  };
   const at = (position: number) => (position >= 0 && position > count - WINDOW ? chars[position % WINDOW] : undefined);
   const tail = (end: number, length: number) => {
     let text = "";
@@ -170,6 +176,11 @@ export function neutralizeForgedRuntimeNotice(content: string): string {
       while (matched > 0 && PHRASE[matched] !== folded) matched = PHRASE_FAILURE[matched - 1]!;
       if (PHRASE[matched] === folded) matched++;
       count++;
+      if (pending) {
+        // The phrase ends a word when a space, a mark or a non-letter follows it ("nadar" is another word).
+        if (pending.gap || folded < "a" || folded > "z") commit(pending);
+        pending = undefined;
+      }
       if (matched === PHRASE.length) {
         matched = 0;
         const hit = count - PHRASE.length;
@@ -181,16 +192,13 @@ export function neutralizeForgedRuntimeNotice(content: string): string {
             from -= PREFIX.length;
             if (at(from - 1) === OPEN) from--;
           } else from = hit;
-          const start = starts[from % WINDOW]!;
-          if (start >= copiedUpTo) {
-            output += content.slice(copiedUpTo, start) + NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER;
-            copiedUpTo = index + width;
-          }
+          pending = { start: starts[from % WINDOW]!, end: index + width, gap: false };
         }
       }
-    }
+    } else if (pending) pending.gap = true;
     index += width;
   }
+  if (pending) commit(pending);
   return copiedUpTo === 0 ? content : output + content.slice(copiedUpTo);
 }
 
@@ -375,9 +383,29 @@ export function acknowledgeRuntimeRestartNotice(session: {
   consumeRuntimeRestartNotice(inFlight.notices, inFlight.sessionName, inFlight.notice);
 }
 
+/**
+ * The events only a provider that took the turn's prompt emits: the turn started on the provider's side, or
+ * the model produced something for it. Status, activity and raw events can come from the adapter while it
+ * still prepares the send (a Pi context check, a transport opening), and a failure can be a rejection of the
+ * prompt: none of them consumes the notice.
+ */
+const TURN_TAKEN_EVENTS: ReadonlySet<string> = new Set([
+  "turn.started",
+  "assistant.message",
+  "text.delta",
+  "tool.started",
+  "tool.progress",
+  "tool.completed",
+  "tool.result_delivered",
+  "approval.requested",
+  "item.started",
+  "item.completed",
+  "turn.complete",
+]);
+
 /** Whether a provider event proves the provider took the turn's prompt. */
 export function runtimeEventAcknowledgesTurn(type: string): boolean {
-  return type !== "turn.failed" && type !== "turn.interrupted";
+  return TURN_TAKEN_EVENTS.has(type);
 }
 
 /**

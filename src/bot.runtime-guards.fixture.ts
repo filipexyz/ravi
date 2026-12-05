@@ -2037,6 +2037,136 @@ describe("RaviBot runtime guards", () => {
     expect(prompts[11]).not.toContain("[Runtime] Ninguém recusou nada");
   });
 
+  // B10: the TUI's /reset and the CLI's reset drop the waiting notice, so the first turn of the new history gets
+  // no notice of a cut in the old one (the automatic reset has its own test); a plain runtime-side abort keeps it.
+  for (const mode of ["tui reset", "cli reset", "plain abort"] as const)
+    it(`restart notice after a waiting cut and a ${mode}`, async () => {
+      const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+      const sessionKey = `agent:main:restart-notice-${mode.replace(" ", "-")}`;
+      const chatA = attachOutputForSession(sessionKey);
+      const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-reset-b" };
+      const bot = createBot();
+      const host = (bot as any).sessionDispatcher;
+      const prompts: string[] = [];
+      runtimeStartImpl = (providerId, request) => ({
+        provider: providerId,
+        interrupt: async () => {},
+        events: (async function* () {
+          const { value } = await request.prompt.next();
+          prompts.push(String(value?.message.content ?? ""));
+          yield { type: "assistant.message", text: "ok" };
+          yield { type: "turn.complete", providerSessionId: "history-1", usage: { inputTokens: 1, outputTokens: 1 } };
+        })(),
+      });
+      host.stashedMessages.set(sessionKey, [
+        createQueuedRuntimeUserMessage({ ...makePrompt("B espera", chatB), _agentId: "main" }),
+      ]);
+      await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+      await waitFor(() => prompts.length === 1 && !host.streamingSessions.has(sessionKey));
+      expect(host.restartNotices.has(sessionKey)).toBe(true);
+      const resetHistory = () => {
+        // What resetSession does to the session row: the provider history is gone.
+        const session = sessions.get(sessionKey)!;
+        session.providerSessionId = undefined;
+        session.sdkSessionId = undefined;
+        session.runtimeSessionParams = undefined;
+        session.runtimeSessionDisplayId = undefined;
+      };
+      if (mode === "tui reset") {
+        bot.abortSession(sessionKey, { source: "tui", action: "reset", reason: "tui_reset" });
+        resetHistory();
+      } else if (mode === "cli reset") {
+        bot.abortSession(sessionKey, { source: "cli", action: "reset", reason: "cli_session_reset" });
+        resetHistory();
+      } else {
+        bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });
+      }
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A volta", chatA));
+      await waitFor(() => prompts.length === 2);
+      expect(prompts[1]).toContain("A volta");
+      expect(prompts[1].split("[Runtime] Ninguém recusou nada").length - 1).toBe(mode === "plain abort" ? 1 : 0);
+    });
+
+  // B8: the Pi adapter reports a status while it prepares the send, then the prompt is rejected. The provider
+  // never took the turn, so the notice waits for the next turn of the cut chat.
+  it("keeps a restart notice when the Pi adapter reports status and then has the prompt rejected", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const { createPiRuntimeProvider } = await import("./runtime/pi-provider.js");
+    const { createPiPermissionHooksReadyEvent } = await import("./runtime/pi-tool-permissions.js");
+    const sessionKey = "agent:main:restart-notice-pi-preflight";
+    const chatA = attachOutputForSession(sessionKey);
+    const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-pi-b" };
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    const rpc: string[] = [];
+    const waitingAtPromptRpc: boolean[] = [];
+    let usePi = false;
+    runtimeStartImpl = (providerId, request) => {
+      if (usePi) {
+        usePi = false;
+        return createPiRuntimeProvider({
+          transport: {
+            async start() {},
+            async close() {},
+            async writeMessage() {},
+            events: (async function* () {
+              yield createPiPermissionHooksReadyEvent();
+            })(),
+            async send(command: { type: string }) {
+              rpc.push(command.type);
+              if (command.type === "prompt") {
+                waitingAtPromptRpc.push(host.restartNotices.has(sessionKey));
+                return { type: "response", command: command.type, success: false, error: "rejected before acceptance" };
+              }
+              return {
+                type: "response",
+                command: command.type,
+                success: true,
+                // 87% of the context: the adapter reports a status before it sends the prompt.
+                data:
+                  command.type === "get_session_stats"
+                    ? { contextUsage: { tokens: 870000, contextWindow: 1000000, percent: 87 } }
+                    : {},
+              };
+            },
+          },
+        } as any).startSession(request as any) as any;
+      }
+      return {
+        provider: providerId,
+        interrupt: async () => {},
+        events: (async function* () {
+          const { value } = await request.prompt.next();
+          prompts.push(String(value?.message.content ?? ""));
+          yield { type: "assistant.message", text: "ok" };
+          yield {
+            type: "turn.complete",
+            providerSessionId: "pi-preflight",
+            usage: { inputTokens: 1, outputTokens: 1 },
+          };
+        })(),
+      };
+    };
+    host.stashedMessages.set(sessionKey, [
+      createQueuedRuntimeUserMessage({ ...makePrompt("B espera", chatB), _agentId: "main" }),
+    ]);
+    await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+    await waitFor(() => prompts.length === 1 && !host.streamingSessions.has(sessionKey));
+    usePi = true;
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A para o Pi", chatA));
+    await waitFor(() => rpc.includes("prompt"));
+    expect(waitingAtPromptRpc).toEqual([true]);
+    bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });
+    await waitFor(() => !host.streamingSessions.has(sessionKey));
+    expect(host.restartNotices.has(sessionKey)).toBe(true);
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A depois do Pi", chatA));
+    await waitFor(() => prompts.length === 2 && !host.streamingSessions.has(sessionKey));
+    expect(prompts[1]).toContain("A depois do Pi");
+    expect(prompts[1].split("[Runtime] Ninguém recusou nada").length - 1).toBe(1);
+    expect(host.restartNotices.has(sessionKey)).toBe(false);
+  });
+
   it("suppresses recoverable abort failures from explicit internal aborts", async () => {
     const sessionKey = "agent:main:explicit-abort-no-outbound";
     let releaseFailure: (() => void) | undefined;
