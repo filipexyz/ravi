@@ -314,7 +314,7 @@ describe("long call sites at error level (Codex review of a9135ca9, B2)", () => 
       const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
       expect(line).toContain("at=…");
       expect(line).toContain("lookup.ts:3");
-      expect(callSiteForLog(deeper).length).toBe(CALL_SITE_LOG_LIMIT);
+      expect(callSiteForLog(deeper)?.length).toBe(CALL_SITE_LOG_LIMIT);
       logger.error("very slow db query", { ms: 6000, method: "get", at: "src/dir with space/x.ts:9" });
       expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).toContain("at=src/dir with space/x.ts:9");
     } finally {
