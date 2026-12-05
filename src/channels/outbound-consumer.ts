@@ -661,7 +661,8 @@ export async function processChannelOutboundJob(
         sessionName,
         provider: adapter.channelId,
         now: (options.now ?? Date.now)(),
-        ...(automatic.kind === "terminal" ? { retainIdentity: true } : {}),
+        // A terminal automatic part, or a send whose sender reads its receipt later (`retainReceipt`), keeps its receipt.
+        ...(automatic.kind === "terminal" || job.request.retainReceipt === true ? { retainIdentity: true } : {}),
         ...(options.claimLeaseMs !== undefined ? { leaseMs: options.claimLeaseMs } : {}),
       });
     } catch (error) {

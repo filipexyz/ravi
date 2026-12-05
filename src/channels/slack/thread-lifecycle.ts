@@ -1905,7 +1905,11 @@ async function showThreadCompletionState(
     if (messageId) recordThreadCompletionNoticeMessage({ ...at, messageId });
   }
   if (delivery.slackShown !== state) {
-    if (delivery.slackShown === null) {
+    // The notice's receipt is retained (`retainReceipt`): it proves the post reached the channel even when a pass died
+    // between the hand-off and recording it here, and after the outbox pruned the job. That post is edited, never
+    // posted again.
+    const priorPost = delivery.slackShown === null ? getChannelOutboundReceipt(noticeKey) : null;
+    if (delivery.slackShown === null && !priorPost) {
       await handOff(
         publish,
         buildChannelTextOutboundJob({
@@ -1915,11 +1919,20 @@ async function showThreadCompletionState(
           sessionName,
           text,
           target,
+          retainReceipt: true,
         }),
         `Slack thread completion notice (${delivery.requestId})`,
       );
       markThreadCompletionShown({ ...at, destination: "slack", state });
-    } else if (messageId) {
+    } else if (priorPost && !messageId) {
+      // Posted by a pass that died before recording it: record where it is once the channel says, then edit it.
+      const priorId = priorPost.platformMessageId;
+      if (priorId) {
+        recordThreadCompletionNoticeMessage({ ...at, messageId: priorId });
+        messageId = priorId;
+      }
+    }
+    if (messageId && (delivery.slackShown !== null || priorPost)) {
       await handOff(
         publish,
         buildChannelChatActionJob({

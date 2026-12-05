@@ -22,6 +22,7 @@ import {
 import {
   getChannelOutboundReceipt,
   markChannelOutboundReceiptTerminalError,
+  pruneExpiredChannelOutboundReceipts,
   sqliteChannelOutboundReceiptStore,
   type ChannelOutboundReceiptStore,
   getChannelOutboundFinalFailure,
@@ -371,6 +372,36 @@ describe("channel outbound consumer", () => {
     expect(notPaired.deliverText).toHaveBeenCalledTimes(2);
     await processChannelOutboundJob(job, { deliveries: [notPaired], emitEvent: mock(async () => {}) });
     expect(notPaired.deliverText).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the receipt of a send that asks for it (retainReceipt) through the receipt pruning, with its message id", async () => {
+    const delivery: NativeTextDelivery = {
+      channelId: "slack",
+      supports: () => true,
+      deliverText: mock(async () => ({ provider: "slack", messageId: "m1", platformMessageId: "1796.000001" })),
+    };
+    const kept = withKey(makeJob(), "notice-kept");
+    kept.request.retainReceipt = true;
+    const plain = withKey(makeJob(), "notice-plain");
+    await processChannelOutboundJob(kept, {
+      deliveries: [delivery],
+      emitEvent: mock(async () => {}),
+      persistDeliveredMessage: () => null,
+    });
+    await processChannelOutboundJob(plain, {
+      deliveries: [delivery],
+      emitEvent: mock(async () => {}),
+      persistDeliveredMessage: () => null,
+    });
+
+    const later = Date.now() + 60 * 24 * 60 * 60_000;
+    pruneExpiredChannelOutboundReceipts(later - 1, later);
+
+    expect(getChannelOutboundReceipt("notice-kept")).toMatchObject({
+      retainIdentity: true,
+      platformMessageId: "1796.000001",
+    });
+    expect(getChannelOutboundReceipt("notice-plain")).toBeNull();
   });
 
   it("never sends again a job the channel already refused for good (an acknowledgement lost after the refusal)", async () => {

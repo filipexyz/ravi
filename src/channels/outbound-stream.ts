@@ -64,6 +64,11 @@ export interface ChannelOutboundRequest {
     | ChannelChatActionContent
     | ChannelMediaOutboundContent;
   idempotencyKey: string;
+  /**
+   * Keep this send's receipt (and the platform message id it records) after the receipt retention: the sender needs to
+   * know later that the message went out and where it is (a notice it edits in place). Never pruned.
+   */
+  retainReceipt?: true;
   policyHints?: Record<string, unknown>;
   target: MessageTarget;
   metadata?: ResponseMessage["metadata"];
@@ -98,6 +103,8 @@ export interface ChannelTextOutboundJobInput {
   automatic?: ChannelAutomaticOutputOrigin;
   automaticTerminalResponseId?: string;
   metadata?: ResponseMessage["metadata"];
+  /** See `ChannelOutboundRequest.retainReceipt`. */
+  retainReceipt?: true;
   now?: number;
 }
 
@@ -445,6 +452,7 @@ export function buildChannelTextOutboundJob(input: ChannelTextOutboundJobInput):
         ...(input.format ? { format: input.format } : {}),
       },
       idempotencyKey,
+      ...(input.retainReceipt ? { retainReceipt: true as const } : {}),
       target: input.target,
       ...(input.metadata ? { metadata: input.metadata } : {}),
     },

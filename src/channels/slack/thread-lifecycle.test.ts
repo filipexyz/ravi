@@ -1148,6 +1148,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     expect(getSlackThreadLifecycle("slack-thread:req-1")?.parentNotifiedAt).toBeUndefined();
   });
 
+  /** The receipt the outbound consumer writes; a notice post asks to keep it (`retainReceipt`), as the consumer does. */
   function receiptSent(key: string, platformMessageId?: string): void {
     claimChannelOutboundReceipt({
       idempotencyKey: key,
@@ -1157,6 +1158,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
       requestId: key,
       sessionName: "luis-dm",
       provider: "whatsapp",
+      ...(key.startsWith("slack-thread-completion-notice:") ? { retainIdentity: true } : {}),
     });
     recordChannelOutboundSent({
       idempotencyKey: key,
@@ -1418,6 +1420,60 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     expect(rawPostsOf(jobs, noticeKeyOf())).toHaveLength(1);
     expect(edits(jobs)).toHaveLength(0);
     expect(completionItems()).toHaveLength(1);
+  });
+
+  it("asks the channel to keep the notice post's receipt (it proves the post and says where it is)", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const ok = withRealOutbox(dependencies, jobs);
+    await closeSlackThread(child, "Trabalho pronto", ok);
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+    await reconcileThreadCompletionDeliveries(ok);
+    expect(posts(jobs)[0]!.request.retainReceipt).toBe(true);
+  });
+
+  it("edits the original hold notice after the pruning even when no pass copied its id before (day 30)", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const ok = withRealOutbox(dependencies, jobs);
+    await closeSlackThread(child, "Trabalho pronto", ok);
+    await reconcileThreadCompletionDeliveries(later(ok));
+    // The post went out; no pass ran since, so the row has not copied its id yet.
+    receiptSent(noticeKeyOf(), "1796500000.000906");
+    expect(completionOf()!.slackMessageId).toBeNull();
+
+    pruneOutboxAndReceipts(15);
+    receiptSent(completionOf()!.idempotencyKey);
+    const resumed = { ...ok, now: () => Date.now() + 30 * 24 * 60 * 60_000 };
+    await reconcileThreadCompletionDeliveries(resumed);
+    await reconcileThreadCompletionDeliveries(resumed);
+
+    expect(completionOf()).toMatchObject({
+      state: "delivered",
+      slackShown: "delivered",
+      slackMessageId: "1796500000.000906",
+    });
+    expect(rawPostsOf(jobs, noticeKeyOf())).toHaveLength(1);
+    expect(edits(jobs)).toHaveLength(1);
+    expect(edits(jobs)[0]!.request.content).toMatchObject({ providerMessageId: "1796500000.000906" });
+  });
+
+  it("never posts a second notice when a pass died between handing off the post and recording it, after the pruning (day 30)", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    const ok = withRealOutbox(dependencies, jobs);
+    await closeSlackThread(child, "Trabalho pronto", ok);
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "not_paired" });
+    // The post is handed off, then the pass dies before recording it on the row.
+    await reconcileThreadCompletionDeliveries(dyingAfterNoticeHandOff(dependencies, jobs));
+    expect(completionOf()!.slackShown).toBeNull();
+    receiptSent(noticeKeyOf(), "1796500000.000907");
+
+    pruneOutboxAndReceipts(15);
+    const resumed = { ...ok, now: () => Date.now() + 30 * 24 * 60 * 60_000 };
+    await reconcileThreadCompletionDeliveries(resumed);
+    await reconcileThreadCompletionDeliveries(resumed);
+
+    expect(rawPostsOf(jobs, noticeKeyOf())).toHaveLength(1);
+    expect(completionOf()).toMatchObject({ slackShown: "refused", slackMessageId: "1796500000.000907" });
+    expect(pendingCompletionTitles()).toEqual(["conclusão não entregue"]);
   });
 
   it("withdraws a hold by editing the message it recorded, after the runner pruned its receipt (day 30)", async () => {
