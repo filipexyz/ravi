@@ -6,6 +6,7 @@ import {
   createQueryTimeWindow,
   normalizeSql,
   UNSHOWN_SQL,
+  SQL_INPUT_LIMIT,
 } from "./query-time-window.js";
 
 describe("normalizeSql", () => {
@@ -272,4 +273,27 @@ describe("call sites under any valid directory name (Codex review of f68d5857, B
       "src/threads/wait.ts:7",
     );
   });
+});
+
+describe("normalizeSql always ends (a 77-minute hung test run on 05/12 was asked about)", () => {
+  it("reads every unclosed, lone or repeated token in linear time, and withholds text past the input limit", () => {
+    const n = SQL_INPUT_LIMIT - 16;
+    const inputs = [
+      "'".repeat(n),
+      '"'.repeat(n),
+      "`".repeat(n),
+      "[".repeat(n),
+      "$".repeat(n),
+      "$a$".repeat(Math.floor(n / 3)),
+      "-".repeat(n),
+      "/*".repeat(Math.floor(n / 2)),
+      "'x".repeat(Math.floor(n / 2)),
+      "SELECT 'a''".repeat(Math.floor(n / 11)),
+      "1.".repeat(Math.floor(n / 2)),
+    ];
+    const started = performance.now();
+    for (const sql of inputs) expect(typeof normalizeSql(sql)).toBe("string");
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(normalizeSql(`SELECT ${"a".repeat(SQL_INPUT_LIMIT)}`)).toBe(UNSHOWN_SQL);
+  }, 5_000);
 });

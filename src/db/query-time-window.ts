@@ -20,6 +20,8 @@ export const QUERY_CALLER_MIN_MS = 50;
 const MAX_STATEMENTS = 300;
 const MAX_CALLERS = 5;
 const SQL_LENGTH = 160;
+/** Longest statement text the tokenizer reads; a longer one prints as `UNSHOWN_SQL`. */
+export const SQL_INPUT_LIMIT = 65_536;
 const OVERFLOW_KEY = "(other statements)";
 
 interface StatementTime {
@@ -86,6 +88,9 @@ function closingQuote(sql: string, start: number, quote: string): number {
  * string, name or block comment that never closes, or any quote left over, withholds the whole statement.
  */
 export function normalizeSql(sql: string): string {
+  // A ceiling on the work: every branch below moves `i` forward, so one pass is linear, and a text past this size is
+  // withheld before any scan (the result is cut to `SQL_LENGTH` anyway).
+  if (sql.length > SQL_INPUT_LIMIT) return UNSHOWN_SQL;
   let code = "";
   let i = 0;
   while (i < sql.length) {

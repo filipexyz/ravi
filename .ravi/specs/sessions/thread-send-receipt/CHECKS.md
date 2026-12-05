@@ -81,3 +81,6 @@ normative: false
   the counterexample `SELECT $a$ AS p, 'q$a$' AS y, '<literal>' AS w, 'c--' AS v` runs through the real router and
   prints no literal on warn, error or lag fields); the call site is redacted at every level (a `ghp_`/`sk-ant-` run
   inside `at` never prints). Mutants killed: dollar-quote branch reintroduced; `at` unredacted at error level.
+- `normalizeSql` ends on any input: every branch moves the index forward, and text past `SQL_INPUT_LIMIT` (64 KiB) is
+  withheld before any scan; unclosed, lone and repeated tokens near the limit finish in linear time. Mutant killed:
+  the input limit removed.
