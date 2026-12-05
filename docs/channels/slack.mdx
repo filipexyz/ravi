@@ -290,7 +290,7 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 - The Home is published again only when its content changes, the next time the person opens it.
 - It needs the `app_home_opened` event and the Home Tab turned on. With the event missing, the tab stays empty. With the tab off, the runner log says `Slack App Home not published: the Home Tab is off`.
 
-The installation owner (the contact tagged `permission-owner`) sees an operations panel there instead: alerts, the machine (load, memory, disk, uptime), the requests waiting for a runtime slot, the open threads of the owner's DM session with what each one waits for, and the runtime credentials by label (how many are available, when an exhausted one returns). It is measured again every time the owner opens the tab or taps **Atualizar**; a part that could not be measured says so. Nobody else sees it, and it never shows a secret.
+The installation owner (the contact tagged `permission-owner`) sees an operations panel there instead: alerts, the machine (load, memory, disk, uptime), the requests waiting for a runtime slot, the open threads of the owner's DM session with what each one waits for, and the runtime credentials by label (how many are available, when an exhausted one returns). It is measured again every minute, when the owner opens the tab and when they tap **Atualizar**; a part that could not be measured says so. The minute refresh needs only the Home Tab turned on, not the `app_home_opened` event. Nobody else sees it, and it never shows a secret.
 
 ## Approvals
 

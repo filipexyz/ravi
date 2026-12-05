@@ -220,8 +220,13 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   toque no botao *Atualizar* (`action_id` `ravi_home_refresh`, so em view
   `type: "home"`); esse toque MUST NOT iniciar turno nem chegar a agent, e o
   usuario do toque e julgado de novo como dono a cada publicacao;
-- a medicao e barata (sem processo externo) e acontece so quando o dono abre
-  ou atualiza a aba: nada roda em segundo plano para manter o painel.
+- alem do evento, o runner MUST medir e publicar de novo o painel de cada
+  usuario Slack desta instancia que seja o dono num timer leve (padrao 60 s,
+  minimo 10 s, uma leitura por volta, sem sobreposicao). `views.publish` nao
+  depende de `app_home_opened`: com a Home Tab ligada, a aba do dono fica
+  atual e nunca em branco mesmo quando o Slack nao entrega o evento. O timer
+  MUST parar no drain e no stop do runner;
+- a medicao e barata (sem processo externo).
 
 ## Permissoes
 
