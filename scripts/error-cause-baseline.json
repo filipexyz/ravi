@@ -108,13 +108,6 @@
       "count": 1
     },
     {
-      "id": "src/apps/youtube/client.ts:b551da5714883e23a044993d",
-      "file": "src/apps/youtube/client.ts",
-      "boundary": "apps",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/artifacts/publish-client.ts:002e6a956122e4ec561be2b2",
       "file": "src/artifacts/publish-client.ts",
       "boundary": "artifacts",
@@ -5667,13 +5660,13 @@
     }
   ],
   "totals": {
-    "violations": 848,
+    "violations": 847,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
       "src/approval": 3,
       "src/apps": 7,
-      "src/apps/youtube": 3,
+      "src/apps/youtube": 2,
       "src/artifacts": 4,
       "src/audio": 2,
       "src/bases": 3,
