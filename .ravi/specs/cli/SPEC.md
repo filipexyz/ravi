@@ -159,6 +159,17 @@ The canonical failure value is a `ContractError` and its envelope:
   remaining diagnostic reason and original stable code MUST stay readable.
   A new unrecognized credential encoding requires a corpus row and a shared
   redactor update, not a claim that a finite pattern set detects every secret.
+- Agent-turn text (the readable form of a read that `--json` returns whole) is
+  not diagnostic egress: its reader is the same agent that receives the same
+  bytes through `--json`. It redacts context keys, context ids, API tokens,
+  `Authorization` header values (any scheme, in header, JSON and `=` forms)
+  and bearer tokens of 16+ characters with a digit (`src/cli/redaction.ts`,
+  `redactSecretsInText`) as defense in depth. Its cleaning of third-party
+  text MUST take time linear in the length of the value (one pass for
+  terminal control sequences, no backtracking regex over attacker-chosen
+  characters): a contact's message must not make a read slow. It MUST NOT run the diagnostic redactor over quoted content: that
+  redactor removes the rest of a line after the word "bearer" and every URL
+  query, which rewrites prose, skills and logs the agent asked to read.
 - CLI text, exported tools, gateway, remote relay and client error envelopes
   MUST retain normalized cause/context. Human text prints these after the
   headline. Permission denial retains its supplied operation and typed actor.
@@ -284,7 +295,54 @@ details and policy outcome:
   OpenAPI do not change; `--json` stays the only contract for scripts, crons
   and apps. `RAVI_CLI_OUTPUT=json` in a process with a runtime context key
   behaves as `--json` for the result and for errors. The operator's terminal
-  keeps its output.
+  keeps its output. Fatia 2 (`src/cli/agent-text-reads.ts`) adds the reads
+  measured next in the turn audit: `sessions threads|read|trace`, `self
+  whoami`, `daemon status|logs`, `apps run`, `skills show|list`, `cron
+  list|show` and `permissions inventory`. A read's own content (a message, a
+  log line, a skill, an app's stdout and stderr, a cron message) is quoted:
+  multi-line as written, every line opening with the quote mark `│ ` (line
+  breaks CR, VT, FF, NEL, U+2028 and U+2029 included), so content written by
+  someone else MUST NOT produce a line of the frame (a message header, a
+  label, the footer), and without terminal control sequences; `sessions read`
+  names the chat each message came from. Every other
+  value stays one bounded line, cut on a code point. The text MUST NOT print
+  context ids or keys, credential ids or fingerprints, runtime session
+  parameters (except the skill catalog `sessions read --visibility` asked
+  for), trace payloads and blobs, or process bundle paths from a structured
+  field, even when the JSON carries them; free text (a message, a log line, a
+  trace preview, an error or reason) has context keys, context ids, bearer
+  tokens and API tokens redacted after control characters are removed, each
+  one replaced by a visible `[REDACTED…]` marker, and prose that only names a
+  bearer token stays as written. A one-line value someone else wrote (a
+  display name, a thread title, a cron name, a trace preview) is printed
+  between JSON quotes, so it MUST NOT close them, and NEL and the other C1
+  controls never reach a one-line value. A
+  call with `--fields` keeps the JSON and `skills show --raw` keeps its bytes:
+  the text MUST NOT drop a column or frame raw bytes. `apps run` is never
+  worded as a repeatable read, whatever `mutating` says (an omitted
+  declaration reads as `false`): the text says the operation already ran and
+  to check its effect before any new call, and MUST NOT state that it wrote
+  or did not write; what changed is what the app reports (the manifest
+  declaration proves no write), and its footer says the same. `cron list|show` MUST say an
+  ownership error or an unresolved delivery target instead of presenting the
+  job as running or delivering, and give the next run; `cron show` of a shell
+  job points at `--json` for the command, error action and timeout. `sessions
+  read` names the source message id; `sessions trace` marks a new UTC day and
+  keeps each event's turn, run and message ids; `self whoami` with only the
+  turn's source says the chat is partial and names it; `daemon status`
+  prints each distinct warning once; `permissions inventory` without its
+  totals keeps the JSON. A failed app operation reaches the
+  agent as an error envelope; any `apps run` answer that is not a completed one
+  keeps the JSON. `skills show --file` prints the requested file, not the
+  SKILL.md, under the `# <name>` and `Path:` lines the loaded-skill detection
+  reads; a suggestion to open another file of the skill carries the call's
+  `--source`, `--installed` and `--project` (or is left out when the call
+  cannot be rebuilt), and a Library skill names its ref and version and warns
+  when the answer came from the offline cache (`stale`), with or without
+  `--file`. `sessions threads` names answers with uncertain delivery and the
+  wait deadline. `daemon logs --clear|--path`, `permissions inventory --code`
+  and `sessions trace --raw|--show-system-prompt|--show-user-prompt|--include-stream`
+  keep the JSON.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution

@@ -332,3 +332,163 @@ describe("ravi CLI in an agent turn: review fixes", () => {
     expect(omitted.stdout).not.toContain("publicado e conferido");
   }, 90_000);
 });
+
+describe("fatia 2 through the real CLI", () => {
+  const THREADS = {
+    includeClosed: false,
+    parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+    threads: [{ childSessionName: "main-t-9", requestId: "thr_9", status: "open", title: "nove", wait: null }],
+  };
+  const WHOAMI = {
+    identity: {
+      contextId: "ctx_cli_planted",
+      kind: "turn-runtime",
+      agentId: "main",
+      sessionName: "main-t-9",
+      metadata: {},
+    },
+    actor: { status: "ok", data: { actorType: "contact", contactId: "c_9" } },
+    chat: { status: "missing", reason: "no chat" },
+    route: { status: "missing", reason: "no route" },
+  };
+
+  it("sessions threads prints the list as text; --json is the gateway JSON byte for byte", async () => {
+    const socket = await gateway(() => Response.json(THREADS));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    expect(lines[0]).toBe("1 thread(s) abertas de main");
+    expect(lines[1]).toStartWith("- main-t-9 · open");
+    expect(lines.at(-1)).toBe("detalhe completo: repita com --json");
+    const json = await runCli(["sessions", "threads", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(THREADS, null, 2)}\n`);
+  }, 60_000);
+
+  it("self whoami prints who and where, never the context id", async () => {
+    const socket = await gateway(() => Response.json(WHOAMI));
+    const result = await runCli(["self", "whoami"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout.split("\n")[0]).toBe("agente main na sessão main-t-9 · contexto turn-runtime");
+    expect(result.stdout).toContain("chat: indisponível (no chat)");
+    expect(result.stdout).not.toContain("ctx_cli_planted");
+  }, 60_000);
+
+  it("an app process and RAVI_CLI_OUTPUT=json keep the JSON for the new reads", async () => {
+    const socket = await gateway(() => Response.json(THREADS));
+    const expected = `${JSON.stringify(THREADS, null, 2)}\n`;
+    const app = await runCli(["sessions", "threads"], socket, { RAVI_APP_ID: "blog" });
+    expect(app.stdout).toBe(expected);
+    const forced = await runCli(["sessions", "threads"], socket, { RAVI_CLI_OUTPUT: "json" });
+    expect(forced.stdout).toBe(expected);
+  }, 90_000);
+
+  // Review of #1383 (Codex): the CLI process itself, text and --json, for the inputs that changed the rendering.
+  const APP_RUN = {
+    appId: "sample",
+    operation: "count",
+    operationId: "sample.count",
+    interface: "cli",
+    mutating: false,
+    durationMs: 12,
+    ok: true,
+    status: "completed",
+    exitCode: 0,
+    stdout: "1\n",
+    stderr: "",
+    result: null,
+  };
+
+  it("Codex B1: apps run of an operation without a declaration is never offered for a second run", async () => {
+    const socket = await gateway(() => Response.json(APP_RUN));
+    const text = await runCli(["apps", "run", "sample", "count", "--execute"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("a operação já rodou uma vez");
+    expect(text.stdout).not.toContain("repita com --json");
+    const json = await runCli(["apps", "run", "sample", "count", "--execute", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(APP_RUN, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B3: skills list --fields keeps every requested column (the JSON)", async () => {
+    const projected = {
+      total: 2,
+      items: [
+        { name: "a", path: "/s/a" },
+        { name: "b", path: "/s/b" },
+      ],
+    };
+    const socket = await gateway(() => Response.json(projected));
+    const result = await runCli(["skills", "list", "--fields", "name,path"], socket);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`${JSON.stringify(projected, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B2: skills show --file prints the selected file in text; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "source", path: "/s/exemplo", content: "# Principal\nDocumento principal." },
+      files: ["SKILL.md", "refs/guia.md"],
+      file: { path: "refs/guia.md", content: "# Guia selecionado" },
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const text = await runCli(["skills", "show", "exemplo", "--file", "refs/guia.md"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("│ # Guia selecionado");
+    expect(text.stdout).not.toContain("Documento principal");
+    const json = await runCli(["skills", "show", "exemplo", "--file", "refs/guia.md", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B9: apps run of a declared mutating operation never claims a write; --json is unchanged", async () => {
+    const ensured = {
+      ...APP_RUN,
+      operation: "ensure",
+      operationId: "sample.ensure",
+      mutating: true,
+      stdout: "",
+      result: { changed: false },
+    };
+    const socket = await gateway(() => Response.json(ensured));
+    const text = await runCli(["apps", "run", "sample", "ensure", "--execute"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).not.toContain("gravou estado");
+    expect(text.stdout).toContain("pode ter mudado estado");
+    expect(text.stdout).toContain('│   "changed": false');
+    expect(text.stdout).not.toContain("repita com --json");
+    const json = await runCli(["apps", "run", "sample", "ensure", "--execute", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(ensured, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B10: skills show --source suggests the next file with the same --source; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "source", path: "/s/exemplo", content: "# Principal" },
+      files: ["SKILL.md", "refs/guia.md"],
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const dir = join(stateDir, "skills locais");
+    const text = await runCli(["skills", "show", "exemplo", "--source", dir], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain(`abra um: ravi skills show exemplo --source '${dir}' --file <caminho>`);
+    const json = await runCli(["skills", "show", "exemplo", "--source", dir, "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B11: skills show --file of a Library skill from the offline cache warns; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "library", path: "/c/exemplo@4", content: "# Principal" },
+      files: ["SKILL.md", "references/guia.md"],
+      file: { path: "references/guia.md", content: "# Guia" },
+      ref: "org/exemplo",
+      scope: "org",
+      project: null,
+      version: 4,
+      externalAllowed: false,
+      stale: true,
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const text = await runCli(["skills", "show", "org/exemplo", "--file", "references/guia.md"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("Biblioteca org/exemplo versão 4");
+    expect(text.stdout).toContain("AVISO: cópia offline do cache local");
+    const json = await runCli(["skills", "show", "org/exemplo", "--file", "references/guia.md", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+});

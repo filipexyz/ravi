@@ -307,3 +307,44 @@ test identity and platform evidence, not only totals.
   boolean, and the thread-send window promised only on a fresh `queued` receipt with a known dedupe kind (a
   duplicate or a send confirmed after a timeout says the time left is unknown). The create-thread replay window
   reads `SLACK_THREAD_REPLAY_WINDOW_MS`; its mutant to a literal `2 min` is equivalent while the constant is 120 s.
+- Agent-turn text, fatia 2: `bun test src/cli/agent-text-reads.test.ts src/cli/agent-text-cli.test.ts` proves, for
+  `sessions threads|read|trace`, `self whoami`, `daemon status|logs`, `apps run`, `skills show|list`, `cron list|show`
+  and `permissions inventory`, that fixtures with the live gateway's shapes print the fact on the first line and the
+  read footer; a payload without the expected shape (and a body that is not JSON) keeps the JSON; planted context
+  ids, credential ids and fingerprints, runtime session params, trace payloads and blobs and bundle paths never reach
+  the text; terminal control sequences are stripped from multi-line content and every line of it is quoted (`│ `), so
+  a contact message carrying `--- assistant · …` (the security review's PoC) yields exactly the real headers, and a
+  forged header or footer in an app's stdout, stderr or JSON result, a cron message, a log line or a skill stays
+  quoted, and each line break CR, VT, FF, NEL, U+2028 and U+2029 inside a message is quoted too (one helper,
+  `quoted()`, serves all five reads); `sessions read` names the source chat; a long or
+  multi-line value never breaks
+  the first line; `apps run` is never offered as a repeatable read and never claims a write; `daemon logs --clear|--path`,
+  `permissions inventory --code` and `sessions trace --raw|--show-*-prompt|--include-stream` keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
+  and an app process and `RAVI_CLI_OUTPUT=json` keep it, and `self whoami` never prints the context id. Guards with a
+  killed mutant: the thread turn state, a message kept multi-line, the trace time order, `codeStale`, the `daemon
+  logs` action gate, `apps run` never offered for a second run, the app's stderr, control sequences stripped, the orphaned
+  grant warning, the first line of a skill description, the context id out of `whoami`, and the cron owner when it
+  does not run as the operator; and (review of `dac9e297`) the quote mark, U+2028 as a break, the quoting of the
+  message, of the log line, of the app stdout, result and stderr, of the skill and of the cron message, and the source
+  chat in the `sessions read` header; and (correctness review of `dac9e297`) `skills show --file` printing the requested
+  file, the `# <name>` line that keeps the loaded-skill detection (tested through `markLoadedFromRaviSkillToolCall`),
+  answers with uncertain delivery and the wait deadline in `sessions threads`, `closedAt`, `stale`, `envStale` and
+  `matchesCli` in `daemon status`, the route pattern in `self whoami`, and a non-completed `apps run` answer keeping
+  the JSON; and (Codex review of `dac9e297`) `apps run`
+  never a repeatable read (also through the real CLI, with `--json` byte for byte), `skills show --raw` keeping the
+  bytes path, `--fields` keeping the JSON (also through the real CLI), the cron ownership error, the unresolved
+  target and the next run, the trace hint for uncertain answers, the source message id and the `--visibility`
+  catalog in `sessions read`, the new UTC day and the run key in the trace, the partial chat in `self whoami`, the
+  redaction of keys in quoted content and in the trace preview, one line per distinct `daemon status` warning, the
+  inventory totals, and the code-point cut; and (Codex re-read of `2da658d1` and the lenses' notes) `apps run` never
+  claiming a write when declared mutating (also through the real CLI, with `--json` byte for byte), the `--source`
+  kept in the next-file suggestion of `skills show` (real CLI), the offline-cache warning and version of a Library
+  skill with `--file` (real CLI), `--file SKILL.md` not labelled auxiliary, the context id redacted in free text, a
+  third party's one-line value between JSON quotes with NEL dropped, controls removed before redaction, the error
+  fields redacted, prose naming a bearer token kept, and the trace flags that keep the JSON. After the reviews of
+  `4da0a75`: control-sequence cleaning and redaction take milliseconds on 65 thousand adversarial characters (each C1
+  control, ESC without a terminator, long CSI, long OSC, trailing line breaks, repeated secret prefixes), the
+  `Authorization` value redacted in its JSON, `=` and `Basic` forms, `apps run` rendered only when completed, the
+  trace footer naming the flags that load prompts and blobs, `sessions read` naming a chat or metadata fallback, the
+  daemon state not claimed without PM2, the PM2 exit warning of `daemon logs`, the inventory warnings, the
+  unavailable history line, a skill name kept whole, and the tag and partial visibility of `cron list`.
