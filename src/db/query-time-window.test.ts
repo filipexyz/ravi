@@ -1,5 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { QUERY_WINDOW_MS, callSiteFromStack, createQueryTimeWindow, normalizeSql } from "./query-time-window.js";
+import {
+  QUERY_PACKAGE_ROOT,
+  QUERY_WINDOW_MS,
+  callSiteFromStack,
+  createQueryTimeWindow,
+  normalizeSql,
+  UNSHOWN_SQL,
+  SQL_INPUT_LIMIT,
+} from "./query-time-window.js";
 
 describe("normalizeSql", () => {
   it("makes one entry of the same statement with other values and spacing", () => {
@@ -19,9 +27,9 @@ describe("callSiteFromStack", () => {
       "    at readThreadTurnOrigin (/opt/ravi/src/channels/slack/thread-parent-return.ts:300:5)",
       "    at tick (/opt/ravi/src/threads/wait.ts:12:1)",
     ].join("\n");
-    expect(callSiteFromStack(stack)).toBe("src/channels/slack/thread-parent-return.ts:300");
-    expect(callSiteFromStack(undefined)).toBeNull();
-    expect(callSiteFromStack("Error\n    at x (/opt/ravi/src/router/router-db.ts:1:1)")).toBeNull();
+    expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/channels/slack/thread-parent-return.ts:300");
+    expect(callSiteFromStack(undefined, "/opt/ravi")).toBeNull();
+    expect(callSiteFromStack("Error\n    at x (/opt/ravi/src/router/router-db.ts:1:1)", "/opt/ravi")).toBeNull();
   });
 });
 
@@ -29,7 +37,7 @@ describe("createQueryTimeWindow", () => {
   it("ranks statements by total time and keeps call sites only for expensive calls", () => {
     const now = 1_000;
     const window = createQueryTimeWindow(() => now);
-    const stackAt = (file: string) => () => `Error\n    at f (/opt/ravi/${file}:7:1)`;
+    const stackAt = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:7:1)`;
     window.record("SELECT 1 FROM a WHERE id = 1", 10, stackAt("src/cheap.ts"));
     window.record("SELECT 1 FROM a WHERE id = 2", 10, stackAt("src/cheap.ts"));
     window.record("SELECT * FROM b", 300, stackAt("src/hot.ts"));
@@ -70,4 +78,222 @@ describe("createQueryTimeWindow", () => {
     expect(report.top.length).toBe(301);
     expect(report.top.find((entry) => entry.sql === "(other statements)")?.calls).toBe(100);
   });
+});
+
+describe("query time window, each bound and merge", () => {
+  const at = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`;
+
+  it("returns at most `limit` statements", () => {
+    const window = createQueryTimeWindow(() => 0);
+    for (const table of ["a", "b", "c", "d"]) window.record(`SELECT * FROM ${table}`, 10);
+    expect(window.report(3).top).toHaveLength(3);
+  });
+
+  it("keeps at most five call sites per statement, and keeps adding to the ones it has", () => {
+    const window = createQueryTimeWindow(() => 0);
+    for (let i = 0; i < 7; i += 1) window.record("SELECT * FROM t", 60, at(`src/c${i}.ts`));
+    window.record("SELECT * FROM t", 60, at("src/c0.ts"));
+    const callers = window.report(1).top[0]!.callers;
+    expect(callers).toHaveLength(5);
+    expect(callers[0]).toEqual({ at: "src/c0.ts:3", ms: 120 });
+  });
+
+  it("reads the call site from 50 ms on, the most expensive first, and names an unreadable one", () => {
+    const window = createQueryTimeWindow(() => 0);
+    window.record("SELECT * FROM t", 49, at("src/below.ts"));
+    window.record("SELECT * FROM t", 50, at("src/cheap.ts"));
+    window.record("SELECT * FROM t", 200, at("src/costly.ts"));
+    window.record("SELECT * FROM t", 70, () => "Error\n    at native code");
+    expect(window.report(1).top[0]!.callers).toEqual([
+      { at: "src/costly.ts:3", ms: 200 },
+      { at: "(unknown caller)", ms: 70 },
+      { at: "src/cheap.ts:3", ms: 50 },
+    ]);
+  });
+
+  it("skips its own frames when naming the caller", () => {
+    expect(
+      callSiteFromStack(
+        "Error\n    at record (/opt/ravi/src/db/query-time-window.ts:99:1)\n    at tick (/opt/ravi/src/threads/wait.ts:4:2)",
+        "/opt/ravi",
+      ),
+    ).toBe("src/threads/wait.ts:4");
+  });
+
+  it("adds up one statement across the previous and the current window and says how long it covers", () => {
+    let now = 1_000;
+    const window = createQueryTimeWindow(() => now);
+    window.record("SELECT * FROM t", 100, at("src/a.ts"));
+    now = 1_000 + QUERY_WINDOW_MS + 1;
+    window.record("SELECT * FROM t", 50, at("src/a.ts"));
+    now += 500;
+    const report = window.report(5);
+    expect(report.windowMs).toBe(QUERY_WINDOW_MS + 1_501);
+    expect(report.top[0]).toMatchObject({ calls: 2, totalMs: 150, callers: [{ at: "src/a.ts:3", ms: 150 }] });
+  });
+
+  it("drops old windows when it is read, even with no statement since", () => {
+    let now = 0;
+    const window = createQueryTimeWindow(() => now);
+    window.record("SELECT * FROM t", 100);
+    now = 3 * QUERY_WINDOW_MS;
+    expect(window.report(5).top).toEqual([]);
+  });
+});
+
+describe("query time window, review of f0c1bd83 (N2-N4)", () => {
+  const at = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`;
+
+  it("never covers more than the current and the previous minute", () => {
+    let now = 0;
+    const window = createQueryTimeWindow(() => now);
+    window.record("SELECT old", 99);
+    now = 119_000;
+    window.record("SELECT recent", 11);
+    now = 178_000;
+    const report = window.report(5);
+    expect(report.top.map((entry) => entry.sql)).toEqual(["SELECT recent"]);
+    expect(report.windowMs).toBe(118_000);
+  });
+
+  it("keeps five call sites per statement after adding both windows up", () => {
+    let now = 0;
+    const window = createQueryTimeWindow(() => now);
+    for (let i = 0; i < 5; i += 1) window.record("SELECT * FROM t", 51, at(`src/first${i}.ts`));
+    now = QUERY_WINDOW_MS + 1;
+    for (let i = 0; i < 5; i += 1) window.record("SELECT * FROM t", 52, at(`src/second${i}.ts`));
+    expect(window.report(1).top[0]!.callers).toHaveLength(5);
+  });
+
+  it("makes one entry of every numeric literal form, and leaves identifiers alone", () => {
+    for (const [a, b] of [
+      ["SELECT 0x2a", "SELECT 0xff"],
+      ["SELECT 1e10", "SELECT 2E-3"],
+      ["SELECT .25", "SELECT .5"],
+      ["SELECT 3.14", "SELECT 10"],
+    ]) {
+      expect(normalizeSql(a!)).toBe(normalizeSql(b!));
+      expect(normalizeSql(a!)).toBe("SELECT ?");
+    }
+    expect(normalizeSql("SELECT t5.col_2, x1e5 FROM t5")).toBe("SELECT t5.col_2, x1e5 FROM t5");
+  });
+});
+
+describe("call sites are this package's own files, wherever it is installed", () => {
+  it("names the file under the installed package, which lives inside node_modules", () => {
+    const root = "/Users/u/.bun/install/global/node_modules/ravi.bot";
+    const stack = `Error\n    at a (${root}/src/router/router-db.ts:1221:1)\n    at b (${root}/src/threads/wait.ts:12:3)`;
+    expect(callSiteFromStack(stack, root)).toBe("src/threads/wait.ts:12");
+  });
+
+  it("names the file of a checkout under a directory called src, not the first src/ in the path", () => {
+    const root = "/home/u/src/ravi";
+    const stack = `Error\n    at a (${root}/src/router/router-db.ts:1221:1)\n    at b (${root}/src/threads/wait.ts:12:3)`;
+    expect(callSiteFromStack(stack, root)).toBe("src/threads/wait.ts:12");
+  });
+
+  it("skips dependencies and other packages", () => {
+    const root = "/opt/ravi";
+    const stack =
+      "Error\n    at a (/opt/ravi/node_modules/zod/src/parse.ts:9:1)\n    at b (/opt/other/src/x.ts:1:1)\n    at c (/opt/ravi/src/threads/wait.ts:7:1)";
+    expect(callSiteFromStack(stack, root)).toBe("src/threads/wait.ts:7");
+  });
+
+  it("says when statements are not timed instead of reporting no time", () => {
+    const window = createQueryTimeWindow(() => 0);
+    expect(window.report(3).recording).toBe(false);
+    window.setRecording(true);
+    expect(window.report(3).recording).toBe(true);
+  });
+});
+
+describe("query time window, review of 859379e8", () => {
+  const at = (file: string) => () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/${file}:3:1)`;
+
+  it("admits at most five call sites into a window, even an expensive sixth", () => {
+    const window = createQueryTimeWindow(() => 0);
+    for (let i = 0; i < 5; i += 1) window.record("SELECT * FROM t", 51, at(`src/first${i}.ts`));
+    window.record("SELECT * FROM t", 500, at("src/sixth.ts"));
+    const callers = window.report(1).top[0]!.callers.map((caller) => caller.at);
+    expect(callers).toHaveLength(5);
+    expect(callers).not.toContain("src/sixth.ts:3");
+  });
+
+  it("normalizes digit separators and fails closed on any quote it cannot place", () => {
+    expect(normalizeSql("SELECT 1_024, 0x2_a")).toBe("SELECT ?, ?");
+    expect(normalizeSql("SELECT * FROM t WHERE a = 'x' AND b = \"y\"")).toBe("SELECT * FROM t WHERE a = ? AND b = ?");
+    expect(normalizeSql("SELECT 'never closes")).toBe(UNSHOWN_SQL);
+    expect(normalizeSql("SELECT 1 -- it's here\nFROM t")).toBe("SELECT ? FROM t");
+    expect(normalizeSql("SELECT 1 /* it's here */ FROM t /* and 'here")).toBe(UNSHOWN_SQL);
+    // A quoted name may be an alias carrying a value: it becomes ? like a literal.
+    expect(normalizeSql("SELECT `a'b` FROM secret_table")).toBe("SELECT ? FROM secret_table");
+    expect(normalizeSql("SELECT 1 AS `fixture_alias`, 2 AS [other alias] FROM t")).toBe("SELECT ? AS ?, ? AS ? FROM t");
+    expect(normalizeSql("SELECT \"a\" || 'b'")).not.toMatch(/['"]/);
+    expect(UNSHOWN_SQL).toBe("(statement not shown)");
+  });
+});
+
+describe("call sites that climb out of the package", () => {
+  it("are skipped", () => {
+    const stack =
+      "Error\n    at a (/opt/ravi/src/../../etc/passwd.ts:1:1)\n    at b (/opt/ravi/src/threads/wait.ts:7:1)";
+    expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/threads/wait.ts:7");
+  });
+});
+
+describe("escaped quotes inside a string", () => {
+  it("are part of the string, so it is one literal", () => {
+    expect(normalizeSql("SELECT 'it''s' FROM t")).toBe("SELECT ? FROM t");
+    expect(normalizeSql('SELECT "a""b" FROM t')).toBe("SELECT ? FROM t");
+  });
+});
+
+describe("call sites with spaces and odd function names", () => {
+  it("reads a path with spaces and a function named (anonymous)", () => {
+    const stack =
+      "Error\n    at a (/opt/ravi/src/router/router-db.ts:1:1)\n    at async (anonymous) (/opt/ravi/src/dir with space/x.ts:7:2)";
+    expect(callSiteFromStack(stack, "/opt/ravi")).toBe("src/dir with space/x.ts:7");
+    expect(callSiteFromStack("Error\n    at /opt/ravi/src/top level.ts:4:1", "/opt/ravi")).toBe("src/top level.ts:4");
+  });
+});
+
+describe("call sites under any valid directory name (Codex review of f68d5857, B2)", () => {
+  it("names files under accented names, parentheses, the installed package and a ~/src checkout", () => {
+    const frames = (root: string, path: string) =>
+      `Error\n    at a (${root}/src/router/router-db.ts:1:1)\n    at async (anonymous) (${root}/${path}:7:2)`;
+    expect(callSiteFromStack(frames("/opt/ravi", "src/review-probe/área de dados/lookup.ts"), "/opt/ravi")).toBe(
+      "src/review-probe/área de dados/lookup.ts:7",
+    );
+    expect(callSiteFromStack(frames("/opt/ravi", "src/review-probe/dir (legacy)/lookup.ts"), "/opt/ravi")).toBe(
+      "src/review-probe/dir (legacy)/lookup.ts:7",
+    );
+    const installed = "/Users/u/.bun/install/global/node_modules/ravi.bot";
+    expect(callSiteFromStack(frames(installed, "src/threads/wait.ts"), installed)).toBe("src/threads/wait.ts:7");
+    expect(callSiteFromStack(frames("/home/u/src/ravi", "src/threads/wait.ts"), "/home/u/src/ravi")).toBe(
+      "src/threads/wait.ts:7",
+    );
+  });
+});
+
+describe("normalizeSql always ends (a 77-minute hung test run on 05/12 was asked about)", () => {
+  it("reads every unclosed, lone or repeated token in linear time, and withholds text past the input limit", () => {
+    const n = SQL_INPUT_LIMIT - 16;
+    const inputs = [
+      "'".repeat(n),
+      '"'.repeat(n),
+      "`".repeat(n),
+      "[".repeat(n),
+      "$".repeat(n),
+      "$a$".repeat(Math.floor(n / 3)),
+      "-".repeat(n),
+      "/*".repeat(Math.floor(n / 2)),
+      "'x".repeat(Math.floor(n / 2)),
+      "SELECT 'a''".repeat(Math.floor(n / 11)),
+      "1.".repeat(Math.floor(n / 2)),
+    ];
+    const started = performance.now();
+    for (const sql of inputs) expect(typeof normalizeSql(sql)).toBe("string");
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(normalizeSql(`SELECT ${"a".repeat(SQL_INPUT_LIMIT)}`)).toBe(UNSHOWN_SQL);
+  }, 5_000);
 });

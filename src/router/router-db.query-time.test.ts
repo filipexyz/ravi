@@ -1,5 +1,7 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { normalizeSql, routerQueryTime } from "../db/query-time-window.js";
+import { topSqlFields } from "../utils/event-loop-lag-log.js";
+import { logger } from "../utils/logger.js";
 import { closeRouterDb, getDb } from "./router-db.js";
 
 afterAll(() => {
@@ -25,5 +27,109 @@ describe("router database statements", () => {
     const entry = routerQueryTime.report(10).top.find((item) => item.sql === "SELECT ? AS one");
     expect(entry?.calls).toBe(2);
     expect(entry?.callers).toEqual([]);
+  });
+});
+describe("slow statement lines", () => {
+  it("keep the time, method and call site at warning and at error level (SQL text only below error)", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    try {
+      for (const step of [400, 6_000]) {
+        let reads = 0;
+        const base = realNow();
+        // Every clock read during the statement is `step` later than the one before: at least one step elapses.
+        Date.now = () => base + step * reads++;
+        getDb().prepare("SELECT 1 AS one WHERE 42 = 42").get();
+        Date.now = realNow;
+        const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+        const ms = Number(/ms=(\d+)/.exec(line)?.[1] ?? 0);
+        expect(ms).toBeGreaterThanOrEqual(step);
+        expect(line).toContain("method=get");
+        expect(line).toMatch(/at=src\/router\/router-db\.query-time\.test\.ts:\d+/);
+        if (ms >= 5_000) {
+          expect(line).toContain("very slow db query");
+          expect(line).not.toContain("AS one");
+        } else {
+          expect(line).toContain("sql=SELECT ? AS one WHERE ? = ?");
+        }
+      }
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+    }
+  });
+});
+
+describe("router statement timing", () => {
+  it("marks the router window as recording once the database is open", () => {
+    getDb();
+    expect(routerQueryTime.report(1).recording).toBe(true);
+  });
+});
+
+describe("a valid SQLite literal after a comment marker inside another string (Codex review of a9135ca9, B3)", () => {
+  it("never reaches the warning line, the error line or the lag fields", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    try {
+      routerQueryTime.reset();
+      for (const step of [400, 6_000]) {
+        let reads = 0;
+        const base = realNow();
+        Date.now = () => base + step * reads++;
+        getDb().exec("SELECT 'a--b' AS x,\n'fixturecherry' AS y");
+        Date.now = realNow;
+        const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+        expect(line).toContain("slow db query");
+        expect(line).not.toContain("fixturecherry");
+      }
+      const fields = topSqlFields(routerQueryTime.report(3));
+      expect(JSON.stringify(fields)).not.toContain("fixturecherry");
+      expect(JSON.stringify(fields)).toContain("SELECT ? AS x, ? AS y");
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+    }
+  });
+});
+
+describe("a $ parameter next to a string holding the same text (security review of f68d5857, N1)", () => {
+  it("never prints the literal after it, on the warning line, the error line or the lag fields", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    const cases: Array<[string, Record<string, number>]> = [
+      ["SELECT $a$ AS p, 'q$a$' AS y, 'fixturecherry' AS w, 'c--' AS v", { $a$: 1 }],
+      ["SELECT $$ AS p, 'b$$' AS y, 'fixturecherry' AS w, 'c--' AS v", { $$: 1 }],
+      ["SELECT $x AS p, 'q$x$' AS y, 'fixturecherry' AS w, 'c/*' AS v", { $x: 1 }],
+    ];
+    try {
+      routerQueryTime.reset();
+      for (const [sql, params] of cases) {
+        for (const step of [400, 6_000]) {
+          let reads = 0;
+          const base = realNow();
+          Date.now = () => base + step * reads++;
+          const row = getDb().prepare(sql).get(params) as { w: string };
+          Date.now = realNow;
+          // SQLite runs it: `$a$` and `$$` are parameters, not quotes.
+          expect(row.w).toBe("fixturecherry");
+          const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+          expect(line).toContain("slow db query");
+          expect(line).not.toContain("fixturecherry");
+        }
+      }
+      expect(normalizeSql(cases[0]![0])).toBe("SELECT $a$ AS p, ? AS y, ? AS w, ? AS v");
+      const fields = topSqlFields(routerQueryTime.report(3));
+      expect(JSON.stringify(fields)).not.toContain("fixturecherry");
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+    }
   });
 });
