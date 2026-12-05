@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { serve, spawn } from "bun";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContextRecord } from "../../router/router-db.js";
@@ -77,13 +77,21 @@ async function callHook(
     stateDir?: string;
     script?: string;
     args?: string[];
+    /** Extra variables for the hook process (applied last). */
+    env?: Record<string, string>;
   } = {},
 ) {
+  const { stdout } = await runHook(stdin, options, 0);
+  return JSON.parse(stdout);
+}
+
+async function runHook(stdin: string, options: Parameters<typeof callHook>[1] = {}, expectedCode: number) {
   const env: NodeJS.ProcessEnv = { ...process.env, RAVI_CONTEXT_KEY: options.contextKey ?? allowedContext.contextKey };
   if (options.noContextKey) delete env.RAVI_CONTEXT_KEY;
   if (options.stateDir) env.RAVI_STATE_DIR = options.stateDir;
   if (options.autoGateway) delete env.RAVI_GATEWAY_URL;
   else env.RAVI_GATEWAY_URL = options.gatewayUrl ?? `unix://${socketPath}`;
+  Object.assign(env, options.env ?? {});
   const child = spawn({
     cmd: [
       process.execPath,
@@ -102,9 +110,10 @@ async function callHook(
       new Response(child.stderr).text(),
       child.exited,
     ]);
-    expect(code).toBe(0);
+    expect(code).toBe(expectedCode);
     expect(stderr).not.toContain("rctx_");
-    return JSON.parse(stdout);
+    expect(stdout).not.toContain("rctx_");
+    return { stdout, stderr };
   } finally {
     clearTimeout(timeout);
   }
@@ -267,6 +276,58 @@ for (const hookEntry of HOOK_ENTRIES) {
       expectDeny(
         await call(JSON.stringify({ tool_input: { command: "pwd" } }), { autoGateway: true, stateDir: emptyState }),
       );
+    }, 20_000);
+
+    it("reaches a gateway set only in the installation's env file (<state dir>/.env)", async () => {
+      // No inherited gateway and no socket where autodetection looks: only the file names the gateway.
+      const installState = mkdtempSync(join(stateDir, "env-file-gateway-"));
+      writeFileSync(join(installState, ".env"), `RAVI_GATEWAY_URL="unix://${socketPath}"\n`);
+      expect(
+        await call(JSON.stringify({ tool_input: { command: "pwd" } }), { autoGateway: true, stateDir: installState }),
+      ).toEqual({});
+    }, 20_000);
+
+    it("keeps an inherited gateway over the env file's (CLI precedence)", async () => {
+      const installState = mkdtempSync(join(stateDir, "env-file-precedence-"));
+      writeFileSync(join(installState, ".env"), "RAVI_GATEWAY_URL=unix:///nonexistent/ravi-gateway.sock\n");
+      expect(await call(JSON.stringify({ tool_input: { command: "pwd" } }), { stateDir: installState })).toEqual({});
+    }, 20_000);
+
+    it("refuses an app hook child without its own key before the default credential is used", async () => {
+      // The default credential is a valid admin key the gateway would allow: only the guard stands in the way.
+      const credentialsPath = join(mkdtempSync(join(stateDir, "app-hook-creds-")), "credentials.json");
+      writeFileSync(
+        credentialsPath,
+        JSON.stringify({
+          version: 1,
+          default: allowedContext.contextKey,
+          contexts: {
+            [allowedContext.contextKey]: {
+              context_id: allowedContext.contextId,
+              agent_id: "hook-fixture",
+              label: "test",
+              kind: "admin-bootstrap",
+              issued_at: Date.now(),
+              expires_at: null,
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const stdin = JSON.stringify({ tool_input: { command: "pwd" } });
+      const base = { noContextKey: true, env: { RAVI_CREDENTIALS_PATH: credentialsPath } };
+      // Control: outside an app hook the default credential reaches the gateway and is allowed.
+      expect(await call(stdin, base)).toEqual({});
+      const appHook = { ...base, env: { ...base.env, RAVI_APP_HOOK: "1" } };
+      if (hookEntry.name === "full CLI") {
+        // The full CLI refuses with its contract error (exit 3, policy) before any command runs.
+        const { stdout, stderr } = await runHook(stdin, { ...appHook, script: hookEntry.script }, 3);
+        expect(`${stdout}${stderr}`).toContain("An app hook without its own context key cannot call Ravi.");
+      } else {
+        const result = await call(stdin, appHook);
+        expectDeny(result);
+        expect(JSON.stringify(result)).toContain("APP_HOOK_NO_RAVI_ACCESS");
+      }
     }, 20_000);
 
     it("fails closed with no runtime context key and no gateway", async () => {

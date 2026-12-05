@@ -36,3 +36,11 @@ ravi sessions runtime fork <session> --json
 - Confirm the shell command env contains `RAVI_CONTEXT_KEY`; if it does not, debug `shell_environment_policy`, not the hook output.
 - Confirm model-initiated Ravi actions use shell commands, for example `ravi tasks list`, not native Codex dynamic tools.
 - If provider raw method `item/tool/call` appears, confirm it produces a failed semantic tool event and no `hostServices.executeDynamicTool` call.
+
+## Rolling Back Past The Minimal Hook Entry
+
+From #1382 the installed hook runs `dist/bundle/codex-hook.js`. A release older than #1382 has no such file. Codex 0.174 blocks a Bash call only when the PreToolUse hook answers deny or exits 2; any other exit (a missing file gives `Module not found`, exit 1) is reported as a failed hook and does not block (read from the Codex 0.174 binary's hook messages, not run end to end). So after `ravi update --rollback` or `--version` to a release before #1382:
+
+1. The rollback restarts the daemon; the next Codex runtime start rewrites `hooks.json` (`ensureCodexBashHookConfig`) to the older release's command, and the hook guard checks `hooks/list` before each `thread/start`.
+2. Confirm no Codex app-server from before the rollback is still alive: `pgrep -fl 'codex app-server'`. Stop any survivor (`kill <pid>`); its `hooks.json` still names `codex-hook.js`.
+3. Never delete `dist/bundle/codex-hook.js` from an installed release by hand.

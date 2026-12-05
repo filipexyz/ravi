@@ -9,11 +9,24 @@
 //   - no gateway but a runtime context key                 -> deny ("gateway unavailable")
 //   - neither (an operator running the hook by hand)       -> deny: the hook only ever authorizes a runtime
 //     context through the gateway, so there is nothing local to authorize against.
+// Before any of that it does what the full CLI does first (`src/cli/env.ts`, then the guard in `src/cli/index.ts`):
+//   - it reads `<state dir>/.env` with the CLI's precedence, so a gateway set only for the installation is reached;
+//   - an app hook child without its own context key is refused (APP_HOOK_NO_RAVI_ACCESS) before any gateway
+//     configuration or credential is read.
 // It never allows anything by itself: the only allow is the gateway's own `{}` validated by the return schema.
 // Arguments other than `context codex-bash-hook` (or the `codex-tool-hook` alias) are refused, so a wrong
 // hooks.json fails closed instead of authorizing something else.
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { codexHookTransportFailure, dispatchRemoteCodexBashHook } from "./codex-hook-transport.js";
+import { join } from "node:path";
+import { getRaviStateDir } from "../utils/paths.js";
+import {
+  APP_HOOK_NO_RAVI_ACCESS_CODE,
+  APP_HOOK_NO_RAVI_ACCESS_MESSAGE,
+  runsInsideAppHookWithoutKey,
+} from "./app-hook-env.js";
+import { buildPreToolUseDenyResult } from "../bash/hook.js";
+import { applyRaviEnvFile } from "./env-file.js";
 import { requiresRemoteGateway, resolveRemoteGatewayConfig } from "./remote-gateway.js";
 
 const HOOK_OPERATION = "context codex-bash-hook";
@@ -24,6 +37,10 @@ export async function runCodexHookEntry(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<Record<string, unknown>> {
   try {
+    applyRaviEnvFile(env, join(getRaviStateDir(env), ".env"), false);
+    if (runsInsideAppHookWithoutKey(env)) {
+      return buildPreToolUseDenyResult(`${APP_HOOK_NO_RAVI_ACCESS_CODE}: ${APP_HOOK_NO_RAVI_ACCESS_MESSAGE}`);
+    }
     if (argv[0] !== "context" || !HOOK_COMMANDS.has(argv[1] ?? "") || argv.length !== 2) {
       return codexHookTransportFailure(`unexpected hook arguments: ${argv.join(" ")}`);
     }
