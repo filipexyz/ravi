@@ -20,6 +20,7 @@
 # Contrato:
 #   ravi-jobs-exec [--session S] [--agent A] -- <comando>
 #   ravi-jobs-exec --__runner <comando> <log> <exit> <detach> <job_file>   (interno)
+#   ravi-jobs-exec --__watchdog <runner_pid> <exit> <detach> <job_file> <prazo_ms> <espera_ms>   (interno: prazo)
 ###
 
 set -u
@@ -62,6 +63,18 @@ if [ "${1:-}" = "--__watchdog" ]; then
   wd_deadline_ms=${5:-0}
   wd_left_ms=${6:-0}
 
+  # O pid só vale como runner desta run se a linha de comando dele for a do runner com o
+  # arquivo de exit desta run (`--__runner ... <exit> ...`). `kill -0` não basta: com o pid
+  # reusado por outro líder de grupo, o watchdog mataria um grupo ALHEIO. Na dúvida (`ps`
+  # sem saída, linha diferente), não é o runner e o watchdog NÃO sinaliza nada.
+  wd_runner_ok() {
+    wd_runner_cmd=$(ps -ww -o command= -p "$wd_runner_pid" 2>/dev/null) || return 1
+    case "$wd_runner_cmd" in
+      *" --__runner "*" $wd_exit "*) return 0 ;;
+    esac
+    return 1
+  }
+
   # Espera o prazo em fatias de 2 s: se o runner some (cancelamento forçado, KILL),
   # o watchdog para junto em vez de dormir até o prazo.
   wd_sleep=''
@@ -73,12 +86,12 @@ if [ "${1:-}" = "--__watchdog" ]; then
     wd_sleep=$!
     wait "$wd_sleep" 2>/dev/null || exit 0
     wd_left_ms=$((wd_left_ms - wd_slice))
-    kill -s 0 "$wd_runner_pid" 2>/dev/null || exit 0
+    wd_runner_ok || exit 0
   done
 
   # O comando já terminou por conta própria: nada a fazer.
   [ -s "$wd_exit" ] && exit 0
-  kill -s 0 "$wd_runner_pid" 2>/dev/null || exit 0
+  wd_runner_ok || exit 0
 
   # O prazo só vale com o comando VIVO no instante do prazo. O comando é o filho do
   # runner que está no grupo do runner (o watchdog tem sessão própria): se ele já saiu
@@ -106,7 +119,9 @@ if [ "${1:-}" = "--__watchdog" ]; then
   while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
     sleep 0.2
   done
-  if wd_group_alive; then
+  # O KILL só vai se o runner ainda é o desta run (o grupo é o nosso); sem ele, o grupo pode ter
+  # sido reusado por outro processo.
+  if wd_group_alive && wd_runner_ok; then
     kill -s KILL -- "-$wd_runner_pid" 2>/dev/null
     wd_start=$(date +%s)
     while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 3 ]; do
@@ -339,8 +354,10 @@ start_runner() {
     perl -MPOSIX -e 'POSIX::setsid() >= 0 or exit 111; exec @ARGV or exit 127' -- \
       "$0" --__runner "$command_text" "$log" "$exit_file" "$detach_file" "$job_file" "$pid_file" </dev/null
   else
-    # Sem setsid o comando ainda roda; o que se perde é a garantia de sobreviver
-    # a um kill do grupo (documentado em design/long-tool-detachment.md).
+    # Sem setsid nem perl este ramo só alcança quem roda com RAVI_JOBS_DEADLINE_MS=0:
+    # com prazo (o padrão) o runner recusa e sai com 126 sem iniciar o comando. Sem
+    # sessão própria o comando também não tem a garantia de sobreviver a um kill do
+    # grupo (design/long-tool-detachment.md).
     "$0" --__runner "$command_text" "$log" "$exit_file" "$detach_file" "$job_file" "$pid_file" </dev/null
   fi
 }

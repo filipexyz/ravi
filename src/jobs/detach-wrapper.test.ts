@@ -349,6 +349,35 @@ describe("detach deadline", () => {
     expect(listing.includes(`--__watchdog`) && listing.includes(`${registered.logPath}.exit `)).toBe(false);
   }, 40_000);
 
+  it("an orphan watchdog never signals a group whose leader is not this run's runner (pid reuse)", async () => {
+    const dir = tempDir("ravi-pidreuse-");
+    // Líder de grupo alheio que "reusou" o pid do runner morto: sessão própria, com um filho vivo no
+    // grupo (parece um comando em andamento), mas sem relação com a run.
+    const decoy = spawn("perl", ["-MPOSIX", "-e", 'POSIX::setsid(); exec "sh", "-c", "sleep 100 & wait"'], {
+      stdio: "ignore",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const decoyPid = decoy.pid as number;
+    const scriptPath = scriptPathFor(300);
+    const exitFile = join(dir, "log.exit");
+    // Watchdog direto, com prazo curto (0,8 s): vence logo depois de o decoy existir.
+    const watchdog = spawnSync(
+      scriptPath,
+      ["--__watchdog", String(decoyPid), exitFile, join(dir, "detach"), join(dir, "job_id"), "800", "800"],
+      {
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, RAVI_JOBS_CLI: "true", RAVI_STATE_DIR: dir },
+      },
+    );
+    expect(watchdog.status).toBe(0);
+    const alive = processAlive(decoyPid);
+    process.kill(decoyPid, "SIGKILL");
+    expect(alive).toBe(true);
+    expect(existsSync(`${exitFile}.deadline`)).toBe(false);
+    expect(existsSync(exitFile)).toBe(false);
+  }, 30_000);
+
   it("a lost claim means the natural exit wins: the deadline never stamps 124 over a command that already decided", async () => {
     const { id, registered } = await runDetached("sleep 2.2; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "1000" } });
     // Quem decide primeiro toma o claim; aqui ele é tomado por fora para fixar a ordem sem relógio.
