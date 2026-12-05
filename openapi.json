@@ -10513,7 +10513,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         }
                       },
@@ -11575,7 +11579,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -11725,7 +11733,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -12287,7 +12299,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -12462,7 +12478,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         }
                       },
@@ -14368,7 +14388,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         }
                       },
@@ -15604,7 +15628,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         }
                       },
@@ -16357,7 +16385,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         }
                       },
@@ -33157,7 +33189,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -33299,7 +33335,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -33449,7 +33489,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -80591,7 +80635,11 @@
                           "type": "boolean"
                         },
                         "status": {
-                          "const": "pending",
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "rejected"
+                          ],
                           "type": "string"
                         },
                         "target": {
@@ -117345,7 +117393,11 @@
                       "type": "boolean"
                     },
                     "status": {
-                      "const": "pending",
+                      "enum": [
+                        "pending",
+                        "approved",
+                        "rejected"
+                      ],
                       "type": "string"
                     }
                   },

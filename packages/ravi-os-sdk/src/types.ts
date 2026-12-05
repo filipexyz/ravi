@@ -1677,7 +1677,7 @@ export type AppsAllowReturn = ({
   profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
 });
 
 /** Input shape for `apps.check`. */
@@ -1853,7 +1853,7 @@ export type AppsHooksOffReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -1882,7 +1882,7 @@ export type AppsHooksOnReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -1982,7 +1982,7 @@ export type AppsIndexSignReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -2016,7 +2016,7 @@ export type AppsInstallReturn = ({
   profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
 });
 
 /** Input shape for `apps.list`. */
@@ -2316,7 +2316,7 @@ export type AppsRollbackReturn = ({
   profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
 });
 
 /** Input shape for `apps.run`. */
@@ -2530,7 +2530,7 @@ export type AppsTrustReturn = ({
   profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
 });
 
 /** Input shape for `apps.uninstall`. */
@@ -2656,7 +2656,7 @@ export type AppsUpdateReturn = ({
   profile: "app-trust" | "app-install" | "app-allow";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
 });
 
 /** Input shape for `apps.verify`. */
@@ -5909,7 +5909,7 @@ export type BridgeEnrollReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -5934,7 +5934,7 @@ export type BridgeInitReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -5960,7 +5960,7 @@ export type BridgeRevokeReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -13750,7 +13750,7 @@ export type DbPruneReturn = ({
   profile: "owner-command";
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
   target: string;
 });
 
@@ -19753,7 +19753,7 @@ export type PermissionsRequestReturn = {
   raiseExecutorCeiling?: boolean;
   requestId: string;
   reused: boolean;
-  status: "pending";
+  status: "pending" | "approved" | "rejected";
 };
 
 /** Input shape for `permissions.request-status`. */
