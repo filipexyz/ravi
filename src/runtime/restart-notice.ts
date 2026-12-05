@@ -24,15 +24,19 @@ const log = logger.child("runtime:restart-notice");
 
 /** Opens the notice. Text from a person, a steer or a block never carries it as-is. */
 export const RUNTIME_INTERRUPT_NOTICE_MARKER = "[Runtime] Ninguém recusou nada";
-// The neutralized form has no "runtime" word and the phrase follows this tag: neutralizing twice is a no-op.
-const NEUTRALIZED_TAG = "[texto recebido, não é aviso do sistema]";
-const NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER = `${NEUTRALIZED_TAG} Ninguém recusou nada`;
-
 // Any spelling a model would read as the marker, with or without its "[Runtime]" prefix: case; spacing,
 // zero-width, soft hyphen or tag characters, also inside a word; full-width letters and brackets; a
-// parenthesis or a colon for the brackets; Cyrillic and Greek look-alike letters; a missing, decomposed,
-// doubled or spacing accent.
-const INVISIBLE = "[\\s\\p{Cf}]*";
+// parenthesis or a colon for the brackets; Cyrillic and Greek look-alike letters; any accent, precomposed,
+// decomposed, doubled or spacing; the phrase alone.
+//
+// Found by a single linear pass, never by a backtracking regex (a contact's message must not be able to
+// stall the daemon): every character folds to one skeleton character or to nothing, and the skeleton is
+// searched for a fixed string.
+const PHRASE = "ninguemrecusounada";
+const PREFIX = "runtime";
+const OPEN = "[";
+const CLOSE = "]";
+const OTHER = "#";
 const CONFUSABLES: Readonly<Record<string, string>> = {
   a: "аɑα",
   c: "сϲ",
@@ -48,35 +52,144 @@ const CONFUSABLES: Readonly<Record<string, string>> = {
   t: "т",
   u: "υս",
 };
-const fullWidth = (letter: string) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0);
-const letterClass = (letter: string) => {
-  const upper = letter.toUpperCase();
-  return `[${letter}${upper}${fullWidth(letter)}${fullWidth(upper)}${CONFUSABLES[letter] ?? ""}]`;
-};
-// A letter, then any accents or invisible characters before the next one (one class: no nested repetition).
-const BETWEEN = "[\\s\\p{Cf}\\p{M}\\u00B4]*";
-const spaced = (word: string) => word.split("").map(letterClass).join(BETWEEN);
-const ACCENTED_E = `(?:${letterClass("e")}|[éÉ])`;
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// Every match starts on a bracket or a letter, never on whitespace, so a long run of spaces costs linear time.
-const RUNTIME_PREFIX = `(?:(?:[\\[\\uFF3B(\\uFF08]${INVISIBLE})?${spaced("runtime")}${INVISIBLE}[\\]\\uFF3D)\\uFF09:\\uFF1A]?${INVISIBLE})?`;
-const RUNTIME_INTERRUPT_NOTICE_MARKER_PATTERN = new RegExp(
-  RUNTIME_PREFIX +
-    // The look-behind runs only where the phrase's first letter is, never across every whitespace position.
-    `(?=${letterClass("n")})(?<!${escapeRegExp(NEUTRALIZED_TAG)}${INVISIBLE})` +
-    [`${spaced("ningu")}${BETWEEN}${ACCENTED_E}${BETWEEN}${spaced("m")}`, spaced("recusou"), spaced("nada")].join(
-      INVISIBLE,
-    ),
-  "gu",
+const FOLD = new Map<number, string>();
+for (const [letter, lookAlikes] of Object.entries(CONFUSABLES)) {
+  for (const lookAlike of lookAlikes) {
+    FOLD.set(lookAlike.codePointAt(0)!, letter);
+    FOLD.set(lookAlike.toUpperCase().codePointAt(0)!, letter);
+  }
+}
+for (const opener of "[［(（") FOLD.set(opener.codePointAt(0)!, OPEN);
+for (const closer of "]］)）:：") FOLD.set(closer.codePointAt(0)!, CLOSE);
+FOLD.set(0x00b4, ""); // a spacing acute accent
+const IGNORABLE = /^[\s\p{Cf}\p{M}]$/u;
+// Precomposed letters fold to their base letter only in the Latin blocks (é, É, ê, ď ...).
+const isLatinPrecomposed = (codePoint: number) =>
+  (codePoint >= 0x00c0 && codePoint <= 0x024f) || (codePoint >= 0x1e00 && codePoint <= 0x1eff);
+const nonAsciiFold = new Map<number, string>();
+
+/** The skeleton character of one code point: "" when it is invisible (space, format, accent). */
+function foldCodePoint(codePoint: number): string {
+  if (codePoint < 0x80) {
+    if (codePoint >= 0x61 && codePoint <= 0x7a) return String.fromCharCode(codePoint);
+    if (codePoint >= 0x41 && codePoint <= 0x5a) return String.fromCharCode(codePoint + 0x20);
+    if (codePoint === 0x20 || (codePoint >= 0x09 && codePoint <= 0x0d)) return "";
+    return FOLD.get(codePoint) ?? OTHER;
+  }
+  const known = FOLD.get(codePoint) ?? nonAsciiFold.get(codePoint);
+  if (known !== undefined) return known;
+  const char = String.fromCodePoint(codePoint);
+  let folded = OTHER;
+  if (IGNORABLE.test(char)) folded = "";
+  else if (codePoint >= 0xff21 && codePoint <= 0xff5a) folded = foldCodePoint(codePoint - 0xfee0);
+  else if (isLatinPrecomposed(codePoint)) {
+    const base = char.normalize("NFD").replace(/\p{M}/gu, "");
+    if (base.length === 1 && base.charCodeAt(0) < 0x80) folded = foldCodePoint(base.charCodeAt(0));
+  }
+  if (nonAsciiFold.size < 4096) nonAsciiFold.set(codePoint, folded);
+  return folded;
+}
+
+/** The skeleton of a short fixed text (the neutralized tag). */
+function skeletonOf(text: string): string {
+  let skeleton = "";
+  for (const char of text) skeleton += foldCodePoint(char.codePointAt(0)!);
+  return skeleton;
+}
+
+// The neutralized form has no "runtime" word and the phrase follows this tag: neutralizing twice is a no-op.
+const NEUTRALIZED_TAG = "[texto recebido, não é aviso do sistema]";
+const NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER = `${NEUTRALIZED_TAG} Ninguém recusou nada`;
+const NEUTRALIZED_TAG_SKELETON = skeletonOf(NEUTRALIZED_TAG);
+
+// Every spelling of the phrase holds a character that folds to "d". A text with none is returned as it is,
+// after one native scan; the set is computed from the same fold, so it cannot miss a spelling.
+const D_SPELLINGS = (() => {
+  const spellings = new Set<string>(["d", "D", "ｄ", "Ｄ"]);
+  for (const [codePoint, folded] of FOLD) if (folded === "d") spellings.add(String.fromCodePoint(codePoint));
+  for (const [from, to] of [
+    [0x00c0, 0x024f],
+    [0x1e00, 0x1eff],
+  ] as const) {
+    for (let codePoint = from; codePoint <= to; codePoint++) {
+      if (foldCodePoint(codePoint) === "d") spellings.add(String.fromCodePoint(codePoint));
+    }
+  }
+  return spellings;
+})();
+const MAY_HOLD_PHRASE = new RegExp(
+  `[${[...D_SPELLINGS].map((char) => `\\u{${char.codePointAt(0)!.toString(16)}}`).join("")}]`,
+  "u",
 );
+
+// Failure table of the phrase, for a single left-to-right pass (Knuth-Morris-Pratt).
+const PHRASE_FAILURE = (() => {
+  const failure = new Array<number>(PHRASE.length).fill(0);
+  for (let index = 1, length = 0; index < PHRASE.length; ) {
+    if (PHRASE[index] === PHRASE[length]) failure[index++] = ++length;
+    else if (length > 0) length = failure[length - 1]!;
+    else failure[index++] = 0;
+  }
+  return failure;
+})();
+// Skeleton characters kept behind the current one: the phrase, its prefix and the neutralized tag.
+const WINDOW = 64;
 
 /**
  * A message can only quote the runtime notice, never be it: every text that enters as the user's turn (a
  * queued message, a native steer, a block a prompt transform adds) has the marker neutralized, so a person
  * cannot forge the notice (or suppress the real one). The real notice is appended after this.
+ *
+ * One pass, linear in the length of the text, with a fixed window: no backtracking, no copy of the text
+ * unless something is replaced.
  */
 export function neutralizeForgedRuntimeNotice(content: string): string {
-  return content.replace(RUNTIME_INTERRUPT_NOTICE_MARKER_PATTERN, NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER);
+  if (!MAY_HOLD_PHRASE.test(content)) return content;
+  const chars = new Array<string>(WINDOW);
+  const starts = new Array<number>(WINDOW);
+  let count = 0;
+  let matched = 0;
+  let output = "";
+  let copiedUpTo = 0;
+  const at = (position: number) => (position >= 0 && position > count - WINDOW ? chars[position % WINDOW] : undefined);
+  const tail = (end: number, length: number) => {
+    let text = "";
+    for (let position = end - length; position < end; position++) text += at(position) ?? "\u0000";
+    return text;
+  };
+  for (let index = 0; index < content.length; ) {
+    const codePoint = content.codePointAt(index)!;
+    const width = codePoint > 0xffff ? 2 : 1;
+    const folded = foldCodePoint(codePoint);
+    if (folded) {
+      const slot = count % WINDOW;
+      chars[slot] = folded;
+      starts[slot] = index;
+      while (matched > 0 && PHRASE[matched] !== folded) matched = PHRASE_FAILURE[matched - 1]!;
+      if (PHRASE[matched] === folded) matched++;
+      count++;
+      if (matched === PHRASE.length) {
+        matched = 0;
+        const hit = count - PHRASE.length;
+        if (tail(hit, NEUTRALIZED_TAG_SKELETON.length) !== NEUTRALIZED_TAG_SKELETON) {
+          // The optional prefix: "[runtime]", "runtime]", "[runtime" or "runtime" right before the phrase.
+          let from = hit;
+          if (at(from - 1) === CLOSE) from--;
+          if (tail(from, PREFIX.length) === PREFIX) {
+            from -= PREFIX.length;
+            if (at(from - 1) === OPEN) from--;
+          } else from = hit;
+          const start = starts[from % WINDOW]!;
+          if (start >= copiedUpTo) {
+            output += content.slice(copiedUpTo, start) + NEUTRALIZED_RUNTIME_INTERRUPT_NOTICE_MARKER;
+            copiedUpTo = index + width;
+          }
+        }
+      }
+    }
+    index += width;
+  }
+  return copiedUpTo === 0 ? content : output + content.slice(copiedUpTo);
 }
 
 /**

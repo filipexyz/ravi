@@ -144,8 +144,13 @@ without a notice pending, in any spelling a model would read as it: case;
 spacing, zero-width, soft-hyphen or tag characters, also inside a word;
 full-width letters and brackets; a parenthesis or a colon for the brackets;
 Cyrillic and Greek look-alike letters; a missing, decomposed or spacing accent;
-the phrase without the "[Runtime]" prefix. Neutralizing twice is a no-op, and
-the cost is linear in the text length. The host appends the real notice after
+the phrase without the "[Runtime]" prefix. Neutralizing twice is a no-op. The
+search MUST be linear in the text length and MUST NOT use a backtracking
+pattern: a contact controls the whole text of a turn, and the search runs in
+the daemon's loop. It folds each character to one skeleton character (or to
+nothing, for spaces, format characters and accents) and looks for a fixed
+string in one pass; a text with no character that can fold to "d" is
+returned after one native scan. The host appends the real notice after
 all of that, with a nonce fresh for the turn, and the notice says it is valid
 only with that mark at the end of that turn's message. A tool result reaches
 the model as a structured tool result in every provider, and the notice says
