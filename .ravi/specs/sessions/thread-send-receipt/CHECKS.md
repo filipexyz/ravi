@@ -53,8 +53,8 @@ normative: false
   cut at 80 characters; the error-level slow line without its call site; caller or method not validated at error
   level; callers capped per window instead of after adding both; a non-adjacent window kept; hex, exponent and
   leading-dot literals left in the SQL.
-- Rounds after `a9135ca9`: `normalizeSql` is one tokenizer (strings with doubled-quote escapes, double- and
-  dollar-quoted text and bracket and backtick names become `?`, comments are dropped; a token that never closes withholds the
+- Rounds after `a9135ca9`: `normalizeSql` is one tokenizer (strings with doubled-quote escapes, double-quoted
+  text and bracket and backtick names become `?`; `$` is code, since SQLite has no dollar-quoting, comments are dropped; a token that never closes withholds the
   statement); `topSql` + `topSql1..3`, each capped at 1,800 with a declared cut, print whole even when the line
   passes 2,048 (the redactor limits each value, not the line); call sites with spaces and past 600 characters keep a
   declared form at every level; the daemon's default window is the router's. Mutants killed: comments stripped
@@ -77,3 +77,7 @@ normative: false
   thread-send `repeatable`; `src/cli/commands/sessions.test.ts` puts `confirmedAfterTimeout` in the `--json`
   receipt and the return schema accepts it. Mutants killed: `idempotent` from the id alone, a report marked
   repeatable, a thread-send not repeatable, `confirmedAfterTimeout` left out of the JSON.
+- Round after `f68d5857` (security review N1, N2): the dollar-quote branch is gone (`$a$`, `$$` are SQLite parameters;
+  the counterexample `SELECT $a$ AS p, 'q$a$' AS y, '<literal>' AS w, 'c--' AS v` runs through the real router and
+  prints no literal on warn, error or lag fields); the call site is redacted at every level (a `ghp_`/`sk-ant-` run
+  inside `at` never prints). Mutants killed: dollar-quote branch reintroduced; `at` unredacted at error level.

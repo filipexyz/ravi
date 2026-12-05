@@ -79,8 +79,10 @@ function closingQuote(sql: string, start: number, quote: string): number {
  *
  * One left-to-right pass decides each token by its first character, so a `--` or `/*` inside a string is part of the
  * string, and a quote inside a comment is part of the comment (two regex passes got both wrong: "SELECT '--', 'b'\n,
- * 'SECRET'" printed SECRET). Single- and double-quoted text and dollar-quoted text become `?` (SQLite takes an
- * unknown double-quoted name as a string); comments are dropped; bracket and backtick names become `?` too (an alias can carry a value). It fails closed: a
+ * 'SECRET'" printed SECRET). Single- and double-quoted text becomes `?` (SQLite takes an unknown double-quoted name
+ * as a string); comments are dropped; bracket and backtick names become `?` too (an alias can carry a value). SQLite
+ * has no dollar-quoting: `$a$` and `$$` are parameters, so `$` is ordinary code here (treating `$a$` as a quote
+ * opened a string inside another one and printed the next literal; security review of f68d5857). It fails closed: a
  * string, name or block comment that never closes, or any quote left over, withholds the whole statement.
  */
 export function normalizeSql(sql: string): string {
@@ -103,12 +105,6 @@ export function normalizeSql(sql: string): string {
       if (end < 0) return UNSHOWN_SQL;
       code += " ";
       i = end + 2;
-    } else if (char === "$" && /^\$[A-Za-z_]*\$/.test(sql.slice(i, i + 64))) {
-      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i, i + 64))![0];
-      const end = sql.indexOf(tag, i + tag.length);
-      if (end < 0) return UNSHOWN_SQL;
-      code += "?";
-      i = end + tag.length;
     } else if (char === "[" || char === "`") {
       const end = char === "[" ? sql.indexOf("]", i + 1) : closingQuote(sql, i, "`") - 1;
       if (end < 0) return UNSHOWN_SQL;

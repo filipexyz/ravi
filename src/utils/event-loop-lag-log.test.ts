@@ -261,7 +261,9 @@ describe("comment markers inside strings, through the real logger (security revi
         "SELECT 'it''s', 'SECRET_G'",
         "SELECT 'line1\nline2', 'SECRET_H'",
         "SELECT 1 /* never closes 'SECRET_I'",
-        "SELECT $tag$ SECRET_J $tag$, 2",
+        "SELECT $a$ AS p, 'q$a$' AS y, 'SECRET_J' AS w, 'c--' AS v",
+        "SELECT $$ AS p, 'b$$' AS y, 'SECRET_K' AS w, 'c--' AS v",
+        "SELECT $x AS p, 'q$x$' AS y, 'SECRET_L' AS w, '/*' AS v",
         `SELECT ${"a, ".repeat(13_000)} 'SECRET_BIG' FROM t`,
       ];
       const window = createQueryTimeWindow(() => 0);
@@ -405,6 +407,29 @@ describe("error level (Codex review of f68d5857)", () => {
       expect(line).toContain("maxLagMs=4000");
       expect(line).toContain(`topSql=${TOP_SQL_OMITTED_AT_ERROR}`);
       expect(line).not.toContain("SELECT");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+});
+
+describe("credential-shaped text in a call site (security review of f68d5857, N2)", () => {
+  it("is redacted at info, warn and error level", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      const token = `ghp_${"abcdefghijklmnopqrstuvwxyz0123456789AB"}`;
+      const anthropic = `sk-ant-${"api03-"}${"A".repeat(40)}`;
+      for (const at of [`src/token ${token} x.ts:1`, `…anything goes here ${anthropic} x.ts:9`]) {
+        for (const level of ["info", "warn", "error"] as const) {
+          logger[level]("slow db query", { ms: 6000, method: "get", at });
+          const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+          expect(line).toContain("at=");
+          expect(line).not.toContain(token);
+          expect(line).not.toContain(anthropic);
+        }
+      }
     } finally {
       stderr.mockRestore();
     }

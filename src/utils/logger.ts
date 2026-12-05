@@ -72,7 +72,8 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   // digits, spaces and parentheses are allowed, length is not limited by the check. A very long one keeps its tail
   // (file and line) with a declared cut, the same at every level.
   if (typeof at === "string" && /^(?:src\/|…)(?!.*\.\.)[\p{L}\p{N}_./ ()+@-]+\.[cm]?[jt]s:\d{1,6}$/u.test(at))
-    result.at = callSiteForLog(at);
+    // Redacted like every other printed value: a credential-shaped run inside a path never leaves at any level.
+    result.at = redactDiagnosticText(callSiteForLog(at));
   // The lag line's numbers stay; its statements (`topSql`, `topSql1`..) carry SQL text, which this level never prints,
   // so the line says they were left out instead of reading as "no slow statement".
   for (const key of ["maxLagMs", "lateTicks", "inFlightCount"] as const) {

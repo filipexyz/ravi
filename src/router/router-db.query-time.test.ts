@@ -96,3 +96,40 @@ describe("a valid SQLite literal after a comment marker inside another string (C
     }
   });
 });
+
+describe("a $ parameter next to a string holding the same text (security review of f68d5857, N1)", () => {
+  it("never prints the literal after it, on the warning line, the error line or the lag fields", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    const realNow = Date.now;
+    const cases: Array<[string, Record<string, number>]> = [
+      ["SELECT $a$ AS p, 'q$a$' AS y, 'fixturecherry' AS w, 'c--' AS v", { $a$: 1 }],
+      ["SELECT $$ AS p, 'b$$' AS y, 'fixturecherry' AS w, 'c--' AS v", { $$: 1 }],
+      ["SELECT $x AS p, 'q$x$' AS y, 'fixturecherry' AS w, 'c/*' AS v", { $x: 1 }],
+    ];
+    try {
+      routerQueryTime.reset();
+      for (const [sql, params] of cases) {
+        for (const step of [400, 6_000]) {
+          let reads = 0;
+          const base = realNow();
+          Date.now = () => base + step * reads++;
+          const row = getDb().prepare(sql).get(params) as { w: string };
+          Date.now = realNow;
+          // SQLite runs it: `$a$` and `$$` are parameters, not quotes.
+          expect(row.w).toBe("fixturecherry");
+          const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+          expect(line).toContain("slow db query");
+          expect(line).not.toContain("fixturecherry");
+        }
+      }
+      expect(normalizeSql(cases[0]![0])).toBe("SELECT $a$ AS p, ? AS y, ? AS w, ? AS v");
+      const fields = topSqlFields(routerQueryTime.report(3));
+      expect(JSON.stringify(fields)).not.toContain("fixturecherry");
+    } finally {
+      Date.now = realNow;
+      stderr.mockRestore();
+    }
+  });
+});
