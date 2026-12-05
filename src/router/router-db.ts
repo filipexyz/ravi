@@ -2133,6 +2133,23 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       updated_at INTEGER NOT NULL
     );
 
+    -- The completion of a thread asked for from a chat outside Slack, sent to that chat as one outbound message
+    -- (thread-completion-delivery.ts): handed off, then delivered, held (not confirmed in time) or failed (refused),
+    -- and the state the operator was last told about. Written only by this release; no legacy writer.
+    CREATE TABLE IF NOT EXISTS slack_thread_completion_delivery (
+      request_id      TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      idempotency_key TEXT NOT NULL,
+      state           TEXT NOT NULL CHECK(state IN ('pending','delivered','held','failed')),
+      cause           TEXT,
+      handed_off_at   INTEGER NOT NULL,
+      settled_at      INTEGER,
+      noticed_state   TEXT CHECK(noticed_state IN ('held','failed')),
+      noticed_at      INTEGER,
+      updated_at      INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_completion_delivery_open
+      ON slack_thread_completion_delivery(state);
+
     CREATE TABLE IF NOT EXISTS slack_thread_stall_watch (
       request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
       turn_id TEXT NOT NULL,
@@ -4291,6 +4308,17 @@ function ensureChannelOutboundReceiptSchema(database: Database): void {
         ON channel_outbound_receipts(state, claim_expires_at);
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_receipts_job
         ON channel_outbound_receipts(job_id)
+    `);
+    // The send the channel refused for good (a non-retryable error: the job is acknowledged and never sent again).
+    // Apart from the receipt, whose claim keeps the retryable shape, so a reader can tell "refused" from "retrying".
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS channel_outbound_final_failures (
+        idempotency_key TEXT PRIMARY KEY,
+        error           TEXT NOT NULL,
+        failed_at       INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_channel_outbound_final_failures_failed
+        ON channel_outbound_final_failures(failed_at)
     `);
     database.exec("COMMIT");
   } catch (error) {

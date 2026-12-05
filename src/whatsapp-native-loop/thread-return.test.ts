@@ -3,8 +3,12 @@ import { upsertContactFromPlatformIdentity } from "../contacts.js";
 import {
   closeSlackThread,
   finalizeSlackThreadCreation,
+  readSlackThreadCompletionDelivery,
+  reconcileSlackThreadLifecycle,
   reportSlackThreadProgress,
 } from "../channels/slack/thread-lifecycle.js";
+import { getSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
+import { listInboxItems } from "../session-inbox/store.js";
 import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
 import { getOrCreateSession, getSession, listSessionSubscriptions } from "../router/index.js";
 import { dbCreateRoute, dbGetChat, dbUpsertChat } from "../router/router-db.js";
@@ -136,6 +140,18 @@ async function threadAskedFromWhatsApp(requestId: string, options: { teamId?: st
 
 const textsTo = (chat: string) => loop!.server.sentTo(chat).map((message) => JSON.stringify(message.args));
 
+/** Runs the lifecycle reconciliation (the gateway runs it every 30 s) until the completion has an outcome. */
+async function completionOutcome(requestId: string, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await reconcileSlackThreadLifecycle();
+    const delivery = readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!);
+    if (delivery && delivery.state !== "pending") return delivery;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for the completion outcome of ${requestId}`);
+    await sleep(500);
+  }
+}
+
 describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
   it(
     "sends exactly one WhatsApp message, with the result and the thread link, after a report and a close with a result",
@@ -154,6 +170,7 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
       const sent = textsTo(ownerChat).at(-1)!;
       expect(sent).toContain("Trabalho pronto");
       expect(sent).toContain("slack://channel?team=T0WORKSPACE");
+      expect((await completionOutcome("slack-thread:tr-result")).state).toBe("delivered");
     },
     LOOP_TEST_TIMEOUT_MS,
   );
@@ -189,6 +206,87 @@ describe("a Slack thread asked for from the owner's WhatsApp DM", () => {
       expect(loop!.server.requestsOf("sendText").length - sendsBefore).toBeGreaterThanOrEqual(2);
       expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
       expect(textsTo(ownerChat).at(-1)).toContain("Trabalho pronto depois de reconectar");
+      expect((await completionOutcome("slack-thread:tr-retry")).state).toBe("delivered");
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "records a completion WhatsApp refuses for good as failed, with the cause, and tells the operator once in Slack",
+    async () => {
+      const requestId = "slack-thread:tr-refused";
+      const { child, ownerChat } = await threadAskedFromWhatsApp(requestId);
+      const before = loop!.server.sentTo(ownerChat).length;
+      const sendsBefore = loop!.server.requestsOf("sendText").length;
+      loop!.server.failNext("sendText", { code: "invalid_args", message: "recipient refused", retryable: false });
+
+      await closeSlackThread(child, "Trabalho que não vai chegar");
+      const outcome = await completionOutcome(requestId);
+      await reconcileSlackThreadLifecycle();
+      await sleep(2_000);
+
+      expect(loop!.server.requestsOf("sendText").length - sendsBefore).toBe(1);
+      expect(loop!.server.sentTo(ownerChat).length).toBe(before);
+      expect(outcome.state).toBe("failed");
+      expect(outcome.cause).toContain("recipient refused");
+      const told = readSlackThreadCompletionDelivery(getSlackThreadLifecycle(requestId)!)!;
+      expect(told.noticedState).toBe("failed");
+      const notices = listInboxItems({ targetSessionName: `${AGENT}-main` }).filter((item) =>
+        item.title.includes("conclusão não entregue"),
+      );
+      expect(notices.filter((item) => item.body.includes("recipient refused"))).toHaveLength(1);
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "cuts a result too large for WhatsApp so the completion still arrives as one message with the link",
+    async () => {
+      const requestId = "slack-thread:tr-large";
+      const { child, ownerChat } = await threadAskedFromWhatsApp(requestId, { teamId: "T0WORKSPACE" });
+      const before = loop!.server.sentTo(ownerChat).length;
+      // 65,480 bytes of two-byte characters: under the sidecar's limit alone, over it with the title and the link.
+      const result = "çã".repeat(16_370);
+      expect(Buffer.byteLength(result, "utf8")).toBe(65_480);
+
+      await closeSlackThread(child, result);
+      expect((await completionOutcome(requestId)).state).toBe("delivered");
+      expect(loop!.server.sentTo(ownerChat).length).toBe(before + 1);
+      const text = String(loop!.server.sentTo(ownerChat).at(-1)!.args.text);
+      expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64_000);
+      expect(text).toContain("resultado cortado aqui");
+      expect(text).toContain("slack://channel?team=T0WORKSPACE");
+      expect(text).not.toContain("\uFFFD");
+    },
+    LOOP_TEST_TIMEOUT_MS,
+  );
+
+  // Last: it restarts the whole loop.
+  it(
+    "shows one message when WhatsApp accepted the completion but the reply was lost and the loop restarted",
+    async () => {
+      const requestId = "slack-thread:tr-restart";
+      const { child, ownerChat } = await threadAskedFromWhatsApp(requestId);
+      const acceptsBefore = loop!.server.sentTo(ownerChat).length;
+      const shownBefore = loop!.server.shownIn(ownerChat).length;
+      loop!.server.acceptThenCrashNext("sendText");
+
+      await closeSlackThread(child, "Trabalho pronto antes do reinício");
+      await until("the accept whose reply is lost", () => loop!.server.sentTo(ownerChat).length > acceptsBefore);
+      await loop!.restart();
+      await until(
+        "the resend after the restart",
+        () => loop!.server.sentTo(ownerChat).length > acceptsBefore + 1,
+        180_000,
+      );
+      await sleep(2_000);
+
+      // The host sent it again (it never learned of the first accept) under the same id: the phone keeps one.
+      expect(loop!.server.sentTo(ownerChat).length).toBe(acceptsBefore + 2);
+      const [first, second] = loop!.server.sentTo(ownerChat).slice(acceptsBefore);
+      expect(second!.messageId).toBe(first!.messageId);
+      expect(loop!.server.shownIn(ownerChat).length).toBe(shownBefore + 1);
+      expect((await completionOutcome(requestId)).state).toBe("delivered");
     },
     LOOP_TEST_TIMEOUT_MS,
   );

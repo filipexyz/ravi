@@ -736,6 +736,18 @@ export async function processChannelOutboundJob(
           error: errorMessage(telemetryError),
         });
       }
+      if (!failure.retryable) {
+        // Acknowledged below and never sent again: say so durably, apart from the released claim (which looks the same
+        // for a send the runner will retry), so a caller waiting on this key can report a refusal instead of waiting.
+        try {
+          receiptStore.recordFinalFailure?.({ idempotencyKey: receiptKey, error: message });
+        } catch (recordError) {
+          log.warn("Failed to record the final refusal of a native outbound send", {
+            jobId: job.jobId,
+            error: errorMessage(recordError),
+          });
+        }
+      }
       return outboundProcessingFailure(error, {
         disposition: failure.retryable ? "nak" : "ack",
         status: "failed",

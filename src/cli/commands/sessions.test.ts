@@ -1,6 +1,6 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { spawnSync } from "bun";
-import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import type { ZodTypeAny } from "zod";
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../../channels/slack/thread-request-identity.js";
 import { CliExpectedError } from "../expected-error.js";
@@ -323,7 +323,9 @@ mock.module("../../channels/slack/thread-runtime.js", () => ({
   },
 }));
 
+let completionDelivery: { state: string } | null | undefined;
 mock.module("../../channels/slack/thread-lifecycle.js", () => ({
+  readSlackThreadCompletionDelivery: () => completionDelivery,
   slackThreadError: (code: string, message: string, suggestedAction?: string) =>
     new CliExpectedError(message, code, 1, suggestedAction),
   slackThreadParentSessionKey: (sessionKey: string) => sessionKey.split(":thread:")[0] ?? sessionKey,
@@ -828,6 +830,7 @@ import { getOptionsMetadata } from "../decorators.js";
 
 const {
   SessionCommands,
+  closeParentReturnStatus,
   resolveSlackThreadCreationTarget,
   sessionCloseThreadReturnSchema,
   sessionCreateThreadReturnSchema,
@@ -5409,6 +5412,38 @@ describe("SessionCommands prune", () => {
     });
     expect(deletedSessionKeys).toEqual(["agent:dev:stale"]);
     expect(natsEmits.some((event) => event.topic === "ravi.session.abort")).toBe(true);
+  });
+});
+
+describe("close-thread return status", () => {
+  const closed = (parentReturnDelivered: boolean, parentNotifiedAt?: number) =>
+    ({
+      changed: true,
+      parentReturnDelivered,
+      record: { parentReturnRequested: true, ...(parentNotifiedAt ? { parentNotifiedAt } : {}) },
+    }) as never;
+
+  afterEach(() => {
+    completionDelivery = undefined;
+  });
+
+  it("keeps the hand-off rule for a thread whose return is a prompt to its parent", () => {
+    completionDelivery = undefined;
+    expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: true, pending: false });
+    expect(closeParentReturnStatus(closed(false))).toEqual({ requested: true, delivered: false, pending: true });
+  });
+
+  it("counts a completion to a chat outside Slack as delivered only when the channel sent it", () => {
+    completionDelivery = null;
+    expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: false, pending: true });
+    completionDelivery = { state: "pending" };
+    expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: false, pending: true });
+    completionDelivery = { state: "held" };
+    expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: false, pending: true });
+    completionDelivery = { state: "delivered" };
+    expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: true, pending: false });
+    completionDelivery = { state: "failed" };
+    expect(closeParentReturnStatus(closed(true, 1))).toEqual({ requested: true, delivered: false, pending: false });
   });
 });
 

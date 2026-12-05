@@ -193,7 +193,9 @@ import {
 import {
   closeSlackThread,
   closeSlackThreadRecord,
+  type CloseSlackThreadResult,
   listSlackThreadsForSession,
+  readSlackThreadCompletionDelivery,
   reportSlackThreadProgress,
   findSlackThreadForParent,
   sendSlackThreadMessage,
@@ -3977,6 +3979,24 @@ function assertSlackThreadChildSession(action: "thread.report" | "thread.close",
 }
 
 /** Preserve typed refusals and original throwables for classification at the CLI boundary. */
+/**
+ * The close's return as the caller can rely on it. For a thread asked for from a chat outside Slack, the return is one
+ * message to that chat: it counts as delivered only when the channel sent it, never when it was only handed to the
+ * outbox, and a refusal is neither delivered nor pending (the operator is told in the Slack thread).
+ */
+export function closeParentReturnStatus(result: CloseSlackThreadResult): {
+  requested: boolean;
+  delivered: boolean;
+  pending: boolean;
+} {
+  const requested = result.record.parentReturnRequested;
+  const handedOff = result.parentReturnDelivered || result.record.parentNotifiedAt !== undefined;
+  const completion = readSlackThreadCompletionDelivery(result.record);
+  if (completion === undefined) return { requested, delivered: handedOff, pending: requested && !handedOff };
+  const delivered = completion?.state === "delivered";
+  return { requested, delivered, pending: requested && !delivered && completion?.state !== "failed" };
+}
+
 function rethrowSlackThreadError(error: unknown): never {
   throw error;
 }
@@ -8917,14 +8937,7 @@ export class SessionCommands {
       changed: result.changed,
       requestId: result.record.requestId,
       closeSequence: result.record.closeSequence,
-      parentReturn: {
-        requested: result.record.parentReturnRequested,
-        delivered: result.parentReturnDelivered || result.record.parentNotifiedAt !== undefined,
-        pending:
-          result.record.parentReturnRequested &&
-          !result.parentReturnDelivered &&
-          result.record.parentNotifiedAt === undefined,
-      },
+      parentReturn: closeParentReturnStatus(result),
       parentSession: {
         sessionKey: result.record.parentSessionKey,
         sessionName: result.record.parentSessionName,

@@ -140,6 +140,8 @@ export interface ChannelOutboundReceiptStore {
     failedAt?: number,
   ): ChannelOutboundReceipt | null;
   pruneExpired(cutoff: number, now?: number): number;
+  /** Records that the channel refused this send for good (non-retryable): the job is acknowledged, never resent. */
+  recordFinalFailure?(input: { idempotencyKey: string; error: string; failedAt?: number }): void;
 }
 
 export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
@@ -154,6 +156,7 @@ export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
   markTerminalError: markChannelOutboundReceiptTerminalError,
   recordError: recordChannelOutboundReceiptError,
   pruneExpired: pruneExpiredChannelOutboundReceipts,
+  recordFinalFailure: recordChannelOutboundFinalFailure,
 };
 
 export function getChannelOutboundReceipt(idempotencyKey: string): ChannelOutboundReceipt | null {
@@ -515,7 +518,7 @@ export function pruneExpiredChannelOutboundReceipts(cutoff: number, now = Date.n
   if (normalizedCutoff === null) throw new Error("cutoff must be a finite number");
   const normalizedNow = finiteNumber(now);
   if (normalizedNow === null) throw new Error("now must be a finite number");
-  return getDb()
+  const removed = getDb()
     .prepare(
       `DELETE FROM channel_outbound_receipts
        WHERE updated_at <= ?
@@ -525,6 +528,45 @@ export function pruneExpiredChannelOutboundReceipts(cutoff: number, now = Date.n
          AND NOT (state = 'claimed' AND claim_expires_at IS NOT NULL AND claim_expires_at > ?)`,
     )
     .run(normalizedCutoff, normalizedNow).changes;
+  getDb().prepare("DELETE FROM channel_outbound_final_failures WHERE failed_at <= ?").run(normalizedCutoff);
+  return removed;
+}
+
+export interface ChannelOutboundFinalFailure {
+  idempotencyKey: string;
+  error: string;
+  failedAt: number;
+}
+
+/**
+ * A send the channel refused with a non-retryable error. The receipt's claim is released the same way as for a
+ * retryable error (`lastErrorPhase: "send"`), so the receipt alone cannot say whether the runner will try again; this
+ * record says it will not. A later send that succeeds under the same key still wins: readers check the receipt first.
+ */
+export function recordChannelOutboundFinalFailure(input: {
+  idempotencyKey: string;
+  error: string;
+  failedAt?: number;
+}): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_outbound_final_failures (idempotency_key, error, failed_at) VALUES (?, ?, ?)
+       ON CONFLICT(idempotency_key) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+    )
+    .run(
+      requireText(input.idempotencyKey, "idempotencyKey"),
+      requireText(input.error, "error"),
+      finiteNumber(input.failedAt) ?? Date.now(),
+    );
+}
+
+export function getChannelOutboundFinalFailure(idempotencyKey: string): ChannelOutboundFinalFailure | null {
+  const row = getDb()
+    .prepare("SELECT idempotency_key, error, failed_at FROM channel_outbound_final_failures WHERE idempotency_key = ?")
+    .get(requireText(idempotencyKey, "idempotencyKey")) as
+    | { idempotency_key: string; error: string; failed_at: number }
+    | undefined;
+  return row ? { idempotencyKey: row.idempotency_key, error: row.error, failedAt: row.failed_at } : null;
 }
 
 function selectReceiptRow(idempotencyKey: string): ChannelOutboundReceiptRow | null {

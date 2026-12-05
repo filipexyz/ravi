@@ -23,6 +23,7 @@ import {
   markChannelOutboundReceiptTerminalError,
   sqliteChannelOutboundReceiptStore,
   type ChannelOutboundReceiptStore,
+  getChannelOutboundFinalFailure,
 } from "./outbound-receipts.js";
 import type { ChannelOutboundJob } from "./outbound-stream.js";
 import { getChannelOutboundPublishJob, saveChannelOutboundPublishJob } from "./outbound-publish-outbox.js";
@@ -248,11 +249,46 @@ describe("channel outbound consumer", () => {
 
     expect(first).toMatchObject({ disposition: "nak", retryable: true, phase: "send" });
     expect(retry).toMatchObject({ disposition: "nak", retryable: true, phase: "send" });
+    // A send the runner will retry is not a refusal.
+    expect(getChannelOutboundFinalFailure(makeJob().request.idempotencyKey)).toBeNull();
     expect(recordDeliveryTrace).toHaveBeenCalledTimes(1);
     expect(emitEvent).toHaveBeenCalledWith(
       "ravi.session.ravi-channels.delivery",
       expect.objectContaining({ status: "failed", reason: "send_error", retryable: true }),
     );
+  });
+
+  it("records a send the channel refused for good as a final refusal, and a retryable one as nothing", async () => {
+    const refusing: NativeTextDelivery = {
+      channelId: "slack",
+      supports: () => true,
+      deliverText: mock(async () => {
+        throw new Error("Slack chat.postMessage failed: account_inactive");
+      }),
+    };
+    const refusedJob = withKey(makeJob(), "final-refusal-key");
+    const refused = await processChannelOutboundJob(refusedJob, {
+      deliveries: [refusing],
+      emitEvent: mock(async () => {}),
+    });
+    expect(refused).toMatchObject({ disposition: "ack", retryable: false, phase: "send" });
+    // Acknowledged and never sent again: recorded with the error (a thread completion reads it as refused).
+    expect(getChannelOutboundFinalFailure(refusedJob.request.idempotencyKey)?.error).toContain("account_inactive");
+
+    const flaky: NativeTextDelivery = {
+      channelId: "slack",
+      supports: () => true,
+      deliverText: mock(async () => {
+        throw new Error("slack unavailable");
+      }),
+    };
+    const retriedJob = withKey(makeJob(), "retryable-key");
+    const retried = await processChannelOutboundJob(retriedJob, {
+      deliveries: [flaky],
+      emitEvent: mock(async () => {}),
+    });
+    expect(retried).toMatchObject({ disposition: "nak", retryable: true });
+    expect(getChannelOutboundFinalFailure(retriedJob.request.idempotencyKey)).toBeNull();
   });
 
   it("acknowledges permanent Slack text authentication failures instead of redelivering forever", async () => {
@@ -2020,6 +2056,10 @@ function makeThreadCreateJob(): ChannelOutboundJob {
       },
     },
   };
+}
+
+function withKey(job: ChannelOutboundJob, idempotencyKey: string): ChannelOutboundJob {
+  return { ...job, jobId: idempotencyKey, request: { ...job.request, idempotencyKey } };
 }
 
 function makeJob(): ChannelOutboundJob {

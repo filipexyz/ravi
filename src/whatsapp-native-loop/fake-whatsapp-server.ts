@@ -7,6 +7,7 @@
  * and the host hello. Media moves by file, as with the binary: `downloadMedia` writes the bytes to the path the host
  * names, and `sendMedia` must name a file inside the instance's media directory.
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join, resolve, sep } from "node:path";
@@ -82,6 +83,7 @@ export class FakeWhatsAppServer {
   private readonly waiters = new Set<Waiter>();
   private readonly media = new Map<string, { bytes: Buffer; mimeType: string }>();
   private readonly failures: Array<{ op: string; error: ErrorReply }> = [];
+  private readonly crashAfterAccept: string[] = [];
   /** Ack-required events WhatsApp still holds for redelivery (no `accepted`/`rejected` ack yet), per instance. */
   private readonly unacked = new Map<
     string,
@@ -134,6 +136,14 @@ export class FakeWhatsAppServer {
   /** The next request of `op` fails with this error (the sidecar's own error frame). */
   failNext(op: string, error: ErrorReply): void {
     this.failures.push({ op, error });
+  }
+
+  /**
+   * The next request of `op` is accepted by WhatsApp, then the link dies before the reply reaches the host (the host
+   * never learns that the send went out): the shape of a crash between the platform's accept and the outbound receipt.
+   */
+  acceptThenCrashNext(op: string): void {
+    this.crashAfterAccept.push(op);
   }
 
   /** Registers the bytes a `downloadMedia` of `mediaRef` writes. */
@@ -218,6 +228,19 @@ export class FakeWhatsAppServer {
 
   sentTo(chat: string): FakeSentMessage[] {
     return this.sent.filter((message) => message.args.to === chat);
+  }
+
+  /**
+   * What the phone shows in `chat`: WhatsApp keys a message by its id, so an accept that repeats an id the chat
+   * already has adds nothing. `sentTo` counts the accepts; this counts the messages.
+   */
+  shownIn(chat: string): FakeSentMessage[] {
+    const seen = new Set<string>();
+    return this.sentTo(chat).filter((message) => {
+      if (seen.has(message.messageId)) return false;
+      seen.add(message.messageId);
+      return true;
+    });
   }
 
   /** Resolves when `test` holds, re-checked after every line from any sidecar; rejects after `timeoutMs`. */
@@ -335,6 +358,13 @@ export class FakeWhatsAppServer {
       this.reply(connection, request, { error: failure!.error });
       return;
     }
+    const crashIndex = this.crashAfterAccept.indexOf(request.op);
+    if (crashIndex >= 0) {
+      this.crashAfterAccept.splice(crashIndex, 1);
+      this.answer(connection, request);
+      this.crash(connection.instance);
+      return;
+    }
     this.reply(connection, request, this.answer(connection, request));
   }
 
@@ -358,9 +388,23 @@ export class FakeWhatsAppServer {
       case "setTyping":
         return { result: {} };
       case "sendText": {
+        // The sidecar's own validation (sidecars/whatsapp/session.go): a final refusal, never retried.
+        if (typeof request.args.text !== "string" || Buffer.byteLength(request.args.text, "utf8") > 65_536) {
+          return {
+            error: {
+              code: "invalid_args",
+              message: "sendText needs a valid `to` and a text of 1 to 65536 bytes",
+              retryable: false,
+            },
+          };
+        }
         const repeated = this.repeatedClientId(connection, request.args.clientId);
         if (repeated) return { result: { messageId: repeated, timestamp: this.now() } };
-        const messageId = this.rememberClientId(connection, request.args.clientId, `FAKEOUT${++this.messageSeq}`);
+        const messageId = this.rememberClientId(
+          connection,
+          request.args.clientId,
+          this.textMessageId(connection, request),
+        );
         this.sent.push({ instance: connection.instance, op: "sendText", args: request.args, messageId });
         return { result: { messageId, timestamp: this.now() } };
       }
@@ -393,6 +437,17 @@ export class FakeWhatsAppServer {
       default:
         return { error: { code: "unsupported", message: `${request.op} is not served by the fake`, retryable: false } };
     }
+  }
+
+  /**
+   * The WhatsApp message id of a text send. As the sidecar does (`messageIDForClient` in sidecars/whatsapp/wm.go), a
+   * send with a `clientId` gets an id derived from it, the same in every sidecar process; without one, a new id.
+   */
+  private textMessageId(connection: Connection, request: FakeRequest): string {
+    const clientId = request.args.clientId;
+    if (typeof clientId !== "string" || !clientId) return `FAKEOUT${++this.messageSeq}`;
+    const digest = createHash("sha256").update(`${connection.instance}\u0000${clientId}`).digest("hex");
+    return `3EB0${digest.slice(0, 18).toUpperCase()}`;
   }
 
   private repeatedClientId(connection: Connection, clientId: unknown): string | undefined {

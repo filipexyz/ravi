@@ -26,11 +26,21 @@ import { dbCreateAgent } from "../../router/router-db.js";
 import { dbSetSetting, dbUpsertChat } from "../../router/router-db.js";
 import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
 import { listInboxItems } from "../../session-inbox/store.js";
+import {
+  claimChannelOutboundReceipt,
+  recordChannelOutboundFinalFailure,
+  recordChannelOutboundSent,
+} from "../outbound-receipts.js";
+import { decideThreadCompletionDelivery, THREAD_COMPLETION_HELD_AFTER_MS } from "./thread-completion-delivery.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import {
+  buildCompletionForAskingChat,
   closeSlackThread,
   closeSlackThreadRecord,
+  COMPLETION_MAX_BYTES,
   deliverSlackThreadParentReturn,
+  readSlackThreadCompletionDelivery,
+  reconcileThreadCompletionDeliveries,
   finalizeSlackThreadCreation,
   listSlackThreadsForSession,
   registerSlackThreadInboundLifecycle,
@@ -1122,6 +1132,144 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
 
     expect(closed.parentReturnDelivered).toBe(false);
     expect(getSlackThreadLifecycle("slack-thread:req-1")?.parentNotifiedAt).toBeUndefined();
+  });
+
+  function receiptSent(key: string): void {
+    claimChannelOutboundReceipt({
+      idempotencyKey: key,
+      requestFingerprint: "fp",
+      owner: "runner",
+      jobId: key,
+      requestId: key,
+      sessionName: "luis-dm",
+      provider: "whatsapp",
+    });
+    recordChannelOutboundSent({
+      idempotencyKey: key,
+      requestFingerprint: "fp",
+      owner: "runner",
+      provider: "whatsapp",
+      sentAt: Date.now(),
+    });
+  }
+
+  const completionOf = () => readSlackThreadCompletionDelivery(getSlackThreadLifecycle("slack-thread:req-1")!);
+  const noticesIn = (jobs: ChannelOutboundJob[]) =>
+    jobs.filter((job) => textOf(job).includes("slack-thread-completion-notice:"));
+
+  it("counts a completion handed to the outbox as pending, and as delivered only once the channel sent it", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+    const pending = completionOf()!;
+    expect(pending.state).toBe("pending");
+    const completion = jobs.find((job) => textOf(job).includes("slack-thread-completion:"))!;
+    expect(pending.idempotencyKey).toBe((completion as any).request.idempotencyKey);
+
+    await reconcileThreadCompletionDeliveries(dependencies);
+    expect(completionOf()!.state).toBe("pending");
+
+    receiptSent(pending.idempotencyKey);
+    await reconcileThreadCompletionDeliveries(dependencies);
+    expect(completionOf()!.state).toBe("delivered");
+    expect(noticesIn(jobs)).toHaveLength(0);
+  });
+
+  it("records a final refusal as failed with its cause and tells the operator once, in the Slack thread and the parent's inbox", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+    recordChannelOutboundFinalFailure({
+      idempotencyKey: completionOf()!.idempotencyKey,
+      error: "invalid_args: too long",
+    });
+
+    await reconcileThreadCompletionDeliveries(dependencies);
+    await reconcileThreadCompletionDeliveries(dependencies);
+
+    expect(completionOf()).toMatchObject({ state: "failed", cause: "invalid_args: too long", noticedState: "failed" });
+    const notices = noticesIn(jobs);
+    expect(notices).toHaveLength(1);
+    expect((notices[0] as any).request.target).toMatchObject({ channel: "slack", chatId: "C123" });
+    expect(textOf(notices[0]!)).toContain("NÃO chegou");
+    expect(textOf(notices[0]!)).toContain("invalid_args: too long");
+    const inbox = listInboxItems({ targetSessionName: "ravi-parent" }).filter((item) =>
+      item.title.includes("conclusão não entregue"),
+    );
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]!.body).toContain("invalid_args: too long");
+  });
+
+  it("reports a completion not confirmed in time as held, once, and still settles it when the channel sends it", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+    const later = { ...dependencies, now: () => Date.now() + THREAD_COMPLETION_HELD_AFTER_MS + 60_000 };
+
+    await reconcileThreadCompletionDeliveries(later);
+    await reconcileThreadCompletionDeliveries(later);
+    expect(completionOf()).toMatchObject({ state: "held", noticedState: "held" });
+    expect(noticesIn(jobs)).toHaveLength(1);
+    expect(textOf(noticesIn(jobs)[0]!)).toContain("ainda não chegou");
+
+    receiptSent(completionOf()!.idempotencyKey);
+    await reconcileThreadCompletionDeliveries(later);
+    expect(completionOf()!.state).toBe("delivered");
+    expect(noticesIn(jobs)).toHaveLength(1);
+  });
+
+  it("tries the notice again when it could not be handed off", async () => {
+    const { child, jobs, dependencies } = await threadAskedByAnotherSession();
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+    recordChannelOutboundFinalFailure({ idempotencyKey: completionOf()!.idempotencyKey, error: "refused" });
+    const refusing = { ...dependencies, publishOutbound: mock(async () => ({ ok: false })) };
+
+    await reconcileThreadCompletionDeliveries(refusing);
+    expect(completionOf()).toMatchObject({ state: "failed", noticedState: null });
+
+    await reconcileThreadCompletionDeliveries(dependencies);
+    expect(completionOf()!.noticedState).toBe("failed");
+    expect(noticesIn(jobs)).toHaveLength(1);
+  });
+
+  it("keeps the whole completion under the transport limit, cutting only the result and never a character", () => {
+    seedPendingCreation({ origin });
+    const record = { ...getSlackThreadLifecycle("slack-thread:req-1")!, closeResult: "çã".repeat(16_370) };
+    const text = buildCompletionForAskingChat(record as any);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(COMPLETION_MAX_BYTES);
+    expect(text).toContain("resultado cortado aqui");
+    expect(text).toContain("Link indisponível");
+    expect(text).not.toContain("\uFFFD");
+    const small = buildCompletionForAskingChat({ ...record, closeResult: "pronto" } as any);
+    expect(small).not.toContain("cortado");
+  });
+
+  it("reads a complete receipt whose send failed as a refusal, a suppressed one as a refusal, and a sent one as delivered", () => {
+    const base = { now: 0, handedOffAt: 0, finalFailure: null };
+    const receipt = (fields: Record<string, unknown>) => ({ idempotencyKey: "k", ...fields }) as any;
+    expect(
+      decideThreadCompletionDelivery({
+        ...base,
+        receipt: receipt({ state: "complete", lastErrorPhase: "send", lastErrorMessage: "boom" }),
+      }),
+    ).toEqual({ state: "failed", cause: "boom" });
+    expect(
+      decideThreadCompletionDelivery({
+        ...base,
+        receipt: receipt({ state: "suppressed", suppressionReason: "cooldown" }),
+      })?.state,
+    ).toBe("failed");
+    expect(
+      decideThreadCompletionDelivery({
+        ...base,
+        receipt: receipt({ state: "complete", lastErrorPhase: "canonical_persist" }),
+      })?.state,
+    ).toBe("delivered");
+    expect(
+      decideThreadCompletionDelivery({
+        ...base,
+        receipt: receipt({ state: "sent" }),
+        finalFailure: { idempotencyKey: "k", error: "x", failedAt: 0 },
+      })?.state,
+    ).toBe("delivered");
+    expect(decideThreadCompletionDelivery({ ...base, receipt: null })).toBeNull();
   });
 
   it("closes a thread asked by its own parent without a result exactly as before (no return)", async () => {
