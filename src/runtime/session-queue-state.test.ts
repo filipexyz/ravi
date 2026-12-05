@@ -17,8 +17,6 @@ const NOW = 1_800_000_000_000;
 function liveSession(name: string, patch: Partial<SessionQueueLiveSession> = {}): SessionQueueLiveSession {
   return {
     sessionName: name,
-    sessionKey: `key:${name}`,
-    agentId: "main",
     busy: false,
     activity: null,
     toolName: null,

@@ -13,6 +13,7 @@ import { logger } from "../../utils/logger.js";
 import "reflect-metadata";
 import {
   isBridgeSessionTarget,
+  isListableSessionRef,
   listSessions,
   getSessionsByAgent,
   getSession,
@@ -9213,7 +9214,10 @@ export class SessionCommands {
     const current = currentRef ? resolveSession(currentRef) : null;
     const focusSession = explicit ?? current;
     const focusName = focusSession ? (focusSession.name ?? focusSession.sessionKey) : null;
-    const result = await readSessionQueue();
+    const read = await readSessionQueue();
+    // Private bridge conversations are not listed, for any caller, and are not counted as hidden:
+    // the same rule as `sessions list` (session-targets).
+    const result = { ...read, states: read.states.filter((state) => isListableSessionRef(state.sessionName)) };
     const scopeCtx = getScopeContext();
     const enforced = isScopeEnforced(scopeCtx);
     // A caller sees only the sessions it may read; the pool numbers are aggregate.
@@ -9318,7 +9322,17 @@ export class SessionCommands {
     const session = this.resolveTarget(target);
     if (!session) return;
     const listed = listSlackThreadsForSession(session, { includeClosed: Boolean(includeClosed) });
-    const openThreads = listed.threads.filter((thread) => thread.status === "open" && thread.childSessionName);
+    const threadScope = getScopeContext();
+    const threadScopeEnforced = isScopeEnforced(threadScope);
+    // The live activity of a child is shown only when the caller may read that child, and never for a
+    // private bridge conversation.
+    const openThreads = listed.threads.filter(
+      (thread) =>
+        thread.status === "open" &&
+        thread.childSessionName &&
+        isListableSessionRef(thread.childSessionName) &&
+        (!threadScopeEnforced || canAccessSession(threadScope, thread.childSessionName)),
+    );
     let queueByRequest = new Map<string, ReturnType<typeof queueStatePayload>>();
     if (openThreads.length > 0) {
       const live = await requestSessionQueueLiveSnapshot();

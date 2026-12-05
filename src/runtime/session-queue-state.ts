@@ -40,8 +40,6 @@ export type SessionQueueLane = "interactive" | "background";
 /** One session as the runtime host sees it, at the moment of the snapshot. */
 export interface SessionQueueLiveSession {
   sessionName: string;
-  sessionKey: string | null;
-  agentId: string | null;
   /** Live runtime that is starting, in a turn, in a tool or compacting. */
   busy: boolean;
   activity: SessionQueueActivity | null;

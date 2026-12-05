@@ -4,6 +4,7 @@
  * values, never a handle, and answers a request on SESSION_QUEUE_SNAPSHOT_TOPIC.
  */
 
+import { isBridgeSessionRef } from "../bridge/isolation.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import type { RuntimeCredentialWaitSnapshot } from "./credential-wait.js";
@@ -36,8 +37,6 @@ export function buildLiveSessionQueueEntry(
     .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   return {
     sessionName,
-    sessionKey: session.sessionKey ?? null,
-    agentId: session.agentId ?? null,
     busy: activity !== null,
     activity,
     toolName: activity === "tool" ? (session.currentToolName ?? null) : null,
@@ -51,8 +50,11 @@ export function buildLiveSessionQueueEntry(
 export function buildSessionQueueLiveSnapshot(source: SessionQueueSnapshotSource): SessionQueueLiveSnapshot {
   const pool = source.pool();
   const sessions: SessionQueueLiveSession[] = [];
+  // Private bridge conversations never leave the host on this generic surface, not even unfiltered on
+  // the reply topic (human-bridge SPEC: generic list surfaces exclude the reserved namespace).
+  const listable = (name: string, key?: string | null) => !isBridgeSessionRef(name) && !isBridgeSessionRef(key);
   for (const [name, session] of source.streamingSessions) {
-    if (session.done) continue;
+    if (session.done || !listable(name, session.sessionKey)) continue;
     sessions.push(buildLiveSessionQueueEntry(name, session));
   }
   return {
@@ -66,17 +68,20 @@ export function buildSessionQueueLiveSnapshot(source: SessionQueueSnapshotSource
     },
     sessions,
     pendingStarts: source.pendingStarts
-      .filter((start) => !start.cancelled)
+      .filter((start) => !start.cancelled && listable(start.sessionName))
       .map((start) => ({
         sessionName: start.sessionName,
         lane: start.lane ?? "background",
         since: typeof start.queuedAt === "number" ? start.queuedAt : null,
       })),
-    credentialHolds: source.credentialHolds().map((hold) => ({
-      sessionName: hold.sessionName,
-      since: hold.since,
-      provider: hold.selection.runtimeProvider ?? null,
-      model: hold.selection.model ?? null,
-    })),
+    credentialHolds: source
+      .credentialHolds()
+      .filter((hold) => listable(hold.sessionName))
+      .map((hold) => ({
+        sessionName: hold.sessionName,
+        since: hold.since,
+        provider: hold.selection.runtimeProvider ?? null,
+        model: hold.selection.model ?? null,
+      })),
   };
 }

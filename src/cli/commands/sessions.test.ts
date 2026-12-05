@@ -4902,6 +4902,41 @@ describe("SessionCommands attach hints", () => {
     expect(human).toMatch(/\(\d+ more not visible to this context\)/);
   });
 
+  it("sessions queue never lists a private bridge conversation, scoped or not, and does not count it as hidden", async () => {
+    const bridge = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    const now = Date.now();
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: now,
+        pool: { active: 2, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [
+          {
+            sessionName: bridge,
+            busy: true,
+            activity: "tool",
+            toolName: "Bash",
+            toolSince: now - 5_000,
+            heldMessages: 1,
+            heldSince: now - 1_000,
+            lastActivity: now,
+          },
+        ],
+        pendingStarts: [{ sessionName: bridge, lane: "background", since: now - 1_000 }],
+        credentialHolds: [{ sessionName: bridge, since: now - 2_000, provider: "codex", model: null }],
+      },
+    };
+    for (const scoped of [false, true]) {
+      scopeEnforced = scoped;
+      canAccess = false;
+      const payload = (await new SessionCommands().queue(undefined, true)) as Record<string, any>;
+      expect((payload.sessions as any[]).map((entry) => entry.sessionName)).not.toContain(bridge);
+      expect(JSON.stringify(payload)).not.toContain(bridge);
+      const human = await captureLogsAsync(() => new SessionCommands().queue());
+      expect(human).not.toContain(bridge);
+      expect(human).not.toContain("tool Bash");
+    }
+  });
+
   it("sessions queue without a session highlights the current one; with a session shows only that one", async () => {
     const now = Date.now();
     providerRequestResponse = {

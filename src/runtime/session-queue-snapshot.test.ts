@@ -101,4 +101,41 @@ describe("live session queue snapshot", () => {
     });
     expect(snapshot.takenAt).toBe(NOW);
   });
+
+  it("never puts a private bridge conversation in the snapshot, by name or by key", () => {
+    const bridgeName = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    const bridgeKey = "agent:main:console:0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    const snapshot = buildSessionQueueLiveSnapshot({
+      streamingSessions: new Map<string, RuntimeHostStreamingSession>([
+        [bridgeName, streaming({ turnActive: true })],
+        ["renamed", streaming({ sessionKey: bridgeKey, turnActive: true } as never)],
+        ["ordinary", streaming({ turnActive: true })],
+      ]),
+      pendingStarts: [{ sessionName: bridgeName, lane: "background", queuedAt: NOW }] as never,
+      credentialHolds: () => [{ sessionName: bridgeName, since: NOW, selection: {} as never }],
+      pool: () => ({
+        type: "runtime.session_pool.gauge",
+        active: 3,
+        limit: 16,
+        pendingStarts: 1,
+        interactiveReserved: 4,
+        backgroundLimit: 12,
+        saturated: false,
+        byAgent: {},
+        byClass: { task: 0, group: 0, dm: 0, other: 0 },
+        timestamp: "",
+      }),
+      now: () => NOW,
+    });
+    expect(snapshot.sessions.map((entry) => entry.sessionName)).toEqual(["ordinary"]);
+    expect(snapshot.pendingStarts).toEqual([]);
+    expect(snapshot.credentialHolds).toEqual([]);
+    expect(JSON.stringify(snapshot)).not.toContain("console");
+  });
+
+  it("carries no session key or agent id", () => {
+    const entry = buildLiveSessionQueueEntry("a", streaming({ turnActive: true }));
+    expect(Object.keys(entry)).not.toContain("sessionKey");
+    expect(Object.keys(entry)).not.toContain("agentId");
+  });
 });
