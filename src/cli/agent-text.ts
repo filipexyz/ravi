@@ -19,8 +19,14 @@
  */
 
 import { stripVTControlCharacters } from "node:util";
-import { RAVI_AUTOMATION_PRINCIPAL_ENV } from "../runtime/turn-origin.js";
 import type { ContractErrorEnvelope } from "./agent-contract.js";
+
+/**
+ * The env a daemon-spawned automation carries (`RAVI_AUTOMATION_PRINCIPAL_ENV` in `src/runtime/turn-origin.ts`; a test
+ * pins the two together). Kept as a literal: this module is loaded by every CLI error path, and tests that mock
+ * `turn-origin` partially would fail to load it.
+ */
+const AUTOMATION_PRINCIPAL_ENV = "RAVI_AUTOMATION_PRINCIPAL";
 
 /** Set to `json` to keep the JSON output inside an agent turn (a script that parses it without `--json`). */
 export const CLI_OUTPUT_ENV = "RAVI_CLI_OUTPUT";
@@ -34,7 +40,7 @@ export function isAgentTurnTextOutput(env: NodeJS.ProcessEnv = process.env): boo
   if (!env.RAVI_CONTEXT_KEY?.trim()) return false;
   if (!env.RAVI_SESSION_NAME?.trim() && !env.RAVI_SESSION_KEY?.trim()) return false;
   if (env.RAVI_APP_ID?.trim()) return false;
-  if (env[RAVI_AUTOMATION_PRINCIPAL_ENV]?.trim()) return false;
+  if (env[AUTOMATION_PRINCIPAL_ENV]?.trim()) return false;
   return true;
 }
 

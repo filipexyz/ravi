@@ -17,6 +17,7 @@ import {
   sessionThreadSendReturnSchema,
 } from "./commands/sessions.js";
 import { resultSchema as prPublishResultSchema } from "../pr/contracts.js";
+import { RAVI_AUTOMATION_PRINCIPAL_ENV } from "../runtime/turn-origin.js";
 import {
   gatewayTransportFailureError,
   GatewayResponseTimeoutError,
@@ -42,6 +43,12 @@ describe("who gets text", () => {
     expect(isAgentTurnTextOutput({ RAVI_CONTEXT_KEY: "rctx" })).toBe(false);
     expect(isAgentTurnTextOutput({ ...AGENT_ENV, RAVI_APP_ID: "blog" })).toBe(false);
     expect(isAgentTurnTextOutput({ ...AGENT_ENV, RAVI_AUTOMATION_PRINCIPAL: "automation:cron:c1" })).toBe(false);
+  });
+
+  it("the automation marker is the one the daemon sets on spawned automations", () => {
+    expect(isAgentTurnTextOutput({ ...AGENT_ENV, [RAVI_AUTOMATION_PRINCIPAL_ENV]: "automation:trigger:t1" })).toBe(
+      false,
+    );
   });
 
   it("RAVI_CLI_OUTPUT=json keeps JSON inside a turn", () => {
