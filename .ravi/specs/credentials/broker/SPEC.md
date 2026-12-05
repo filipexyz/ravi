@@ -165,7 +165,7 @@ audit surfaces while still allowing Ravi to perform approved external actions.
   explicit host bootstrap into an agent invocation, and an invalid explicit
   key MUST NOT fall back to that default.
 - Audit MUST distinguish denied authorization, a write refused from an agent
-  turn (`needs_approval`, `approval_status = pending`, error
+  turn (`needs_approval`, `approval_status = refused_in_turn`, error
   `approval_required`), a provider without approval (`approval_required = 0`)
   and explicit operator-control. It MUST NOT manufacture an
   `allow` decision or retain backend exceptions that could contain plaintext.

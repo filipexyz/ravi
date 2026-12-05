@@ -395,7 +395,7 @@ describe("credential broker authorization boundary", () => {
     expect(readSecret).not.toHaveBeenCalled();
     expect(audits().at(-1)).toMatchObject({
       decision: "needs_approval",
-      approval_status: "pending",
+      approval_status: "refused_in_turn",
       result_status: "failed",
       error_code: "approval_required",
     });

@@ -87,8 +87,10 @@ export async function resolveCredentialSecret(input: {
       // autorizações não podem mais chegar. ou passa, ou falha"). A write that
       // needs approval fails here, before any card, with the cause; the operator
       // runs it from the terminal, outside an agent turn, where it passes.
+      // Refused in the turn: nothing is pending anywhere, no card exists.
+      approvalStatus = "refused_in_turn";
       throw new CredentialBrokerError("approval_required", "Credential write cannot run from an agent turn.", {
-        detail: `Credential action ${connection.provider}:${connection.connection} / ${input.action} is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. Run it from the operator's terminal, outside an agent turn.`,
+        detail: `Credential action ${connection.provider}:${connection.connection} / ${input.action} is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. The operator can run it from their own terminal.`,
       });
     } else if (policy.approval.required) {
       approvalStatus = "operator_control";
@@ -109,7 +111,8 @@ export async function resolveCredentialSecret(input: {
     const code = error instanceof CredentialBrokerError ? error.code : "secret_unavailable";
     if (code === "approval_required") {
       decision = "needs_approval";
-      approvalStatus = "pending";
+      // An external authority that keeps its own approval open reports it pending; the in-turn refusal set its own status.
+      approvalStatus = approvalStatus ?? "pending";
     } else if (["caller_invalid", "authorization_denied", "approval_denied", "connection_disabled"].includes(code)) {
       decision = "deny";
     }

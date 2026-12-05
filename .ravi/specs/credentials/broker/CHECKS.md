@@ -45,7 +45,7 @@ Tests MUST cover:
 - Missing `execute:<provider>:<action>` denies before backend read.
 - A sensitive write from an agent turn fails as `approval_required` before
   backend read: no approval request, no secret read, audit
-  `needs_approval/pending/failed` (`broker-authorization.test.ts` "fails a
+  `needs_approval/refused_in_turn/failed` (`broker-authorization.test.ts` "fails a
   write that needs approval at once in an agent turn, and asks nobody";
   mutant `if (false && ...)` fails it).
 - The same write from the operator's terminal (`local-operator`, no agent
