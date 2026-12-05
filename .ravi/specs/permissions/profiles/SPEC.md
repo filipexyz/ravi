@@ -334,9 +334,17 @@ Semantics:
   one still going out in this process, is with someone who can still decide
   it; otherwise it is closed (`failed`) and the plan is offered again. A prompt
   still going out only to people who can no longer decide does not keep it.
-  Once a request is closed, its remaining prompts are not sent, and the call
-  that was delivering it answers with the request that replaced it, or fails
-  with nothing pending; it never answers `pending` for a closed request.
+  Once a request is closed, its remaining prompts are not sent.
+- A grant request leaves `pending` once, by compare-and-set in the store:
+  `approved` or `rejected` (a decision), `expired` (its window ended) or
+  `failed` (closed). Before every prompt the request is expired if its window
+  ended and must still be pending. The call that sent it answers with the state
+  stored after its prompts went out: a decision as decided, whoever is owner by
+  then; `pending` only by the reuse rule above (otherwise the request is closed
+  there); a closed request by its replacement when that one holds by the same
+  rule, or by `FULL_ACCESS_REQUEST_CLOSED` (`APP_REQUEST_CLOSED`,
+  `OWNER_REQUEST_CLOSED`, exit 3) naming the stored state and its cause. A call
+  never answers `pending` for a request that is no longer pending.
 - A request for a contact whose own turns in that chat already hold full access
   MUST be refused before anyone is asked (`FULL_ACCESS_ALREADY_HELD`, exit 3),
   even with an identical request open, which is closed (`failed`) so its prompts
