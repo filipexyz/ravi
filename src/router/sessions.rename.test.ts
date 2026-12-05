@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createContact, linkContactIdentity } from "../contacts.js";
+import { dbFinishJob, dbListPendingJobIdsForSession, dbRegisterJob } from "../jobs/store.js";
 import { dbCreateRoute, dbListRoutesBySessionName } from "./router-db.js";
 import {
   getOrCreateSession,
@@ -153,5 +154,31 @@ describe("Session canonical rename", () => {
 
     expect(result.after.sessionKey).toBe(session.sessionKey);
     expect(getSession("agent:main:dm:615153")?.name).toBe("main-dm-luis");
+  });
+
+  it("moves the session's pending and running jobs with the name, and leaves finished jobs and other sessions' jobs alone", () => {
+    const session = getOrCreateSession("agent:main:dm:700001", "main", "/tmp/main", { name: "job-owner" });
+    getOrCreateSession("agent:main:dm:700002", "main", "/tmp/main", { name: "other-owner" });
+    const register = (id: string, sessionName: string, finished = false) =>
+      dbRegisterJob({
+        id,
+        sessionName,
+        command: "sleep 1",
+        logPath: `/tmp/${id}.log`,
+        pid: 1,
+        ...(finished ? { exit: { status: "succeeded" as const, exitCode: 0, signal: null } } : {}),
+      });
+    register("job_live", "job-owner");
+    register("job_done", "job-owner", true);
+    register("job_other", "other-owner");
+
+    renameSessionName(session.sessionKey, "job-owner-renamed");
+
+    expect(dbListPendingJobIdsForSession("job-owner-renamed")).toEqual(["job_live"]);
+    expect(dbListPendingJobIdsForSession("job-owner")).toEqual([]);
+    expect(dbListPendingJobIdsForSession("other-owner")).toEqual(["job_other"]);
+    // The job that ended after the rename is no longer pending under the new name.
+    dbFinishJob("job_live", { status: "succeeded", exitCode: 0, signal: null });
+    expect(dbListPendingJobIdsForSession("job-owner-renamed")).toEqual([]);
   });
 });
