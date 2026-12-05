@@ -17,6 +17,14 @@
 - The owner's own DM is held: the owner contact is not tagged
   `permission-owner`, or the sender's platform identity is linked to another
   contact. Tag the right contact and check the identity link.
+- The owner's DM to a NEW Slack app is held: the carry did not prove the same workspace. The log line
+  `Owner Slack identity carried to a new instance of the same workspace` is missing; check that the first instance
+  connected since this release (it records its workspace at `auth.test`), that both apps are in the same workspace,
+  and that the owner's identity on the first instance belongs to the owner contact. If the workspaces differ (an
+  Enterprise Grid org or another workspace), link it by hand from the operator's terminal:
+  `ravi contacts link <owner-contact> --channel slack --id <U…> --instance <new-instance>`.
+- A person says they got "Recebi sua mensagem. Ela está aguardando a liberação…": their message is held for review
+  (`ravi instances pending list <instance>`); they are told once per pending entry.
 - Nothing is held and colleagues still reach the shared session: no contact is
   tagged `permission-owner`, so the guard is off (fail-open). Tag the owner.
 - The owner's own message was refused a private read: that is not this

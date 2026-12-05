@@ -24,6 +24,12 @@
 - The owner's verified DM in `agent:<id>:main` MUST count as the operator's
   turn whatever else the session holds; the guard MUST NOT be read as a
   privacy check (`cli/connectors`, "The owner's own turn").
+- The owner MUST reach the shared session through a new Slack app of the same workspace (identity carried, reason
+  `owner_same_slack_workspace`); a sender of another workspace, an owner identity recorded under another workspace,
+  the receiving instance's own aliases, the legacy empty scope, two owners claiming the same id and an identity owned
+  by someone else MUST NOT be linked.
+- A Slack message held for review MUST tell its sender once that it is waiting, with no identifier, and never a bot.
+- `bun test src/channels/slack/owner-identity-carry.test.ts` SHOULD pass after changing the carry.
 - `bun test src/channels/owner-dm-guard.test.ts src/channels/owner-dm-guard.routing.test.ts`,
   `bun test src/link/connector-turn.test.ts -t "counts in any session"`,
   `bun test src/channels/slack/socket-mode.test.ts -t "Slack owner DM guard"` and

@@ -7651,6 +7651,31 @@ export function listOwnedPlatformIdentities(input: {
   return rows.map(rowToPlatformIdentity);
 }
 
+/**
+ * The identities of one channel that belong to the given contacts and carry this platform user id, in any
+ * instance. Used to carry the installation owner's verified identity to another instance of the same workspace
+ * (`src/channels/slack/owner-identity-carry.ts`); never to resolve who someone is.
+ */
+export function listContactPlatformIdentitiesForUser(input: {
+  channel: string;
+  contactIds: readonly string[];
+  platformUserId: string;
+}): PlatformIdentity[] {
+  const contactIds = [...new Set(input.contactIds.map((value) => value.trim()).filter(Boolean))];
+  const userId = input.platformUserId.trim();
+  if (contactIds.length === 0 || !userId) return [];
+  const placeholders = contactIds.map(() => "?").join(", ");
+  const rows = ensureDb()
+    .prepare(
+      `SELECT * FROM platform_identities
+        WHERE channel = ? AND owner_type = 'contact' AND owner_id IN (${placeholders})
+          AND (normalized_platform_user_id = ? OR platform_user_id = ?)
+        ORDER BY instance_id`,
+    )
+    .all(input.channel, ...contactIds, userId, userId) as PlatformIdentityRow[];
+  return rows.map(rowToPlatformIdentity);
+}
+
 export function resolveAgentPlatformIdentity(input: {
   channel: string;
   platformUserId: string;
