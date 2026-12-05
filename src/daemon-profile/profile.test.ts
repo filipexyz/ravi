@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createQueryTimeWindow } from "../db/query-time-window.js";
 import { QUERY_PACKAGE_ROOT } from "../db/query-time-window.js";
-import { packageSourcePath, resolveFrames, scanSourceMapPositions } from "./frames.js";
+import { loadedFileLabel, rawFrameLocation } from "./frames.js";
 import {
+  FRAMES_NOTE,
   LATE_TICK_MS,
-  OTHER_FRAMES,
   ProfileBusyError,
   clampProfileSeconds,
   runDaemonProfile,
@@ -81,14 +81,19 @@ describe("summarizeTraces", () => {
         ],
       },
     ];
-    const summary = await summarizeTraces(traces, new Map([[2, `${QUERY_PACKAGE_ROOT}/src/threads/wait.ts`]]));
+    const summary = summarizeTraces(traces, new Map([[2, `${QUERY_PACKAGE_ROOT}/src/threads/wait.ts`]]));
     expect(summary.samples).toBe(4);
     expect(summary.native).toEqual([
       { name: "openSync", samples: 2, share: 0.5 },
       { name: "readFileSync", samples: 1, share: 0.25 },
     ]);
-    expect(summary.frames[0]).toEqual({ at: "src/threads/wait.ts:12", resolved: true, samples: 3, share: 0.75 });
-    expect(summary.frames[1]).toMatchObject({ at: "src/threads/wait.ts:40", samples: 1 });
+    expect(summary.frames[0]).toEqual({
+      at: "tick @ src/threads/wait.ts:12:3",
+      resolved: false,
+      samples: 3,
+      share: 0.75,
+    });
+    expect(summary.frames[1]).toMatchObject({ at: "tick @ src/threads/wait.ts:40:3", samples: 1 });
   });
 });
 
@@ -163,7 +168,7 @@ describe("runDaemonProfile", () => {
     expect(report.cpuShare).toBe(0.5);
     expect(report.sql.recording).toBe(true);
     expect(report.sql.top.map((entry) => entry.sql)).toEqual(["SELECT during"]);
-    expect(report.js.frames[0]?.at).toBe("src/threads/wait.ts:7");
+    expect(report.js.frames[0]?.at).toBe("tick @ src/threads/wait.ts:7:1");
     expect(cleared).toBe(true);
     expect(untapped).toBe(1);
     router.record("SELECT after", 50);
@@ -175,71 +180,6 @@ describe("runDaemonProfile", () => {
     expect(clampProfileSeconds(0)).toBe(1);
     expect(clampProfileSeconds(999)).toBe(60);
     expect(clampProfileSeconds(Number.NaN)).toBe(15);
-  });
-});
-
-describe("a real minified bundle, sampled by the real sampler", () => {
-  it("names the native call and resolves the minified frame to its source file", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ravi-profile-bundle-"));
-    dirs.push(dir);
-    const built = await build({
-      entrypoints: [join(import.meta.dir, "fixtures/hot-opener.ts")],
-      outdir: dir,
-      target: "bun",
-      minify: true,
-      sourcemap: "external",
-    });
-    expect(built.success).toBe(true);
-    const bundle = built.outputs.find((output) => output.path.endsWith(".js"))!.path;
-    const { hotOpenerForProfileTest } = (await import(bundle)) as {
-      hotOpenerForProfileTest: (path: string, rounds: number) => number;
-    };
-    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
-    const report = await runDaemonProfile(400, {
-      sampler,
-      queryTime: createQueryTimeWindow(),
-      sleep: async (ms) => {
-        const until = Date.now() + ms;
-        while (Date.now() < until) hotOpenerForProfileTest(bundle, 200);
-      },
-    });
-    expect(report.js.samples).toBeGreaterThan(10);
-    expect(report.js.native.map((entry) => entry.name)).toContain("openSync");
-    const top = report.js.frames[0]!;
-    expect(top.resolved).toBe(true);
-    expect(top.at).toMatch(/^src\/daemon-profile\/fixtures\/hot-opener\.ts:\d+$/);
-    expect((await resolveFrames([{ name: "", line: 0, column: 1 }], bundle))[0]?.resolved).toBe(false);
-  });
-});
-
-describe("a minified name declared in two files (correctness review of 3ba2442d, B1)", () => {
-  it("is not resolved to the first file: it stays unresolved and lists both", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ravi-profile-twins-"));
-    dirs.push(dir);
-    const built = await build({
-      entrypoints: [join(import.meta.dir, "fixtures/twins.ts")],
-      outdir: dir,
-      target: "bun",
-      minify: true,
-      sourcemap: "external",
-    });
-    expect(built.success).toBe(true);
-    const bundle = built.outputs.find((output) => output.path.endsWith(".js"))!.path;
-    const { twinB } = (await import(bundle)) as { twinB: (path: string, rounds: number) => number };
-    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
-    const report = await runDaemonProfile(400, {
-      sampler,
-      queryTime: createQueryTimeWindow(),
-      sleep: async (ms) => {
-        const until = Date.now() + ms;
-        while (Date.now() < until) twinB(bundle, 200);
-      },
-    });
-    const top = report.js.frames[0]!;
-    // Only twin-b.ts ran; a resolver that trusts the first declaration names twin-a.ts with full confidence.
-    expect(top.at).not.toContain("twin-a.ts");
-    expect(top.resolved).toBe(false);
-    expect(top.candidates).toEqual(["src/daemon-profile/fixtures/twin-a.ts", "src/daemon-profile/fixtures/twin-b.ts"]);
   });
 });
 
@@ -337,26 +277,6 @@ describe("the daemon marks its own process (correctness review of 3ba2442d, B3)"
   });
 });
 
-describe("resolution cost (correctness review of 3ba2442d, N3)", () => {
-  it("resolves only the most sampled raw frames, whatever the number of distinct ones", async () => {
-    const traces: JscTrace[] = [];
-    for (let i = 0; i < 500; i += 1)
-      for (let n = 0; n < (i === 7 ? 50 : 1); n += 1)
-        traces.push({
-          timestamp: i,
-          frames: [{ sourceID: 2, name: `f${i}`, line: i + 1, column: 1, category: "JIT" }],
-        });
-    let resolved = 0;
-    const js = await summarizeTraces(traces, new Map([[2, "/opt/ravi/dist/bundle/index.js"]]), async (frames) => {
-      resolved += frames.length;
-      return frames.map((frame) => ({ at: `src/x.ts:${frame.line}`, resolved: true }));
-    });
-    expect(resolved).toBeLessThanOrEqual(30);
-    expect(js.frames[0]).toMatchObject({ at: "src/x.ts:8", samples: 50 });
-    expect(js.frames.at(-1)).toMatchObject({ at: OTHER_FRAMES, resolved: false, samples: 549 - 50 - 9 });
-  });
-});
-
 /** Builds `entry` minified with an external source map, the way production ships, and returns the bundle path. */
 async function bundleOf(entry: string): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "ravi-profile-bundle-"));
@@ -372,101 +292,94 @@ async function bundleOf(entry: string): Promise<string> {
   return built.outputs.find((output) => output.path.endsWith(".js"))!.path;
 }
 
-function jsShare(frames: Array<{ at: string; samples: number }>, prefix: string): number {
-  const total = frames.reduce((sum, entry) => sum + entry.samples, 0);
-  const there = frames.filter((entry) => entry.at.startsWith(prefix)).reduce((sum, entry) => sum + entry.samples, 0);
-  return total > 0 ? there / total : 0;
+async function profileWhile(work: () => void, ms = 450) {
+  const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
+  return runDaemonProfile(ms, {
+    sampler,
+    queryTime: createQueryTimeWindow(),
+    sleep: async (forMs) => {
+      const until = Date.now() + forMs;
+      while (Date.now() < until) work();
+    },
+  });
 }
 
-describe("a known hot method, a same-named function elsewhere (Codex review of 4de2b2dc, B1)", () => {
-  it("puts more than 90% of the JavaScript samples in the file that ran, none in the one that did not", async () => {
-    const bundle = await bundleOf("fixtures/methods.ts");
-    const { work } = (await import(bundle)) as { work: (path: string, rounds: number) => number };
-    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
-    const report = await runDaemonProfile(500, {
-      sampler,
-      queryTime: createQueryTimeWindow(),
-      sleep: async (ms) => {
-        const until = Date.now() + ms;
-        while (Date.now() < until) work(bundle, 200);
-      },
-    });
-    expect(report.js.frames.length).toBeGreaterThan(0);
-    expect(jsShare(report.js.frames, "src/daemon-profile/fixtures/method-worker.ts:")).toBeGreaterThan(0.9);
-    expect(report.js.frames.some((entry) => entry.at.includes("method-sibling"))).toBe(false);
-    expect(JSON.stringify(report.js.frames)).not.toContain(QUERY_PACKAGE_ROOT);
-  });
+/** No frame is attributed to a source file, every frame is marked unresolved, and the frame samples add up. */
+function expectRawFrames(report: Awaited<ReturnType<typeof profileWhile>>) {
+  expect(report.js.note).toBe(FRAMES_NOTE);
+  for (const entry of report.js.frames) {
+    expect(entry.resolved).toBe(false);
+    // Only the file the sampler says was loaded: a bundle's frames never name a source file of the bundle.
+    expect(entry.at).not.toMatch(/fixtures\/|hot-opener\.ts|method-(worker|sibling)\.ts|external\.ts/);
+  }
+  expect(report.js.frames.reduce((sum, entry) => sum + entry.samples, 0)).toBeLessThanOrEqual(report.js.samples);
+  expect(JSON.stringify(report.js.frames)).not.toContain(tmpdir());
+}
 
-  it("the hot-opener fixture: more than 90% of the JavaScript samples in its file", async () => {
+describe("frames are reported raw, never attributed to a source file (Codex review of 5e94db25, B1: scope cut)", () => {
+  it("a Bun bundle: the native call is named, frames stay on the loaded file", async () => {
     const bundle = await bundleOf("fixtures/hot-opener.ts");
     const { hotOpenerForProfileTest } = (await import(bundle)) as {
       hotOpenerForProfileTest: (path: string, rounds: number) => number;
     };
-    const sampler = createJsSampler({ load: async () => (await import("bun:jsc")) as unknown as JscSamplingApi });
-    const report = await runDaemonProfile(400, {
-      sampler,
-      queryTime: createQueryTimeWindow(),
-      sleep: async (ms) => {
-        const until = Date.now() + ms;
-        while (Date.now() < until) hotOpenerForProfileTest(bundle, 200);
-      },
-    });
-    expect(jsShare(report.js.frames, "src/daemon-profile/fixtures/hot-opener.ts:")).toBeGreaterThan(0.9);
+    const report = await profileWhile(() => hotOpenerForProfileTest(bundle, 200));
+    expect(report.js.samples).toBeGreaterThan(10);
+    expect(report.js.native.map((entry) => entry.name)).toContain("openSync");
+    expectRawFrames(report);
+    expect(report.js.frames[0]?.at).toContain("@ (outside the package) hot-opener.js:");
   });
-});
 
-describe("which files count as this package's (Sonnet N1 and Codex N2 of 4de2b2dc)", () => {
-  it("never names a dependency's src/ or a host path", async () => {
+  it("a hot method with a same-named function in another file: neither source file is named", async () => {
+    const bundle = await bundleOf("fixtures/methods.ts");
+    const { work } = (await import(bundle)) as { work: (path: string, rounds: number) => number };
+    const report = await profileWhile(() => work(bundle, 200));
+    expectRawFrames(report);
+    expect(JSON.stringify(report.js.frames)).not.toMatch(/method-(worker|sibling)\.ts/);
+  });
+
+  it("the Codex scenario: a TypeScript outFile with an external map whose generated positions exist in a package file", async () => {
+    const ts = (await import("typescript")).default;
+    const dir = mkdtempSync(join(tmpdir(), "ravi-profile-tsc-"));
+    dirs.push(dir);
+    const external = join(dir, "external.ts");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(
+      external,
+      'namespace Ext {\n  export function hot(path: string, rounds: number) {\n    const fs = require("node:fs");\n    for (let i = 0; i < rounds; i += 1) {\n      fs.closeSync(fs.openSync(path, "r"));\n    }\n  }\n  (globalThis as any).__ravi_profile_hot = hot;\n}\n',
+    );
+    const program = ts.createProgram([external], {
+      module: ts.ModuleKind.None,
+      target: ts.ScriptTarget.ESNext,
+      sourceMap: true,
+      outFile: join(dir, "out.js"),
+      types: [],
+    });
+    program.emit();
+    const out = join(dir, "out.js");
+    const { readFileSync: read } = await import("node:fs");
+    expect(read(`${out}.map`, "utf8")).toContain("external.ts");
+    require(out); // loaded from its file, so the sampler reports out.js and the map sits next to it
+    const hot = (globalThis as unknown as { __ravi_profile_hot: (path: string, rounds: number) => void })
+      .__ravi_profile_hot;
+    const report = await profileWhile(() => hot("/dev/null", 200));
+    expectRawFrames(report);
+    expect(report.js.frames.some((entry) => entry.at.includes("@ (outside the package) out.js:"))).toBe(true);
+  });
+
+  it("labels the loaded file relative to the package, never a dependency's tree or a host path", () => {
     const root = "/opt/ravi";
-    expect(packageSourcePath("/opt/ravi/src/threads/wait.ts", root)).toBe("src/threads/wait.ts");
-    expect(packageSourcePath("/opt/ravi/node_modules/pkg/src/index.ts", root)).toBeNull();
-    expect(packageSourcePath("/opt/ravi/src/node_modules/pkg/x.ts", root)).toBeNull();
-    expect(packageSourcePath("/private/tmp/x/src/gateway.ts", root)).toBeNull();
-    const outside = await resolveFrames([{ name: "f", line: 30, column: 2 }], "/private/tmp/x/gateway.ts", { root });
-    expect(outside[0]).toEqual({ at: "(outside the package) gateway.ts:30", resolved: false });
-    const dependency = await resolveFrames([{ name: "f", line: 4, column: 3 }], "/opt/ravi/dist/bundle/index.js", {
-      root,
-      mapExists: async () => true,
-      scan: async () => ({ sources: ["../../node_modules/somepkg/src/index.ts"], matches: [[0]] }),
+    expect(loadedFileLabel("/opt/ravi/dist/bundle/index.js", root)).toBe("dist/bundle/index.js");
+    expect(loadedFileLabel("/opt/ravi/src/threads/wait.ts", root)).toBe("src/threads/wait.ts");
+    expect(loadedFileLabel("/opt/ravi/node_modules/pkg/src/index.ts", root)).toBe("(outside the package) index.ts");
+    expect(loadedFileLabel("/private/tmp/x/gateway.ts", root)).toBe("(outside the package) gateway.ts");
+    expect(loadedFileLabel(undefined, root)).toBe("(unknown file)");
+    expect(rawFrameLocation({ name: "r", line: 6, column: 17 }, "/opt/ravi/dist/bundle/index.js", root)).toEqual({
+      at: "r @ dist/bundle/index.js:6:17",
+      resolved: false,
     });
-    expect(dependency[0]?.resolved).toBe(false);
-    expect(dependency[0]?.at).not.toContain("/opt/ravi");
-    expect(dependency[0]?.candidates).toEqual(["(outside the package) index.ts"]);
-  });
-
-  it("resolves a bundle frame only when its position is in exactly one file of the package", async () => {
-    const options = (matches: number[]) => ({
-      root: "/opt/ravi",
-      mapExists: async () => true,
-      scan: async () => ({ sources: ["../../src/a.ts", "../../src/b.ts"], matches: [matches] }),
-    });
-    const url = "/opt/ravi/dist/bundle/index.js";
-    const frame = { name: "r", line: 6, column: 17 };
-    expect((await resolveFrames([frame], url, options([1])))[0]).toEqual({ at: "src/b.ts:6", resolved: true });
-    const both = (await resolveFrames([frame], url, options([0, 1])))[0];
-    expect(both).toMatchObject({ resolved: false, candidates: ["src/a.ts", "src/b.ts"] });
-    expect((await resolveFrames([frame], url, options([])))[0]?.resolved).toBe(false);
-    const many = {
-      root: "/opt/ravi",
-      mapExists: async () => true,
-      scan: async () => ({
-        sources: Array.from({ length: 8 }, (_, i) => `../../src/f${i}.ts`),
-        matches: [[0, 1, 2, 3, 4, 5, 6, 7]],
-      }),
-    };
-    expect((await resolveFrames([frame], url, many))[0]).toMatchObject({ resolved: false, candidateCount: 8 });
-  });
-
-  it("scans a VLQ source map for exact original positions", () => {
-    // Two segments: [0,0,0,0] -> file 0 line 0 col 0; next line [4,+1,+5,+16] -> file 1 line 5 col 16.
-    const mappings = "AAAA;ICKgB";
-    expect(
-      scanSourceMapPositions(mappings, [
-        [0, 0],
-        [5, 16],
-        [5, 15],
-      ]),
-    ).toEqual([[0], [1], []]);
+    expect(rawFrameLocation({ name: "", line: NATIVE, column: NATIVE }, undefined, root).at).toBe(
+      "(anonymous) @ (unknown file)",
+    );
   });
 });
 
@@ -550,7 +463,7 @@ describe("a known stall at the end of the window (Codex review of 4de2b2dc, B2)"
 
 describe("every JavaScript sample is accounted for (Codex review of 4de2b2dc, B3)", () => {
   for (const distinct of [15, 30, 45]) {
-    it(`with ${distinct} distinct locations, the frame entries add up to the JavaScript samples`, async () => {
+    it(`with ${distinct} distinct locations, the frame entries add up to the JavaScript samples`, () => {
       const traces: JscTrace[] = [];
       for (let i = 0; i < distinct; i += 1)
         for (let n = 0; n <= i % 4; n += 1)
@@ -562,9 +475,8 @@ describe("every JavaScript sample is accounted for (Codex review of 4de2b2dc, B3
         timestamp: 999,
         frames: [{ sourceID: NATIVE, name: "openSync", line: NATIVE, column: NATIVE, category: "x" }],
       });
-      const js = await summarizeTraces(traces, new Map([[2, "/x/index.js"]]), async (frames) =>
-        frames.map((frame) => ({ at: `src/f${frame.line}.ts:${frame.line}`, resolved: true })),
-      );
+      const js = summarizeTraces(traces, new Map([[2, "/x/index.js"]]));
+      expect(js.frames.length).toBe(Math.min(distinct, 10) + (distinct > 10 ? 1 : 0));
       expect(js.frames.reduce((sum, entry) => sum + entry.samples, 0)).toBe(traces.length - 1);
     });
   }
@@ -613,12 +525,12 @@ describe("the rest of the measurements (Sonnet N2 of 4de2b2dc)", () => {
   it("a frame is native by any one of its markers", async () => {
     const js = { sourceID: 2, name: "tick", line: 12, column: 3, category: "JIT" };
     for (const marker of [{ sourceID: NATIVE }, { sourceID: -1 }, { line: NATIVE }]) {
-      const summary = await summarizeTraces(
+      const summary = summarizeTraces(
         [{ timestamp: 1, frames: [{ ...js, ...marker, name: "nativeCall" }, js] }],
         new Map([[2, `${QUERY_PACKAGE_ROOT}/src/threads/wait.ts`]]),
       );
       expect(summary.native.map((entry) => entry.name)).toEqual(["nativeCall"]);
-      expect(summary.frames[0]?.at).toBe("src/threads/wait.ts:12");
+      expect(summary.frames[0]?.at).toBe("tick @ src/threads/wait.ts:12:3");
     }
   });
 });

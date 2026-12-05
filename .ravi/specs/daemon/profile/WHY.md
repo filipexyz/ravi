@@ -13,7 +13,7 @@ It runs inside the daemon because it samples the process it runs in; the operato
 
 - Bun has no stop for the JavaScriptCore sampler: once a profile ran, sampling stays on until restart (about 7% of the
   main thread, measured on Bun 1.3.3). That is why the command is `mutate` and never starts sampling by itself.
-- A frame of the minified bundle names its file only when that is certain; a short minified name repeats across files,
-  so some frames stay unresolved with their candidate files instead of a confident wrong answer.
-- The first profile indexes the bundle and loads its source map on the main thread (about 185 ms, once).
+- Frames are reported as sampled, not attributed to source files: four review rounds found a confident wrong file each
+  time (a repeated minified name, a method, a map whose coordinates were read in the wrong system). A wrong answer
+  stated with certainty is worse than none; attribution is a separate work item with its proof scenarios.
 - One profile at a time: reading the sampler clears it, so concurrent runs would split the samples.

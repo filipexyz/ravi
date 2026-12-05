@@ -5,12 +5,13 @@
  * - the event loop's own lag (how late a 100 ms timer fired) and the process CPU share;
  * - the router database time by statement and call site (exact, every statement is timed);
  * - JavaScript sampling (`sampler.ts`): which native call was on top of the stack (`openSync`, `readFileSync`, a
- *   SQLite step...) and which JavaScript function was running, resolved to its source file (`frames.ts`).
+ *   SQLite step...) and which JavaScript function was running, as the sampler reported it (`frames.ts`: no
+ *   attribution to source files in this version).
  * Nothing in the report carries a value, a payload or a secret: statements are normalized, frames are code locations.
  */
 
 import { createQueryTimeWindow, type QueryTimeReport, type QueryTimeWindow } from "../db/query-time-window.js";
-import { type FrameLocation, type RawFrame, resolveFrames } from "./frames.js";
+import { type FrameLocation, rawFrameLocation } from "./frames.js";
 import type { JscTrace, JsSampler } from "./sampler.js";
 
 export const PROFILE_DEFAULT_SECONDS = 15;
@@ -29,10 +30,8 @@ export interface ProfileEntry {
 
 export interface ProfileFrameEntry {
   at: string;
-  resolved: boolean;
-  /** Files the frame could be in, when its position exists in more than one (`frames.ts`). */
-  candidates?: string[];
-  candidateCount?: number;
+  /** Always false: frames are reported as sampled, not attributed to a source file (`frames.ts`). */
+  resolved: false;
   samples: number;
   share: number;
 }
@@ -52,7 +51,7 @@ export interface DaemonProfileReport {
     native: ProfileEntry[];
     /** The innermost JavaScript function of each sample, with its source file when certain. */
     frames: ProfileFrameEntry[];
-    /** How far `frames` can be trusted (`FRAMES_NOTE`). */
+    /** What `frames` is (`FRAMES_NOTE`). */
     note: string;
   };
 }
@@ -65,8 +64,6 @@ export interface DaemonProfileDependencies {
   cpuUsage?: () => { user: number; system: number };
   setProbe?: (fn: () => void, ms: number) => unknown;
   clearProbe?: (handle: unknown) => void;
-  /** Resolves the frames loaded from one file (`frames.ts`); a test passes its own. */
-  resolve?: (frames: RawFrame[], url: string | undefined) => Promise<FrameLocation[]>;
 }
 
 export function clampProfileSeconds(seconds: number | undefined): number {
@@ -89,22 +86,16 @@ function rank<T extends { samples: number }>(counts: Map<string, T>, total: numb
     .map((entry) => ({ ...entry, share: share(entry.samples, total) }));
 }
 
-/** Distinct raw frames resolved per profile: only the most sampled ones are named, so resolution stays bounded. */
-const RESOLVE_LIMIT = 3 * TOP;
 /** The last frame entry: every JavaScript sample not in the entries above it, so the samples always add up. */
 export const OTHER_FRAMES = "(other frames)";
-/** Said with every report: how far the frame view can be trusted. */
+/** Said with every report: what the frame view is and is not. */
 export const FRAMES_NOTE =
-  "experimental: a frame names its file only when its original position exists in one file of the package (about 44% of the mapped positions of the 04/12 production bundle); the others stay resolved:false with candidate files";
+  "frames are reported as sampled (function @ loaded file:line:column); they are not attributed to source files in this version";
 
-export async function summarizeTraces(
-  traces: JscTrace[],
-  sources: Map<number, string>,
-  resolve: NonNullable<DaemonProfileDependencies["resolve"]> = resolveFrames,
-): Promise<DaemonProfileReport["js"]> {
+export function summarizeTraces(traces: JscTrace[], sources: Map<number, string>): DaemonProfileReport["js"] {
   const native = new Map<string, { name: string; samples: number }>();
-  // Counted by the raw frame first; only the most sampled raw frames are resolved to a file, then merged by file.
-  const raw = new Map<string, { frame: JscTrace["frames"][number]; samples: number }>();
+  const frames = new Map<string, FrameLocation & { samples: number }>();
+  let jsSamples = 0;
   for (const trace of traces) {
     const top = trace.frames[0];
     if (top && isNativeFrame(top) && top.name) {
@@ -114,36 +105,15 @@ export async function summarizeTraces(
     }
     const js = trace.frames.find((frame) => !isNativeFrame(frame));
     if (js) {
-      const key = `${js.sourceID}\u0000${js.name}\u0000${js.line}\u0000${js.column}`;
-      const entry = raw.get(key) ?? { frame: js, samples: 0 };
+      jsSamples += 1;
+      const location = rawFrameLocation(js, sources.get(js.sourceID));
+      const entry = frames.get(location.at) ?? { ...location, samples: 0 };
       entry.samples += 1;
-      raw.set(key, entry);
+      frames.set(location.at, entry);
     }
   }
-  const ranked = [...raw.values()].sort((a, b) => b.samples - a.samples);
-  const head = ranked.slice(0, RESOLVE_LIMIT);
-  // One resolution per loaded file, for all its frames at once (one source-map scan per profile).
-  const bySource = new Map<number, typeof head>();
-  for (const entry of head) bySource.set(entry.frame.sourceID, [...(bySource.get(entry.frame.sourceID) ?? []), entry]);
-  const located = new Map<(typeof head)[number], FrameLocation>();
-  for (const [sourceID, entries] of bySource) {
-    const locations = await resolve(
-      entries.map((entry) => entry.frame),
-      sources.get(sourceID),
-    );
-    for (const [index, entry] of entries.entries()) located.set(entry, locations[index]!);
-  }
-  const frames = new Map<string, FrameLocation & { samples: number }>();
-  for (const entry of head) {
-    const location = located.get(entry)!;
-    const merged = frames.get(location.at) ?? { ...location, samples: 0 };
-    merged.samples += entry.samples;
-    frames.set(location.at, merged);
-  }
-  const jsSamples = ranked.reduce((sum, entry) => sum + entry.samples, 0);
   const shown = rank(frames, traces.length);
-  // Everything not shown above (resolved groups past the top, and raw frames never resolved) is one entry, so the
-  // frame samples add up to the JavaScript samples (Codex review of 4de2b2dc, B3: 36 of 105 samples vanished).
+  // Everything not shown above is one entry, so the frame samples add up to the JavaScript samples.
   const other = jsSamples - shown.reduce((sum, entry) => sum + entry.samples, 0);
   return {
     samples: traces.length,
@@ -152,7 +122,9 @@ export async function summarizeTraces(
     native: rank(native, traces.length),
     frames: [
       ...shown,
-      ...(other > 0 ? [{ at: OTHER_FRAMES, resolved: false, samples: other, share: share(other, traces.length) }] : []),
+      ...(other > 0
+        ? [{ at: OTHER_FRAMES, resolved: false as const, samples: other, share: share(other, traces.length) }]
+        : []),
     ],
   };
 }
@@ -236,7 +208,7 @@ async function runOneProfile(
       cpuShare: wallMs > 0 ? Math.round((cpuMs / wallMs) * 100) / 100 : null,
       // The window sits on whole minutes; the report covers this run only, so its length is the run's.
       sql: { ...window.report(TOP), windowMs: wallMs },
-      js: { ...(await summarizeTraces(traces, sources, deps.resolve)), samplerActiveSince: deps.sampler.activeSince() },
+      js: { ...summarizeTraces(traces, sources), samplerActiveSince: deps.sampler.activeSince() },
     };
   } finally {
     clearProbe(probe);

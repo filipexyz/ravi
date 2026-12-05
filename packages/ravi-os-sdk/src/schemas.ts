@@ -71688,16 +71688,8 @@ export const DaemonProfileReturnSchema = {
               "at": {
                 "type": "string"
               },
-              "candidateCount": {
-                "type": "number"
-              },
-              "candidates": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
               "resolved": {
+                "const": false,
                 "type": "boolean"
               },
               "samples": {

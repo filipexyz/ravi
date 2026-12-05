@@ -53,7 +53,8 @@ de processos; repita com `--execute` somente depois de revisar o alvo.
 ravi daemon profile --for 15 --json   # 1 a 60 s; roda DENTRO do daemon (turno de agente pelo gateway)
 ```
 Diz o que a thread principal fez na janela: atraso do laço (`loop`), tempo de banco por statement e chamador (`sql`),
-chamada nativa no topo (`js.native`) e função JS (`js.frames`; `resolved: false` com `candidates` = arquivo incerto).
+chamada nativa no topo (`js.native`) e função JS como amostrada (`js.frames`: `função @ arquivo carregado:linha:coluna`,
+sem atribuição a arquivo-fonte nesta versão).
 Pelo terminal do operador responde `NOT_IN_DAEMON` (peça a um agente). `PROFILE_BUSY`: outro profile em curso, repita
 em até 60 s. A primeira execução liga a amostragem de JS até o próximo restart (~7% da thread principal).
 

@@ -4000,9 +4000,7 @@ const profileShareEntrySchema = z.object({ name: z.string(), samples: z.number()
 const profileFrameEntrySchema = z
   .object({
     at: z.string(),
-    resolved: z.boolean(),
-    candidates: z.array(z.string()).optional(),
-    candidateCount: z.number().optional(),
+    resolved: z.literal(false),
     samples: z.number(),
     share: z.number(),
   })

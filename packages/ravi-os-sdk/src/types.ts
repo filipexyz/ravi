@@ -13604,9 +13604,7 @@ export type DaemonProfileReturn = {
   js: {
     frames: Array<{
       at: string;
-      candidateCount?: number;
-      candidates?: string[];
-      resolved: boolean;
+      resolved: false;
       samples: number;
       share: number;
     }>;

@@ -42,14 +42,13 @@ native call and JavaScript function were running. It answers in seconds what too
   longer than the longest window.
 - The database view covers the run only: its window never rotates during the run and `sql.windowMs` is the run's length.
   When the router does not time statements, `sql.recording` is false.
-- A JavaScript frame from the bundle MUST name its source file only when its original position (the line and column
-  Bun maps back through the source map) exists in exactly one file of this package's `src/` (never a dependency's
-  `node_modules/x/src/`). Otherwise it MUST stay `resolved: false`, listing the files it could be in (`candidates`, at
-  most 5, and `candidateCount` past that). Names are never used to pick a file. The frame view is reported as
-  experimental (`js.note`). The source map is read and scanned in a worker, never on the daemon's main thread.
-- No host path in a frame: a file outside the package is labelled by its base name.
-- Only the 30 most sampled raw frames are resolved; every JavaScript sample not in the entries shown is summed in one
-  last entry (`(other frames)`), so the frame samples always add up to the JavaScript samples.
+- JavaScript frames MUST be reported as sampled: `<function> @ <loaded file>:<line>:<column>`, `resolved: false`,
+  never attributed to a source file in this version (four review rounds showed the attribution cannot be made certain
+  from the frame alone; it is a separate work item). `js.note` says so in every report.
+- No host path in a frame: the loaded file is relative to the package, or its base name when outside it (a
+  dependency's `node_modules/` included).
+- Every JavaScript sample not in the ten entries shown is summed in one last entry (`(other frames)`), so the frame
+  samples always add up to the JavaScript samples.
 - The loop view MUST include a stall that runs past the window's end: the overdue probe time is read when the window
   ends, once.
 - `--for` that is not a number is refused with `VALIDATION_ERROR` before sampling.
@@ -62,7 +61,8 @@ native call and JavaScript function were running. It answers in seconds what too
 
 ## Known Failure Modes
 
-- A frame named with the wrong file and `resolved: true` (the first declaration of a short minified name).
+- A frame named with the wrong source file and `resolved: true` (by minified name, or by a position read in the wrong
+  coordinate system): the reason frames are reported raw.
 - Two profiles splitting one sample buffer and each reporting part of it, silently.
 - The daemon not marking its process, so every profile answers `NOT_IN_DAEMON` while tests stay green.
 - A report whose database window is the clock minute, not the run.
