@@ -382,6 +382,12 @@ export interface RuntimeToolCapabilities {
 
 export interface RuntimeSystemPromptCapabilities {
   mode: RuntimeSystemPromptMode;
+  /**
+   * The runtime discovers the workspace instruction files (CLAUDE.md) on its own and expands their `@path`
+   * imports. Ravi carries those files and their imports in `systemPromptAppend` and passes their paths in
+   * `carriedInstructionFiles`; the provider keeps its runtime from loading them a second time.
+   */
+  inlineWorkspaceImports?: boolean;
 }
 
 export interface RuntimeTerminalEventCapabilities {
@@ -565,6 +571,12 @@ export interface RuntimeStartRequest {
    * `systemPromptAppend`. Absent means the normal behavior: load them.
    */
   workspaceInstructions?: "load" | "skip";
+  /**
+   * Absolute paths of the instruction files whose content is already in `systemPromptAppend` (see
+   * `RuntimeSystemPromptCapabilities.inlineWorkspaceImports`). The provider must not let its runtime load them
+   * again. Files with other content (a custom CLAUDE.md next to the carried AGENTS.md) are not listed and still load.
+   */
+  carriedInstructionFiles?: string[];
   permissionOptions?: Record<string, unknown>;
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;

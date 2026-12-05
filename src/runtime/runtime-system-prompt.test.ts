@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -47,6 +47,39 @@ describe("buildRuntimeSystemPrompt", () => {
       expect(prompt.text).toContain("## Session Boundary");
       expect(prompt.text).not.toContain('"workspace.instructions"');
       expect(prompt.text).not.toContain('"agent.system_prompt_append"');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("carries the workspace imports once for a runtime that would expand them, and lists the carried files", async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ravi-runtime-system-prompt-")));
+    try {
+      writeFileSync(join(cwd, "AGENTS.md"), "# Main Agent\n\nRead [@IDENTITY.md](./IDENTITY.md).\n");
+      writeFileSync(join(cwd, "IDENTITY.md"), "Identity marker 7f3a.\n");
+      const base = { cwd, sessionName: "dev", agent: { id: "main", cwd } };
+
+      const claude = await buildRuntimeSystemPrompt({ ...base, inlineWorkspaceImports: true });
+      expect(claude.text.split("Identity marker 7f3a.").length - 1).toBe(1);
+      expect(claude.text.split("Read [@IDENTITY.md](./IDENTITY.md).").length - 1).toBe(1);
+      expect(claude.text).toContain(`Contents of ${join(cwd, "IDENTITY.md")} (imported by ${join(cwd, "AGENTS.md")}):`);
+      expect(new Set(claude.carriedInstructionFiles)).toEqual(
+        new Set([join(cwd, "AGENTS.md"), join(cwd, "CLAUDE.md"), join(cwd, "IDENTITY.md")]),
+      );
+
+      // Any other runtime keeps the prompt it had: no import expansion, nothing carried.
+      const other = await buildRuntimeSystemPrompt(base);
+      expect(other.text).not.toContain("Identity marker 7f3a.");
+      expect(other.carriedInstructionFiles).toEqual([]);
+
+      // A clean-context session carries nothing (the provider excludes every instruction file instead).
+      const clean = await buildRuntimeSystemPrompt({
+        ...base,
+        inlineWorkspaceImports: true,
+        workspaceSource: { mode: "skip" },
+      });
+      expect(clean.text).not.toContain("Identity marker 7f3a.");
+      expect(clean.carriedInstructionFiles).toEqual([]);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

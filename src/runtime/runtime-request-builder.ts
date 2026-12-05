@@ -946,7 +946,11 @@ async function buildRuntimeStartRequestInternal(
   const workspaceSource = resolveSessionWorkspaceInstructions(dbSessionKey);
   const workspaceInstructions = providerWorkspaceInstructions(workspaceSource);
   const settingSources = agent.settingSources ?? ["project"];
-  const { text: systemPromptAppend, sections: systemPromptSections } = await buildRuntimeSystemPrompt({
+  const {
+    text: systemPromptAppend,
+    sections: systemPromptSections,
+    carriedInstructionFiles,
+  } = await buildRuntimeSystemPrompt({
     agent,
     ctx: prompt.context,
     sessionName,
@@ -955,6 +959,7 @@ async function buildRuntimeStartRequestInternal(
     runtimeContext,
     allowedSkills,
     workspaceSource,
+    inlineWorkspaceImports: runtimeCapabilities.systemPrompt.inlineWorkspaceImports === true,
   });
   const systemPromptSectionMetadata = buildRuntimeTracePromptSectionMetadata(systemPromptSections);
   // What this runtime last carried of the decisions in force; live turns refresh it when it changes.
@@ -1605,6 +1610,7 @@ async function buildRuntimeStartRequestInternal(
       systemPromptAppend,
       settingSources,
       ...(workspaceInstructions === "skip" ? { workspaceInstructions } : {}),
+      ...(carriedInstructionFiles.length > 0 ? { carriedInstructionFiles } : {}),
       ...(hooks ? { hooks } : {}),
       ...(runtimePlugins.length > 0 ? { plugins: runtimePlugins } : {}),
       agentId: agent.id,

@@ -6,10 +6,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
+  statSync,
   writeSync,
 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 const GENERATED_AGENTS_BRIDGE_MARKER = "<!-- ravi:generated:agents-bridge -->";
 const GENERATED_CLAUDE_BRIDGE_MARKER = "<!-- ravi:generated:claude-bridge -->";
@@ -256,6 +258,135 @@ export async function loadAgentWorkspaceInstructions(cwd: string): Promise<Agent
   }
 
   return agents ?? claude;
+}
+
+/** A file an instruction file pulls in with `@path`, as Claude Code expands it. */
+export interface WorkspaceInstructionImport {
+  path: string;
+  importedBy: string;
+  content: string;
+}
+
+/** The workspace instructions Ravi carries in the prompt, with what a model runtime would load again on its own. */
+export interface CarriedWorkspaceInstructions extends AgentWorkspaceInstructions {
+  /** Files pulled in by `@path` from the carried file (and from those files), in reading order, each once. */
+  imports: WorkspaceInstructionImport[];
+  /**
+   * Absolute paths of every file whose content Ravi carries: the carried file, the bridge that points at it (or
+   * a copy with the same content) and every import. A runtime that discovers instruction files on its own must not
+   * load these again. A file with other content (a custom CLAUDE.md next to a custom AGENTS.md) is not listed.
+   */
+  carriedPaths: string[];
+}
+
+/** Claude Code's own limit on nested `@path` imports. */
+export const WORKSPACE_IMPORT_MAX_DEPTH = 5;
+/** Guard against a workspace that imports an unreasonable number of files. */
+export const WORKSPACE_IMPORT_MAX_FILES = 50;
+
+/**
+ * The workspace instructions with their `@path` imports expanded and the list of files that now travel in the
+ * prompt, for a runtime (Claude Code) that would otherwise read the same files again through its CLAUDE.md
+ * discovery. Imports resolve relative to the importing file and only inside the workspace (`cwd`): a path that
+ * leaves it (`~/...`, `../..`, a symlink pointing out) is not read, as Claude Code does not load external imports
+ * without an interactive approval. Code spans and fenced code are not scanned.
+ */
+export async function loadCarriedWorkspaceInstructions(cwd: string): Promise<CarriedWorkspaceInstructions | null> {
+  const instructions = await loadAgentWorkspaceInstructions(cwd);
+  if (!instructions) return null;
+
+  const { claudePath, agentsPath } = getAgentInstructionPaths(cwd);
+  const root = safeRealpath(cwd) ?? resolve(cwd);
+  const carried = new Set<string>();
+  const isBridge = isLegacyAgentsBridge(instructions.content) || isClaudeCompatibilityBridge(instructions.content);
+  // A bridge carries nothing of its own: the runtime's discovery resolves it, so nothing is excluded.
+  if (isBridge) return { ...instructions, imports: [], carriedPaths: [] };
+
+  carried.add(instructions.path);
+  const carriedNormalized = normalizeInstructionContent(instructions.content);
+  for (const other of [claudePath, agentsPath]) {
+    if (other === instructions.path) continue;
+    const content = readInstructionFileIfExists(other);
+    if (content === null) continue;
+    const pointsAtCarried =
+      (other === claudePath && instructions.path === agentsPath && isClaudeCompatibilityBridge(content)) ||
+      (other === agentsPath && instructions.path === claudePath && isLegacyAgentsBridge(content));
+    if (pointsAtCarried || normalizeInstructionContent(content) === carriedNormalized) carried.add(other);
+  }
+
+  const imports: WorkspaceInstructionImport[] = [];
+  const seen = new Set<string>([...carried].map((path) => safeRealpath(path) ?? path));
+  const visit = (file: string, content: string, depth: number): void => {
+    if (depth > WORKSPACE_IMPORT_MAX_DEPTH) return;
+    for (const reference of findInstructionImports(content)) {
+      if (imports.length >= WORKSPACE_IMPORT_MAX_FILES) return;
+      const target = resolveImportInsideWorkspace(reference, dirname(file), root);
+      if (!target || seen.has(target.real)) continue;
+      seen.add(target.real);
+      let text: string;
+      try {
+        text = readFileSync(target.real, "utf8");
+      } catch {
+        continue;
+      }
+      imports.push({ path: target.path, importedBy: file, content: text.trim() });
+      carried.add(target.path);
+      visit(target.path, text, depth + 1);
+    }
+  };
+  visit(instructions.path, instructions.content, 1);
+
+  const carriedPaths = new Set<string>();
+  for (const path of carried) {
+    carriedPaths.add(path);
+    const real = safeRealpath(path);
+    if (real) carriedPaths.add(real);
+  }
+  return { ...instructions, imports, carriedPaths: [...carriedPaths] };
+}
+
+/**
+ * The `@path` references of an instruction file, in order, outside code. A reference starts a word (after a
+ * space, a line start, `[` or `(`), so an email address or a handle inside a word is not one; `[@FILE.md](./FILE.md)`
+ * is one. Trailing sentence punctuation is dropped.
+ */
+export function findInstructionImports(content: string): string[] {
+  const withoutCode = content
+    .replace(/\r\n/g, "\n")
+    .replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "")
+    .replace(/`[^`\n]*`/g, "");
+  const references: string[] = [];
+  const pattern = /(?:^|[\s[(])@((?:[^\s\\\]()`'"<>]|\\ )+)/gm;
+  for (const match of withoutCode.matchAll(pattern)) {
+    const reference = match[1].replace(/\\ /g, " ").replace(/[.,;:!?]+$/, "");
+    if (reference) references.push(reference);
+  }
+  return references;
+}
+
+function resolveImportInsideWorkspace(
+  reference: string,
+  fromDir: string,
+  root: string,
+): { path: string; real: string } | null {
+  if (reference.startsWith("~")) return null;
+  const path = isAbsolute(reference) ? reference : resolve(fromDir, reference);
+  const real = safeRealpath(path);
+  if (!real || (real !== root && !real.startsWith(root + sep))) return null;
+  try {
+    if (!statSync(real).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return { path, real };
+}
+
+function safeRealpath(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
 }
 
 /**

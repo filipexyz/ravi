@@ -1310,6 +1310,29 @@ describe("registered-only MCP loading", () => {
     expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
   });
 
+  it("tells Claude Code not to load again the instruction files Ravi already carries in the prompt", () => {
+    const carried = ["/work/agent/AGENTS.md", "/work/agent/CLAUDE.md", "/work/agent/notes [v2]/MEMORY.md"];
+    const options = buildClaudeQueryOptions(
+      makeStartRequest(oneTurn(), {
+        settingSources: ["project"],
+        carriedInstructionFiles: carried,
+        permissionOptions: { settings: { claudeMdExcludes: ["/caller/CLAUDE.md"] } },
+      }),
+      {},
+      {},
+    );
+    const settings = options.settings as Record<string, unknown>;
+    // Exact paths, glob characters escaped; the caller's own excludes stay; nothing else changes.
+    expect(settings.claudeMdExcludes).toEqual([
+      "/caller/CLAUDE.md",
+      "/work/agent/AGENTS.md",
+      "/work/agent/CLAUDE.md",
+      "/work/agent/notes \\[v2\\]/MEMORY.md",
+    ]);
+    expect(settings.autoMemoryEnabled).toBeUndefined();
+    expect(options.settingSources).toEqual(["project"]);
+  });
+
   it("passes the three settings on every query of a session", async () => {
     await runTurn([result]);
     const options = queryCalls[0]?.options as Record<string, any>;

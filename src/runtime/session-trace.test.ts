@@ -2,7 +2,7 @@ import { capabilitySetHash } from "../permissions/source/canonical.js";
 import { resolveRuntimeContext } from "./context-registry.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRecentHistory, saveMessage, getChatDbPath } from "../db.js";
 import { Database } from "bun:sqlite";
@@ -1207,6 +1207,66 @@ describe("runtime session trace instrumentation", () => {
         workspace_instructions: clean ? "skip" : "load",
         settings_sources: ["user", "project"],
       });
+    });
+  }
+
+  for (const inline of [true, false]) {
+    it(`a runtime that ${inline ? "expands" : "does not expand"} workspace imports ${inline ? "gets them inline plus the carried files" : "keeps the old prompt"}`, async () => {
+      const cwd = realpathSync(stateDir ?? "/tmp");
+      writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nRead @IDENTITY.md first.\n");
+      writeFileSync(join(cwd, "IDENTITY.md"), "Carried identity 51c9.\n");
+      const streaming = makeStreamingSession({
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "oi", source })],
+      });
+      const providerCapabilities: RuntimeCapabilities = {
+        ...capabilities,
+        systemPrompt: { ...capabilities.systemPrompt, ...(inline ? { inlineWorkspaceImports: true } : {}) },
+      };
+      const provider: SessionRuntimeProvider = {
+        id: PROVIDER,
+        getCapabilities: () => providerCapabilities,
+        startSession: () => makeRuntimeSession([]),
+      };
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: `run-inline-${inline}`,
+        sessionName: SESSION_NAME,
+        prompt: { prompt: "oi", source },
+        session: makeSession(),
+        agent: makeAgent({ settingSources: ["project"] }),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: provider,
+        runtimeCapabilities: providerCapabilities,
+        sessionCwd: cwd,
+        dbSessionKey: SESSION_KEY,
+        model: MODEL,
+        configModel: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+
+      expect(runtimeRequest.systemPromptAppend).toContain("Read @IDENTITY.md first.");
+      if (inline) {
+        expect(runtimeRequest.systemPromptAppend).toContain("Carried identity 51c9.");
+        expect(runtimeRequest.carriedInstructionFiles).toEqual(
+          expect.arrayContaining([join(cwd, "AGENTS.md"), join(cwd, "CLAUDE.md"), join(cwd, "IDENTITY.md")]),
+        );
+      } else {
+        expect(runtimeRequest.systemPromptAppend).not.toContain("Carried identity 51c9.");
+        expect(runtimeRequest.carriedInstructionFiles).toBeUndefined();
+      }
+      streaming.done = true;
+      streaming.onTurnComplete?.();
+      await runtimeRequest.prompt.return(undefined);
     });
   }
 

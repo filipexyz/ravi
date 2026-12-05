@@ -7,7 +7,7 @@ import {
 } from "../prompt-builder.js";
 import type { AgentConfig } from "../router/types.js";
 import type { ChannelContext } from "./message-types.js";
-import { loadAgentWorkspaceInstructions } from "./agent-instructions.js";
+import { loadAgentWorkspaceInstructions, loadCarriedWorkspaceInstructions } from "./agent-instructions.js";
 import type { WorkspaceInstructionsSource } from "./workspace-instructions-mode.js";
 import { buildStickerPromptSection } from "../stickers/prompt.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
@@ -51,14 +51,23 @@ export interface RuntimeSystemPromptInput {
    * (`--clean-context`). The runtime's sections and the agent's own instructions always stay.
    */
   workspaceSource?: WorkspaceInstructionsSource;
+  /**
+   * The runtime reads the workspace instruction files on its own and expands their `@path` imports (Claude Code).
+   * Ravi then carries the imports in the prompt too and reports every file it carried in `carriedInstructionFiles`,
+   * so the runtime can be told not to load them again: one copy of the instructions per call.
+   */
+  inlineWorkspaceImports?: boolean;
 }
 
 export interface RuntimeSystemPrompt {
   text: string;
   sections: PromptContextSection[];
+  /** Absolute paths of the instruction files whose content is in `text` (only with `inlineWorkspaceImports`). */
+  carriedInstructionFiles: string[];
 }
 
 export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput): Promise<RuntimeSystemPrompt> {
+  const workspace = await buildWorkspaceSourceSections(input);
   const sections = [
     ...buildSystemPromptSections(input.agent.id, input.ctx, undefined, input.sessionName, {
       agentMode: input.agent.mode,
@@ -71,7 +80,7 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
     ...buildSessionGoalPromptSections(input),
     ...buildDecisionsPromptSections(input),
     ...buildStickerPromptSectionsForRuntime(input.agent, input.ctx, input.sessionRuntimeParams),
-    ...(await buildWorkspaceSourceSections(input)),
+    ...workspace.sections,
     ...buildAgentPromptSections(input.agent),
     ...buildExtraPromptSections(input.extraSections),
   ];
@@ -79,6 +88,7 @@ export async function buildRuntimeSystemPrompt(input: RuntimeSystemPromptInput):
   return {
     text: renderPromptSections(sections),
     sections,
+    carriedInstructionFiles: workspace.carriedInstructionFiles,
   };
 }
 
@@ -204,32 +214,52 @@ function buildStickerPromptSectionsForRuntime(
 export const RUNTIME_DISCOVERY_NOTICE =
   "If the model runtime says AGENTS.md, CLAUDE.md or MEMORY.md are not present, that refers to its own file discovery, which Ravi turns off for this session; it does not mean this session lost instructions.";
 
-async function buildWorkspacePromptSections(cwd: string): Promise<PromptContextSection[]> {
-  const workspaceInstructions = await loadAgentWorkspaceInstructions(cwd);
-  if (!workspaceInstructions) {
-    return [];
-  }
-
-  return [
-    {
-      id: "workspace.instructions",
-      title: "Workspace Instructions",
-      priority: 25,
-      source: workspaceInstructions.path,
-      content: [
-        `Workspace instructions loaded from ${workspaceInstructions.path}. Treat them as authoritative for this workspace.`,
-        `Resolve relative file references from ${cwd}/.`,
-        "",
-        workspaceInstructions.content,
-      ].join("\n"),
-    },
-  ];
+interface WorkspaceSections {
+  sections: PromptContextSection[];
+  carriedInstructionFiles: string[];
 }
 
-async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<PromptContextSection[]> {
+async function buildWorkspacePromptSections(cwd: string, inlineImports: boolean): Promise<WorkspaceSections> {
+  const carried = inlineImports ? await loadCarriedWorkspaceInstructions(cwd) : null;
+  const workspaceInstructions = carried ?? (inlineImports ? null : await loadAgentWorkspaceInstructions(cwd));
+  if (!workspaceInstructions) {
+    return { sections: [], carriedInstructionFiles: [] };
+  }
+
+  const importBlocks = (carried?.imports ?? []).flatMap((entry) => [
+    "",
+    `Contents of ${entry.path} (imported by ${entry.importedBy}):`,
+    "",
+    entry.content,
+  ]);
+  return {
+    sections: [
+      {
+        id: "workspace.instructions",
+        title: "Workspace Instructions",
+        priority: 25,
+        source: workspaceInstructions.path,
+        content: [
+          `Workspace instructions loaded from ${workspaceInstructions.path}. Treat them as authoritative for this workspace.`,
+          `Resolve relative file references from ${cwd}/.`,
+          "",
+          workspaceInstructions.content,
+          ...importBlocks,
+        ].join("\n"),
+      },
+    ],
+    carriedInstructionFiles: carried?.carriedPaths ?? [],
+  };
+}
+
+async function buildWorkspaceSourceSections(input: RuntimeSystemPromptInput): Promise<WorkspaceSections> {
   const source = input.workspaceSource ?? { mode: "load" };
-  if (source.mode === "skip") return [buildCleanContextSection()];
-  return [...(await buildWorkspacePromptSections(input.cwd)), ...(await buildRaviRulesPromptSections(input.cwd))];
+  if (source.mode === "skip") return { sections: [buildCleanContextSection()], carriedInstructionFiles: [] };
+  const workspace = await buildWorkspacePromptSections(input.cwd, input.inlineWorkspaceImports === true);
+  return {
+    sections: [...workspace.sections, ...(await buildRaviRulesPromptSections(input.cwd))],
+    carriedInstructionFiles: workspace.carriedInstructionFiles,
+  };
 }
 
 export const CLEAN_CONTEXT_SECTION_ID = "workspace.clean_context";
