@@ -104,6 +104,8 @@ describe("slack grant request adapter", () => {
       tags: ["permission.admin"],
       slack: { userId: APPROVAL_TEST_SLACK_OWNER_USER, instanceId: "main" },
     });
+    // Every grant request is offered to the installation owner only (04/12/2026).
+    addContactTag(admin.id, "permission-owner");
     grantee = seedApprovalContact({ phone: APPROVAL_TEST_STRANGER_PHONE, name: "Breno", tags: ["lead"] });
     chatId = dbUpsertChat({
       channel: "whatsapp",

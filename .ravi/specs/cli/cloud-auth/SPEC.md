@@ -349,8 +349,64 @@ CloudAuthError message text is not a public diagnostic: it may contain the
 Console or auth provider's response body. The public message and cause MUST
 use the local catalog or the existing typed local projections (connector-turn
 copy, TurnRefusalError, link flow, sanitized PAYLOAD_INVALID and Pages domain
-setup). Discarded opaque text MUST be marked as [redacted:provider.body],
-without echoing body content, PII or arbitrary remote details.
+setup, and the Console refusal below). Discarded opaque text MUST be marked as
+[redacted:provider.body], without echoing body content, PII or arbitrary remote
+details.
+
+A Console refusal that names its reason is an addition to that, never a
+replacement: the Console response body stays discarded and the cause STILL ends
+with the [redacted:provider.body] marker. For a response that carried an HTTP
+status and is PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED,
+PUBLISH_NOT_ALLOWED, CONFLICT or NOT_FOUND, `error.details` MAY carry a choice
+among values Ravi owns, each checked by `src/cli/console-refusal.ts`: `reason`
+MUST be a key of the reason catalog (any other reason drops the whole refusal
+and the response reads as a refusal with no issue made from its message and the
+marker present, see below),
+`field` one of a closed list of input names, `requiredRole` one of a fixed list.
+A field or role outside its list is omitted and the reason stays. The example
+is NEVER read from the Console: Ravi writes it per reason. Prose from the
+Console (a `rule` sentence) NEVER crosses, and a missing project, one the caller
+may not see and a hidden one read as one sentence. A response that names a reason Ravi does not know
+(a newer Console) is still a refusal, wherever and however the Console writes the
+reason: any non-blank string, of any length and any characters, in `details.reason`,
+`error.reason` or at the top level (the client carries that fact as
+`consoleNamedReason`). It reads as the catalog copy of its code, or for
+PAYLOAD_INVALID as the unknown-reason title, with no issue made from its message and
+the marker present. The decision that a response is a Console refusal is a STAMP, not
+a phrase: the contract envelope carries `consoleRefusal: true`, and the remote
+gateway reader keeps the title the CLI wrote, for every refusal code, whatever
+structured issues come with it (an issue names the field, it never replaces the
+refusal). The text of a stamped title still passes the reader's guards (one line,
+bounded, no key, no provider dump). A phrase of the catalog quoted in a message that
+carries no stamp changes nothing. The stamp is written only by the CLI: it is read on the
+six refusal codes alone (one list shared by the producer and the reader), it is exactly the
+boolean `true` on the local envelope (it is not a control field copied from `details`), a
+`details` object that came from a Console response never carries it (`CloudAuthError`
+drops it), and the Bases adapter keeps the shared projection's title when the stamp is
+present. The Library conflict is the one adapter that keeps the Console's own words: when
+this side has no copy sentence for the reason (`libraryConflictCopy` returns no `message`;
+that is every reason outside `stale_base`, `unchanged`, `slug_taken_in_org`,
+`slug_taken_in_project`, `slug_reserved`, `proposal_closed`, `not_published`,
+`agent_out_of_scope`, `no_installation`, `same_installation`, `not_accepting`,
+`too_many_open`, `not_pending` and `not_open`, a reason
+of the shared catalog such as `slug_unavailable` included) and the sanitized Console message
+is usable, the title is the Console's, and the stamp does not travel with that envelope, so the
+gateway reads it exactly as it always did. When the reason has a copy sentence the title is
+the CLI's own and the stamp stays; when the Console message is not usable the title is the
+shared projection's and the stamp stays. The wrappers that rebuild a
+`CloudAuthError` keep `consoleNamedReason` and `consoleCode`. The message of the HTTP
+response is never the title of a STAMPED refusal, nor a source of its issues, nor a
+reason to omit its marker (a response message can start with any prefix the local
+sanitizer trusts, "Console request failed." included). The one place where the
+Console's words are the title is the Library CONFLICT with no copy sentence on this
+side, described above, and that refusal carries no stamp.
+The issues carry the field (next to the structured issues the response carried)
+and the next step names the example or the role. An
+error built on this machine (no HTTP status) is never presented as a Console
+refusal. A Console that names no reason keeps exactly today's copy (the catalog copy, or the
+sanitized PAYLOAD_INVALID message); a
+Console that already sends `details.reason` (such as `missing_scope`) gets the
+reason added to the message from the first install.
 
 The diagnostic context MUST retain the operation, provider console, the cloud
 code and a valid HTTP status when supplied. A nested ContractError MAY retain

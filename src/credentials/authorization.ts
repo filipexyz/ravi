@@ -113,7 +113,10 @@ export function authorizeCredentialUse(input: {
     }
     const decision = authorizePermission({ ...authority, ...requirement });
     if (decision.decision === "needs_approval") {
-      throw new CredentialBrokerError("approval_required", "Credential provider approval is required.");
+      throw new CredentialBrokerError("approval_required", "Credential provider approval is required.", {
+        approval: "pending_external",
+        detail: `Credential action ${input.provider}:${input.connection} / ${input.action} waits for an approval held by the external permission provider. Nothing was run; it is decided there, not in this chat.`,
+      });
     }
     if (!decision.allowed || decision.decision !== "allow") {
       throw new CredentialBrokerError("authorization_denied", "Credential provider authorization denied.");

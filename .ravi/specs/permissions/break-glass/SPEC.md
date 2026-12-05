@@ -131,8 +131,8 @@ an operator approval, each sink refuses a new write that confers break-glass:
 - `dbUpdateAgent` (`src/router/router-db.ts`): agent defaults that raise
   another agent to break-glass (either stored form of `runtimePermissions`).
 
-The approved paths (`applyPermissionGrant`, used by an approved
-`permissions request` and by the denial approval card) run inside
+The approved path (`applyPermissionGrant`, used by an approved
+`permissions request`) runs inside
 `runApprovedBreakGlassGrant`, the only thing that opens the sinks for an agent
 turn. The operator terminal is not refused (owner bootstrap).
 
@@ -213,10 +213,11 @@ An operator's turn asked `ravi agents permissions <agent> full-access` without
 
 ## Out of scope
 
-- A second approved path exists besides `permissions request`: the approval card
-  of a denial (`src/approval/service.ts`, `applyGrantForDecision`) grants the
-  denied capability or full access on an approver's click. It is an approval,
-  not a bypass; who may click is governed by the approval rules.
+- The approval card of a denial is no longer created: since 04/12/2026 a
+  runtime turn without a capability is refused and nobody is asked
+  (`permissions/provider-runtime`). Its click handler
+  (`applyGrantForDecision` in `src/approval/service.ts`) only settles a card
+  posted before that change and is removed with the rest of that dead code.
 - The terminal is recognized by the absence of an agent identity in the process
   (`getScopeContext().agentId`, which falls back to `RAVI_AGENT_ID`). For an
   agent's Bash this holds because the Bash hook refuses unsetting `RAVI_*`.
@@ -244,14 +245,14 @@ whose contacts already run in its own sandbox is refused with
 - `ravi permissions request contact-sandbox --to agent:<id> --execute` records a plan
   (without `--execute` it only shows the plan and notifies no one)
   `agent-contact-sandbox` (agent, sandbox mode when asked) and offers it only to
-  the owner (`planNeedsOwner`), checked again at the decision; another admin
+  the owner (`installationOwnerContactIds`), checked again at the decision; another admin
   cannot decide it. TTL, single use, cooldown after a rejection and the audit
   event (`intent: contact-sandbox`) are the ones of every grant request.
 - The write runs inside an approval scope of kind `agent-contact-sandbox`, a
   typed field set by `runApprovedAgentContactSandboxChange`, never read from the
   approval id: an id that looks like one opens nothing. Only that scope opens the contact-sandbox guard
-  (`assertContactSandboxChangeAllowed`); a full-access approval, a denial card or
-  any other approval does not. An agent turn alone is still refused, and told to
+  (`assertContactSandboxChangeAllowed`); a full-access approval or any other
+  approval does not. An agent turn alone is still refused, and told to
   ask the owner.
 - If the agent's sandbox mode changed between the request and the approval,
   nothing is applied; if it is already on, nothing is written.
@@ -269,7 +270,7 @@ and agents may run, so it follows the same owner request as raising an agent:
   [--allow <agents>] [--trust]` build plans `app-trust` and `app-install` in
   the grant-request core and return `pending`; from the operator's terminal
   they apply directly. Both need the owner
-  (`planNeedsOwner`). The plan pins what the owner reads: manifest path and
+  (`installationOwnerContactIds`). The plan pins what the owner reads: manifest path and
   SHA-256 (and what was trusted before); folder tree hash, version, the version
   it replaces, the grants added and dropped, the agents that will see it, and
   whether it is trusted.

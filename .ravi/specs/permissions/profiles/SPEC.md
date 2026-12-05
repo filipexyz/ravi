@@ -118,7 +118,9 @@ When building an agent identity runtime context, Ravi MUST:
 3. Resolve executor agent capabilities from provider-owned runtime config.
 4. Project those capabilities into
    `agent_identity:<agent-id>:<compartment-type>:<compartment-id>`.
-5. Intersect with turn approval/observer capabilities when present.
+5. Intersect with observer capabilities when present. (Turn approval
+   capabilities are no longer created since 04/12/2026; a context approved
+   before keeps its own until it expires.)
 6. Persist effective capabilities and provenance into the context.
 
 Materialized capabilities MUST include source metadata such as:
@@ -210,8 +212,10 @@ Rules:
 - If the envelope names a provider-owned permission tag, agents SHOULD request
   that tag by slug. If no tag/profile matches, agents MAY propose the raw
   canonical capability as bootstrap material for a new narrow profile/tag.
-- A one-off runtime approval MUST be phrased as "current context only" and MUST
-  NOT imply a recurring grant.
+- There is no one-off runtime approval: a turn without the capability is
+  refused (see `permissions/provider-runtime`). The refusal MUST point to the
+  recurring grant (`ravi permissions resolve <denial-id>`), never imply that
+  someone may approve it in the chat.
 
 ### Known security debt: no proof of origin on `ravi.inbound.interaction` / `ravi.inbound.reply`
 
@@ -312,13 +316,39 @@ Semantics:
   and reports `applied` only when the grant is found in place. An identical open
   request is reused, not asked again. It supports one contact and one chat, never
   global or chat-tag.
-- Grantors are contacts that hold `admin:system:*`. Each channel contributes only
-  an adapter (`GrantApprovalChannelAdapter`): which of those contacts it can reach
-  and how to ask one of them. The request goes to every eligible grantor on every
-  channel that reaches them. With no adapter, no eligible grantor or no delivery
+- The only grantor is the installation owner: a contact tagged
+  `permission-owner`, `allowed`, that holds `admin:system:*`, whatever the plan.
+  Another admin is never offered a request (owner decision, 04/12/2026: no
+  authorization reaches another person; on 24/11 a request for the owner's own
+  access went to a global admin by Slack and WhatsApp DM). Each channel
+  contributes only an adapter (`GrantApprovalChannelAdapter`): which owners it
+  can reach and how to ask them, in private. The request goes to the owner on
+  every channel that reaches them. With no adapter, no eligible grantor or no delivery
   it MUST fail closed (`FULL_ACCESS_APPROVAL_UNAVAILABLE`,
   `FULL_ACCESS_APPROVER_UNAVAILABLE`, `FULL_ACCESS_APPROVER_UNREACHABLE`, exit 3)
-  and leave nothing pending. The grantee is never a candidate.
+  and leave nothing pending. The grantee is never a candidate, and a request
+  for an owner's own access asks nobody, even when the installation has another
+  owner; a request opened before its grantee became an owner is decided by
+  nobody. The refusal names its cause and its next step: no owner (the operator
+  runs `ravi owner claim` on the host), the owner is the grantee (no chat
+  approval exists), no connected channel reaches an owner (link a direct chat of
+  the owner), or no delivery was confirmed (the transport's cause is kept and
+  the request is closed).
+- An open identical request is reused only while a prompt that went out, or
+  one still going out in this process, is with someone who can still decide
+  it; otherwise it is closed (`failed`) and the plan is offered again. A prompt
+  still going out only to people who can no longer decide does not keep it.
+  Once a request is closed, its remaining prompts are not sent.
+- A grant request leaves `pending` once, by compare-and-set in the store:
+  `approved` or `rejected` (a decision), `expired` (its window ended) or
+  `failed` (closed). Before every prompt the request is expired if its window
+  ended and must still be pending. The call that sent it answers with the state
+  stored after its prompts went out: a decision as decided, whoever is owner by
+  then; `pending` only by the reuse rule above (otherwise the request is closed
+  there); a closed request by its replacement when that one holds by the same
+  rule, or by `FULL_ACCESS_REQUEST_CLOSED` (`APP_REQUEST_CLOSED`,
+  `OWNER_REQUEST_CLOSED`, exit 3) naming the stored state and its cause. A call
+  never answers `pending` for a request that is no longer pending.
 - A request for a contact whose own turns in that chat already hold full access
   MUST be refused before anyone is asked (`FULL_ACCESS_ALREADY_HELD`, exit 3),
   even with an identical request open, which is closed (`failed`) so its prompts
@@ -338,11 +368,11 @@ Semantics:
 - The decision has one path in the core, whatever the channel: an adapter hands
   over a *verified actor* (the platform's own sender id, never message text) and
   the core runs the same `actorCanGrantRequestedPermission` gate. The answer is
-  accepted only from a contact the request was offered to, who still holds admin,
-  and who is not the grantee. A request that is applied, rejected, failed or
+  accepted only from a contact the request was offered to, who is still the
+  installation owner (another admin is `not_grantor`), and who is not the grantee. A request that is applied, rejected, failed or
   expired MUST NOT be decided again, and the claim is a single atomic write.
   Agents are never grantors, so an agent cannot approve its own request; the human
-  whose message drove the turn may approve as an admin, as in a one-admin install.
+  whose message drove the turn may approve only if they are the installation owner.
 - The operator never needs a terminal to widen an agent (Luis, 02/12/2026:
   "eu nem deveria ter que executar algo no terminal em nenhum caso"). An executor
   named by `--agent` that does not hold admin on its own is raised in the SAME

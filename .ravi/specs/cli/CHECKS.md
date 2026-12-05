@@ -290,3 +290,20 @@ test identity and platform evidence, not only totals.
   or id owned by another job, and that `--exit` records no unchecked pid; and
   that the real wrapper's run passes those checks. Re-adding `@CliOnly()` or
   removing any check makes a test fail.
+- Agent-turn text: `bun test src/cli/agent-text.test.ts src/cli/agent-text-cli.test.ts` proves, for the fatia 1
+  commands (`sessions create-thread|thread-send|handoffs|handoff-ack|report|close-thread`, `pr publish`,
+  `jobs list|show|tail|wait|kill`), that fixtures parsed by the real return schemas print the fact on the first line;
+  `--json` from the real CLI process is byte for byte the gateway JSON; an app, a shell cron, a key without a session
+  and `RAVI_CLI_OUTPUT=json` keep JSON (errors included); an empty gateway answer exits non-zero saying it may have
+  run; no idempotency key is echoed (a valid 200-character one included). Guards with a killed mutant: the gate, the
+  `--json` path, the error text, may-have-run, transient and its #1075 notice, retryable, dry-run and its plan (and the
+  cut notice), the outbox key, each of the nine `pr publish` evidence fields (url, number, ready, localSha, remoteSha
+  equal to localSha, follow trigger, reply session, verifiedAt, checks state) and the reused label, the thread-send
+  receipt state, dedupe window and dedupe kind, reopened, continued, confirmed-after-timeout, open decision waits,
+  the create-thread status and replayed and pending card, close-thread already closed, the report wait error, the
+  read/write footer, the stop request of `jobs kill`, the session-key fallback, the 40-hex shape of the returned head,
+  the returned head equal to the call's `--expect-sha` (otherwise "NÃO conferido" naming both), a `--expect-sha`
+  passed empty, blank or padded verifying nothing, no "conferido" without `--expect-sha`, `pr.reused` as a
+  boolean, and the thread-send window promised only on a fresh `queued` receipt with a known dedupe kind (a
+  duplicate or a send confirmed after a timeout says the time left is unknown). The create-thread replay window
+  reads `SLACK_THREAD_REPLAY_WINDOW_MS`; its mutant to a literal `2 min` is equivalent while the constant is 120 s.

@@ -83,7 +83,7 @@ import {
   type SlackThreadLifecycleRecord,
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
-import { getLatestSessionTurn, getSessionTurn } from "../../session-trace/session-trace-db.js";
+import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
@@ -108,6 +108,7 @@ import {
   markThreadParentReturn,
   CI_WAKE_NUDGE_EVENT_PREFIX,
   readThreadTurnGhFollowWake,
+  readThreadTurnEmittedOutput,
   readThreadTurnOrigin,
   readThreadTurnReplyPreview,
   releaseThreadReturnNudge,
@@ -126,6 +127,7 @@ import {
   releaseThreadStallNudge,
   reopenThreadStallWatch,
   resolveThreadStallWatch,
+  threadHasLiveJob,
   threadHasLiveWaker,
   threadHasQueuedPrompt,
   THREAD_STALL_NUDGE_EVENT_PREFIX,
@@ -145,6 +147,8 @@ import { claimThreadCardState, releaseThreadCardState, threadCardStateKey } from
 import {
   decideThreadAutoClose,
   THREAD_AUTOCLOSE_CARD_NOTE,
+  isSilentWake,
+  THREAD_AUTOCLOSE_LOOKBACK_TURNS,
   THREAD_AUTOCLOSE_PER_TICK,
 } from "../../threads/autoclose.js";
 import {
@@ -893,14 +897,38 @@ async function reconcileThreadAutoClose(
 ): Promise<boolean> {
   if (record.status !== "open" || !record.childSessionKey || budget.closes <= 0) return false;
   const childSessionKey = record.childSessionKey;
-  const turn = getLatestSessionTurn(childSessionKey);
+  const latest = getLatestSessionTurn(childSessionKey);
+  const latestOrigin = latest ? readThreadTurnOrigin(latest.turnId) : null;
+  // Only a runtime wake (silent, `background`) can hide a delivery behind it: the rest of the history is read
+  // only then, one earlier turn at a time, and only while the walk goes on.
+  const turn = latest
+    ? {
+        ...latest,
+        emittedOutput:
+          latest.outputState === "silent" && latestOrigin === "background"
+            ? readThreadTurnEmittedOutput(latest.turnId)
+            : undefined,
+      }
+    : null;
+  const latestIsWake = turn !== null && isSilentWake(turn, latestOrigin);
   const health = getThreadTurnHealth(record.requestId);
   const action = decideThreadAutoClose({
     now,
     threadOpen: true,
     automationRun: isChildRunSurfaceRef(record.requestId),
     turn,
-    turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
+    turnOrigin: latestOrigin,
+    earlierTurns: latestIsWake
+      ? function* () {
+          for (const earlier of listLatestSessionTurns(childSessionKey, 1 + THREAD_AUTOCLOSE_LOOKBACK_TURNS).slice(1)) {
+            const origin = readThreadTurnOrigin(earlier.turnId);
+            yield {
+              turn: { ...earlier, emittedOutput: readThreadTurnEmittedOutput(earlier.turnId) },
+              origin,
+            };
+          }
+        }
+      : undefined,
     lastReturnAt: getThreadReturnWatch(record.requestId)?.lastReturnAt ?? null,
     decisionSince: (since) =>
       listDecisions({ type: "thread", id: record.requestId }).some((decision) => decision.createdAt >= since),
@@ -911,6 +939,8 @@ async function reconcileThreadAutoClose(
       now,
     }),
     otherActiveTrigger: threadHasOtherActiveTrigger(childSessionKey, record.childSessionName),
+    // Any detached job of the session still alive keeps it open, not only the one that woke the thread.
+    liveJob: () => threadHasLiveJob(childSessionKey, record.childSessionName),
     queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
     attention: health?.state === "attention" && health.turnId === turn?.turnId,
   });
@@ -2253,8 +2283,6 @@ export async function updateSlackThreadCard(
         status,
         // An open decision outranks any other wait: its question and Responder are what the card shows.
         ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
-        // The card of a Ravi thread keeps Fechar and Parar while the thread is not closed.
-        controls: true,
         ...(note?.trim() ? { note: note.trim() } : {}),
         updatedAt: Date.now(),
         ...(record.requestedBy ? { requestedBy: record.requestedBy } : {}),

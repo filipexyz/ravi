@@ -43,6 +43,23 @@ normative: false
 - `src/utils/event-loop-lag.test.ts`: a loop on schedule logs nothing; a late loop logs its lag, CPU share and the
   oldest work in flight; the log is rate-limited and carries the count and the worst lag; stop ends the timer.
   Mutant killed: every tick counted as late.
+- `src/db/query-time-window.test.ts`, `src/router/router-db.query-time.test.ts`, `src/utils/event-loop-lag-log.test.ts`:
+  every router statement lands in the window by normalized SQL with its call site from 50 ms on; the report keeps
+  the top `limit`, five call sites per statement most expensive first, adds one statement across windows and drops
+  old ones when read; the lag line, through the real logger, prints each statement's time and caller. Mutants
+  killed: no record in router-db; the database layer or the window's own frames taken as caller; caller kept below
+  50 ms; unbounded statements or callers; `limit` ignored; callers unsorted; the unknown caller unnamed; `windowMs`
+  fixed; calls not added across windows; no rotation on read; the attribution logged as a nested object; `topSql`
+  cut at 80 characters; the error-level slow line without its call site; caller or method not validated at error
+  level; callers capped per window instead of after adding both; a non-adjacent window kept; hex, exponent and
+  leading-dot literals left in the SQL.
+- Rounds after `a9135ca9`: `normalizeSql` is one tokenizer (strings with doubled-quote escapes, double-quoted
+  text and bracket and backtick names become `?`; `$` is code, since SQLite has no dollar-quoting, comments are dropped; a token that never closes withholds the
+  statement); `topSql` + `topSql1..3`, each capped at 1,800 with a declared cut, print whole even when the line
+  passes 2,048 (the redactor limits each value, not the line); call sites with spaces and past 600 characters keep a
+  declared form at every level; the daemon's default window is the router's. Mutants killed: comments stripped
+  before strings; unclosed string or block comment printed; no final quote guard; doubled quote not an escape;
+  quoted names kept; climb-out kept; `..` allowed; paths with spaces dropped; no cut; cut form rejected at error.
 - Follow-up of #1210 (review N1–N4): `src/omni/session-stream.test.ts` covers the typed timeout without a message
   id (one attempt, `idempotent: false`), the phase and `mayHaveRun` of a stop before the publish
   (`runSessionPromptPrePublishStep`), the deadline (attempts wait only what is left; no pause or attempt without
@@ -60,3 +77,24 @@ normative: false
   thread-send `repeatable`; `src/cli/commands/sessions.test.ts` puts `confirmedAfterTimeout` in the `--json`
   receipt and the return schema accepts it. Mutants killed: `idempotent` from the id alone, a report marked
   repeatable, a thread-send not repeatable, `confirmedAfterTimeout` left out of the JSON.
+- Round after `f68d5857` (security review N1, N2): the dollar-quote branch is gone (`$a$`, `$$` are SQLite parameters;
+  the counterexample `SELECT $a$ AS p, 'q$a$' AS y, '<literal>' AS w, 'c--' AS v` runs through the real router and
+  prints no literal on warn, error or lag fields); the call site is redacted at every level (a `ghp_`/`sk-ant-` run
+  inside `at` never prints). Mutants killed: dollar-quote branch reintroduced; `at` unredacted at error level.
+- `normalizeSql` ends on any input: every branch moves the index forward, and text past `SQL_INPUT_LIMIT` (64 KiB) is
+  withheld before any scan; unclosed, lone and repeated tokens near the limit finish in linear time. Mutant killed:
+  the input limit removed.
+- Round after `be47bc32` (Codex B1, B2, B4): the input limit counts UTF-8 bytes (65,536 read, 65,537 withheld, with
+  ASCII, `é`, `€` and `😀` padding); termination is proved by counted work (`normalizeSqlCounted` steps at most one per
+  unit plus one, for twelve hostile shapes with their exact output), with a progress guard and a work budget inside
+  the loop; the call site at error level is checked by structure, so `a` + U+0301 and `duas..partes` keep file and
+  line on warning and error lines through the real router and logger. Mutants killed: bytes not counted; `>=` at the
+  limit; a branch that does not advance (with and without the progress guard); the old character list at error
+  level; no segment check. Equivalent mutant: a budget of one turn per unit (the pass never needs more).
+- Round after `7664a3d8` (Codex B2, B5; security and correctness N1, N2): one function (`callSiteForLog`) checks and
+  cuts the call site for the warning and the error line; the cut never starts on the second half of a surrogate pair
+  (a path with an emoji 598 units from its end keeps `lookup.ts:2` on both levels, `ab` as control); physical
+  directories with a tab or a zero-width space leave the call site out on both levels; one case per class (control,
+  format, lone surrogate, line separator, `.` and `..` segments dropped; combining mark, `..` inside a name, spaces and
+  parentheses kept). Mutants killed: cut splitting a pair; no control class; no format class; no `.` segment; warning
+  line unchecked.

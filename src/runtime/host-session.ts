@@ -1,3 +1,4 @@
+import type { RuntimeRestartNoticeInFlight } from "./restart-notice.js";
 import type { NativeBackgroundTask, UndeliveredBackgroundWake } from "./background-work.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { SessionEntry } from "../router/index.js";
@@ -235,6 +236,11 @@ export interface RuntimeHostStreamingSession {
    * provider received the turn's input, so a newer message that supersedes the turn carries that input with it.
    */
   currentTurnProviderAcknowledged?: boolean;
+  /**
+   * The restart notice written into the turn handed to the adapter, consumed when the provider takes the turn
+   * (its first event that is not a failure or an interruption); a turn that ends without that keeps it waiting.
+   */
+  restartNoticeInFlight?: RuntimeRestartNoticeInFlight;
   /** Whether prompt-bearing provider control mutated the physical turn after its immutable handoff. */
   currentTurnInputMutated?: boolean;
   /** Whether tool effects are fenced durably before execution or only observed asynchronously. */

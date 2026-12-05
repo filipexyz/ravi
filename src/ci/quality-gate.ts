@@ -146,9 +146,9 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/channels/slack/slash-commands.test.ts",
     "src/channels/slack/slash-command-handler.test.ts",
     "src/channels/slack/interactions.test.ts",
-    // Fechar and Parar on a thread card: the click, its authority and the card that carries the buttons.
+    // The retired Fechar and Parar of a thread card: a tap answers with the typed command and runs nothing.
     "src/channels/slack/thread-controls.test.ts",
-    // Message shortcuts on a thread: the tap, the confirmation card and its click, and the private card they answer with.
+    // The status shortcut on a thread: the tap, its authority and the private card it answers with.
     "src/channels/slack/thread-shortcuts.test.ts",
     // `/ravi clone`: the Slack provisioner (private channel, route, invite) and the command's words and access.
     "src/channels/slack/session-clone-provisioner.test.ts",
@@ -304,6 +304,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/router-db.routes.test.ts",
     // Context authority metadata preserves provenance; revocations compose with caller transactions.
     "src/router/router-db.contexts.test.ts",
+    // Every router statement adds to the query-time window the daemon lag report reads; expensive ones keep their call site.
+    "src/router/router-db.query-time.test.ts",
     // Channel compaction notices stay off unless announceCompaction is true.
     "src/router/router-db.announce-compaction.test.ts",
     // Daemon restart ledger records resume vs notice, only for published events.

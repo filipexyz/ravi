@@ -3,8 +3,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 2
   },
   "runtime|chain=default|surface=dm-admin|set=admin-but-denied|asks=half-no-object": {
@@ -51,8 +51,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=default|surface=dm-admin|set=all-wildcard|asks=half-no-object": {
@@ -99,8 +99,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=default|surface=dm-admin|set=none|asks=half-no-object": {
@@ -147,8 +147,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 2
   },
   "runtime|chain=default|surface=dm-agent-actor|set=admin-but-denied|asks=half-no-object": {
@@ -195,8 +195,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=default|surface=dm-agent-actor|set=all-wildcard|asks=half-no-object": {
@@ -243,8 +243,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=default|surface=dm-agent-actor|set=none|asks=half-no-object": {
@@ -291,7 +291,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 2
   },
@@ -339,7 +339,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -387,7 +387,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 0
   },
@@ -435,7 +435,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 2
   },
@@ -483,7 +483,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -531,7 +531,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 0
   },
@@ -579,8 +579,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 2
   },
   "runtime|chain=default|surface=dm-unresolved|set=admin-but-denied|asks=half-no-object": {
@@ -627,8 +627,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=default|surface=dm-unresolved|set=all-wildcard|asks=half-no-object": {
@@ -675,8 +675,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=default|surface=dm-unresolved|set=none|asks=half-no-object": {
@@ -723,8 +723,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 2
   },
   "runtime|chain=default|surface=group-lead|set=admin-but-denied|asks=half-no-object": {
@@ -771,8 +771,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=default|surface=group-lead|set=all-wildcard|asks=half-no-object": {
@@ -819,8 +819,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=default|surface=group-lead|set=none|asks=half-no-object": {
@@ -867,8 +867,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 2
   },
   "runtime|chain=default|surface=slack-lead|set=admin-but-denied|asks=half-no-object": {
@@ -915,8 +915,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=default|surface=slack-lead|set=all-wildcard|asks=half-no-object": {
@@ -963,8 +963,8 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=default|surface=slack-lead|set=none|asks=half-no-object": {
@@ -1011,55 +1011,55 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=external-authority-only|surface=dm-admin|set=none|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=external-authority-only|surface=dm-admin|set=the-capability|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=external-authority-only|surface=dm-agent-actor|set=admin-system|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=external-authority-only|surface=dm-agent-actor|set=none|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=external-authority-only|surface=dm-agent-actor|set=the-capability|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=external-authority-only|surface=dm-blocked-admin|set=admin-system|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1067,7 +1067,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 0
   },
@@ -1075,7 +1075,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1083,7 +1083,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1091,7 +1091,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 0
   },
@@ -1099,7 +1099,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1107,79 +1107,79 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=external-authority-only|surface=dm-unresolved|set=none|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=external-authority-only|surface=dm-unresolved|set=the-capability|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=unknown-provider|surface=dm-admin|set=admin-system|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=unknown-provider|surface=dm-admin|set=none|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=unknown-provider|surface=dm-admin|set=the-capability|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=unknown-provider|surface=dm-agent-actor|set=admin-system|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=unknown-provider|surface=dm-agent-actor|set=none|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=unknown-provider|surface=dm-agent-actor|set=the-capability|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=unknown-provider|surface=dm-blocked-admin|set=admin-system|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1187,7 +1187,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 0
   },
@@ -1195,7 +1195,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1203,7 +1203,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1211,7 +1211,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 0
   },
@@ -1219,7 +1219,7 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Ninguém nesta conversa pode aprovar execute:group:daemon: o pedido apareceria só para quem pediu, que não tem essa permissão. Nenhum pedido foi enviado. Quem ad",
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
     "promptPosted": false,
     "capabilitiesAfter": 1
   },
@@ -1227,24 +1227,24 @@
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   },
   "runtime|chain=unknown-provider|surface=dm-unresolved|set=none|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 0
   },
   "runtime|chain=unknown-provider|surface=dm-unresolved|set=the-capability|asks=complete": {
     "allowed": false,
     "approved": false,
     "inherited": false,
-    "reason": "Timeout — nenhuma resposta em 5 minutos.",
-    "promptPosted": true,
+    "reason": "Permission denied: agent:unknown does not hold execute:group:daemon in this turn. Nobody is asked to approve it in the chat: the action either passes because th",
+    "promptPosted": false,
     "capabilitiesAfter": 1
   }
 }

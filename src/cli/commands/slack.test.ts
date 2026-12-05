@@ -1567,24 +1567,6 @@ describe("slack agent-first contract", () => {
     expect(clientCalls).toHaveLength(0);
   });
 
-  it("a refused credential approval is PERMISSION_DENIED with the refusal reason, not a 500", async () => {
-    const reason = "Ninguém neste Slack pode aprovar execute:slack:conversations.create.";
-    credentialResolutionError = new CredentialBrokerError(
-      "approval_denied",
-      "Credential operation failed (approval_denied): slack:ravi-slack",
-      { detail: reason },
-    );
-    const error = await expectContractError(
-      () => new SlackCommands().permissionsList("ravi-slack", true),
-      "PERMISSION_DENIED",
-      1,
-    );
-    expect(error.message).toBe(reason);
-    expect(error.details.context).toMatchObject({ provider: "slack", code: "approval_denied" });
-    expect(String(error.details.suggestedAction)).toContain("ravi contacts merge");
-    expect(clientCalls).toHaveLength(0);
-  });
-
   for (const code of ["authorization_denied", "caller_invalid"] as const) {
     it(`a ${code} credential refusal is PERMISSION_DENIED`, async () => {
       credentialResolutionError = new CredentialBrokerError(

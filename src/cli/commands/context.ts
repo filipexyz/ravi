@@ -371,7 +371,10 @@ export class ContextCommands {
     return payload;
   }
 
-  @Command({ name: "authorize", description: "Request approval and extend the current runtime context if approved" })
+  @Command({
+    name: "authorize",
+    description: "Check a capability on the current runtime context: refused when missing, nobody is asked",
+  })
   @CommandAccess({ kind: "mutate", resource: "context", action: "authorize", risk: "high" })
   async authorize(
     @Arg("permission", { description: "Permission name (e.g. execute, access, use)" }) permission: string,

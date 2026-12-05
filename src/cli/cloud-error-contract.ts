@@ -20,6 +20,33 @@ import { projectPageDomainSetups } from "../pages/domain-setup.js";
 import { turnLinkContract } from "../identity-link/turn-link-copy.js";
 import { TurnRefusalError, turnRefusalDetails } from "../cloud-auth/turn-refusal.js";
 import { payloadInvalidIssues, sanitizePayloadInvalidMessage } from "./payload-error-message.js";
+import {
+  consoleRefusalNextStep,
+  describeConsoleRefusal,
+  projectConsoleRefusal,
+  CONSOLE_REFUSAL_CODES,
+  UNKNOWN_REASON_TITLE,
+  type ConsoleRefusal,
+} from "./console-refusal.js";
+
+/**
+ * The Console answered with a reason of its own (a refusal), whether or not Ravi knows the reason. The response is then a
+ * refusal and not a validation made on this machine: its message is never shown, never read for issues, and its body is
+ * always marked as discarded.
+ */
+function consoleNamedAReason(error: CloudAuthError): boolean {
+  if (error.status === undefined || !CONSOLE_REFUSAL_CODES.has(error.code)) return false;
+  if (error.consoleNamedReason === true) return true;
+  const reason = error.details?.reason;
+  return typeof reason === "string" && reason.trim() !== "";
+}
+
+/** The rule the Console named for this refusal, shape-checked; `undefined` when it named none (an older Console). */
+function consoleRefusalOf(error: CloudAuthError): ConsoleRefusal | undefined {
+  // An error built on this machine (no HTTP status) never reached the Console: it is not "the Console refused it".
+  if (error.status === undefined) return undefined;
+  return CONSOLE_REFUSAL_CODES.has(error.code) ? projectConsoleRefusal(error.details) : undefined;
+}
 
 export function commandOperation(group: string, command: string): string {
   if (group === "_root") return command;
@@ -28,14 +55,37 @@ export function commandOperation(group: string, command: string): string {
 
 /** Map provider/auth failures into the global CLI exit taxonomy without losing their stable code. */
 export function cloudErrorToContractError(op: string, error: CloudAuthError): ContractError {
-  const issues = error.code === "PAYLOAD_INVALID" ? payloadInvalidIssues(error.message, error.issues) : error.issues;
+  const refusal = consoleRefusalOf(error);
+  const remoteRefusal = refusal !== undefined || consoleNamedAReason(error);
+  // A refusal the Console named is projected from its closed fields alone: the message of the HTTP response (which can
+  // start with any "safe local" prefix, "Console request failed." included) is neither the title nor a source of issues.
+  const baseIssues =
+    error.code === "PAYLOAD_INVALID" && !remoteRefusal
+      ? payloadInvalidIssues(error.message, error.issues)
+      : error.issues;
+  // The refusal's own field joins the issues the error already has; it is never dropped for them.
+  const refusalIssue =
+    refusal?.field !== undefined ? { path: [refusal.field], code: refusal.reason, message: refusal.reason } : undefined;
+  const issues =
+    refusalIssue &&
+    !baseIssues?.some((issue) => issue.code === refusalIssue.code && issue.path.join(".") === refusal?.field)
+      ? [...(baseIssues ?? []), refusalIssue]
+      : baseIssues;
   const connectorTurn = connectorTurnCopy(error);
   const domainSetup =
     error.code === "DOMAIN_SETUP_REQUIRED" ? projectPageDomainSetups(error.details?.setups) : undefined;
   const turnLink = turnLinkErrorCopy(error);
   const turnRefusal = turnRefusalErrorCopy(error);
-  const message =
-    turnRefusal?.message ?? turnLink?.message ?? connectorTurn?.message ?? publicMessage(error.code, error.message);
+  const headline =
+    turnRefusal?.message ??
+    turnLink?.message ??
+    connectorTurn?.message ??
+    (remoteRefusal && error.code === "PAYLOAD_INVALID"
+      ? refusal
+        ? "Console request input was invalid."
+        : UNKNOWN_REASON_TITLE
+      : publicMessage(error.code, error.message));
+  const message = refusal ? `${headline} ${describeConsoleRefusal(refusal)}` : headline;
   return new ContractError(
     op,
     error.code,
@@ -46,13 +96,16 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         ? CONTRACT_EXIT_POLICY
         : CONTRACT_EXIT_ERROR,
     {
-      ...cloudFailureDiagnostic(op, error, message),
+      ...cloudFailureDiagnostic(op, error, message, remoteRefusal),
       ...{
         retryable: isRetryableCloudAuthError(error),
         ...(error.status !== undefined ? { status: error.status } : {}),
         ...(issues ? { issues } : {}),
-        suggestedAction: suggestedAction(error.code),
+        suggestedAction: (refusal && consoleRefusalNextStep(refusal)) ?? suggestedAction(error.code),
         ...(domainSetup ? { domainSetup } : {}),
+        // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
+        // decides on, never a phrase in the message.
+        ...(remoteRefusal ? { consoleRefusal: true } : {}),
         ...(connectorTurn?.details ?? {}),
         ...(turnLink?.details ?? {}),
         ...(turnRefusal?.details ?? {}),
@@ -67,7 +120,13 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
  * contracted causes cross this boundary; untyped fetch/provider text has no
  * provenance here and is represented by a marker, not copied into cause.
  */
-function cloudFailureDiagnostic(op: string, error: CloudAuthError, message: string): ErrorDiagnostic {
+function cloudFailureDiagnostic(
+  op: string,
+  error: CloudAuthError,
+  message: string,
+  /** The message of this HTTP response was replaced by the Console's projected refusal: its body is discarded, always marked. */
+  remoteRefusal = false,
+): ErrorDiagnostic {
   const messages: string[] = [];
   const seen = new Set<CloudAuthError>();
   let current: unknown = error;
@@ -90,11 +149,15 @@ function cloudFailureDiagnostic(op: string, error: CloudAuthError, message: stri
       connectorTurnCopy(current)?.message;
     const projected = current === error ? message : (local ?? publicMessage(current.code, current.message));
     messages.push(projected);
+    const discardedRemoteBody = remoteRefusal && current === error;
     const projectedSource =
-      local !== undefined ||
-      current.code === "DOMAIN_SETUP_REQUIRED" ||
-      (current.code === "PAYLOAD_INVALID" && sanitizePayloadInvalidMessage(current.message) !== undefined);
-    if (!projectedSource && current.message !== projected) messages.push("[redacted:provider.body]");
+      !discardedRemoteBody &&
+      (local !== undefined ||
+        current.code === "DOMAIN_SETUP_REQUIRED" ||
+        (current.code === "PAYLOAD_INVALID" && sanitizePayloadInvalidMessage(current.message) !== undefined));
+    if (discardedRemoteBody || (!projectedSource && current.message !== projected)) {
+      messages.push("[redacted:provider.body]");
+    }
     current = safeDiagnosticField(current, "cause");
   }
   if (current instanceof ContractError) {

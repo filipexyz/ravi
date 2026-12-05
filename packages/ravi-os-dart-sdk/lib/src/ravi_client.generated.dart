@@ -4727,6 +4727,17 @@ class DaemonNamespace {
     );
   }
 
+  Future<DaemonProfileReturn> profile([DaemonProfileOptions options = const DaemonProfileOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["daemon"],
+      command: "profile",
+      body: requestBody,
+      decode: daemonProfileReturnFromJson,
+    );
+  }
+
   Future<DaemonRestartReturn> restart([DaemonRestartOptions options = const DaemonRestartOptions()]) async {
     final requestBody = <String, RaviJson>{};
     options.encodeBody(requestBody);

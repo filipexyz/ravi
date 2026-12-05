@@ -5897,7 +5897,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -5967,7 +5967,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -6188,7 +6188,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6231,7 +6231,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -6265,7 +6265,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6294,7 +6294,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([{ type: "text.delta", text: "partial answer" }]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6486,7 +6486,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6515,7 +6515,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6548,7 +6548,7 @@ describe("runtime session trace instrumentation", () => {
       crashRecovery: rejectedCoordinator,
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6586,7 +6586,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6722,7 +6722,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
     });
 
@@ -6812,7 +6812,7 @@ describe("runtime session trace instrumentation", () => {
         },
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
         safeEmit: async (topic, data) => {
           emitted.push({ topic, data });
@@ -6891,7 +6891,7 @@ describe("runtime session trace instrumentation", () => {
       ]),
       {
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -7176,7 +7176,7 @@ describe("runtime session trace instrumentation", () => {
         {
           stashedMessages,
           restartStashedSession: async (input) => {
-            restartRequests.push(input);
+            restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
           },
           safeEmit: async (topic, data) => {
             emitted.push({ topic, data });
@@ -7364,7 +7364,7 @@ describe("runtime session trace instrumentation", () => {
       await runTraceLoop(streaming, makeNeverEndingRuntimeSession(), {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       });
     } finally {
@@ -7909,7 +7909,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
         safeEmit: async (topic, data) => {
           emitted.push({ topic, data });
@@ -8116,7 +8116,7 @@ describe("runtime session trace instrumentation", () => {
     await runTraceLoop(streaming, makeRuntimeSession([{ type: "turn.failed", error, recoverable: false, rawEvent }]), {
       stashedMessages,
       restartStashedSession: async (input) => {
-        restartRequests.push(input);
+        restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
       },
       safeEmit: async (topic, data) => {
         emitted.push({ topic, data });
@@ -8186,7 +8186,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
         safeEmit: async (topic, data) => {
           emitted.push({ topic, data });
@@ -8341,7 +8341,7 @@ describe("runtime session trace instrumentation", () => {
         session,
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
         safeEmit: async (topic, data) => {
           emitted.push({ topic, data });
@@ -8405,7 +8405,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
         safeEmit: async (topic, data) => {
           emitted.push({ topic, data });
@@ -8467,7 +8467,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -8517,7 +8517,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -8563,7 +8563,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -8608,7 +8608,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -8648,7 +8648,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );
@@ -8690,7 +8690,7 @@ describe("runtime session trace instrumentation", () => {
       {
         stashedMessages,
         restartStashedSession: async (input) => {
-          restartRequests.push(input);
+          restartRequests.push({ sessionName: input.sessionName, reason: input.reason });
         },
       },
     );

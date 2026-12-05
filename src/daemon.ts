@@ -45,7 +45,9 @@ import {
 } from "./router/router-db.js";
 import { getMainSession, getSession, getSessionByName } from "./router/sessions.js";
 import { closeAllRaviDbs } from "./db/close-all.js";
+import { markDaemonProcess } from "./daemon-profile/process-role.js";
 import { startPlannerStatsRefresh } from "./db/planner-stats.js";
+import { daemonEventLoopLagOptions } from "./utils/event-loop-lag-log.js";
 import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js";
 import { startCronRunner, stopCronRunner } from "./cron/index.js";
 import { revokeOrphanedShellCronContexts } from "./cron/shell-context.js";
@@ -70,6 +72,7 @@ import { registerDefaultHandoffOwnerPort, registerDefaultHandoffPullRequestReade
 import { startHandoffPullRequestListener } from "./handoffs/pr-events.js";
 import { createSlackThreadHandoffParentNotifier } from "./channels/slack/thread-lifecycle.js";
 import { registerOmieProviderReads } from "./apps/omie-orders/provider-reads.js";
+import { registerYouTubeProviderReads } from "./apps/youtube/provider-reads.js";
 import {
   startWhatsAppGrantRequestRunner,
   stopWhatsAppGrantRequestRunner,
@@ -563,6 +566,7 @@ function startNoOwnerClockTick(): void {
 }
 
 export async function startDaemon() {
+  markDaemonProcess();
   assertRuntimeMaintenanceInactive();
   acquireDaemonSchemaOwnership();
   maybeNeuterDaemonStdin();
@@ -603,11 +607,9 @@ export async function startDaemon() {
 
   log.info("Starting Ravi daemon...");
   // A saturated loop turns every NATS round trip into a TIMEOUT (02/12); this names what kept it busy.
-  stopEventLoopLagMonitor = startEventLoopLagMonitor({
-    // `oldestInFlight` is what was running, not proof of what blocked: a long command waiting on I/O shows too.
-    report: (report) =>
-      log.warn("Daemon event loop is running late (in-flight work listed; not necessarily the cause)", { ...report }),
-  });
+  // `oldestInFlight` is what was running, not proof of what blocked; `topSql` names the statements that took the
+  // database time of the window (synchronous SQLite on this thread is what stalled the loop on 04/12).
+  stopEventLoopLagMonitor = startEventLoopLagMonitor(daemonEventLoopLagOptions(log));
 
   // Step 2: Start config store (NATS sub + periodic refresh)
   await configStore.startRefresh();
@@ -778,6 +780,7 @@ export async function startDaemon() {
   handoffPullRequestListener = startHandoffPullRequestListener();
   // The broker must know the executor's reads before any query has loaded the executor (spec credentials/broker).
   registerOmieProviderReads();
+  registerYouTubeProviderReads();
 
   await startSyncRunner();
   log.info("Sync runner started");

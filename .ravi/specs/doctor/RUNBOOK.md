@@ -46,10 +46,23 @@ The bands are absolute free space on the disk that holds `~/.ravi`:
 `disk.warn_free_gib` (default 15) and `disk.critical_free_gib` (default 5),
 both set with `ravi settings set`. The same bands drive:
 
-- the owner notice (`signals.watch.disk.owner`): one direct message when the
-  disk drops into a band, another when it gets worse, and one a day while it
-  stays short; it names what uses the disk and which areas must never be
-  deleted. Marker: `signals.disk.owner_alert_at` (`{"band","day","at"}`).
+- the owner notice (`signals.watch.disk.owner`): one direct message when a band
+  first speaks (a worse band, warn -> critical, speaks at once) and then at most
+  one per band every 24 h of elapsed time, whatever the disk recovered in
+  between; a critical notice also covers the warn band. No calendar day and no
+  midnight: the clock the rule trusts never goes back (a sample older than the
+  last save or notice is read as taken at that one), so a clock fix cannot
+  release a second notice. A recorded time more than 10 min ahead of the sample (a clock that jumped ahead once) says nothing about when the owner was told, so it is dropped (and the drop saved in the same sweep, whatever the band and even when the disk is back above the warn line) and the band counts as never told: it speaks once more right after the fix and is stamped with the real time, and its reminders resume 24 h later. If the database keeps refusing the save, each daemon restart can speak once more. Known ceiling: a refused save until a restart, plus a clock that had been ahead by 10 min to 24 h 30 min, can hold the next reminder up to 48 h 10 min from the last delivery (24 h + the 24 h of the jump + the 10 min tolerance; a jump above 24 h 30 min is dropped at the restart and delivered then), and a clock that steps back about 20 min with one refused save and a restart, up to 24 h 20 min (both pinned by tests; the base repeated the notice on every cycle in those situations) (a stamp read as "told now" would restart the 24 h on every restart). An episode ends only when free space is strictly
+  above a third over the warn band (20 GiB by default; exactly 20 GiB does not
+  end it). Dips under the warn band after a recovery are counted and folded
+  into the next notice ("fell once / N times since the last notice, minimum
+  Y"); the count and the minimum start again after every delivered notice. A
+  notice state the database refuses to save (full disk) is kept in memory and
+  retried every sweep, valid while the database still holds the `rev` it came
+  from. It names what uses the disk and which areas must never be deleted.
+  Marker: `signals.disk.owner_alert_at`, never cleared
+  (`{"notified":{"warn","critical"},"seenAt","rev","below","dips","minFreeBytes"}`;
+  the old `{"band","day","at"}` and a bare timestamp still read).
 - the heavy-command guard: in the critical band, commands that write a lot
   (`bun install`, `bun test`, `bun run test|build`, `npm|pnpm|yarn install`,
   `git clone`, `git worktree add`, `docker build|pull`, `terraform init`,

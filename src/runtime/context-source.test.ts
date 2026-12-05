@@ -67,8 +67,6 @@ describe("approval-only origin", () => {
       "pr/context.ts",
       "cli/commands/context.ts",
       "cli/commands/credential-intake.ts",
-      "credentials/broker.ts",
-      "approval/service.ts",
       "cli/context.ts",
       "sdk/gateway/dispatcher.ts",
       // Where a server's question is asked: the card or the direct chat is resolved from the turn's origin.

@@ -93,6 +93,8 @@ import {
 import {
   GrantRequestError,
   getGrantRequestStatus,
+  grantRequestCallHint,
+  grantRequestCallStatus,
   previewGrantRequest,
   requestGrant,
 } from "../../permissions/grant-requests/service.js";
@@ -310,7 +312,7 @@ const permissionConfirmationReturnSchema = z.object({
 });
 
 const permissionsRequestReturnSchema = z.object({
-  status: z.literal("pending"),
+  status: z.enum(["pending", "approved", "rejected"]),
   requestId: z.string(),
   reused: z.boolean(),
   expiresAt: z.number(),
@@ -688,7 +690,7 @@ export class PermissionsCommands {
   @Command({
     name: "request",
     description:
-      "Ask, on any channel that can reach them, for full access: for one contact in one chat (the admins approve), or for an agent's own profile (only the owner approves); applies only when approved",
+      "Ask, on any channel that can reach them, for full access: for one contact in one chat or for an agent's own profile; only the installation owner approves; applies only when approved",
     requiredAnyOfOptions: ["to", "chat", "agent"],
   })
   @CommandAccess({
@@ -1528,11 +1530,13 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
         : error.code === "no_eligible_grantor"
           ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
-          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+          : error.code === "closed"
+            ? "FULL_ACCESS_REQUEST_CLOSED"
+            : "FULL_ACCESS_APPROVER_UNREACHABLE";
     return policy(
       code,
       error.message,
-      "Nothing was requested. An installation needs at least one contact with admin that a connected channel can reach.",
+      error.nextStep ?? "Nothing was requested. Only the installation owner approves.",
       error,
     );
   };
@@ -1552,13 +1556,15 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
         chat: { id: chatScope.chatId, label: plan.chatLabel },
         executor: executorAgent,
         ...(plan.raiseExecutorCeiling
-          ? { raiseExecutorCeiling: true, executorBeforeProfile: plan.executorBeforeProfile, approverMode: "owner" }
+          ? { raiseExecutorCeiling: true, executorBeforeProfile: plan.executorBeforeProfile }
           : {}),
-        approvers: preview.grantors.length,
+        approverMode: "owner",
+        // People, not prompts: one owner reached on two channels is one approver.
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect: plan.raiseExecutorCeiling
           ? `The executor ${executorAgent} does not hold admin, so the same approval also gives it admin in every chat it serves. Only the owner is asked, on the channel where they can be reached; nothing is written unless they approve.`
-          : "Every eligible approver is asked on the channel where they can be reached; the grant is written only if one approves.",
+          : "Only the owner is asked, on the channel where they can be reached; the grant is written only if they approve.",
       },
       { asJson: input.asJson },
     );
@@ -1571,7 +1577,7 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     return mapGrantRequestError(error);
   }
   return {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -1582,7 +1588,10 @@ export async function requestFullAccessApproval(input: FullAccessRequestInput) {
     ...(plan.raiseExecutorCeiling ? { raiseExecutorCeiling: true } : {}),
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result,
+        `Asked ${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} approver(s). Nothing is granted until one approves. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
       `After approval, revoke with: ravi permissions deny ${FULL_ACCESS_PROFILE} --to contact:${contact.id} --chat ${chatScope.chatId} --apply`,
     ],
   };
@@ -1637,11 +1646,13 @@ async function requestAgentFullAccessApproval(
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
         : error.code === "no_eligible_grantor"
           ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
-          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+          : error.code === "closed"
+            ? "FULL_ACCESS_REQUEST_CLOSED"
+            : "FULL_ACCESS_APPROVER_UNREACHABLE";
     return fail.policy(
       code,
       error.message,
-      "Nothing was requested. Raising an agent needs the owner: a contact tagged permission-owner, holding admin, that a connected channel can reach.",
+      error.nextStep ?? "Nothing was requested. Raising an agent needs the installation owner.",
       error,
     );
   };
@@ -1661,7 +1672,7 @@ async function requestAgentFullAccessApproval(
         beforeProfile,
         afterProfile: "full-access",
         approverMode: "owner",
-        approvers: preview.grantors.length,
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect:
           "The owner is asked on the channel where they can be reached; the agent becomes full-access in every chat it serves only if they approve.",
@@ -1677,7 +1688,7 @@ async function requestAgentFullAccessApproval(
     return mapError(error);
   }
   return {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -1685,7 +1696,10 @@ async function requestAgentFullAccessApproval(
     agent: agentId,
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result,
+        `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
       // The stored capabilities and settings are kept by the raise, so naming the profile back restores the config.
       `After approval, revert with: ravi agents permissions ${agentId} ${beforeProfile}`,
     ],
@@ -1745,11 +1759,13 @@ async function requestAgentContactSandboxApproval(
         ? "FULL_ACCESS_APPROVAL_UNAVAILABLE"
         : error.code === "no_eligible_grantor"
           ? "FULL_ACCESS_APPROVER_UNAVAILABLE"
-          : "FULL_ACCESS_APPROVER_UNREACHABLE";
+          : error.code === "closed"
+            ? "FULL_ACCESS_REQUEST_CLOSED"
+            : "FULL_ACCESS_APPROVER_UNREACHABLE";
     return fail.policy(
       code,
       error.message,
-      "Nothing was requested. An agent's contact sandbox needs the owner: a contact tagged permission-owner, holding admin, that a connected channel can reach.",
+      error.nextStep ?? "Nothing was requested. An agent's contact sandbox needs the installation owner.",
       error,
     );
   };
@@ -1769,7 +1785,7 @@ async function requestAgentContactSandboxApproval(
         beforeContactSandbox,
         afterContactSandbox: "agent",
         approverMode: "owner",
-        approvers: preview.grantors.length,
+        approvers: new Set(preview.grantors.map((grantor) => grantor.contactId)).size,
         channels: [...new Set(preview.grantors.map((grantor) => grantor.channel))],
         effect:
           "The owner is asked on the channel where they can be reached; only if they approve, the people who talk to this agent run in its own sandbox, with its disk.",
@@ -1785,7 +1801,7 @@ async function requestAgentContactSandboxApproval(
     return mapError(error);
   }
   return {
-    status: "pending" as const,
+    status: grantRequestCallStatus(result.request),
     requestId: result.request.id,
     reused: result.reused,
     expiresAt: result.request.expiresAt,
@@ -1793,7 +1809,10 @@ async function requestAgentContactSandboxApproval(
     agent: agentId,
     deliveries: result.deliveries.map((delivery) => ({ contactId: delivery.contactId, channel: delivery.channel })),
     hints: [
-      `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      grantRequestCallHint(
+        result,
+        `Asked the owner (${new Set(result.deliveries.map((delivery) => delivery.contactId)).size} contact(s)). Nothing changes until they approve. Check with: ravi permissions request-status ${result.request.id}`,
+      ),
       `After approval, turn it off with: ravi agents permissions ${agentId} --contact-sandbox restricted --execute`,
     ],
   };
