@@ -34,6 +34,7 @@ function context(capabilities: ContextCapability[]): ContextRecord {
 const ALL: ContextCapability[] = [
   { permission: "mutate", objectType: "projects", objectId: "create", source: "test" } as ContextCapability,
   { permission: "mutate", objectType: "cloud.scope", objectId: "set", source: "test" } as ContextCapability,
+  { permission: "mutate", objectType: "cloud.scope", objectId: "clear", source: "test" } as ContextCapability,
 ];
 
 async function usageIssue(result: Awaited<ReturnType<typeof dispatch>>): Promise<string | null> {
@@ -79,6 +80,19 @@ describe("gateway input for options with an optional value", () => {
       );
       expect(await usageIssue(result)).toBeNull();
     }
+  });
+
+  it("cloud scope clear: a bare --workspace resolves to the caller's directory, not the daemon's", async () => {
+    const cmd = find("cloud.scope.clear");
+    const result = await dispatch(
+      cmd,
+      { workspace: true },
+      {},
+      { contextRecord: context(ALL), emitAudit: () => {}, cwd: "/tmp/caller-workspace-a" },
+    );
+    const text = await result.response.clone().text();
+    expect(text).toContain("/tmp/caller-workspace-a");
+    expect(text).not.toContain(process.cwd());
   });
 
   it("a required-value option still refuses the bare flag", async () => {

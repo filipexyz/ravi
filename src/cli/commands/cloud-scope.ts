@@ -2,6 +2,7 @@ import "reflect-metadata";
 import { z } from "zod";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
 import { ContractError } from "../agent-contract.js";
+import { getCallerCwd } from "../caller-cwd.js";
 import { jsonObjectSchema } from "../return-schemas.js";
 import { CloudAuthError, cloudAuthErrorFromUnknown } from "../../cloud-auth/errors.js";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
@@ -88,7 +89,10 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const target = defaultScopeTarget({ session, agent, workspace, global }, this.deps);
+      const target = defaultScopeTarget(
+        { session, agent, workspace, global },
+        { ...this.deps, cwd: this.deps.cwd ?? getCallerCwd() },
+      );
       const saved = await saveConsoleScopeDefault(
         {
           ...target,
@@ -126,7 +130,10 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const target = defaultScopeTarget({ session, agent, workspace, global }, this.deps);
+      const target = defaultScopeTarget(
+        { session, agent, workspace, global },
+        { ...this.deps, cwd: this.deps.cwd ?? getCallerCwd() },
+      );
       const cleared = clearConsoleScopeDefault(target, consoleUrl, this.deps);
       const payload = { success: true as const, action: "clear" as const, target, cleared };
       printPayload(payload, asJson, () => {
