@@ -52,11 +52,16 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
   const refusal = consoleRefusalOf(error);
   const baseIssues =
     error.code === "PAYLOAD_INVALID" ? payloadInvalidIssues(error.message, error.issues) : error.issues;
+  // The refusal's own field joins the issues the error already has; it is never dropped for them.
+  const refusalIssue =
+    refusal?.field !== undefined
+      ? { path: [refusal.field], code: refusal.reason, message: refusal.rule ?? refusal.reason }
+      : undefined;
   const issues =
-    baseIssues ??
-    (refusal && refusal.field
-      ? [{ path: [refusal.field], code: refusal.reason, message: refusal.rule ?? refusal.reason }]
-      : undefined);
+    refusalIssue &&
+    !baseIssues?.some((issue) => issue.code === refusalIssue.code && issue.path.join(".") === refusal?.field)
+      ? [...(baseIssues ?? []), refusalIssue]
+      : baseIssues;
   const connectorTurn = connectorTurnCopy(error);
   const domainSetup =
     error.code === "DOMAIN_SETUP_REQUIRED" ? projectPageDomainSetups(error.details?.setups) : undefined;

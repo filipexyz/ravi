@@ -136,3 +136,32 @@ describe("cloudErrorToContractError carries the Console's reason to the agent", 
     expect(error.envelope().error.message).toContain("bad_input");
   });
 });
+
+describe("the refusal issue joins the issues the error already carries", () => {
+  it("keeps an existing issue and adds the refusal's field once", () => {
+    const error = cloudErrorToContractError(
+      "projects create",
+      new CloudAuthError("PAYLOAD_INVALID", "x", {
+        status: 400,
+        issues: [{ path: ["name"], code: "invalid", message: "Name is required" }],
+        details: SLUG_RESERVED,
+      }),
+    );
+    expect(error.envelope().error.issues).toEqual([
+      { path: ["name"], code: "invalid", message: "Name is required" },
+      { path: ["slug"], code: "slug_reserved", message: "slug_reserved" },
+    ]);
+  });
+
+  it("does not add the same refusal issue twice", () => {
+    const error = cloudErrorToContractError(
+      "projects create",
+      new CloudAuthError("PAYLOAD_INVALID", "x", {
+        status: 400,
+        issues: [{ path: ["slug"], code: "slug_reserved", message: "slug_reserved" }],
+        details: SLUG_RESERVED,
+      }),
+    );
+    expect(error.envelope().error.issues).toHaveLength(1);
+  });
+});
