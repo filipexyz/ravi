@@ -148,7 +148,9 @@ if [ "${1:-}" = "--__watchdog" ]; then
     wd_sleep=$!
     wait "$wd_sleep" 2>/dev/null || exit 0
     wd_left_ms=$((wd_left_ms - wd_slice))
-    if [ ! -e "$wd_detach" ] && wd_runtime_gone; then
+    # Runtime first, detach marker second: a call that detaches while the runtime ends is
+    # seen as a job (the marker is read after the runtime is known to be gone).
+    if wd_runtime_gone && [ ! -e "$wd_detach" ]; then
       wd_reason=runtime_ended
       break
     fi
