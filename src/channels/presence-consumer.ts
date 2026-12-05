@@ -114,16 +114,22 @@ export async function processChannelPresenceRequest(
   const state = options.presenceState;
   const currentTarget = state?.activeTargetsBySession.get(request.sessionName);
 
-  // An active request the channel cannot show (no message or thread to anchor it to) must not replace
-  // the indicator already shown: clearing the shown anchor and then skipping the new one leaves the
-  // person with no indicator while the turn runs (05/12 12:35Z, a clone's anchorless renew wiped the
-  // status under the owner's message for 2 min 25 s). It changes nothing; the stop still clears it.
-  if (request.active && adapter.canShow && !adapter.canShow(request.target)) {
+  // An active request the channel cannot show (no message or thread to anchor it to), on the same chat as
+  // the indicator already shown, must not replace it: clearing the shown anchor and then skipping the new
+  // one leaves the person with no indicator while the turn runs (05/12 12:35Z, a clone's anchorless renew
+  // wiped the status under the owner's message for 2 min 25 s). It changes nothing; the stop still clears
+  // it. On another chat, the session moved: the shown indicator is cleared as before.
+  if (
+    request.active &&
+    currentTarget &&
+    samePresenceSurface(currentTarget, request.target) &&
+    adapter.canShow &&
+    !adapter.canShow(request.target)
+  ) {
     log.debug("Skipping active presence the channel cannot show; the shown indicator stays", {
       channelId: request.channelId,
       sessionName: request.sessionName,
       reason: request.reason,
-      keptCurrentTarget: Boolean(currentTarget),
     });
     return;
   }
@@ -145,8 +151,11 @@ export async function processChannelPresenceRequest(
       }
     }
 
+    // Each clear goes to the adapter that serves the target being cleared (the one that lit it), not to the
+    // adapter of the new request: a session that moves to another channel or Slack installation must still
+    // turn off the indicator it left on the first one.
     for (const target of uniquePresenceTargets(cleanupTargets)) {
-      await sendPresenceUpdate(adapter, {
+      await sendPresenceUpdate(adapterFor(options, target), {
         sessionName: request.sessionName,
         target,
         active: false,
@@ -155,7 +164,7 @@ export async function processChannelPresenceRequest(
     }
 
     if (!request.active && currentTarget && !presenceTargetsMatch(currentTarget, request.target)) {
-      await sendPresenceUpdate(adapter, {
+      await sendPresenceUpdate(adapterFor(options, currentTarget), {
         sessionName: request.sessionName,
         target: currentTarget,
         active: false,
@@ -187,10 +196,32 @@ export async function processChannelPresenceRequest(
   }
 }
 
+function adapterFor(
+  options: ChannelPresenceConsumerOptions,
+  target: MessageTarget,
+): NativePresenceDelivery | undefined {
+  return options.deliveries.find((candidate) => candidate.supports(target));
+}
+
+function samePresenceSurface(left: MessageTarget, right: MessageTarget): boolean {
+  return (
+    left.channel.toLowerCase() === right.channel.toLowerCase() &&
+    (left.accountId ?? left.instanceId) === (right.accountId ?? right.instanceId) &&
+    left.chatId === right.chatId
+  );
+}
+
 async function sendPresenceUpdate(
-  adapter: NativePresenceDelivery,
+  adapter: NativePresenceDelivery | undefined,
   request: Parameters<NativePresenceDelivery["sendPresence"]>[0],
 ): Promise<void> {
+  if (!adapter) {
+    log.debug("No native presence adapter serves the target to clear", {
+      sessionName: request.sessionName,
+      channel: request.target.channel,
+    });
+    return;
+  }
   try {
     await adapter.sendPresence(request);
   } catch (error) {
