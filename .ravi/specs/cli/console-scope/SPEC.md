@@ -287,13 +287,21 @@ The resolver MUST use this order:
    gateway runs for an agent has the daemon's process cwd, so the agent's
    cwd MUST be tried before it; otherwise the install default wins over the
    agent's own workspace project. The "cwd" of every workspace read or write
-   (`set`, `clear`, `show`, `explain` and the commands that apply the project)
-   is ONE value, `scopeCwd`: the caller's cwd (`x-ravi-cwd`) when the command
-   runs through the gateway, the process cwd otherwise. A write (`set`/`clear`)
-   that needs the cwd (a bare or relative `--workspace`, or no selector) from a
-   gateway call that carried none MUST fail with `CALLER_CWD_REQUIRED` (exit 2)
+   (`set`, `clear`, `show`, `explain` and the commands that apply the project,
+   such as `pages`, `bases`, `meetings`, library and cloud-agents) is ONE value,
+   `scopeCwd`. An agent turn (a gateway call that carries an agent or a
+   session) uses the authenticated workspace of its session and MUST NOT use
+   the cwd it declares (`x-ravi-cwd` is chosen by the caller: a `cd` would
+   otherwise pick another workspace's project and cross the Library view
+   boundary). The operator's CLI or SDK (no agent, no session) uses the cwd it
+   declares; anything outside the gateway uses the process cwd. A write
+   (`set`/`clear`) that needs the cwd (a bare or relative `--workspace`, or no
+   selector) and has none usable MUST fail with `CALLER_CWD_REQUIRED` (exit 2)
    instead of using the daemon's directory; an absolute `--workspace <path>`
-   needs no caller cwd; a relative or empty value resolves against the caller.
+   needs no cwd; a relative or empty value resolves against that cwd. Reads
+   keep the process cwd when the agent's session workspace is unknown, as
+   before. The agent's own configured cwd (above) is still tried first and, in
+   a worktree of that agent, wins over the session workspace.
 9. Global default for the local installation, scoped to the selected
    organization.
 10. Compatibility `RAVI_PROJECT` fallback.

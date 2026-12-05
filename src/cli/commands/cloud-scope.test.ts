@@ -8,6 +8,7 @@ import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import { getReturnsMetadata } from "../decorators.js";
 import { resolveConsoleProjectRef, resolveConsoleScope } from "../../console-scope/resolver.js";
+import { openSessionForCaller } from "../../library/service.js";
 import { CloudScopeCommands } from "./cloud-scope.js";
 
 let stateDir: string | null = null;
@@ -227,7 +228,7 @@ describe("cloud scope CLI commands", () => {
         () => command.clear(undefined, undefined, true, undefined, undefined, true),
       ];
       for (const run of runs) {
-        await expect(captureConsole(() => gateway(undefined, run))).rejects.toThrow(/no caller working directory/);
+        await expect(captureConsole(() => gateway(undefined, run))).rejects.toThrow(/no usable working directory/);
       }
       // an absolute workspace path needs no caller cwd
       const { output } = await captureConsole(() =>
@@ -283,6 +284,48 @@ describe("cloud scope CLI commands", () => {
         ),
       );
       expect(JSON.parse(output).target).toEqual({ scopeKind: "workspace", scopeKey: "/tmp/abs" });
+    });
+
+    it("an agent turn cannot pick another workspace's project by declaring its cwd (Library view boundary)", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-gateway-spoof-");
+      const command = build();
+      await captureConsole(() => command.set("known", undefined, undefined, undefined, true, undefined, true));
+      await captureConsole(() =>
+        command.set("duplicate", undefined, undefined, "/tmp/poc-ws-b", undefined, undefined, true),
+      );
+      const deps = {
+        client: makeClient(TWO),
+        readCredentials: makeReadCredentials(),
+        lookupAgentCwd: () => "/tmp/poc-ws-a",
+      };
+      const agentGateway = <T>(cwd: string, fn: () => T) =>
+        runWithContext(
+          {
+            transport: "gateway",
+            cwd,
+            agentId: "agent-a",
+            sessionKey: "agent:agent-a:main",
+            sessionName: "agent-a-main",
+          },
+          fn,
+        );
+      const spoofed = await agentGateway("/tmp/poc-ws-b", () => resolveConsoleScope({}, deps));
+      expect(spoofed).toMatchObject({ source: "global_default", project: { ref: "known" } });
+      // the Library pins collector resolves with the agent's configured cwd: search, pins and the
+      // visibility check must name the same project for the same agent (Codex B4)
+      const pins = await agentGateway("/tmp/poc-ws-b", () =>
+        resolveConsoleScope({}, { ...deps, cwd: "/tmp/poc-ws-a" }),
+      );
+      expect(pins.project?.ref).toBe(spoofed.project?.ref);
+      // the operator's own CLI (no agent, no session) still resolves by the cwd it declares
+      const operator = await gateway("/tmp/poc-ws-b", () => resolveConsoleScope({}, deps));
+      expect(operator).toMatchObject({ source: "workspace_default", project: { ref: "duplicate" } });
+      // Library: the agent's own project is its view; another project stays out of it
+      await expect(
+        agentGateway("/tmp/poc-ws-b", () =>
+          openSessionForCaller("duplicate", { agentId: "agent-a" } as never, { session: deps } as never),
+        ),
+      ).rejects.toThrow(/not this agent's Console project/);
     });
 
     it("a relative workspace resolves against the caller cwd, not the daemon's", async () => {

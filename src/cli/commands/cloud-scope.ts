@@ -155,7 +155,7 @@ function scopeWriteTarget(
   if (!known && target.scopeKind === "workspace" && !(typeof workspace === "string" && isAbsolute(workspace))) {
     // Fail closed: the daemon's own directory is never the caller's workspace.
     const message =
-      "This call carried no caller working directory, so the workspace cannot be resolved. Pass an absolute --workspace <path>, or send the caller cwd (x-ravi-cwd).";
+      "This call carried no usable working directory, so the workspace cannot be resolved. Pass an absolute --workspace <path>. (An agent turn uses the workspace of its own session and never the cwd it declares; the operator's CLI sends its cwd as x-ravi-cwd.)";
     throw new ContractError(
       "cloud scope",
       "CALLER_CWD_REQUIRED",

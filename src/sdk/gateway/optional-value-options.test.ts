@@ -19,12 +19,12 @@ function find(fullName: string) {
   return cmd;
 }
 
-function context(capabilities: ContextCapability[]): ContextRecord {
+function context(capabilities: ContextCapability[], agentId: string | null = "optional-value-agent"): ContextRecord {
   return {
     contextId: "ctx_optional_value",
     contextKey: "rctx_optional_value",
     kind: "test-runtime",
-    agentId: "optional-value-agent",
+    ...(agentId ? { agentId } : {}),
     capabilities,
     metadata: { authorityMode: "delegated" },
     createdAt: Date.now(),
@@ -88,7 +88,7 @@ describe("gateway input for options with an optional value", () => {
       cmd,
       { workspace: true },
       {},
-      { contextRecord: context(ALL), emitAudit: () => {}, cwd: "/tmp/caller-workspace-a" },
+      { contextRecord: context(ALL, null), emitAudit: () => {}, cwd: "/tmp/caller-workspace-a" },
     );
     const text = await result.response.clone().text();
     expect(text).toContain("/tmp/caller-workspace-a");
@@ -100,11 +100,23 @@ describe("gateway input for options with an optional value", () => {
       find("cloud.scope.clear"),
       { workspace: true },
       {},
-      { contextRecord: context(ALL), emitAudit: () => {} },
+      { contextRecord: context(ALL, null), emitAudit: () => {} },
     );
     const text = await result.response.clone().text();
-    expect(text).toContain("no caller working directory");
+    expect(text).toContain("no usable working directory");
     expect(text).not.toContain(process.cwd());
+  });
+
+  it("cloud scope clear: an agent turn never takes its workspace from the cwd it declares", async () => {
+    const result = await dispatch(
+      find("cloud.scope.clear"),
+      { workspace: true },
+      {},
+      { contextRecord: context(ALL), emitAudit: () => {}, cwd: "/tmp/caller-workspace-a" },
+    );
+    const text = await result.response.clone().text();
+    expect(text).toContain("no usable working directory");
+    expect(text).not.toContain("/tmp/caller-workspace-a");
   });
 
   it("a required-value option still refuses the bare flag", async () => {

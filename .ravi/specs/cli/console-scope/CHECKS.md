@@ -47,11 +47,16 @@ owners:
     over the process cwd's, so a gateway-run command resolves the agent's
     project, not the install default;
   - through the gateway, `set`, `clear`, `show`, `explain` and the commands that
-    apply the project (`resolveConsoleScope`) use the same caller cwd, so a
-    `set` is what the next `show` and `pages`/`bases` read; a write that needs
-    the cwd and got none fails with `CALLER_CWD_REQUIRED`; an absolute
-    `--workspace` needs none; a relative or empty one resolves against the
-    caller (covered in `cloud-scope.test.ts`, "through the gateway");
+    apply the project (`resolveConsoleScope`, `resolveConsoleProjectRef`) use the
+    SAME cwd, `scopeCwd`: the operator's declared `x-ravi-cwd`, or, for an agent
+    turn, the authenticated session workspace; an agent that declares another
+    workspace's cwd keeps its own project and stays inside its Library view;
+    a write that needs the cwd and has none usable fails with
+    `CALLER_CWD_REQUIRED`; an absolute `--workspace` needs none; a relative or
+    empty one resolves against that cwd (covered in `cloud-scope.test.ts`,
+    "through the gateway", and `optional-value-options.test.ts`). The agent's
+    configured cwd is tried first, so in a worktree of the agent it wins over
+    the session workspace;
   - credentials supply organization only when no richer scope exists.
 - Missing project for project-required commands returns `PAYLOAD_INVALID` with a
   next command and names "Project: not selected" rather than org visibility.

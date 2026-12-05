@@ -10,9 +10,10 @@
  * - `dispatch()` also accepts `cwd` in `DispatchOptions` and a reserved body
  *   field when the command does not already declare `cwd`.
  * - Handlers read it through {@link getCallerCwd} / {@link resolveCallerPath}.
- * - The value is used for path resolution and as the workspace a Console scope
- *   default is read and written against (`scopeCwd` in `console-scope/resolver`).
- *   It does not change auth.
+ * - The value is used for path resolution and, for a caller WITHOUT an agent or
+ *   session (the operator's CLI or SDK), as the workspace a Console scope default
+ *   is read and written against (`scopeCwd` in `console-scope/resolver`). It
+ *   never decides the scope of an agent turn, and it does not change auth.
  *
  * The daemon reads and writes these paths with its own filesystem authority,
  * so in a runtime context {@link resolveCallerPath} also checks that the
@@ -148,7 +149,7 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
  * known (no session in the context, or a session without a cwd). The caller
  * never substitutes its own cwd for an unknown workspace.
  */
-function authenticatedSessionWorkspace(context: { sessionKey?: string }): string | null {
+export function authenticatedSessionWorkspace(context: { sessionKey?: string }): string | null {
   if (!context.sessionKey) return null;
   // Lazily required: the session store reaches the router DB, which reaches
   // the permissions modules that import this file.

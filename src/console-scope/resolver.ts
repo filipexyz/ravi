@@ -5,7 +5,7 @@ import { CloudAuthError, isCloudAuthError } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import { DEFAULT_CONSOLE_URL, type CloudCredentials } from "../cloud-auth/types.js";
 import { listCloudProjects, type CloudProjectListResult, type CloudProjectPayload } from "../cloud-projects/client.js";
-import { parseCallerCwd } from "../cli/caller-cwd.js";
+import { authenticatedSessionWorkspace, parseCallerCwd } from "../cli/caller-cwd.js";
 import { getContext, type ToolContext } from "../cli/context.js";
 import {
   getConsoleScopeDefault,
@@ -431,15 +431,27 @@ export function scopeTargets(
 /**
  * The working directory a workspace default is read and written against, the
  * same for every command that resolves a scope (set, clear, show, explain and
- * the commands that apply the project). A command the daemon gateway runs for
- * a remote caller uses the CALLER's cwd (`x-ravi-cwd`), never the daemon's own
- * directory. `known: false` is a gateway call that carried no cwd: a write must
- * refuse instead of using the daemon's directory.
+ * the commands that apply the project).
+ *
+ * - An agent turn (a gateway call that carries an agent or a session) uses the
+ *   AUTHENTICATED workspace of its session, never the cwd it declares: the
+ *   caller chooses `x-ravi-cwd` (a `cd` moves it), and the scope decides which
+ *   project the agent's own view is (Library boundary). An unknown session
+ *   workspace is `known: false`; reads then keep the process cwd, as before.
+ * - The operator's CLI or SDK (no agent, no session) uses the cwd it declares
+ *   (`x-ravi-cwd`), never the daemon's directory.
+ * - Anything outside the gateway uses the process cwd.
+ *
+ * `known: false` makes a write refuse instead of using the daemon's directory.
  */
 export function scopeCwd(deps: ConsoleScopeResolverDeps): { cwd: string; known: boolean } {
   if (deps.cwd) return { cwd: deps.cwd, known: true };
   const context = getContext({ localOnly: true });
   if (context?.transport !== "gateway") return { cwd: process.cwd(), known: true };
+  if (context.sessionKey || context.agentId) {
+    const workspace = authenticatedSessionWorkspace(context);
+    return workspace ? { cwd: workspace, known: true } : { cwd: process.cwd(), known: false };
+  }
   const parsed = parseCallerCwd(context.cwd);
   if (parsed.ok && parsed.cwd) return { cwd: parsed.cwd, known: true };
   return { cwd: process.cwd(), known: false };
