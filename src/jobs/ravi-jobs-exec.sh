@@ -141,13 +141,21 @@ if [ "${1:-}" = "--__watchdog" ]; then
   }
 
   # Registro de cada grupo encerrado: uma linha em `<estado>/jobs/reaped.log` (0600) com motivo,
-  # grupo, run, sessão e `pid:executável` dos membros (`ucomm`: o nome do executável; `comm` no
-  # macOS é o argv[0], que o processo pode reescrever). Nunca argv nem texto do comando: ali pode
+  # grupo, run, sessão e `pid:executável` dos membros (o executável: `ucomm` no macOS, `/proc/<pid>/exe`
+  # no Linux; `comm` é o nome que o processo pode reescrever). Nunca argv nem texto do comando: ali pode
   # haver segredo.
   wd_reaped_log=$wd_state/jobs/reaped.log
   wd_record_reap() {
     case "$wd_state" in /*) ;; *) return 0 ;; esac
-    wd_members=$(ps -A -o pgid= -o pid= -o ucomm= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($3, p, "/"); printf "%s:%s ", $2, p[n] }')
+    if [ -e /proc/self/exe ]; then
+      # Linux: `comm`/`ucomm` é o nome que o processo pode trocar; o executável real é /proc/<pid>/exe.
+      wd_members=$(ps -A -o pgid= -o pid= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { print $2 }' | while read -r wd_mpid; do
+        wd_mexe=$(readlink "/proc/$wd_mpid/exe" 2>/dev/null)
+        printf '%s:%s ' "$wd_mpid" "${wd_mexe##*/}"
+      done)
+    else
+      wd_members=$(ps -A -o pgid= -o pid= -o ucomm= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($3, p, "/"); printf "%s:%s ", $2, p[n] }')
+    fi
     (
       umask 077
       mkdir -p "${wd_reaped_log%/*}" 2>/dev/null
