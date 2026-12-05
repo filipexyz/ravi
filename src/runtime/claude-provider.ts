@@ -502,7 +502,9 @@ export function buildClaudeFlagSettings(
       autoMemoryEnabled: false,
     };
   }
-  const carried = (carriedInstructionFiles ?? []).map(escapeClaudeMdExcludePath);
+  // Literal paths: Claude Code turns `\\` into `/` before matching, so nothing can be escaped; Ravi lists no path
+  // with a glob character (it carries nothing beyond the file itself instead).
+  const carried = [...(carriedInstructionFiles ?? [])];
   const callerExcludes = Array.isArray(base.claudeMdExcludes)
     ? base.claudeMdExcludes.filter((entry): entry is string => typeof entry === "string")
     : [];
@@ -514,11 +516,6 @@ export function buildClaudeFlagSettings(
     // files, parent directories and a CLAUDE.md with other content still load.
     ...(carried.length > 0 ? { claudeMdExcludes: [...new Set([...callerExcludes, ...carried])] } : {}),
   };
-}
-
-/** `claudeMdExcludes` entries are picomatch patterns: a literal path must not let its characters act as glob. */
-export function escapeClaudeMdExcludePath(path: string): string {
-  return path.replace(/[\\*?[\]{}()!+@|]/g, "\\$&");
 }
 
 /** An MCP server Claude Code reported in `system/init`. Name and source are untrusted text. */

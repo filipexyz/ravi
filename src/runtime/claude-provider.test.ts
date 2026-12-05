@@ -1315,7 +1315,7 @@ describe("registered-only MCP loading", () => {
   });
 
   it("tells Claude Code not to load again the instruction files Ravi already carries in the prompt", () => {
-    const carried = ["/work/agent/AGENTS.md", "/work/agent/CLAUDE.md", "/work/agent/notes [v2]/MEMORY.md"];
+    const carried = ["/work/agent/AGENTS.md", "/work/agent/CLAUDE.md", "/work/agent/notes/MEMORY.md"];
     const options = buildClaudeQueryOptions(
       makeStartRequest(oneTurn(), {
         settingSources: ["project"],
@@ -1326,12 +1326,12 @@ describe("registered-only MCP loading", () => {
       {},
     );
     const settings = options.settings as Record<string, unknown>;
-    // Exact paths, glob characters escaped; the caller's own excludes stay; nothing else changes.
+    // Exact literal paths (Ravi never lists one with a glob character); the caller's own excludes stay.
     expect(settings.claudeMdExcludes).toEqual([
       "/caller/CLAUDE.md",
       "/work/agent/AGENTS.md",
       "/work/agent/CLAUDE.md",
-      "/work/agent/notes \\[v2\\]/MEMORY.md",
+      "/work/agent/notes/MEMORY.md",
     ]);
     expect(settings.autoMemoryEnabled).toBeUndefined();
     expect(options.settingSources).toEqual(["project"]);

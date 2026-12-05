@@ -8,6 +8,7 @@ import {
 import type { AgentConfig } from "../router/types.js";
 import type { ChannelContext } from "./message-types.js";
 import { loadAgentWorkspaceInstructions, loadCarriedWorkspaceInstructions } from "./agent-instructions.js";
+import { logger } from "../utils/logger.js";
 import type { WorkspaceInstructionsSource } from "./workspace-instructions-mode.js";
 import { buildStickerPromptSection } from "../stickers/prompt.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
@@ -30,6 +31,8 @@ import {
   buildKnowledgeSystemSection,
   capabilityToString,
 } from "../knowledge/prompt-section.js";
+
+const log = logger.child("runtime:system-prompt");
 
 export interface RuntimeSystemPromptInput {
   agent: AgentConfig;
@@ -226,6 +229,13 @@ async function buildWorkspacePromptSections(cwd: string, inlineImports: boolean)
     return { sections: [], carriedInstructionFiles: [] };
   }
 
+  if (carried?.notCarriedReason) {
+    // The runtime loads its own instruction files this time; the reason is the operator's to read.
+    log.warn("Workspace imports not carried; the runtime loads its own files", {
+      cwd,
+      reason: carried.notCarriedReason,
+    });
+  }
   const importBlocks = (carried?.imports ?? []).flatMap((entry) => [
     "",
     `Contents of ${entry.path} (imported by ${entry.importedBy}):`,

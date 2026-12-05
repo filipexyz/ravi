@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { Lexer, type Token } from "marked";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 const GENERATED_AGENTS_BRIDGE_MARKER = "<!-- ravi:generated:agents-bridge -->";
@@ -272,38 +273,61 @@ export interface CarriedWorkspaceInstructions extends AgentWorkspaceInstructions
   /** Files pulled in by `@path` from the carried file (and from those files), in reading order, each once. */
   imports: WorkspaceInstructionImport[];
   /**
-   * Absolute paths of every file whose content Ravi carries: the carried file, the bridge that points at it (or
-   * a copy with the same content) and every import. A runtime that discovers instruction files on its own must not
-   * load these again. A file with other content (a custom CLAUDE.md next to a custom AGENTS.md) is not listed.
+   * Absolute paths of every file whose content Ravi carries: the carried file, the bridge that points at it (or a
+   * copy with the same content) and every import. A runtime that discovers instruction files on its own must not
+   * load these again. Empty when Ravi cannot carry the same set the runtime would load ({@link notCarriedReason}).
    */
   carriedPaths: string[];
+  /**
+   * Why nothing is carried beyond the file itself: a reference Ravi cannot resolve exactly as Claude Code would,
+   * a limit hit, or a path an exclude pattern cannot name literally. The runtime then loads its own files as before
+   * (the instructions may arrive twice; none is lost).
+   */
+  notCarriedReason?: string;
 }
 
-/** Claude Code's own limit on nested `@path` imports. */
-export const WORKSPACE_IMPORT_MAX_DEPTH = 5;
-/** Guard against a workspace that imports an unreasonable number of files. */
+/**
+ * Claude Code's own import rules (2.1.3xx, read from the shipped binary): a file at depth 5 or more is not read (the
+ * root CLAUDE.md is depth 0), a file over 4 MiB is skipped, and only a regular file inside the project is read.
+ */
+export const CLAUDE_IMPORT_MAX_DEPTH = 5;
+export const CLAUDE_IMPORT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+/** Above these, Ravi stops carrying imports and lets the runtime load its own files (never truncated in silence). */
 export const WORKSPACE_IMPORT_MAX_FILES = 50;
+export const WORKSPACE_IMPORT_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 
 /**
- * The workspace instructions with their `@path` imports expanded and the list of files that now travel in the
- * prompt, for a runtime (Claude Code) that would otherwise read the same files again through its CLAUDE.md
- * discovery. Imports resolve relative to the importing file and only inside the workspace (`cwd`): a path that
- * leaves it (`~/...`, `../..`, a symlink pointing out) is not read, as Claude Code does not load external imports
- * without an interactive approval. Code spans and fenced code are not scanned.
+ * Characters an exclude pattern cannot hold literally: Claude Code turns `\` into `/` before matching, so a glob
+ * character cannot be escaped. A carried path with one of them is not excluded (see {@link notCarriedReason}).
+ */
+const UNESCAPABLE_GLOB_CHARACTERS = /[\\*?[\]{}()!+@|]/;
+
+/**
+ * The workspace instructions with their `@path` imports expanded the way Claude Code expands them, and the list of
+ * files that now travel in the prompt, for a runtime that would otherwise read the same files again through its
+ * CLAUDE.md discovery. Ravi only lists a file it carried exactly as Claude Code would load it: any reference that
+ * resolves outside the workspace, any path an exclude cannot name, or a limit hit, and nothing beyond the file
+ * itself is carried or listed, so the runtime loads its own files as before. Duplication is preferred to loss.
  */
 export async function loadCarriedWorkspaceInstructions(cwd: string): Promise<CarriedWorkspaceInstructions | null> {
   const instructions = await loadAgentWorkspaceInstructions(cwd);
   if (!instructions) return null;
+  const notCarried = (reason: string): CarriedWorkspaceInstructions => ({
+    ...instructions,
+    imports: [],
+    carriedPaths: [],
+    notCarriedReason: reason,
+  });
 
   const { claudePath, agentsPath } = getAgentInstructionPaths(cwd);
   const root = safeRealpath(cwd) ?? resolve(cwd);
-  const carried = new Set<string>();
   const isBridge = isLegacyAgentsBridge(instructions.content) || isClaudeCompatibilityBridge(instructions.content);
   // A bridge carries nothing of its own: the runtime's discovery resolves it, so nothing is excluded.
   if (isBridge) return { ...instructions, imports: [], carriedPaths: [] };
 
-  carried.add(instructions.path);
+  const carried = new Set<string>([instructions.path]);
   const carriedNormalized = normalizeInstructionContent(instructions.content);
+  let reachedThroughBridge = false;
   for (const other of [claudePath, agentsPath]) {
     if (other === instructions.path) continue;
     const content = readInstructionFileIfExists(other);
@@ -311,31 +335,50 @@ export async function loadCarriedWorkspaceInstructions(cwd: string): Promise<Car
     const pointsAtCarried =
       (other === claudePath && instructions.path === agentsPath && isClaudeCompatibilityBridge(content)) ||
       (other === agentsPath && instructions.path === claudePath && isLegacyAgentsBridge(content));
+    if (pointsAtCarried) reachedThroughBridge = other === claudePath;
     if (pointsAtCarried || normalizeInstructionContent(content) === carriedNormalized) carried.add(other);
   }
 
   const imports: WorkspaceInstructionImport[] = [];
   const seen = new Set<string>([...carried].map((path) => safeRealpath(path) ?? path));
+  let totalBytes = 0;
+  let failure: string | undefined;
   const visit = (file: string, content: string, depth: number): void => {
-    if (depth > WORKSPACE_IMPORT_MAX_DEPTH) return;
+    const childDepth = depth + 1;
+    if (childDepth >= CLAUDE_IMPORT_MAX_DEPTH) return;
     for (const reference of findInstructionImports(content)) {
-      if (imports.length >= WORKSPACE_IMPORT_MAX_FILES) return;
-      const target = resolveImportInsideWorkspace(reference, dirname(file), root);
-      if (!target || seen.has(target.real)) continue;
+      if (failure) return;
+      const target = resolveImportReference(reference, dirname(file), root);
+      if (target.kind === "outside") {
+        failure = `import ${reference} in ${file} leaves the workspace`;
+        return;
+      }
+      if (target.kind !== "file" || seen.has(target.real)) continue;
       seen.add(target.real);
+      if (target.size > CLAUDE_IMPORT_MAX_FILE_BYTES) continue; // Claude Code skips it too.
+      if (imports.length >= WORKSPACE_IMPORT_MAX_FILES) {
+        failure = `more than ${WORKSPACE_IMPORT_MAX_FILES} imported files`;
+        return;
+      }
+      totalBytes += target.size;
+      if (totalBytes > WORKSPACE_IMPORT_MAX_TOTAL_BYTES) {
+        failure = `imported files exceed ${WORKSPACE_IMPORT_MAX_TOTAL_BYTES} bytes`;
+        return;
+      }
       let text: string;
       try {
         text = readFileSync(target.real, "utf8");
-      } catch {
-        // no-cause: an import that cannot be read is skipped, as Claude Code skips it; the rest still loads.
-        continue;
+      } catch (error) {
+        failure = `import ${target.path} could not be read: ${error instanceof Error ? error.message : String(error)}`;
+        return;
       }
       imports.push({ path: target.path, importedBy: file, content: text.trim() });
       carried.add(target.path);
-      visit(target.path, text, depth + 1);
+      visit(target.path, text, childDepth);
     }
   };
-  visit(instructions.path, instructions.content, 1);
+  visit(instructions.path, instructions.content, reachedThroughBridge ? 1 : 0);
+  if (failure) return notCarried(failure);
 
   const carriedPaths = new Set<string>();
   for (const path of carried) {
@@ -343,44 +386,89 @@ export async function loadCarriedWorkspaceInstructions(cwd: string): Promise<Car
     const real = safeRealpath(path);
     if (real) carriedPaths.add(real);
   }
+  const unnameable = [...carriedPaths].find((path) => UNESCAPABLE_GLOB_CHARACTERS.test(path));
+  if (unnameable) return notCarried(`path ${unnameable} has a character an exclude pattern cannot name literally`);
   return { ...instructions, imports, carriedPaths: [...carriedPaths] };
 }
 
 /**
- * The `@path` references of an instruction file, in order, outside code. A reference starts a word (after a
- * space, a line start, `[` or `(`), so an email address or a handle inside a word is not one; `[@FILE.md](./FILE.md)`
- * is one. Trailing sentence punctuation is dropped.
+ * The `@path` references of an instruction file, as Claude Code finds them (same lexer, same rules): text tokens of
+ * the Markdown (a link's text included) and the rest of an HTML block once its comments are removed; never code,
+ * code spans, comments or table cells. A reference starts the text or follows whitespace, stops at `#`, keeps `\ `
+ * as a space, and must start with `./`, `~/`, `/`, or a letter, digit, `.`, `_` or `-`.
  */
 export function findInstructionImports(content: string): string[] {
-  const withoutCode = content
-    .replace(/\r\n/g, "\n")
-    .replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "")
-    .replace(/`[^`\n]*`/g, "");
   const references: string[] = [];
-  const pattern = /(?:^|[\s[(])@((?:[^\s\\\]()`'"<>]|\\ )+)/gm;
-  for (const match of withoutCode.matchAll(pattern)) {
-    const reference = match[1].replace(/\\ /g, " ").replace(/[.,;:!?]+$/, "");
-    if (reference) references.push(reference);
-  }
+  const scan = (text: string): void => {
+    const pattern = /(?:^|\s)@((?:[^\s\\]|\\ )+)/g;
+    for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+      let reference = match[1] ?? "";
+      const hash = reference.indexOf("#");
+      if (hash !== -1) reference = reference.substring(0, hash);
+      reference = reference.replaceAll("\\ ", " ");
+      if (!reference) continue;
+      const accepted =
+        reference.startsWith("./") ||
+        reference.startsWith("~/") ||
+        (reference.startsWith("/") && reference !== "/") ||
+        (!reference.startsWith("@") && !/^[#%^&*()]+/.test(reference) && /^[a-zA-Z0-9._-]/.test(reference));
+      if (accepted && !references.includes(reference)) references.push(reference);
+    }
+  };
+  const walk = (tokens: readonly Token[]): void => {
+    for (const token of tokens) {
+      if (token.type === "code" || token.type === "codespan") continue;
+      if (token.type === "html") {
+        const raw = token.raw ?? "";
+        const trimmed = raw.trimStart();
+        if (trimmed.startsWith("<!--") && trimmed.includes("-->")) {
+          const rest = raw.replace(/<!--[\s\S]*?-->/g, "");
+          if (rest.trim().length > 0) scan(rest);
+        }
+        continue;
+      }
+      if (token.type === "text") scan((token as { text?: string }).text ?? "");
+      const nested = token as { tokens?: Token[]; items?: Token[] };
+      if (nested.tokens) walk(nested.tokens);
+      if (nested.items) walk(nested.items);
+    }
+  };
+  walk(new Lexer().lex(content));
   return references;
 }
 
-function resolveImportInsideWorkspace(
-  reference: string,
-  fromDir: string,
-  root: string,
-): { path: string; real: string } | null {
-  if (reference.startsWith("~")) return null;
+type ImportTarget =
+  | { kind: "file"; path: string; real: string; size: number }
+  | { kind: "outside" }
+  | { kind: "absent" };
+
+/**
+ * Where a reference points. `outside`: a path that leaves the workspace (`~/`, `../`, an absolute path elsewhere,
+ * a symlink pointing out): Claude Code may or may not read it, so Ravi does not decide for it. `absent`: nothing
+ * there, a directory, or a special file (FIFO, device): neither side reads it.
+ */
+function resolveImportReference(reference: string, fromDir: string, root: string): ImportTarget {
+  if (reference.startsWith("~/")) return { kind: "outside" };
   const path = isAbsolute(reference) ? reference : resolve(fromDir, reference);
+  const lexical = resolve(path);
+  if (lexical !== root && !lexical.startsWith(root + sep) && !isInside(lexical, root)) return { kind: "outside" };
   const real = safeRealpath(path);
-  if (!real || (real !== root && !real.startsWith(root + sep))) return null;
+  if (!real) return { kind: "absent" };
+  if (real !== root && !real.startsWith(root + sep)) return { kind: "outside" };
   try {
-    if (!statSync(real).isFile()) return null;
+    const stat = statSync(real);
+    if (!stat.isFile()) return { kind: "absent" };
+    return { kind: "file", path, real, size: stat.size };
   } catch {
-    // no-cause: a reference that is not a readable file is not an import.
-    return null;
+    // no-cause: a reference that cannot be examined is not a file either side reads.
+    return { kind: "absent" };
   }
-  return { path, real };
+}
+
+/** A path spelled through the workspace's own symlinked prefix (macOS `/tmp` vs `/private/tmp`). */
+function isInside(path: string, root: string): boolean {
+  const parent = safeRealpath(dirname(path));
+  return parent !== null && (parent === root || parent.startsWith(root + sep));
 }
 
 function safeRealpath(path: string): string | null {
