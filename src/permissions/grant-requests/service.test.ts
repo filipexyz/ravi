@@ -297,7 +297,8 @@ describe("grant requests (core, no channel)", () => {
       expect(error).toBeInstanceOf(GrantRequestError);
       expect(error).toMatchObject({ code: "no_eligible_grantor" });
       expect((error as Error).message).toContain("No other admin is asked");
-      expect((error as Error).message).toContain("ravi contacts check <owner>");
+      expect(error).toMatchObject({ grantorCause: "owner_unreachable" });
+      expect((error as GrantRequestError).nextStep).toContain("Link a direct chat of the owner");
       expect(onlyOther.delivered).toEqual([]);
       expect(findOpenGrantRequest(plan, nowMs)).toBeNull();
       expect(() => previewGrantRequest(plan, deps([onlyOther]))).toThrow(GrantRequestError);

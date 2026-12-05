@@ -21,6 +21,17 @@ capability: profiles
   --apply` MUST fail with `FULL_ACCESS_APPROVAL_REQUIRED` before any profile,
   contact grant or agent-ceiling write while verified approval consumption is
   unavailable. The dry-run MUST NOT suggest that blocked apply command.
+- `bun test src/cli/commands/permissions-request.test.ts` covers, through the
+  command, who may still decide: with two owners, an open request is reused
+  only while a delivered prompt is with someone who can decide it now (an
+  offered owner whose delivery failed does not keep it pending; the stale one
+  is closed and a new prompt goes to the owner who can decide); a request still
+  being delivered is returned with no delivery reported; an owner's own access
+  is asked of nobody, not the other owner, in the plan and on execute, and a
+  request opened before its grantee became an owner is refused to the other
+  owner; each refusal says its cause and next step (no owner: `ravi owner
+  claim`; unreachable owner: link a direct chat; failed delivery: the
+  transport's cause).
 - `bun test src/permissions/grant-requests/` covers the core with fake adapters
   on two channels: a request is offered to the installation owner on every
   reachable channel and to nobody else (not another admin, not the grantee, not

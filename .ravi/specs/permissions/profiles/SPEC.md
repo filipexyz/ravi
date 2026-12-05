@@ -322,9 +322,18 @@ Semantics:
   every channel that reaches them. With no adapter, no eligible grantor or no delivery
   it MUST fail closed (`FULL_ACCESS_APPROVAL_UNAVAILABLE`,
   `FULL_ACCESS_APPROVER_UNAVAILABLE`, `FULL_ACCESS_APPROVER_UNREACHABLE`, exit 3)
-  and leave nothing pending. The grantee is never a candidate, so a request for
-  the owner's own access asks nobody. With no owner reachable, the refusal says
-  that no other admin is asked and how to link the owner's channel.
+  and leave nothing pending. The grantee is never a candidate, and a request
+  for an owner's own access asks nobody, even when the installation has another
+  owner; a request opened before its grantee became an owner is decided by
+  nobody. The refusal names its cause and its next step: no owner (the operator
+  runs `ravi owner claim` on the host), the owner is the grantee (no chat
+  approval exists), no connected channel reaches an owner (link a direct chat of
+  the owner), or the prompt did not go out (the transport's cause is kept).
+- An open identical request is reused only while a prompt that went out is
+  with someone who can still decide it; otherwise it is closed (`failed`) and
+  the plan is offered again. A request with no recorded delivery, created less
+  than `GRANT_REQUEST_DELIVERY_WINDOW_MS` ago, is still being delivered: the
+  same request is returned with no delivery reported.
 - A request for a contact whose own turns in that chat already hold full access
   MUST be refused before anyone is asked (`FULL_ACCESS_ALREADY_HELD`, exit 3),
   even with an identical request open, which is closed (`failed`) so its prompts
