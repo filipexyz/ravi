@@ -332,21 +332,22 @@ export function resetUnrecordedFinalRefusalsForTests(): void {
 function settleKnownFinalRefusal(
   receiptStore: ChannelOutboundReceiptStore,
   receiptKey: string,
-): { kind: "none" } | { kind: "refused"; error: string } | { kind: "unrecorded"; error: string } {
+): { kind: "none" } | { kind: "refused"; refusal: string } | { kind: "unrecorded"; refusal: string } {
   const recorded = receiptStore.getFinalFailure?.(receiptKey);
-  if (recorded) return { kind: "refused", error: recorded.error };
+  if (recorded) return { kind: "refused", refusal: recorded.error };
   const pending = unrecordedFinalRefusals.get(receiptKey);
   if (!pending || !receiptStore.releaseClaimAsFinal) return { kind: "none" };
   try {
     receiptStore.releaseClaimAsFinal(pending);
     unrecordedFinalRefusals.delete(receiptKey);
-    return { kind: "refused", error: pending.error };
+    return { kind: "refused", refusal: pending.error };
   } catch (error) {
+    const diagnostic = errorDiagnostic(error, { operation: "channel_outbound_receipt_write" });
     log.warn("The final refusal of a native outbound send is still not recorded; the job is kept", {
       idempotencyKey: receiptKey,
-      error: errorMessage(error),
+      diagnostic,
     });
-    return { kind: "unrecorded", error: pending.error };
+    return { kind: "unrecorded", refusal: `${pending.error} (refusal not recorded yet: ${diagnostic.cause})` };
   }
 }
 
@@ -636,10 +637,16 @@ export async function processChannelOutboundJob(
     // recorded, or a refusal whose record could not be written) ends as that refusal, without the transport.
     const refusal = settleKnownFinalRefusal(receiptStore, receiptKey);
     if (refusal.kind === "refused") {
-      return { disposition: "ack", status: "failed", retryable: false, error: refusal.error, phase: "send" };
+      return { disposition: "ack", status: "failed", retryable: false, error: refusal.refusal, phase: "send" };
     }
     if (refusal.kind === "unrecorded") {
-      return { disposition: "nak", status: "failed", retryable: true, error: refusal.error, phase: "receipt_write" };
+      return {
+        disposition: "nak",
+        status: "failed",
+        retryable: true,
+        error: refusal.refusal,
+        phase: "receipt_write",
+      };
     }
 
     claimOwner = `${process.pid}:${randomUUID()}`;

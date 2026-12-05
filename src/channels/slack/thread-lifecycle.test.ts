@@ -1184,7 +1184,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
       .map((item) => item.title.split(": ").at(-1));
 
   /** Dependencies whose outbox is the real one (what the reconciliation reads back), recording every hand-off. */
-  function withRealOutbox(base: Record<string, unknown>, jobs: ChannelOutboundJob[]) {
+  function withRealOutbox<T extends object>(base: T, jobs: ChannelOutboundJob[]) {
     return {
       ...base,
       publishOutbound: mock(async (job: ChannelOutboundJob) => {
@@ -1196,7 +1196,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
   }
 
   /** The same, but the process dies right after the notice is handed off (before the inbox is written). */
-  function dyingAfterNoticeHandOff(base: Record<string, unknown>, jobs: ChannelOutboundJob[]) {
+  function dyingAfterNoticeHandOff<T extends object>(base: T, jobs: ChannelOutboundJob[]) {
     return {
       ...base,
       publishOutbound: mock(async (job: ChannelOutboundJob) => {
@@ -1209,7 +1209,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
   }
 
   /** The same, but the process dies right before the notice is handed off (after the state moved). */
-  function dyingBeforeNoticeHandOff(base: Record<string, unknown>, jobs: ChannelOutboundJob[]) {
+  function dyingBeforeNoticeHandOff<T extends object>(base: T, jobs: ChannelOutboundJob[]) {
     return {
       ...base,
       publishOutbound: mock(async (job: ChannelOutboundJob) => {
@@ -1221,7 +1221,7 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     };
   }
 
-  const later = (base: Record<string, unknown>) => ({
+  const later = <T extends object>(base: T) => ({
     ...base,
     now: () => Date.now() + THREAD_COMPLETION_HELD_AFTER_MS + 60_000,
   });
@@ -1363,8 +1363,9 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     const [item] = completionItems();
     getDb().prepare("UPDATE session_inbox SET state = 'delivered' WHERE id = ?").run(item!.id);
 
-    await reconcileThreadCompletionDeliveries(ok);
-    await reconcileThreadCompletionDeliveries(ok);
+    // A repeat is a clean no-op, not a write that fails on the item's identity.
+    expect(await reconcileThreadCompletionDeliveries(ok)).toBe(0);
+    expect(await reconcileThreadCompletionDeliveries(ok)).toBe(0);
 
     expect(completionItems()).toHaveLength(1);
     expect(completionItems()[0]!.state).toBe("delivered");
