@@ -111,7 +111,9 @@ original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
   e se sobrou processo. O daemon NUNCA sinaliza um grupo lido de arquivo da run
   (o comando do agente pode escrever ali): `ravi jobs kill` sinaliza só o
   runner, e quem encerra o grupo do comando é o runner. Limites declarados:
-  processo que abre outra sessão fica fora do grupo.
+  processo que abre outra sessão fica fora do grupo. O pré-requisito do
+  lançador (`setsid` ou `perl`) vale também para comando curto, que não passa de
+  limiar nenhum: sem os dois, qualquer comando embrulhado sai com 126.
 
 ## Interruptores
 

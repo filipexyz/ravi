@@ -102,7 +102,9 @@ if [ "${1:-}" = "--__runner" ]; then
   # Membro vivo do grupo = qualquer processo dele que não seja zumbi.
   group_alive() {
     [ -n "$runner_child" ] || return 1
-    ps -A -o pgid= -o stat= 2>/dev/null | awk -v g="$runner_child" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
+    # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
+    group_scan=$(ps -A -o pgid= -o stat= 2>/dev/null) || return 0
+    printf '%s\n' "$group_scan" | awk -v g="$runner_child" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
   }
   signal_child() {
     [ -n "$runner_child" ] || return 0
@@ -154,9 +156,11 @@ if [ "${1:-}" = "--__runner" ]; then
   while case "$deadline_ms" in 0?*) true ;; *) false ;; esac; do
     deadline_ms=${deadline_ms#0}
   done
+  # Teto de 30 dias: um valor maior (ou com 11+ dígitos) vira o teto, nunca o padrão de 30 min.
   case "$deadline_ms" in
-    ??????????*) deadline_ms=$DEADLINE_MS_DEFAULT ;;
+    ???????????*) deadline_ms=2592000000 ;;
   esac
+  [ "$deadline_ms" -gt 2592000000 ] 2>/dev/null && deadline_ms=2592000000
   detach_elapsed_ms=${RAVI_JOBS_DETACH_ELAPSED_MS:-0}
   case "$detach_elapsed_ms" in
     '' | *[!0-9]*) detach_elapsed_ms=0 ;;
@@ -194,7 +198,11 @@ if [ "${1:-}" = "--__runner" ]; then
           cmd_state=$(ps -o stat= -p "$cmd_pid" 2>/dev/null || true)
           # Zumbi ou já sumido: o comando terminou antes do prazo e o líder (atrasado)
           # é quem grava o exit natural. O prazo não interfere.
-          case "$cmd_state" in Z* | '') exit 0 ;; esac
+          case "$cmd_state" in
+            Z*) exit 0 ;;
+            # `ps` sem saída: só vale como "já terminou" se o processo realmente sumiu.
+            '') kill -s 0 "$cmd_pid" 2>/dev/null || exit 0 ;;
+          esac
           ;;
       esac
       mkdir "$runner_claim" 2>/dev/null || exit 0
@@ -209,6 +217,12 @@ if [ "${1:-}" = "--__runner" ]; then
   # Espera o líder do grupo. `wait` também volta por TERM/INT capturado: o claim vai
   # para o cancelamento e o grupo inteiro é morto antes de seguir.
   while :; do
+    # TERM que chegou antes do `wait`: age já, sem esperar o comando sair.
+    if [ "$runner_signal" -ne 0 ] && [ ! -e "$runner_exit.cancelled" ]; then
+      : >"$runner_exit.cancelled" 2>/dev/null
+      mkdir "$runner_claim" 2>/dev/null || true
+      kill_group 2
+    fi
     wait "$runner_child"
     runner_code=$?
     if [ "$runner_signal" -ne 0 ] && [ ! -e "$runner_exit.cancelled" ]; then
@@ -220,6 +234,11 @@ if [ "${1:-}" = "--__runner" ]; then
     kill -s 0 "$runner_child" 2>/dev/null && continue
     break
   done
+  # Claim tomado e nenhum exit natural gravado: o prazo (ou o cancelamento) é o dono
+  # do desfecho, mesmo que o comando tenha saído na brecha entre o claim e o marcador.
+  if [ -n "$runner_timer" ] && [ -d "$runner_claim" ] && [ ! -s "$runner_natural" ] && [ "$runner_signal" -eq 0 ]; then
+    wait "$runner_timer" 2>/dev/null
+  fi
   # Prazo estourado: o timer ainda pode estar no KILL do grupo; o exit só sai depois.
   if [ -n "$runner_timer" ]; then
     if [ -s "$runner_exit.deadline" ]; then

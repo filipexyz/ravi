@@ -1,3 +1,18 @@
+it("a RAVI_JOBS_DEADLINE_MS=0 prefix turns the deadline off even when the environment sets a short one", async () => {
+  const scriptPath = scriptPathFor(300);
+  // O ambiente diz 1 s; o prefixo 0 do comando manda: o job de 3 s termina em sucesso.
+  const result = runWrapper(scriptPath, "RAVI_JOBS_DEADLINE_MS=0 sleep 3; printf ok", {
+    detachAfterMs: 300,
+    env: { RAVI_JOBS_DEADLINE_MS: "1000" },
+  });
+  const id = detachedJobId(result.stdout);
+  expect(id).toBeTruthy();
+  trackJob(await waitForJob(id!, (job) => job.pid !== null));
+  const finished = await waitForJob(id!, (job) => job.status === "succeeded" || job.status === "failed", 15_000);
+  expect(finished.status).toBe("succeeded");
+  expect(finished.exitCode).toBe(0);
+}, 30_000);
+
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
@@ -65,6 +80,12 @@ function runWrapper(
     stderr: result.stderr ?? "",
     durationMs: Date.now() - started,
   };
+}
+
+/** Vivo = existe e não é zumbi (um zumbi já morreu; só falta o pai colhê-lo). */
+function processAlive(pid: number): boolean {
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
 }
 
 function jobsForSession(): JobRecord[] {
@@ -272,26 +293,8 @@ describe("detach kill escalation", () => {
     expect(killed.status).toBe("killed");
     // O comando ignorava TERM: sem o KILL ao grupo dele ele ficaria órfão e vivo.
     const deadline = Date.now() + 5_000;
-    while (
-      Date.now() < deadline &&
-      (() => {
-        try {
-          process.kill(cmdPid, 0);
-          return true;
-        } catch {
-          return false;
-        }
-      })()
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    let alive = true;
-    try {
-      process.kill(cmdPid, 0);
-    } catch {
-      // no-cause: ESRCH is the expected answer for a dead command.
-      alive = false;
-    }
+    while (Date.now() < deadline && processAlive(cmdPid)) await new Promise((resolve) => setTimeout(resolve, 100));
+    const alive = processAlive(cmdPid);
     expect(alive).toBe(false);
     expect(existsSync(`${registered.logPath}.exit`)).toBe(true);
   }, 40_000);
@@ -314,32 +317,19 @@ describe("detach cancel waits for the whole group", () => {
     while (!existsSync(exitFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(existsSync(exitFile)).toBe(true);
     const workerPid = Number.parseInt(readFileSync(workerFile, "utf8").trim(), 10);
-    let alive = true;
-    try {
-      process.kill(workerPid, 0);
-    } catch {
-      // no-cause: ESRCH is the expected answer for a dead worker.
-      alive = false;
-    }
+    const alive = processAlive(workerPid);
     // O exit só existe depois de o grupo inteiro sumir: o worker já está morto neste instante.
     expect(alive).toBe(false);
   }, 40_000);
 });
 
 describe("detach deadline: lifecycle owner", () => {
-  function pidAlive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      // no-cause: kill -0 only tests liveness; ESRCH is the expected answer here.
-      return false;
-    }
-  }
-
   it("the natural exit survives a runner that resumes long after the command finished", async () => {
     const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 1.5; exit 37", { detachAfterMs: 300 });
+    const result = runWrapper(scriptPath, "sleep 1; exit 37", {
+      detachAfterMs: 300,
+      env: { RAVI_JOBS_DEADLINE_MS: "2500" },
+    });
     const id = detachedJobId(result.stdout);
     expect(id).toBeTruthy();
     const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
@@ -347,7 +337,7 @@ describe("detach deadline: lifecycle owner", () => {
     // Runner parado: o comando termina e grava o exit natural sem ser colhido; o
     // aviso de prazo chega junto com a retomada, na ordem do escalonamento ruim.
     process.kill(runnerPid, "SIGSTOP");
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    await new Promise((resolve) => setTimeout(resolve, 3_800));
     process.kill(runnerPid, "SIGCONT");
     const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
     expect(finished.exitCode).toBe(37);
@@ -467,7 +457,7 @@ describe("detach deadline: lifecycle owner", () => {
     expect(finished.exitCode).toBe(124);
     const workerPid = Number.parseInt(readFileSync(workerFile, "utf8").trim(), 10);
     // O job só fecha depois de o grupo inteiro sumir: o worker que ignorava TERM morreu por KILL.
-    expect(pidAlive(workerPid)).toBe(false);
+    expect(processAlive(workerPid)).toBe(false);
   }, 40_000);
 
   it("reports a known lower bound of CPU for the command that was killed", async () => {
@@ -532,16 +522,6 @@ describe("detach deadline: lifecycle owner", () => {
 });
 
 describe("detach deadline", () => {
-  function pidAlive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      // no-cause: kill -0 only tests liveness; ESRCH is the expected answer here.
-      return false;
-    }
-  }
-
   it("kills the command group at the deadline and closes the job failed with DEADLINE_EXCEEDED, never exit 0", async () => {
     const dir = tempDir("ravi-deadline-");
     const pidFile = join(dir, "child.pid");
@@ -571,10 +551,10 @@ describe("detach deadline", () => {
 
     // O grupo inteiro morreu: nem o shell do comando nem o `sleep` ficam para trás.
     const childPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
-    expect(pidAlive(childPid)).toBe(false);
+    expect(processAlive(childPid)).toBe(false);
     // O neto (`sleep 60`) só morre se o sinal alcançou o GRUPO, não só o pid do shell.
     const grandchildPid = Number.parseInt(readFileSync(grandchildFile, "utf8").trim(), 10);
-    expect(pidAlive(grandchildPid)).toBe(false);
+    expect(processAlive(grandchildPid)).toBe(false);
   }, 30_000);
 
   it("takes the deadline from a RAVI_JOBS_DEADLINE_MS prefix on the command, which is all an agent can reach", async () => {

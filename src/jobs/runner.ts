@@ -395,11 +395,15 @@ export function buildJobOutcomeSummary(job: JobRecord, tailChars = JOB_RESULT_TA
       : "";
   // Prazo estourado: o motivo vem do marcador do runner, nunca de exit 0.
   const deadline = readJobDeadlineState(job.logPath);
+  const groupLine = deadline?.survivors
+    ? "NÃO foi possível encerrar todo o grupo: ainda restam processos vivos depois do KILL (confira com ps)."
+    : "o comando e o grupo de processos dele foram encerrados (processo que abriu outra sessão fica fora do grupo).";
+  const cpuLine = deadline?.cpu
+    ? ` CPU dos processos vivos do grupo no prazo (soma): ${Number.parseFloat(deadline.cpu)} s.`
+    : " CPU não medida.";
   const deadlineLine = deadline
-    ? `\nDEADLINE_EXCEEDED: o job passou do prazo de ${Math.round(deadline.deadlineMs / 1000)} s (contado a partir do limiar de destaque); o comando e o grupo de processos dele foram encerrados` +
-      " (processo que abriu outra sessão fica fora do grupo)." +
-      `${deadline.survivors ? " Ainda restam processos do grupo vivos depois do KILL: confira com ps." : ""}` +
-      `${deadline.cpu && Number.parseFloat(deadline.cpu) > 0 ? ` CPU dos processos vivos do grupo no prazo (soma): ${deadline.cpu} s.` : " CPU não medida."} ` +
+    ? `\nDEADLINE_EXCEEDED: o job passou do prazo de ${Math.round(deadline.deadlineMs / 1000)} s (contado a partir do limiar de destaque); ${groupLine}` +
+      `${cpuLine} ` +
       "Procure o motivo no log (laço sem saída, erro de sintaxe, espera que não termina) antes de repetir; para um job legítimo mais longo, prefixe o comando com RAVI_JOBS_DEADLINE_MS=<ms> (0 desliga o prazo)."
     : "";
   const tail = readJobTail(job.logPath, tailChars);
