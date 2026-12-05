@@ -3306,6 +3306,27 @@ describe("thread command remote relay", () => {
     expect(JSON.stringify(remote?.envelope())).not.toContain("PRIVATE_MODEL_TOKEN_798");
   });
 
+  it.each([
+    ["THREAD_NO_SLACK_SURFACE", "no Slack chat to open it in", "ravi channels list"],
+    ["THREAD_HOME_NOT_OPERATOR", "only the operator", "their own direct chat"],
+  ])(
+    "relays %s with local copy, not the daemon's text that names agents and connections",
+    async (code, message, next) => {
+      const remote = await relay(
+        "sessions create-thread",
+        new ContractError("sessions create-thread", code, "Agent PRIVATE_AGENT_798 on connection PRIVATE_CONN_798", 1, {
+          ...errorDiagnostic("Agent PRIVATE_AGENT_798 on connection PRIVATE_CONN_798", {
+            operation: "sessions create-thread",
+          }),
+          ...{},
+        }),
+      );
+      expect(remote?.message).toContain(message);
+      expect(remote?.details.suggestedAction).toContain(next);
+      expect(remote?.message).not.toContain("PRIVATE_AGENT_798");
+    },
+  );
+
   it("relays a reused idempotency key with local copy that says what to do instead", async () => {
     const remote = await relay(
       "sessions create-thread",

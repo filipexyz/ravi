@@ -3154,6 +3154,31 @@ describe("SessionCommands attach hints", () => {
     expectNothingCreated();
   });
 
+  it("refuses the home for a session the asking turn does not belong to (--session pointing at another session with no Slack chat)", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    // The turn is the operator's WhatsApp DM in luis-dm; the command targets another root session with no Slack chat.
+    resolvedSession = {
+      sessionKey: "agent:dev:whatsapp:dm:other",
+      name: "other-dm",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    } as any;
+
+    await expect(
+      new SessionCommands().createThread(
+        "Pesquisa em background",
+        undefined,
+        undefined,
+        "low",
+        undefined,
+        "other-dm",
+        true,
+      ),
+    ).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
   it("never moves a thread session to the home: a thread with no Slack chat is refused, even for the operator", () => {
     seedWhatsAppOnlySession();
     turnKind = "operator-dm";

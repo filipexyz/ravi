@@ -789,6 +789,17 @@ const THREAD_COMMAND_COPY: Readonly<Record<string, { message: string; suggestedA
     suggestedAction:
       "Reuse the same message and options to get the existing request back, or pass a new --idempotency-key for a different thread.",
   },
+  THREAD_NO_SLACK_SURFACE: {
+    message:
+      "Thread was not created: there is no Slack chat to open it in (no Slack chat on this session, no Slack DM of the operator on the agent's main session, or a disabled Slack connection).",
+    suggestedAction:
+      "Ask from a Slack chat of this agent, talk to the agent once in your own Slack DM, or check the Slack connection with: ravi channels list",
+  },
+  THREAD_HOME_NOT_OPERATOR: {
+    message:
+      "Thread was not created: only the operator, in their own direct chat, can open a Slack thread from a chat outside Slack.",
+    suggestedAction: "Ask the operator to request it from their own direct chat, or from Slack.",
+  },
   THREAD_NOT_THREAD_CHILD: {
     message: "This command is available only inside a Slack thread child session.",
     suggestedAction: "Run it from the Slack thread's own session, or pass --session <thread session>",
