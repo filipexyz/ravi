@@ -92,6 +92,8 @@ export interface StartRuntimeSessionOptions {
     reason: string;
     /** The surface of the turn the runtime cut, so the restart notice reaches only that surface. */
     cutSource?: RuntimeLaunchPrompt["source"];
+    /** The tool that was running when the runtime cut the turn. */
+    cutToolName?: string;
   }): void | Promise<void>;
   onToolBarrierReleased?(sessionName: string): void | Promise<void>;
   /**
@@ -574,6 +576,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         defaultRuntimeProviderId: DEFAULT_RUNTIME_PROVIDER_ID,
         streamingSessions,
         stashedMessages,
+        restartNotices: options.restartNotices,
         safeEmit,
         drainPendingStarts,
         restartStashedSession,

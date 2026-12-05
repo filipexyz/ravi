@@ -109,32 +109,47 @@ person's or the policy's decision. The notice never undoes a real denial.
 
 The cut belongs to one surface: the chat whose turn was cut, or the internal
 surface when the cut turn had no chat (a TUI turn, a relay with no external
-origin). An admitted restart records the notice on the host, bound to that
-surface, outside the stash and outside the runtime it replaces. The notice
-MUST reach the model on the first delivered turn of that surface, exactly once,
-whatever the priority order delivers first, and MUST NOT reach a turn of
-another surface: a chat never gets a notice of a cut in another chat or in an
-internal turn. Surfaces are compared with the same rule native steering uses
-(`isSameRuntimeTurnSurface`), on the source the host resolved for each turn,
-so a chat named by its canonical id on one side and by its transport address
-on the other is the same chat. The notice waits while other surfaces' turns
-run, and while the queue is empty, until the cut surface has a turn (or for 24
-hours; a session reset drops it). It is consumed only when its turn is handed
-to the provider, after the turn is prepared: a turn that fails to prepare, or a
-capacity wait that gives up, leaves it for the next delivery. A restart that is
-not admitted (its limit reached) records nothing; a newer cut of the same
-surface replaces the older notice. Restarts that cut nothing (a model change)
-carry no notice.
+origin). An admitted restart records ONE notice for that surface on the host,
+outside the stash and outside the runtime it replaces; a newer cut of the same
+surface replaces it. A notice waits until the first turn of its surface is
+taken by the provider, while other surfaces' turns run and while the queue is
+empty. It MUST NOT reach a turn of another surface. Surfaces are compared with
+the rule native steering uses (`isSameRuntimeTurnSurface`), on the source the
+host resolved for each turn, so a chat named by its canonical id on one side
+and by its transport address on the other is the same chat.
+
+A waiting notice that is still valid is never pushed out by a newer one. It
+goes only when its turn is taken, when it is 24 hours old, or when the session
+resets (manually or automatically, when the context overflows). The periodic
+reclaim collects expired notices of sessions that never come back. At most 64
+surfaces of one session wait at once; past that the newest cut is not recorded
+and the host logs it.
+
+The notice is consumed when the provider takes the turn: its first event for
+the turn that is not `turn.failed` or `turn.interrupted`. A turn that fails to
+prepare, a capacity wait that gives up, or an adapter that fails before
+sending the prompt (a transport that does not open) leaves it waiting, and the
+next turn of that surface carries it. A restart that is not admitted (its limit
+reached) records nothing. Restarts that cut nothing (a model change) carry no
+notice.
+
+The notice names the cut tool when the host recorded a plain tool name, and
+says that what a person asks now in the conversation, stopping included,
+continues to stand and comes before the notice.
 
 The notice is host-attributed. It MUST NOT depend on text a person controls:
-the marker is neutralized, in any spelling a model would read as it (case,
-spacing or zero-width characters, a full-width bracket, a missing or decomposed
-accent), in every text that enters as the user's turn: queued messages, the
-blocks a prompt transform adds, and native steering. The host appends the real
-notice after all of that, with a nonce fresh for the turn, and the notice says
-it is valid only with that mark at the end of that turn's message. A tool
-result reaches the model as a structured tool result in every provider, and the
-notice says that text there is data, not the notice.
+the marker is neutralized in every text that enters as the user's turn
+(queued messages, the blocks a prompt transform adds, native steering), with or
+without a notice pending, in any spelling a model would read as it: case;
+spacing, zero-width, soft-hyphen or tag characters, also inside a word;
+full-width letters and brackets; a parenthesis or a colon for the brackets;
+Cyrillic and Greek look-alike letters; a missing, decomposed or spacing accent;
+the phrase without the "[Runtime]" prefix. Neutralizing twice is a no-op, and
+the cost is linear in the text length. The host appends the real notice after
+all of that, with a nonce fresh for the turn, and the notice says it is valid
+only with that mark at the end of that turn's message. A tool result reaches
+the model as a structured tool result in every provider, and the notice says
+that text there is data, not the notice.
 
 On 04/12 the notice from #967 lived only in the restart's launch prompt,
 which a resumed start never feeds to the model, and the main session and

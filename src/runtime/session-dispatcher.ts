@@ -126,7 +126,9 @@ import {
 } from "./session-launcher.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
+  dropRuntimeRestartNotices,
   neutralizeForgedRuntimeNotice,
+  pruneExpiredRuntimeRestartNotices,
   recordRuntimeRestartNotice,
   type RuntimeRestartNotices,
 } from "./restart-notice.js";
@@ -747,8 +749,8 @@ export class RuntimeSessionDispatcher {
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
     // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing.
     if (isSessionResetAbort(abortReason)) {
-      if (identity.sessionName) this.restartNotices.delete(identity.sessionName);
-      if (resolved) this.restartNotices.delete(resolved.name);
+      if (identity.sessionName) dropRuntimeRestartNotices(this.restartNotices, identity.sessionName);
+      if (resolved) dropRuntimeRestartNotices(this.restartNotices, resolved.name);
     }
     const allNames = [...this.streamingSessions.keys()];
     log.info("abortSession called", {
@@ -2108,8 +2110,8 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         drainPendingStarts: () => this.drainPendingStarts(),
-        restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource }) =>
-          this.restartStashedSession(stashedSessionName, reason, { cutSource }),
+        restartStashedSession: ({ sessionName: stashedSessionName, reason, cutSource, cutToolName }) =>
+          this.restartStashedSession(stashedSessionName, reason, { cutSource, cutToolName }),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
         holdForRuntimeCredential: ({ sessionName: heldSessionName, selection, userPrompt }) =>
           this.credentialWaiter.arm(heldSessionName, selection, { userPrompt }),
@@ -2463,7 +2465,7 @@ export class RuntimeSessionDispatcher {
   private async restartStashedSession(
     sessionName: string,
     reason: string,
-    options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"] } = {},
+    options: { retainReleasedSlot?: boolean; cutSource?: RuntimeLaunchPrompt["source"]; cutToolName?: string } = {},
   ): Promise<void> {
     const stashed = this.stashedMessages.get(sessionName);
     if (!stashed || stashed.length === 0) {
@@ -2670,7 +2672,9 @@ export class RuntimeSessionDispatcher {
 
     // Admitted (a suppressed restart records nothing): the notice waits, bound to the cut surface, for the
     // first delivered turn of that surface, whichever runtime delivers it.
-    recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource);
+    recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource, {
+      cutToolName: options.cutToolName,
+    });
     await this.startStreamingSession(sessionName, prompt, {
       retainReleasedSlot: options.retainReleasedSlot ?? true,
     });
@@ -2749,6 +2753,8 @@ export class RuntimeSessionDispatcher {
   } {
     const idleEvicted: string[] = [];
     const stuckReleased: string[] = [];
+    // A notice whose session never comes back expires here, not only when its session runs again.
+    pruneExpiredRuntimeRestartNotices(this.restartNotices, now);
     const idleTtlMs = this.idleSessionTtlMs();
     const stuckAfterMs = this.turnInactivityMs();
 
@@ -2816,6 +2822,7 @@ export class RuntimeSessionDispatcher {
           // hand the slot to other waiting starts; draining is idempotent.
           void this.restartStashedSession(sessionName, STUCK_SESSION_RECLAIM_REASON, {
             cutSource: session.currentSource,
+            cutToolName: session.currentToolName,
           })
             .catch((error) => {
               log.error("Could not restart a reclaimed session to deliver its queued prompts", {
@@ -3779,9 +3786,17 @@ export function runtimeModelBrokerRouteRequiresRestart(
   );
 }
 
-/** Abort reasons of a session reset (`cli_session_reset`, `slash_reset`, `prompt_too_long_reset`, ...). */
+/** The abort reasons of a session reset: the history is gone, so is a notice waiting to describe it. */
+const SESSION_RESET_ABORT_REASONS: ReadonlySet<string> = new Set([
+  "slash_reset",
+  "cli_session_reset",
+  "cli_agent_session_reset",
+  "cli_interactive_session_reset",
+  "prompt_too_long_reset",
+]);
+
 export function isSessionResetAbort(reason: string): boolean {
-  return reason === "slash_reset" || reason.endsWith("_reset");
+  return SESSION_RESET_ABORT_REASONS.has(reason);
 }
 
 export function fenceRuntimeNativeSteerInput(

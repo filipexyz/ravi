@@ -17,7 +17,6 @@ import type { MessageActorMetadata, RaviCommandPromptMetadata, RuntimeLaunchProm
 import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
 import type { RuntimePromptMessage } from "./types.js";
 import {
-  consumeRuntimeRestartNotice,
   findRuntimeRestartNotice,
   neutralizeForgedRuntimeNotice,
   type PendingRuntimeRestartNotice,
@@ -1264,9 +1263,12 @@ export async function* createRuntimeMessageGenerator({
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
       settlePromptTransform(sessionName, promptTransform, "commit");
-      // Consumed only here, once the turn is prepared and handed over: a turn that failed to prepare, or a
-      // capacity wait that gave up, leaves the notice for the next delivery of the same surface.
-      if (restartNotice) consumeRuntimeRestartNotice(restartNotices, sessionName, restartNotice);
+      // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
+      // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
+      // a capacity wait that gives up, or an adapter that fails before sending leaves it waiting.
+      session.restartNoticeInFlight = restartNotice
+        ? { notices: restartNotices, sessionName, notice: restartNotice }
+        : undefined;
       yield {
         type: "user" as const,
         message: { role: "user" as const, content: promptContent },
@@ -1283,6 +1285,7 @@ export async function* createRuntimeMessageGenerator({
       };
       await turnCompleted;
     } finally {
+      session.restartNoticeInFlight = undefined;
       endTurn();
     }
 

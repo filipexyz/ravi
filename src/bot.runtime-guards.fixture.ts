@@ -1944,6 +1944,99 @@ describe("RaviBot runtime guards", () => {
       expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
     });
 
+  it("drops a waiting restart notice when the session resets itself because its context overflowed", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const sessionKey = "agent:main:restart-notice-auto-reset";
+    const chatA = attachOutputForSession(sessionKey);
+    const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-b" };
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      interrupt: async () => {},
+      events: (async function* () {
+        const { value } = await request.prompt.next();
+        prompts.push(String(value?.message.content ?? ""));
+        yield { type: "assistant.message", text: prompts.length === 1 ? "Prompt is too long" : "ok" };
+        yield { type: "turn.complete", providerSessionId: "auto-reset", usage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    });
+    // Chat A was cut; chat B's turn runs first and overflows the context, so the session resets itself.
+    host.stashedMessages.set(sessionKey, [
+      createQueuedRuntimeUserMessage({ ...makePrompt("B antes do reset", chatB), _agentId: "main" }),
+    ]);
+    await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+    await waitFor(() => emittedEvents.some((entry) => String(entry.data?.text ?? "").includes("Sessão resetada")));
+    await waitFor(() => !host.streamingSessions.has(sessionKey));
+    expect(prompts[0]).toContain("B antes do reset");
+    expect(prompts[0]).not.toContain("[Runtime] Ninguém recusou nada");
+    expect(host.restartNotices.has(sessionKey)).toBe(false);
+    // The first prompt of the new history does not describe a cut of the history that was erased.
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A depois do reset", chatA));
+    await waitFor(() => prompts.length === 2);
+    expect(prompts[1]).toContain("A depois do reset");
+    expect(prompts[1]).not.toContain("[Runtime] Ninguém recusou nada");
+  });
+
+  it("keeps a restart notice for its chat through other chats' turns and a provider that fails before taking the turn", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const sessionKey = "agent:main:restart-notice-host";
+    const chatA = attachOutputForSession(sessionKey);
+    const other = (index: number) => ({
+      ...chatA,
+      canonicalChatId: undefined,
+      chatId: `restart-notice-other-${index}`,
+    });
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    let failBeforeTaking = 0;
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      interrupt: async () => {},
+      events: (async function* () {
+        const { value } = await request.prompt.next();
+        prompts.push(String(value?.message.content ?? ""));
+        if (failBeforeTaking > 0) {
+          // What an adapter does when its transport cannot take the prompt: the turn fails, nothing ran.
+          failBeforeTaking--;
+          yield { type: "turn.failed", error: "transport offline", recoverable: false, failureKind: "transport" };
+          return;
+        }
+        yield { type: "assistant.message", text: "ok" };
+        yield { type: "turn.complete", providerSessionId: "host", usage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    });
+    const settled = async (count: number) => {
+      await waitFor(() => prompts.length === count && !host.streamingSessions.has(sessionKey));
+    };
+    // Nine chats are cut in turn, A first; each restart delivers another chat's waiting message.
+    for (let index = 0; index < 9; index++) {
+      host.stashedMessages.set(sessionKey, [
+        createQueuedRuntimeUserMessage({ ...makePrompt(`outro chat ${index}`, other(index + 100)), _agentId: "main" }),
+      ]);
+      await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", {
+        cutSource: index === 0 ? chatA : other(index),
+      });
+      await settled(index + 1);
+      expect(prompts[index]).not.toContain("[Runtime] Ninguém recusou nada");
+    }
+    // A comes back; its provider fails before taking the turn: the notice was written but not consumed.
+    failBeforeTaking = 1;
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A voltou", chatA));
+    await settled(10);
+    expect(prompts[9]).toContain("[Runtime] Ninguém recusou nada");
+    // The next turn the provider takes carries it, once; the one after does not.
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A de novo", chatA));
+    await settled(11);
+    expect(prompts[10]).toContain("A de novo");
+    expect(prompts[10].split("[Runtime] Ninguém recusou nada").length - 1).toBe(1);
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A outra vez", chatA));
+    await settled(12);
+    expect(prompts[11]).not.toContain("[Runtime] Ninguém recusou nada");
+  });
+
   it("suppresses recoverable abort failures from explicit internal aborts", async () => {
     const sessionKey = "agent:main:explicit-abort-no-outbound";
     let releaseFailure: (() => void) | undefined;
