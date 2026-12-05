@@ -266,4 +266,21 @@ describe("claudeCodeLoadsWorkspaceInstructions (one copy per call for Claude)", 
     writeFileSync(join(harmless, ".claude", "settings.json"), JSON.stringify({ permissions: { deny: [] } }));
     expect(claudeCodeLoadsWorkspaceInstructions(harmless, carried(harmless))).toBe(true);
   });
+
+  it("is false when managed settings exclude it or carry a drop-in directory Ravi does not read", () => {
+    const cwd = bridged();
+    const policy = mkdtempSync(join(tmpdir(), "ravi-managed-"));
+    const file = join(policy, "managed-settings.json");
+    writeFileSync(file, JSON.stringify({ claudeMdExcludes: ["**/AGENTS.md"] }));
+    expect(claudeCodeLoadsWorkspaceInstructions(cwd, carried(cwd), { files: [file], dropInDirs: [] })).toBe(false);
+
+    writeFileSync(file, JSON.stringify({ permissions: {} }));
+    expect(claudeCodeLoadsWorkspaceInstructions(cwd, carried(cwd), { files: [file], dropInDirs: [] })).toBe(true);
+
+    const dropIn = join(policy, "managed-settings.d");
+    mkdirSync(dropIn);
+    expect(claudeCodeLoadsWorkspaceInstructions(cwd, carried(cwd), { files: [file], dropInDirs: [dropIn] })).toBe(
+      false,
+    );
+  });
 });

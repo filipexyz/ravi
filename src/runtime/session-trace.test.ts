@@ -1210,12 +1210,16 @@ describe("runtime session trace instrumentation", () => {
     });
   }
 
-  for (const [reads, sources] of [
-    [true, ["project"]],
-    [true, ["user"]],
-    [false, ["project"]],
+  for (const [reads, sources, remote] of [
+    [true, ["project"], undefined],
+    [true, ["user"], undefined],
+    [true, ["user", "project"], undefined],
+    [true, ["project"], "vm-remote"],
+    [true, ["project"], "worker:w1"],
+    [false, ["project"], undefined],
   ] as const) {
-    it(`a runtime that ${reads ? "reads" : "does not read"} project instructions with ${sources.join(",")} settings gets Ravi's copy ${reads && (sources as readonly string[]).includes("project") ? "left out" : "in"}`, async () => {
+    const leftOut = reads && sources.length === 1 && sources[0] === "project" && remote === undefined;
+    it(`a runtime that ${reads ? "reads" : "does not read"} project instructions with ${sources.join(",")} settings${remote ? ` on ${remote}` : ""} gets Ravi's copy ${leftOut ? "left out" : "in"}`, async () => {
       const cwd = stateDir ?? "/tmp";
       writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nNative marker 51c9.\n");
       rmSync(join(cwd, "CLAUDE.md"), { force: true });
@@ -1225,6 +1229,7 @@ describe("runtime session trace instrumentation", () => {
       const providerCapabilities: RuntimeCapabilities = {
         ...capabilities,
         systemPrompt: { ...capabilities.systemPrompt, ...(reads ? { readsProjectInstructions: true } : {}) },
+        supportsRemoteSpawn: true,
       };
       const provider: SessionRuntimeProvider = {
         id: PROVIDER,
@@ -1232,11 +1237,11 @@ describe("runtime session trace instrumentation", () => {
         startSession: () => makeRuntimeSession([]),
       };
       const { runtimeRequest } = await buildRuntimeStartRequest({
-        runId: `run-native-${reads}-${sources.join("")}`,
+        runId: `run-native-${reads}-${sources.join("")}-${remote ?? "local"}`,
         sessionName: SESSION_NAME,
         prompt: { prompt: "oi", source },
         session: makeSession(),
-        agent: makeAgent({ settingSources: [...sources] }),
+        agent: makeAgent({ settingSources: [...sources], ...(remote ? { remote } : {}) }),
         runtimeProviderId: PROVIDER,
         runtimeProvider: provider,
         runtimeCapabilities: providerCapabilities,
@@ -1258,7 +1263,6 @@ describe("runtime session trace instrumentation", () => {
         crashRecovery,
       });
 
-      const leftOut = reads && (sources as readonly string[]).includes("project");
       expect(runtimeRequest.systemPromptAppend.includes("Native marker 51c9.")).toBe(!leftOut);
       expect(runtimeRequest.systemPromptAppend).toContain("## Workspace Instructions");
       streaming.done = true;

@@ -8,7 +8,6 @@ import {
   readFileSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readRegularFileSync } from "../fs/safe-realpath.js";
@@ -263,16 +262,11 @@ export async function loadAgentWorkspaceInstructions(cwd: string): Promise<Agent
 /** Claude Code skips a CLAUDE.md (or an imported file) over this size (2.1.3xx, read from the shipped binary). */
 export const CLAUDE_MEMORY_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
-/** Settings files that can carry `claudeMdExcludes` for a Ravi session (setting source `project` plus managed policy). */
-function claudeSettingsFilesThatCanExclude(cwd: string): string[] {
-  return [
-    join(cwd, ".claude", "settings.json"),
-    join(cwd, ".claude", "settings.local.json"),
-    "/Library/Application Support/ClaudeCode/managed-settings.json",
-    "/etc/claude-code/managed-settings.json",
-    join(homedir(), ".claude", "managed-settings.json"),
-  ];
-}
+/** Managed (policy) settings Claude Code reads on macOS and Linux, files and drop-in directories. */
+export const CLAUDE_MANAGED_SETTINGS = {
+  files: ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"],
+  dropInDirs: ["/Library/Application Support/ClaudeCode/managed-settings.d", "/etc/claude-code/managed-settings.d"],
+};
 
 /**
  * Whether Claude Code, reading the workspace on its own (setting source `project`), loads the very file Ravi would
@@ -283,14 +277,25 @@ function claudeSettingsFilesThatCanExclude(cwd: string): string[] {
  * settings file Claude Code reads names `claudeMdExcludes` (it could leave AGENTS.md out). In any other case Ravi
  * keeps its copy: the instructions may arrive twice, never zero times.
  */
-export function claudeCodeLoadsWorkspaceInstructions(cwd: string, instructions: AgentWorkspaceInstructions): boolean {
+export function claudeCodeLoadsWorkspaceInstructions(
+  cwd: string,
+  instructions: AgentWorkspaceInstructions,
+  managed: { files: readonly string[]; dropInDirs: readonly string[] } = CLAUDE_MANAGED_SETTINGS,
+): boolean {
   const { claudePath, agentsPath } = getAgentInstructionPaths(cwd);
   if (instructions.path !== agentsPath) return false;
   if (!isPlainFileWithin(agentsPath, CLAUDE_MEMORY_FILE_MAX_BYTES)) return false;
   if (!isPlainFileWithin(claudePath, CLAUDE_MEMORY_FILE_MAX_BYTES)) return false;
   const bridge = readPlainFile(claudePath);
   if (bridge === null || !isClaudeCompatibilityBridge(bridge)) return false;
-  for (const settingsPath of claudeSettingsFilesThatCanExclude(cwd)) {
+  // A drop-in directory Ravi does not read may carry an exclude: keep Ravi's copy.
+  if (managed.dropInDirs.some((dir) => existsSync(dir))) return false;
+  const settingsFiles = [
+    join(cwd, ".claude", "settings.json"),
+    join(cwd, ".claude", "settings.local.json"),
+    ...managed.files,
+  ];
+  for (const settingsPath of settingsFiles) {
     if (!existsSync(settingsPath)) continue;
     const raw = readPlainFile(settingsPath);
     if (raw === null) return false;
