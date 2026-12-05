@@ -61,8 +61,40 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
     const value = safeDiagnosticField(source, key);
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) result[key] = value;
   }
+  // A slow-query line (router-db): its duration, the statement method and the src/ call site, each validated, so this
+  // stays a projection of typed instrumentation. The SQL text itself is never printed at this boundary.
+  const ms = safeDiagnosticField(source, "ms");
+  if (typeof ms === "number" && Number.isFinite(ms) && ms >= 0) result.ms = ms;
+  const method = safeDiagnosticField(source, "method");
+  if (typeof method === "string" && /^(run|get|all|values|iterate|exec)$/.test(method)) result.method = method;
+  const at = safeDiagnosticField(source, "at");
+  // A call site is `src/<path>.ts:<line>` inside the package, checked by structure: no `..` or `.` segment, no
+  // control or invisible format character; any other character a file name may hold (letters of any script with their
+  // combining marks, spaces, parentheses, `..` inside a name) is kept. A very long one keeps its tail (file and line)
+  // with a declared cut, the same at every level.
+  const shownAt = callSiteForLog(at);
+  // Redacted like every other printed value: a credential-shaped run inside a path never leaves at any level.
+  if (shownAt !== undefined) result.at = redactDiagnosticText(shownAt);
+  // The lag line's numbers stay; its statements (`topSql`, `topSql1`..) carry SQL text, which this level never prints,
+  // so the line says they were left out instead of reading as "no slow statement".
+  for (const key of ["maxLagMs", "lateTicks", "inFlightCount"] as const) {
+    const value = safeDiagnosticField(source, key);
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) result[key] = value;
+  }
+  if (typeof safeDiagnosticField(source, "topSql") === "string") result.topSql = TOP_SQL_OMITTED_AT_ERROR;
   return result;
 }
+
+/** Whether `at` has the shape `callSiteFromStack` and `callSiteForLog` produce: `src/…/file.ts:line` or its `…` cut form. */
+export function isLogCallSite(at: unknown): at is string {
+  if (typeof at !== "string") return false;
+  if (!/^(?:src\/|…)[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+\.[cm]?[jt]s:\d{1,6}$/u.test(at)) return false;
+  const path = at.slice(0, at.lastIndexOf(":"));
+  return !path.split("/").some((segment) => segment === ".." || segment === ".");
+}
+
+/** What an error-level line prints in place of the statements of a lag report. */
+export const TOP_SQL_OMITTED_AT_ERROR = "omitted at error level (statements are only printed below error)";
 
 class Logger {
   private static globalLevel: LogLevel = "info";
@@ -170,7 +202,9 @@ class Logger {
           k === "rawEventErrors" ||
           k === "line" ||
           k === "chunk" ||
-          k === "sql"
+          k === "sql" ||
+          k === "at" ||
+          /^topSql\d*$/.test(k)
             ? TERMINAL_LONG_VALUE_LIMIT
             : TERMINAL_DEFAULT_VALUE_LIMIT;
         const truncated = val.length > maxLength ? val.slice(0, maxLength - 3) + "..." : val;
@@ -299,3 +333,22 @@ class Logger {
 
 export const logger = new Logger();
 export type { LogLevel, LogContext, Logger, TerminalStream };
+
+/** Longest call site printed whole; past it, the tail (file and line) is kept after a declared cut. */
+export const CALL_SITE_LOG_LIMIT = 600;
+
+/**
+ * The call site as printed on every level, the one function warning and error lines both use: `undefined` when the
+ * value is not a call site (`isLogCallSite`: a `.`/`..` segment, a control, format or separator character), else
+ * whole, or `…` plus its tail when longer than the limit. The cut never splits a code point: a tail that would start on
+ * the second half of a surrogate pair starts one unit later (a lone half failed the check and dropped the whole call
+ * site at error level; Codex review of 7664a3d8, B2).
+ */
+export function callSiteForLog(at: unknown): string | undefined {
+  if (!isLogCallSite(at)) return undefined;
+  if (at.length <= CALL_SITE_LOG_LIMIT) return at;
+  let start = at.length - (CALL_SITE_LOG_LIMIT - 1);
+  const unit = at.charCodeAt(start);
+  if (unit >= 0xdc00 && unit <= 0xdfff) start += 1;
+  return `…${at.slice(start)}`;
+}
