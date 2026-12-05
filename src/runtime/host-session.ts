@@ -231,8 +231,6 @@ export interface RuntimeHostStreamingSession {
   currentTurnYieldContinuationId?: string;
   /** Whether the current provider turn has started at least one tool. Used to block unsafe replay. */
   currentTurnToolStarted?: boolean;
-  /** Whether the current provider turn already materialized output (a visible utterance or generated media). */
-  currentTurnMaterializedOutput?: boolean;
   /**
    * Whether the provider emitted any event for the current physical turn. Until it does, nothing proves the
    * provider received the turn's input, so a newer message that supersedes the turn carries that input with it.
@@ -346,36 +344,6 @@ export interface RuntimeMessageStashOptions {
    * messages are kept and counted in `silentTurnReplays`, so the same input is not re-run forever.
    */
   replaySilentTurn?: boolean;
-}
-
-/**
- * A turn that has had no effect yet on a provider whose interrupt ends the runtime (`host_write_ahead`, Claude
- * Code): no tool started, no output materialized, no input mutated.
- *
- * Interrupting such a turn for a newer message buys nothing. Claude Code answers the interrupt with
- * `error_during_execution`, the host restarts the runtime (`recoverable_interrupt_failure`), and the turn,
- * having left no effect, is kept and re-run first (`keepSupersededTurnWithoutEffects`), as its own cohort,
- * before the message that superseded it. That message still waits for the re-run, now behind a runtime
- * restart, the thinking already spent and, when no provider session was saved yet, a rebuild from the
- * durable history. Letting the turn run to its first tool or its end delivers the message sooner.
- */
-export function turnHasNoEffectYet(
-  session: Pick<
-    RuntimeHostStreamingSession,
-    | "turnActive"
-    | "toolEffectFence"
-    | "currentTurnToolStarted"
-    | "currentTurnInputMutated"
-    | "currentTurnMaterializedOutput"
-  >,
-): boolean {
-  return (
-    session.turnActive === true &&
-    session.toolEffectFence === "host_write_ahead" &&
-    session.currentTurnToolStarted !== true &&
-    session.currentTurnInputMutated !== true &&
-    session.currentTurnMaterializedOutput !== true
-  );
 }
 
 export function stashPendingRuntimeMessages(

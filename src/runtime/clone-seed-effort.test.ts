@@ -110,7 +110,26 @@ function seedPrompt(): RuntimeLaunchPrompt {
 
 describe("a cloned session's seed turn", () => {
   it("runs at low effort", async () => {
-    expect(await firstTurnEffort([seedPrompt()])).toBe(CLONE_SEED_TURN_EFFORT);
+    expect(CLONE_SEED_TURN_EFFORT).toBe("low");
+    expect(await firstTurnEffort([seedPrompt()])).toBe("low");
+  });
+
+  it("gives each turn of the same session its own effort (the seed low, the next turn the session's)", async () => {
+    const session = idleSession([seedPrompt()]);
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "nba-console",
+      session,
+      stashedMessages: new Map(),
+    });
+    cleanups.push(() => void generator.return(undefined));
+    const first = await generator.next();
+    expect((first.value as { runtimeOptions?: { effort?: string } }).runtimeOptions?.effort).toBe("low");
+    session.pendingMessages.push(createQueuedRuntimeUserMessage({ prompt: "oi", source, _agentId: "agent-a" }));
+    const second = generator.next();
+    session.onTurnComplete?.();
+    const next = await second;
+    expect(next.done).toBe(false);
+    expect((next.value as { runtimeOptions?: { effort?: string } }).runtimeOptions?.effort).toBe("xhigh");
   });
 
   it("leaves a person's turn at the session's effort", async () => {

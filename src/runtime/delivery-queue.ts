@@ -13,7 +13,6 @@ import {
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
-  turnHasNoEffectYet,
 } from "./host-session.js";
 import type { MessageActorMetadata, RaviCommandPromptMetadata, RuntimeLaunchPrompt } from "./message-types.js";
 import { combineSessionSurfacePromptContents, resolveRuntimePromptText } from "./session-surface-hint.js";
@@ -779,13 +778,32 @@ export function shouldInterruptRuntimeForIncoming(
   if (barrier === "after_response" || barrier === "after_task") {
     return { interrupt: false, reason: "response" };
   }
-  // A turn with no effect yet would be re-run first after the interrupt's restart, so the newer message
-  // would still wait behind it (see `turnHasNoEffectYet`). It waits for the turn's first tool, where the
-  // turn can be cut without being re-run, or for its end. An explicit stop still cuts it at once.
-  if (barrier !== "immediate_interrupt" && turnHasNoEffectYet(session)) {
-    return { interrupt: false, reason: "no_effect_turn" };
+  // A clone's seed is not cut for a newer message on Claude Code. There the cut ends the runtime; the seed,
+  // having had no effect yet, is re-run first anyway, and once it has a tool the next cut is a second
+  // restart (05/12, `nba-console`: two restarts, 2 min 28 s before the person's message became a turn). The
+  // seed holds no authority and answers one line at low effort, so the message waits for its end and runs
+  // on the resumed provider session. Any other turn, provider or doubt (no provider event yet, a capacity
+  // retry waiting) interrupts as before; an explicit stop always cuts.
+  if (barrier !== "immediate_interrupt" && isRunningClaudeCloneSeedTurn(session)) {
+    return { interrupt: false, reason: "clone_seed_turn" };
   }
   return { interrupt: true, reason: "response" };
+}
+
+/**
+ * The running turn is a clone's seed that Claude Code already took: provider Claude with host-fenced tools,
+ * an event from the provider for this turn, no capacity retry waiting, and every message of the turn a
+ * clone seed (`isCloneSeedRuntimeMessage`). Anything unknown answers false.
+ */
+function isRunningClaudeCloneSeedTurn(session: RuntimeHostStreamingSession): boolean {
+  if (session.queryHandle?.provider !== "claude") return false;
+  if (session.toolEffectFence !== "host_write_ahead") return false;
+  if (session.turnActive !== true || session.currentTurnProviderAcknowledged !== true) return false;
+  if (session.pendingCapacityRetry !== undefined) return false;
+  const ids = new Set(session.currentTurnPendingIds ?? []);
+  if (ids.size === 0) return false;
+  const turnMessages = session.pendingMessages.filter((message) => message.pendingId && ids.has(message.pendingId));
+  return turnMessages.length === ids.size && turnMessages.every(isCloneSeedRuntimeMessage);
 }
 
 function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
@@ -1073,7 +1091,6 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnYieldContinuationId = undefined;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
-      session.currentTurnMaterializedOutput = false;
       session.currentTurnProviderAcknowledged = false;
       session.durableTurnPreparationFailed = false;
       session.turnActive = true;
@@ -1176,7 +1193,6 @@ export async function* createRuntimeMessageGenerator({
     session.turnActive = true;
     session.currentTurnToolStarted = false;
     session.currentTurnInputMutated = false;
-    session.currentTurnMaterializedOutput = false;
     session.currentTurnProviderAcknowledged = false;
     session.durableTurnPreparationFailed = false;
     if (session.idleSessionEvictionTimer) {
@@ -1249,7 +1265,6 @@ export async function* createRuntimeMessageGenerator({
       session.currentTurnSuperseded = false;
       session.currentTurnToolStarted = false;
       session.currentTurnInputMutated = false;
-      session.currentTurnMaterializedOutput = false;
       session.currentTurnProviderAcknowledged = false;
       session.currentTraceTurnId = undefined;
       session.currentTraceTurnStartedAt = undefined;
