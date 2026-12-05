@@ -97,23 +97,21 @@ original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
   `job_continuation_read_only`; a recusa marca o job `failed` com o motivo.
 
 - **Prazo de relógio (05/12).** Um job destacado tem prazo (30 min por padrão,
-  contado a partir do limiar de destaque). O runner é o único dono do ciclo de
-  vida do comando: ele o inicia em sessão própria (`setsid`, ou `perl` como
-  alternativa; sem nenhum dos dois o comando NÃO é iniciado e o job falha com a
-  causa, exit 126), num shell de grupo que grava o exit natural tomando um
-  `claim` atômico (`mkdir`). O timer do prazo, ao vencer, só prevalece se o
-  comando ainda não terminou (um zumbi já terminou) e se toma o mesmo `claim`; assim
-  um exit natural já decidido sempre vence o prazo. Estourado o prazo (ou
-  cancelado o job), o runner mata o grupo INTEIRO (TERM, depois KILL, olhando
-  todo membro não zumbi, não só o líder) e só então grava o exit: 124 no prazo,
-  143/130 no cancelamento, nunca 0. O desfecho `DEADLINE_EXCEEDED` informa o
-  prazo, a CPU dos processos vivos do grupo no instante do prazo (soma de `ps`)
-  e se sobrou processo. O daemon NUNCA sinaliza um grupo lido de arquivo da run
-  (o comando do agente pode escrever ali): `ravi jobs kill` sinaliza só o
-  runner, e quem encerra o grupo do comando é o runner. Limites declarados:
-  processo que abre outra sessão fica fora do grupo. O pré-requisito do
-  lançador (`setsid` ou `perl`) vale também para comando curto, que não passa de
-  limiar nenhum: sem os dois, qualquer comando embrulhado sai com 126.
+  contado a partir do limiar de destaque). O cancelamento (`ravi jobs kill`) NÃO
+  muda: o comando segue no grupo do runner e o daemon sinaliza esse grupo (TERM,
+  depois KILL). O prazo é um watchdog em processo SEPARADO (`--__watchdog`, sessão
+  própria), que só age se o runner ainda não gravou o exit e que toma o mesmo
+  `claim` atômico (`mkdir`) do runner: quem chega primeiro decide, então um exit
+  natural já gravado sempre vence o prazo. Ao vencer, o watchdog grava o marcador
+  `.deadline` e a CPU dos processos vivos do grupo (soma de `ps`), mata o grupo do
+  runner do MESMO modo que o cancelamento (TERM, 5 s, KILL, olhando todo membro
+  que não seja zumbi) e fecha o job com 124 (`DEADLINE_EXCEEDED`), nunca 0. O
+  runner que perde o claim espera o marcador e o fim do watchdog e também grava
+  124. O daemon não lê nenhum pgid de arquivo da run. O prazo exige `setsid` ou
+  `perl` para dar sessão própria ao watchdog: sem os dois o comando NÃO é
+  iniciado (exit 126, com a causa), inclusive comando curto. Limites declarados:
+  processo que abre outra sessão fica fora do grupo; o prazo é do ambiente do
+  runner ou de um prefixo `RAVI_JOBS_DEADLINE_MS=<ms> <comando>` (0 desliga).
 
 ## Interruptores
 

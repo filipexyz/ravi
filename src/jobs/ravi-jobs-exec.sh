@@ -45,6 +45,69 @@ run_cli() {
   fi
 }
 
+# ------------------------------------------------------------------ watchdog (interno)
+#
+# Prazo de relógio do job destacado. Vive num processo SEPARADO do runner e do grupo
+# dele (sessão própria), então sobrevive ao KILL do grupo do comando. Só age se o
+# runner ainda não gravou o exit; toma o `claim` (mkdir atômico) junto com o runner,
+# então um exit natural já decidido sempre vence. Ao vencer, o prazo mata o grupo do
+# runner do MESMO modo que o cancelamento (`ravi jobs kill`): TERM, depois KILL.
+
+if [ "${1:-}" = "--__watchdog" ]; then
+  shift
+  wd_runner_pid=${1:-0}
+  wd_exit=${2:-/dev/null}
+  wd_detach=${3:-/dev/null}
+  wd_job_file=${4:-/dev/null}
+  wd_deadline_ms=${5:-0}
+  wd_total_s=${6:-0}
+
+  sleep "$wd_total_s" &
+  wd_sleep=$!
+  trap 'kill "$wd_sleep" 2>/dev/null; exit 0' TERM
+  wait "$wd_sleep" 2>/dev/null || exit 0
+
+  # O comando já terminou por conta própria: nada a fazer.
+  [ -s "$wd_exit" ] && exit 0
+  kill -s 0 "$wd_runner_pid" 2>/dev/null || exit 0
+  mkdir "$wd_exit.claim" 2>/dev/null || exit 0
+  printf '%s\n' "$wd_deadline_ms" >"$wd_exit.deadline" 2>/dev/null
+
+  wd_group_alive() {
+    # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
+    # O runner (pid == pgid) não conta: ele espera o fim do watchdog; contam os membros do comando.
+    wd_scan=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || return 0
+    printf '%s\n' "$wd_scan" | awk -v g="$wd_runner_pid" '$2 == g && $1 != g && $3 !~ /^Z/ { f = 1 } END { exit !f }'
+  }
+  # CPU dos processos vivos do grupo no instante do prazo (soma de `ps time`).
+  ps -A -o pgid= -o time= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($2, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; t += s } END { printf "%.2f\n", t }' >"$wd_exit.cpu" 2>/dev/null
+
+  kill -s TERM -- "-$wd_runner_pid" 2>/dev/null
+  wd_start=$(date +%s)
+  while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
+    sleep 0.2
+  done
+  if wd_group_alive; then
+    kill -s KILL -- "-$wd_runner_pid" 2>/dev/null
+    wd_start=$(date +%s)
+    while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 3 ]; do
+      sleep 0.2
+    done
+    wd_group_alive && printf '%s\n' 1 >"$wd_exit.survivors" 2>/dev/null
+  fi
+
+  # O runner pode ter morrido no KILL sem gravar o exit: o prazo fecha o job com 124.
+  printf '%s\n' 124 >"$wd_exit.part" 2>/dev/null &&
+    mv "$wd_exit.part" "$wd_exit" 2>/dev/null
+  if [ -e "$wd_detach" ]; then
+    wd_job_id=$(cat "$wd_job_file" 2>/dev/null || true)
+    if [ -n "$wd_job_id" ]; then
+      run_cli jobs finish --id "$wd_job_id" >/dev/null 2>&1 || true
+    fi
+  fi
+  exit 0
+fi
+
 # ------------------------------------------------------------------ runner (interno)
 #
 # Este é o processo que é pai do comando de verdade. Ele é o único que sabe o
@@ -76,70 +139,13 @@ if [ "${1:-}" = "--__runner" ]; then
   # usa para contar o que aconteceu. Capturado, ele espera o filho terminar e
   # grava `128 + n`, que é o código que o próprio shell reportaria.
   runner_signal=0
-  runner_child=''
-  runner_group=0
-  runner_self=$$
-  runner_claim=$runner_exit.claim
-  runner_natural=$runner_exit.natural
-  runner_cmdpid=$runner_exit.cmdpid
-
-  # Um dono só do ciclo de vida: este runner. O comando vive em sessão própria
-  # (setsid; perl como alternativa), então o grupo de processos dele (pgid = pid)
-  # é separado do deste runner. Sem nenhum dos dois não há como supervisionar o
-  # grupo inteiro, e o runner NÃO inicia o comando (falha com a causa). Nada de
-  # `set -m` (falha sem tty no dash).
-  if ! command -v setsid >/dev/null 2>&1 && ! command -v perl >/dev/null 2>&1; then
-    printf '%s\n' "ravi-jobs-exec: sem setsid nem perl: não há como supervisionar e encerrar o grupo de processos do comando, então ele não foi iniciado. Instale um dos dois." >&2
-    printf '%s\n' 126 >"$runner_exit.part" 2>/dev/null && mv "$runner_exit.part" "$runner_exit" 2>/dev/null
-    if [ -e "$runner_detach" ]; then
-      runner_job_id=$(cat "$runner_job_file" 2>/dev/null || true)
-      [ -n "$runner_job_id" ] && run_cli jobs finish --id "$runner_job_id" >/dev/null 2>&1
-    fi
-    exit 126
-  fi
-  runner_group=1
-
-  # Membro vivo do grupo = qualquer processo dele que não seja zumbi.
-  group_alive() {
-    [ -n "$runner_child" ] || return 1
-    # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
-    group_scan=$(ps -A -o pgid= -o stat= 2>/dev/null) || return 0
-    printf '%s\n' "$group_scan" | awk -v g="$runner_child" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'
-  }
-  signal_child() {
-    [ -n "$runner_child" ] || return 0
-    kill -s "$1" -- "-$runner_child" 2>/dev/null
-  }
-  # Mata o grupo inteiro: TERM, espera até 5 s por QUALQUER membro vivo, KILL, e
-  # confere de novo. Sobrevivente depois do KILL fica registrado.
-  # $1 = segundos de espera pelo TERM antes do KILL (padrão 5; no cancelamento 2, para
-  # o KILL chegar ao grupo ANTES do KILL de 5 s do daemon ao runner, que ainda grava o
-  # exit). Medido por relógio, não por iterações: `ps` sob carga demora.
-  kill_group() {
-    signal_child TERM
-    kg_start=$(date +%s)
-    while group_alive && [ $(($(date +%s) - kg_start)) -lt "${1:-5}" ]; do
-      sleep 0.2
-    done
-    if group_alive; then
-      signal_child KILL
-      kg_start=$(date +%s)
-      while group_alive && [ $(($(date +%s) - kg_start)) -lt 3 ]; do
-        sleep 0.2
-      done
-      group_alive && printf '%s\n' 1 >"$runner_exit.survivors" 2>/dev/null
-    fi
-    return 0
-  }
-  # TERM/INT de fora (`ravi jobs kill`, abort): o cancelamento toma o claim (o
-  # exit natural não pode mais vencer) e o runner mata o grupo inteiro.
   trap 'runner_signal=143' TERM
   trap 'runner_signal=130' INT
 
   # Prazo de relógio: comando preso (laço sem saída, espera que nunca termina) não
-  # pode ocupar CPU e uma vaga para sempre. `RAVI_JOBS_DEADLINE_MS=0` desliga. O
-  # prazo conta a partir do limiar de destaque (exportado pelo wrapper), que é
-  # somado, para um prazo curto não matar o caminho síncrono.
+  # pode ocupar CPU e uma vaga para sempre. `RAVI_JOBS_DEADLINE_MS=0` desliga. O prazo
+  # conta a partir do limiar de destaque (exportado pelo wrapper), que é somado, para
+  # um prazo curto não matar o caminho síncrono.
   deadline_ms=${RAVI_JOBS_DEADLINE_MS:-$DEADLINE_MS_DEFAULT}
   # O agente só alcança o comando, não o ambiente do runner: um prefixo
   # `RAVI_JOBS_DEADLINE_MS=<ms> <comando>` troca o prazo deste job (0 desliga).
@@ -156,7 +162,7 @@ if [ "${1:-}" = "--__runner" ]; then
   while case "$deadline_ms" in 0?*) true ;; *) false ;; esac; do
     deadline_ms=${deadline_ms#0}
   done
-  # Teto de 30 dias: um valor maior (ou com 11+ dígitos) vira o teto, nunca o padrão de 30 min.
+  # Teto de 30 dias: um valor maior vira o teto, nunca o padrão de 30 min.
   case "$deadline_ms" in
     ???????????*) deadline_ms=2592000000 ;;
   esac
@@ -165,104 +171,57 @@ if [ "${1:-}" = "--__runner" ]; then
   case "$detach_elapsed_ms" in
     '' | *[!0-9]*) detach_elapsed_ms=0 ;;
   esac
-  rm -rf "$runner_exit.deadline" "$runner_exit.survivors" "$runner_exit.cpu" "$runner_claim" "$runner_natural" "$runner_cmdpid" 2>/dev/null
+  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.survivors" "$runner_exit.cpu" 2>/dev/null
 
-  # O comando roda dentro de um shell de grupo (o líder) que o espera e grava o exit
-  # NATURAL tomando o `claim` (mkdir atômico): quem chega primeiro decide. O pid do
-  # comando fica em `cmdpid` para o timer saber se ele já terminou.
-  inner='sh -c "$1" </dev/null & cmd=$!; printf "%s\n" "$cmd" >"$4.part" && mv "$4.part" "$4"; wait "$cmd"; code=$?; if mkdir "$2" 2>/dev/null; then printf "%s\n" "$code" >"$3.part" && mv "$3.part" "$3"; fi; exit "$code"'
-  if command -v setsid >/dev/null 2>&1; then
-    setsid sh -c "$inner" sh "$runner_command" "$runner_claim" "$runner_natural" "$runner_cmdpid" </dev/null &
-  else
-    perl -MPOSIX -e 'POSIX::setsid() >= 0 or exit 111; exec @ARGV or exit 127' -- \
-      sh -c "$inner" sh "$runner_command" "$runner_claim" "$runner_natural" "$runner_cmdpid" </dev/null &
-  fi
-  runner_child=$!
-
-  # O prazo é decidido pelo TIMER, na hora certa, e não por este runner (que pode
-  # estar atrasado): ao vencer, só prevalece se o comando ainda não terminou
-  # (zumbi = já terminou, o líder atrasado vai gravar o exit natural) e se toma o claim.
-  runner_timer=''
+  wd_pid=''
   if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
+    # O prazo só existe com um lançador que dê sessão própria ao watchdog (setsid ou
+    # perl): sem ele não há como supervisioná-lo fora do grupo que ele precisa matar,
+    # e o comando NÃO é iniciado (falha com a causa).
+    if ! command -v setsid >/dev/null 2>&1 && ! command -v perl >/dev/null 2>&1; then
+      printf '%s\n' "ravi-jobs-exec: sem setsid nem perl: não há como supervisionar o prazo do comando, então ele não foi iniciado. Instale um dos dois ou rode com RAVI_JOBS_DEADLINE_MS=0." >&2
+      printf '%s\n' 126 >"$runner_exit.part" 2>/dev/null && mv "$runner_exit.part" "$runner_exit" 2>/dev/null
+      if [ -e "$runner_detach" ]; then
+        runner_job_id=$(cat "$runner_job_file" 2>/dev/null || true)
+        [ -n "$runner_job_id" ] && run_cli jobs finish --id "$runner_job_id" >/dev/null 2>&1
+      fi
+      exit 126
+    fi
     total_ms=$((deadline_ms + detach_elapsed_ms))
     total_s=$(printf '%d.%03d' $((total_ms / 1000)) $((total_ms % 1000)))
-    (
-      sleep "$total_s" &
-      timer_sleep=$!
-      trap 'kill "$timer_sleep" 2>/dev/null; exit 0' TERM
-      wait "$timer_sleep" 2>/dev/null || exit 0
-      cmd_pid=$(cat "$runner_cmdpid" 2>/dev/null || true)
-      case "$cmd_pid" in
-        '' | *[!0-9]*) ;;
-        *)
-          cmd_state=$(ps -o stat= -p "$cmd_pid" 2>/dev/null || true)
-          # Zumbi ou já sumido: o comando terminou antes do prazo e o líder (atrasado)
-          # é quem grava o exit natural. O prazo não interfere.
-          case "$cmd_state" in
-            Z*) exit 0 ;;
-            # `ps` sem saída: só vale como "já terminou" se o processo realmente sumiu.
-            '') kill -s 0 "$cmd_pid" 2>/dev/null || exit 0 ;;
-          esac
-          ;;
-      esac
-      mkdir "$runner_claim" 2>/dev/null || exit 0
-      printf '%s\n' "$deadline_ms" >"$runner_exit.deadline" 2>/dev/null
-      # CPU dos processos vivos do grupo no instante do prazo (soma de `ps time`).
-      ps -A -o pgid= -o time= 2>/dev/null | awk -v g="$runner_child" '$1 == g { n = split($2, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; t += s } END { printf "%.2f\n", t }' >"$runner_exit.cpu" 2>/dev/null
-      kill_group
-    ) &
-    runner_timer=$!
+    if command -v setsid >/dev/null 2>&1; then
+      setsid "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_s" </dev/null >/dev/null 2>&1 &
+    else
+      perl -MPOSIX -e 'POSIX::setsid() >= 0 or exit 111; exec @ARGV or exit 127' -- \
+        "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_s" </dev/null >/dev/null 2>&1 &
+    fi
+    wd_pid=$!
   fi
 
-  # Espera o líder do grupo. `wait` também volta por TERM/INT capturado: o claim vai
-  # para o cancelamento e o grupo inteiro é morto antes de seguir.
-  while :; do
-    # TERM que chegou antes do `wait`: age já, sem esperar o comando sair.
-    if [ "$runner_signal" -ne 0 ] && [ ! -e "$runner_exit.cancelled" ]; then
-      : >"$runner_exit.cancelled" 2>/dev/null
-      mkdir "$runner_claim" 2>/dev/null || true
-      kill_group 2
-    fi
-    wait "$runner_child"
-    runner_code=$?
-    if [ "$runner_signal" -ne 0 ] && [ ! -e "$runner_exit.cancelled" ]; then
-      : >"$runner_exit.cancelled" 2>/dev/null
-      mkdir "$runner_claim" 2>/dev/null || true
-      kill_group 2
-      continue
-    fi
-    kill -s 0 "$runner_child" 2>/dev/null && continue
-    break
-  done
-  # Claim tomado e nenhum exit natural gravado: o prazo (ou o cancelamento) é o dono
-  # do desfecho, mesmo que o comando tenha saído na brecha entre o claim e o marcador.
-  if [ -n "$runner_timer" ] && [ -d "$runner_claim" ] && [ ! -s "$runner_natural" ] && [ "$runner_signal" -eq 0 ]; then
-    wait "$runner_timer" 2>/dev/null
-  fi
-  # Prazo estourado: o timer ainda pode estar no KILL do grupo; o exit só sai depois.
-  if [ -n "$runner_timer" ]; then
-    if [ -s "$runner_exit.deadline" ]; then
-      wait "$runner_timer" 2>/dev/null
-    else
-      kill "$runner_timer" 2>/dev/null
-    fi
-  fi
-  # Qualquer desfecho que não seja o exit natural não pode deixar membro vivo.
-  if [ -s "$runner_exit.deadline" ] || [ "$runner_signal" -ne 0 ]; then
-    group_alive && kill_group 2
-  fi
+  sh -c "$runner_command" </dev/null
+  runner_code=$?
   [ "$runner_signal" -ne 0 ] && runner_code=$runner_signal
-  if [ -s "$runner_exit.deadline" ]; then
-    runner_code=124
-  elif [ "$runner_signal" -eq 0 ] && [ -s "$runner_natural" ]; then
-    # O exit gravado pelo próprio comando vence qualquer prazo.
-    natural_code=$(cat "$runner_natural" 2>/dev/null || true)
-    case "$natural_code" in
-      '' | *[!0-9]*) ;;
-      *) runner_code=$natural_code ;;
-    esac
+
+  # Disputa do desfecho com o prazo: quem toma o `claim` decide. Se o prazo ganhou
+  # (ou está decidindo agora), o runner espera o marcador e o fim do watchdog, e o
+  # desfecho é 124; se o runner ganhou, o watchdog nunca age.
+  if [ -n "$wd_pid" ]; then
+    if mkdir "$runner_exit.claim" 2>/dev/null; then
+      kill "$wd_pid" 2>/dev/null
+    else
+      i=0
+      while [ ! -s "$runner_exit.deadline" ] && [ "$i" -lt 10 ]; do
+        sleep 0.2
+        i=$((i + 1))
+      done
+      if [ -s "$runner_exit.deadline" ]; then
+        wait "$wd_pid" 2>/dev/null
+        runner_code=124
+      else
+        kill "$wd_pid" 2>/dev/null
+      fi
+    fi
   fi
-  rm -f "$runner_exit.cancelled" 2>/dev/null
 
   # Escrita atômica: quem lê o estado nunca pega um arquivo pela metade.
   printf '%s\n' "$runner_code" >"$runner_exit.part" 2>/dev/null &&
@@ -393,20 +352,6 @@ wait "$child_pid"
 status=$?
 kill "$timer_pid" 2>/dev/null || true
 timer_pid=''
-
-# Um caminho só para "o comando já terminou": se o runner já gravou o exit, ele é a
-# verdade, tenha o timer de destaque disparado antes, depois ou junto. O exit é
-# lido ANTES de apagar o diretório (depois, o arquivo some e a leitura devolveria
-# 0, e um 124 gravado viraria sucesso).
-if [ -s "$exit_file" ]; then
-  finished_exit=$(cat "$exit_file" 2>/dev/null || true)
-  case "$finished_exit" in
-    '' | *[!0-9]*) finished_exit=$status ;;
-  esac
-  cat "$log" 2>/dev/null
-  rm -rf "$run_dir" 2>/dev/null || true
-  exit "$finished_exit"
-fi
 
 if [ "$timed_out" -eq 0 ]; then
   # Caminho rápido: indistinguível de rodar o comando solto. O diretório de

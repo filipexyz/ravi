@@ -273,140 +273,116 @@ describe("detach kill path", () => {
   }, 25_000);
 });
 
-describe("detach kill escalation", () => {
-  it("kills a command that ignores TERM, and the runner still writes the exit file", async () => {
-    const dir = tempDir("ravi-killesc-");
-    const pidFile = join(dir, "cmd.pid");
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, `echo $$ > ${pidFile}; trap '' TERM; while :; do sleep 0.2; done`, {
-      detachAfterMs: 300,
-    });
+describe("detach deadline", () => {
+  async function runDetached(command: string, options: { env?: Record<string, string>; detachAfterMs?: number } = {}) {
+    const scriptPath = scriptPathFor(options.detachAfterMs ?? 300);
+    const result = runWrapper(scriptPath, command, { detachAfterMs: options.detachAfterMs ?? 300, env: options.env });
     const id = detachedJobId(result.stdout);
     expect(id).toBeTruthy();
     const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const cmdPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+    return { id: id!, registered };
+  }
 
-    const runner = new JobsRunner({ notifySession: async () => undefined });
-    expect(await runner.killJob(id!)).toBe(true);
+  async function settled(id: string, timeoutMs = 25_000): Promise<JobRecord> {
+    return waitForJob(
+      id,
+      (job) => job.status === "failed" || job.status === "succeeded" || job.status === "killed",
+      timeoutMs,
+    );
+  }
 
-    const killed = await waitForJob(id!, (job) => job.status === "killed" || job.status === "failed", 20_000);
-    expect(killed.status).toBe("killed");
-    // O comando ignorava TERM: sem o KILL ao grupo dele ele ficaria órfão e vivo.
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && processAlive(cmdPid)) await new Promise((resolve) => setTimeout(resolve, 100));
-    const alive = processAlive(cmdPid);
-    expect(alive).toBe(false);
-    expect(existsSync(`${registered.logPath}.exit`)).toBe(true);
-  }, 40_000);
-});
-
-describe("detach cancel waits for the whole group", () => {
-  it("writes the exit file only after a worker that ignores TERM is dead", async () => {
-    const dir = tempDir("ravi-cancelwait-");
+  it("kills the whole group at the deadline, closes the job failed/124 with DEADLINE_EXCEEDED and the group CPU, and no worker is left", async () => {
+    const dir = tempDir("ravi-deadline-");
     const workerFile = join(dir, "worker.pid");
-    const scriptPath = scriptPathFor(300);
-    const command = `sh -c 'trap "" TERM; sleep 25' & echo $! > ${workerFile}; trap 'exit 0' TERM; wait`;
-    const result = runWrapper(scriptPath, command, { detachAfterMs: 300 });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const runner = new JobsRunner({ notifySession: async () => undefined });
-    expect(await runner.killJob(id!)).toBe(true);
-    const exitFile = `${registered.logPath}.exit`;
-    const deadline = Date.now() + 20_000;
-    while (!existsSync(exitFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(existsSync(exitFile)).toBe(true);
-    const workerPid = Number.parseInt(readFileSync(workerFile, "utf8").trim(), 10);
-    const alive = processAlive(workerPid);
-    // O exit só existe depois de o grupo inteiro sumir: o worker já está morto neste instante.
-    expect(alive).toBe(false);
-  }, 40_000);
-});
+    const termFile = join(dir, "term.seen");
+    // Laço de CPU, um worker que ignora TERM e um comando que trata TERM com `exit 0`.
+    const command = `sh -c 'trap "" TERM; sleep 25' & echo $! > ${workerFile}; trap 'echo term > ${termFile}; exit 0' TERM; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; sleep 30 & wait`;
+    const { id } = await runDetached(command, { env: { RAVI_JOBS_DEADLINE_MS: "4000" } });
+    const finished = await settled(id);
+    expect(finished.status).toBe("failed");
+    expect(finished.exitCode).toBe(124);
 
-describe("detach deadline: lifecycle owner", () => {
-  it("the natural exit survives a runner that resumes long after the command finished", async () => {
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 1; exit 37", {
-      detachAfterMs: 300,
-      env: { RAVI_JOBS_DEADLINE_MS: "2500" },
-    });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const runnerPid = registered.pid!;
-    // Runner parado: o comando termina e grava o exit natural sem ser colhido; o
-    // aviso de prazo chega junto com a retomada, na ordem do escalonamento ruim.
-    process.kill(runnerPid, "SIGSTOP");
-    await new Promise((resolve) => setTimeout(resolve, 3_800));
-    process.kill(runnerPid, "SIGCONT");
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
+    const deliveries: string[] = [];
+    const runner = new JobsRunner({ notifySession: async (_job, summary) => void deliveries.push(summary) });
+    await runner.handleJobFinished(id);
+    expect(deliveries[0]).toContain("DEADLINE_EXCEEDED");
+    expect(deliveries[0]).toContain("prazo de 4 s");
+    const cpuMatch = deliveries[0]?.match(/\(soma\): ([0-9.]+) s/);
+    expect(cpuMatch).not.toBeNull();
+    expect(Number.parseFloat(cpuMatch?.[1] ?? "0")).toBeGreaterThan(0.3);
+    // O TERM chegou ao comando antes do KILL (encerramento limpo primeiro, como no cancelamento).
+    expect(existsSync(termFile)).toBe(true);
+    // O worker que ignorava TERM morreu por KILL ao grupo, como no cancelamento.
+    const workerPid = Number.parseInt(readFileSync(workerFile, "utf8").trim(), 10);
+    expect(processAlive(workerPid)).toBe(false);
+  }, 60_000);
+
+  it("a command that exits before the deadline keeps its own exit code", async () => {
+    const { id } = await runDetached("sleep 1; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "2500" } });
+    const finished = await settled(id);
     expect(finished.exitCode).toBe(37);
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
     expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
   }, 30_000);
 
   it("a lost claim means the natural exit wins: the deadline never stamps 124 over a command that already decided", async () => {
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 2.2; exit 37", {
-      detachAfterMs: 300,
-      env: { RAVI_JOBS_DEADLINE_MS: "1000" },
-    });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    // Quem grava o exit natural toma o claim primeiro; aqui o claim é tomado por fora para
-    // fixar a ordem "o comando decidiu antes do prazo", sem depender de relógio.
+    const { id, registered } = await runDetached("sleep 2.2; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "1000" } });
+    // Quem decide primeiro toma o claim; aqui ele é tomado por fora para fixar a ordem sem relógio.
     mkdirSync(`${registered.logPath}.exit.claim`);
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
+    const finished = await settled(id);
     expect(finished.exitCode).toBe(37);
     expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
   }, 30_000);
 
-  it("a runner delayed past the deadline cannot turn a late success into a success: the timer decides at the real time", async () => {
-    const scriptPath = scriptPathFor(200);
-    const result = runWrapper(scriptPath, "sleep 3; exit 0", {
-      detachAfterMs: 200,
-      env: { RAVI_JOBS_DEADLINE_MS: "1800" },
+  it("takes the deadline from a prefix on the command; a 0 prefix beats a short environment value; zeros are decimal", async () => {
+    const prefixed = await runDetached("RAVI_JOBS_DEADLINE_MS=1500 sleep 60");
+    const prefixedDone = await settled(prefixed.id);
+    expect(prefixedDone.exitCode).toBe(124);
+    // O arquivo de exit (a verdade do desfecho) também fica em 124: o runner não o sobrescreve com o TERM.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(readFileSync(`${prefixedDone.logPath}.exit`, "utf8").trim()).toBe("124");
+    const padded = await runDetached("RAVI_JOBS_DEADLINE_MS=0001900 sleep 60");
+    expect((await settled(padded.id)).exitCode).toBe(124);
+    const off = await runDetached("RAVI_JOBS_DEADLINE_MS=0 sleep 3; printf ok", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1000" },
     });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    process.kill(registered.pid!, "SIGSTOP");
-    await new Promise((resolve) => setTimeout(resolve, 4_300));
-    process.kill(registered.pid!, "SIGCONT");
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 20_000);
-    expect(finished.exitCode).toBe(124);
-    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(true);
-  }, 40_000);
+    const finished = await settled(off.id);
+    expect(finished.status).toBe("succeeded");
+    expect(finished.exitCode).toBe(0);
+  }, 60_000);
 
-  it("a group leader delayed after the command exited cannot turn an early exit into 124", async () => {
+  it("counts the deadline from the detach: a short deadline does not kill the synchronous path", () => {
+    const scriptPath = scriptPathFor(2_000);
+    const result = runWrapper(scriptPath, "sleep 1; printf ok", {
+      detachAfterMs: 2_000,
+      env: { RAVI_JOBS_DEADLINE_MS: "450" },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("ok");
+  }, 20_000);
+
+  it("returns the exit that the runner recorded when the wrapper resumes after the detach timer", async () => {
     const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 1.2; exit 37", {
-      detachAfterMs: 300,
-      env: { RAVI_JOBS_DEADLINE_MS: "3000" },
+    const proc = spawn(scriptPath, ["--session", SESSION, "--", "sleep 0.6; exit 37"], {
+      env: { ...process.env, RAVI_JOBS_CLI: `bun ${FAKE_CLI}`, RAVI_JOBS_DETACH_AFTER_MS: "300" },
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const cmdPidFile = `${registered.logPath}.exit.cmdpid`;
-    const cmdDeadline = Date.now() + 5_000;
-    while (!existsSync(cmdPidFile) && Date.now() < cmdDeadline) await new Promise((resolve) => setTimeout(resolve, 50));
-    const cmdPid = Number.parseInt(readFileSync(cmdPidFile, "utf8").trim(), 10);
-    // O líder do grupo é o pai do comando.
-    const leaderPid = Number.parseInt(
-      spawnSync("ps", ["-o", "ppid=", "-p", String(cmdPid)], { encoding: "utf8" }).stdout.trim(),
-      10,
-    );
-    // Líder do grupo (quem espera o comando e grava o exit natural) parado: o comando termina
-    // e vira zumbi; o prazo (3,3 s) vence antes de o líder poder gravar o exit.
-    process.kill(leaderPid, "SIGSTOP");
-    await new Promise((resolve) => setTimeout(resolve, 4_300));
-    process.kill(leaderPid, "SIGCONT");
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 20_000);
-    expect(finished.exitCode).toBe(37);
-    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
-  }, 40_000);
+    let out = "";
+    proc.stdout.on("data", (chunk) => {
+      out += String(chunk);
+    });
+    const exited = new Promise<number | null>((resolve) => proc.on("close", (code) => resolve(code)));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    process.kill(proc.pid as number, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    process.kill(proc.pid as number, "SIGCONT");
+    const code = await exited;
+    for (const job of jobsForSession()) trackJob(job);
+    expect(code).toBe(37);
+    expect(out).not.toContain("[detached]");
+  }, 30_000);
 
-  it("refuses to start the command when there is no setsid and no perl to supervise its group", () => {
+  it("refuses to start the command when there is no setsid and no perl to supervise the deadline", () => {
     const dir = tempDir("ravi-nogroup-");
     const bin = join(dir, "bin");
     mkdirSync(bin);
@@ -442,160 +418,5 @@ describe("detach deadline: lifecycle owner", () => {
     expect(result.status).toBe(126);
     expect(`${result.stdout}${result.stderr}`).toContain("sem setsid nem perl");
     expect(existsSync(marker)).toBe(false);
-  }, 30_000);
-
-  it("kills a worker that ignores TERM and outlives its leader before the job closes", async () => {
-    const dir = tempDir("ravi-survivor-");
-    const workerFile = join(dir, "worker.pid");
-    const scriptPath = scriptPathFor(300);
-    const command = `sh -c 'trap "" TERM; sleep 25' & echo $! > ${workerFile}; trap 'exit 0' TERM; wait`;
-    const result = runWrapper(scriptPath, command, { detachAfterMs: 300, env: { RAVI_JOBS_DEADLINE_MS: "1500" } });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 20_000);
-    expect(finished.exitCode).toBe(124);
-    const workerPid = Number.parseInt(readFileSync(workerFile, "utf8").trim(), 10);
-    // O job só fecha depois de o grupo inteiro sumir: o worker que ignorava TERM morreu por KILL.
-    expect(processAlive(workerPid)).toBe(false);
-  }, 40_000);
-
-  it("reports a known lower bound of CPU for the command that was killed", async () => {
-    const scriptPath = scriptPathFor(300);
-    const command = "i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; sleep 30";
-    const result = runWrapper(scriptPath, command, { detachAfterMs: 300, env: { RAVI_JOBS_DEADLINE_MS: "4000" } });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 20_000);
-    expect(finished.exitCode).toBe(124);
-    const deliveries: string[] = [];
-    const runner = new JobsRunner({ notifySession: async (_job, summary) => void deliveries.push(summary) });
-    await runner.handleJobFinished(id!);
-    const cpuMatch = deliveries[0]?.match(/\(soma\): ([0-9.]+) s/);
-    expect(cpuMatch).not.toBeNull();
-    // O comando gastou CPU de verdade (laço de 2M iterações) antes do prazo.
-    expect(Number.parseFloat(cpuMatch?.[1] ?? "0")).toBeGreaterThan(0.3);
-  }, 40_000);
-
-  it("reads a zero-padded deadline as decimal and does not disable the protection", async () => {
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "RAVI_JOBS_DEADLINE_MS=0001900 sleep 60", { detachAfterMs: 300 });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
-    expect(finished.exitCode).toBe(124);
-  }, 30_000);
-
-  it("counts the deadline from the detach: a short deadline does not kill the synchronous path", () => {
-    const scriptPath = scriptPathFor(2_000);
-    const result = runWrapper(scriptPath, "sleep 1; printf ok", {
-      detachAfterMs: 2_000,
-      env: { RAVI_JOBS_DEADLINE_MS: "450" },
-    });
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe("ok");
-  }, 20_000);
-
-  it("returns the exit that the runner recorded when the wrapper resumes after the detach timer", async () => {
-    const scriptPath = scriptPathFor(300);
-    const proc = spawn(scriptPath, ["--session", SESSION, "--", "sleep 0.6; exit 37"], {
-      env: { ...process.env, RAVI_JOBS_CLI: `bun ${FAKE_CLI}`, RAVI_JOBS_DETACH_AFTER_MS: "300" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let out = "";
-    proc.stdout.on("data", (chunk) => {
-      out += String(chunk);
-    });
-    const exited = new Promise<number | null>((resolve) => proc.on("close", (code) => resolve(code)));
-    // Embrulho parado: o timer de destaque e o comando seguem, o exit é gravado, e só então o wrapper retoma.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    process.kill(proc.pid as number, "SIGSTOP");
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-    process.kill(proc.pid as number, "SIGCONT");
-    const code = await exited;
-    for (const job of jobsForSession()) trackJob(job);
-    expect(code).toBe(37);
-    expect(out).not.toContain("[detached]");
-  }, 30_000);
-});
-
-describe("detach deadline", () => {
-  it("kills the command group at the deadline and closes the job failed with DEADLINE_EXCEEDED, never exit 0", async () => {
-    const dir = tempDir("ravi-deadline-");
-    const pidFile = join(dir, "child.pid");
-    const scriptPath = scriptPathFor(300);
-    // O comando trata TERM com `exit 0`: sem a regra do prazo, o job fecharia como sucesso.
-    const grandchildFile = join(dir, "grandchild.pid");
-    const command = `echo $$ > ${pidFile}; trap 'exit 0' TERM; sleep 60 & echo $! > ${grandchildFile}; wait`;
-    const result = runWrapper(scriptPath, command, {
-      detachAfterMs: 300,
-      env: { RAVI_JOBS_DEADLINE_MS: "2000" },
-    });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
-    expect(finished.status).toBe("failed");
-    expect(finished.exitCode).toBe(124);
-
-    const deliveries: string[] = [];
-    const runner = new JobsRunner({ notifySession: async (_job, summary) => void deliveries.push(summary) });
-    await runner.handleJobFinished(id!);
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]).toContain("DEADLINE_EXCEEDED");
-    expect(deliveries[0]).toContain("prazo de 2 s");
-    expect(deliveries[0]).toContain("CPU");
-
-    // O grupo inteiro morreu: nem o shell do comando nem o `sleep` ficam para trás.
-    const childPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
-    expect(processAlive(childPid)).toBe(false);
-    // O neto (`sleep 60`) só morre se o sinal alcançou o GRUPO, não só o pid do shell.
-    const grandchildPid = Number.parseInt(readFileSync(grandchildFile, "utf8").trim(), 10);
-    expect(processAlive(grandchildPid)).toBe(false);
-  }, 30_000);
-
-  it("takes the deadline from a RAVI_JOBS_DEADLINE_MS prefix on the command, which is all an agent can reach", async () => {
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "RAVI_JOBS_DEADLINE_MS=1500 sleep 60", { detachAfterMs: 300 });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
-    expect(finished.status).toBe("failed");
-    expect(finished.exitCode).toBe(124);
-  }, 30_000);
-
-  it("never stamps a deadline on a command that finished by itself first: the written exit wins", async () => {
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 1.2; printf done", {
-      detachAfterMs: 300,
-      env: { RAVI_JOBS_DEADLINE_MS: "4000" },
-    });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const finished = await waitForJob(id!, (job) => job.status === "failed" || job.status === "succeeded", 15_000);
-    expect(finished.status).toBe("succeeded");
-    expect(finished.exitCode).toBe(0);
-    // Passado o prazo, o watchdog já não existe: nenhum marcador aparece depois.
-    await new Promise((resolve) => setTimeout(resolve, 4_500));
-    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
-  }, 30_000);
-
-  it("RAVI_JOBS_DEADLINE_MS=0 turns the deadline off", async () => {
-    const scriptPath = scriptPathFor(300);
-    const result = runWrapper(scriptPath, "sleep 2.5; printf ok", {
-      detachAfterMs: 300,
-      env: { RAVI_JOBS_DEADLINE_MS: "0" },
-    });
-    const id = detachedJobId(result.stdout);
-    expect(id).toBeTruthy();
-    trackJob(await waitForJob(id!, (job) => job.pid !== null));
-    const finished = await waitForJob(id!, (job) => job.status === "succeeded" || job.status === "failed", 15_000);
-    expect(finished.status).toBe("succeeded");
-    expect(finished.exitCode).toBe(0);
   }, 30_000);
 });
