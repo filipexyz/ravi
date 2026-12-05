@@ -436,4 +436,59 @@ describe("fatia 2 through the real CLI", () => {
     const json = await runCli(["skills", "show", "exemplo", "--file", "refs/guia.md", "--json"], socket);
     expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
   }, 60_000);
+
+  it("Codex B9: apps run of a declared mutating operation never claims a write; --json is unchanged", async () => {
+    const ensured = {
+      ...APP_RUN,
+      operation: "ensure",
+      operationId: "sample.ensure",
+      mutating: true,
+      stdout: "",
+      result: { changed: false },
+    };
+    const socket = await gateway(() => Response.json(ensured));
+    const text = await runCli(["apps", "run", "sample", "ensure", "--execute"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).not.toContain("gravou estado");
+    expect(text.stdout).toContain("pode ter mudado estado");
+    expect(text.stdout).toContain('│   "changed": false');
+    expect(text.stdout).not.toContain("repita com --json");
+    const json = await runCli(["apps", "run", "sample", "ensure", "--execute", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(ensured, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B10: skills show --source suggests the next file with the same --source; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "source", path: "/s/exemplo", content: "# Principal" },
+      files: ["SKILL.md", "refs/guia.md"],
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const dir = join(stateDir, "skills locais");
+    const text = await runCli(["skills", "show", "exemplo", "--source", dir], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain(`abra um: ravi skills show exemplo --source '${dir}' --file <caminho>`);
+    const json = await runCli(["skills", "show", "exemplo", "--source", dir, "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
+
+  it("Codex B11: skills show --file of a Library skill from the offline cache warns; --json is unchanged", async () => {
+    const shown = {
+      skill: { name: "exemplo", source: "library", path: "/c/exemplo@4", content: "# Principal" },
+      files: ["SKILL.md", "references/guia.md"],
+      file: { path: "references/guia.md", content: "# Guia" },
+      ref: "org/exemplo",
+      scope: "org",
+      project: null,
+      version: 4,
+      externalAllowed: false,
+      stale: true,
+    };
+    const socket = await gateway(() => Response.json(shown));
+    const text = await runCli(["skills", "show", "org/exemplo", "--file", "references/guia.md"], socket);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain("Biblioteca org/exemplo versão 4");
+    expect(text.stdout).toContain("AVISO: cópia offline do cache local");
+    const json = await runCli(["skills", "show", "org/exemplo", "--file", "references/guia.md", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
+  }, 60_000);
 });

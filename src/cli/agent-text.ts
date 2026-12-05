@@ -37,6 +37,9 @@ export const CLI_OUTPUT_ENV = "RAVI_CLI_OUTPUT";
 const FULL_DETAIL_READ = "detalhe completo: repita com --json";
 const FULL_DETAIL_WRITE =
   "detalhe completo: passe --json na próxima chamada; este comando muda estado, não o repita só para ver detalhes";
+/** `apps run`: the operation ran, and only the app's own report says what it changed (review of #1383, B9). */
+const FULL_DETAIL_APP_RUN =
+  "detalhe completo: passe --json na próxima chamada; a operação já rodou e pode ter mudado estado, não a repita só para ver detalhes";
 
 /**
  * `RAVI_CLI_OUTPUT=json` in a process that holds a runtime context key: behave as if `--json` was passed, for the
@@ -452,7 +455,8 @@ export function renderAgentSuccessText(op: string, body: string, input: Rec = {}
   if (result && !Array.isArray(result))
     return `${[...result.incomplete, JSON.stringify(payload, null, 2)].join("\n")}\n`;
   if (!result || result.length === 0 || !result[0]?.trim()) return null;
-  return `${[...result, isRead(op, payload) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE].join("\n")}\n`;
+  const footer = op === "apps run" ? FULL_DETAIL_APP_RUN : isRead(op, payload) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE;
+  return `${[...result, footer].join("\n")}\n`;
 }
 
 /**

@@ -218,10 +218,21 @@ function isStandalonePath(value: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|\\\\|\/|\.\.?[\\/])/.test(value);
 }
 
-/** Context keys (`rctx_`), bearer tokens and API tokens inside free text, replaced by a marker. */
+/**
+ * Context keys (`rctx_`), context ids (`ctx_`), bearer tokens and API tokens inside free text, replaced by a visible
+ * marker. A bearer token here has at least 16 characters and a digit, so prose such as "the bearer token expired"
+ * stays as written (review of #1383).
+ */
 export function redactSecretsInText(value: string): string {
-  return sanitizePublicString(value);
+  return value
+    .replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]")
+    .replace(TEXT_CONTEXT_ID_PATTERN, "[REDACTED:ctx]")
+    .replace(TEXT_BEARER_TOKEN_PATTERN, "Bearer [REDACTED]")
+    .replace(API_TOKEN_PATTERN, "[REDACTED:token]");
 }
+
+const TEXT_CONTEXT_ID_PATTERN = /\bctx_[A-Za-z0-9_-]{8,}/g;
+const TEXT_BEARER_TOKEN_PATTERN = /\bBearer\s+(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{16,}=*/gi;
 
 function sanitizePublicString(value: string): string {
   return value

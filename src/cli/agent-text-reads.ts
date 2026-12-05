@@ -7,7 +7,9 @@
  * What a renderer never prints from a structured field, even when the JSON carries it: context ids and keys,
  * credential ids or fingerprints, runtime session parameters (except the skill catalog `--visibility` asked for),
  * bundle paths and cwd of other processes. Those stay behind `--json`. Free text (a message, a log line, a trace
- * preview) is printed as written, with context keys, bearer tokens and API tokens redacted.
+ * preview, an error) is printed as written, with context keys, context ids, bearer tokens and API tokens redacted;
+ * a one-line value someone else wrote (a display name, a title, a cron name, a preview) is printed between JSON
+ * quotes, so it cannot close them.
  *
  * A call that projects columns (`--fields`) or asks for raw bytes (`skills show --raw`) keeps the JSON or the bytes:
  * the text never drops a column the caller asked for (review of #1383, B2/B3).
@@ -17,10 +19,11 @@
  * the frame (a header, a label, the footer).
  */
 
-import { redactSecretsInText } from "./redaction.js";
 import {
   quoted,
   count,
+  free,
+  q,
   isRec,
   one,
   type Rec,
@@ -62,7 +65,7 @@ const renderThreads: Renderer = (p) => {
   for (const thread of threads) {
     const name = str(thread.childSessionName) ?? str(thread.requestId)!;
     const parts = [name, one(thread.status, 20)];
-    if (str(thread.title)) parts.push(`"${one(thread.title, 100)}"`);
+    if (str(thread.title)) parts.push(q(thread.title, 100));
     const runtime = runtimeOf(thread.runtime);
     if (runtime) parts.push(runtime);
     if (thread.childSessionMissing === true) parts.push("SESSÃO DA THREAD NÃO ENCONTRADA");
@@ -70,7 +73,7 @@ const renderThreads: Renderer = (p) => {
       const health = thread.turnHealth;
       const since = minutesSince(health.since, now);
       parts.push(
-        `turno ${one(health.state, 20)}${str(health.reason) ? ` (${one(health.reason, 80)})` : ""}${since ? ` ${since}` : ""}`,
+        `turno ${one(health.state, 20)}${str(health.reason) ? ` (${free(health.reason, 80)})` : ""}${since ? ` ${since}` : ""}`,
       );
     }
     if (isRec(thread.wait) && str(thread.wait.kind)) {
@@ -125,7 +128,7 @@ const renderRead: Renderer = (p) => {
     );
   }
   if (isRec(p.transcript) && p.transcript.available === false)
-    lines.push(`histórico indisponível${str(p.transcript.reason) ? `: ${one(p.transcript.reason, 200)}` : ""}`);
+    lines.push(`histórico indisponível${str(p.transcript.reason) ? `: ${free(p.transcript.reason, 200)}` : ""}`);
   for (const message of messages) {
     const when = str(message.time) ?? str(message.createdAt);
     // A session can hold several attached chats: the header names the chat each message came from (review N2).
@@ -167,9 +170,9 @@ function traceEventLine(event: Rec): string {
     str(event.messageId) ? `mensagem ${one(event.messageId, 80)}` : null,
   ].filter(Boolean);
   if (keys.length > 0) parts.push(keys.join(" "));
-  if (str(event.preview)) parts.push(one(redactSecretsInText(event.preview as string), 160));
+  if (str(event.preview)) parts.push(q(event.preview, 160));
   if (typeof event.durationMs === "number") parts.push(`${Math.round(event.durationMs)} ms`);
-  if (str(event.error)) parts.push(`erro: ${one(event.error, 240)}`);
+  if (str(event.error)) parts.push(`erro: ${free(event.error, 240)}`);
   return parts.join(" · ");
 }
 
@@ -182,12 +185,15 @@ function traceTurnLine(turn: Rec): string {
   if (str(turn.outputState)) parts.push(`saída ${one(turn.outputState, 20)}`);
   if (typeof turn.completedAt === "number" && typeof turn.startedAt === "number")
     parts.push(`${Math.round((turn.completedAt - turn.startedAt) / 1000)} s`);
-  if (str(turn.abortReason)) parts.push(`abortado: ${one(turn.abortReason, 160)}`);
-  if (str(turn.error)) parts.push(`erro: ${one(turn.error, 240)}`);
+  if (str(turn.abortReason)) parts.push(`abortado: ${free(turn.abortReason, 160)}`);
+  if (str(turn.error)) parts.push(`erro: ${free(turn.error, 240)}`);
   return parts.join(" · ");
 }
 
-const renderTrace: Renderer = (p) => {
+const renderTrace: Renderer = (p, input) => {
+  // `--raw`, `--show-system-prompt`, `--show-user-prompt` and `--include-stream` asked for what the text leaves out:
+  // the call keeps the JSON (correctness review of #1383).
+  if (["raw", "showSystemPrompt", "showUserPrompt", "includeStream"].some((flag) => input[flag] === true)) return null;
   const trace = p.trace;
   if (!isRec(trace) || !Array.isArray(trace.events) || !Array.isArray(trace.turns)) return null;
   const events = trace.events.filter(isRec);
@@ -221,9 +227,9 @@ const renderTrace: Renderer = (p) => {
     for (const finding of findings) {
       const at = utcTime(finding.timestamp);
       lines.push(
-        `- ${one(finding.severity, 20)} ${one(finding.code, 60)}: ${one(finding.title, 160)}${str(finding.detail) ? ` (${one(finding.detail, 160)})` : ""}${at ? ` às ${at}` : ""}${str(finding.turnId) ? ` turno ${one(finding.turnId, 60)}` : ""}`,
+        `- ${one(finding.severity, 20)} ${one(finding.code, 60)}: ${free(finding.title, 160)}${str(finding.detail) ? ` (${free(finding.detail, 160)})` : ""}${at ? ` às ${at}` : ""}${str(finding.turnId) ? ` turno ${one(finding.turnId, 60)}` : ""}`,
       );
-      if (str(finding.hint)) lines.push(`  dica: ${one(finding.hint, 240)}`);
+      if (str(finding.hint)) lines.push(`  dica: ${free(finding.hint, 240)}`);
     }
   }
   lines.push(
@@ -260,10 +266,10 @@ const renderWhoami: Renderer = (p) => {
       one(actor.data.actorType, 20),
       str(actor.data.contactId) ? `contato ${one(actor.data.contactId, 60)}` : null,
       str(actor.data.agentId) ? `agente ${one(actor.data.agentId, 60)}` : null,
-      str(meta.actorDisplayName) ? `"${one(meta.actorDisplayName, 80)}"` : null,
+      str(meta.actorDisplayName) ? q(meta.actorDisplayName, 80) : null,
     ].filter(Boolean);
     lines.push(`quem pediu este turno: ${who.join(" ")}`);
-  } else lines.push(`quem pediu este turno: indisponível${actor.reason ? ` (${one(actor.reason, 160)})` : ""}`);
+  } else lines.push(`quem pediu este turno: indisponível${actor.reason ? ` (${free(actor.reason, 160)})` : ""}`);
   const chat = sectionStatus(p.chat);
   const chatData = chat.data && isRec(chat.data.chat) ? chat.data.chat : null;
   if (chat.ok && chatData)
@@ -280,14 +286,14 @@ const renderWhoami: Renderer = (p) => {
       str(source.threadId) ? `thread ${one(source.threadId, 80)}` : null,
     ].filter(Boolean);
     lines.push(`chat: parcial, sem registro canônico; origem do turno: ${known.length > 0 ? known.join(" · ") : "?"}`);
-  } else lines.push(`chat: indisponível${chat.reason ? ` (${one(chat.reason, 160)})` : ""}`);
+  } else lines.push(`chat: indisponível${chat.reason ? ` (${free(chat.reason, 160)})` : ""}`);
   const route = sectionStatus(p.route);
   const routeData = route.data && isRec(route.data.boundRoute) ? route.data.boundRoute : null;
   if (route.ok && routeData)
     lines.push(
       `rota: ${one(routeData.pattern ?? routeData.id ?? routeData.routeId ?? "?", 120)}${str(routeData.pattern) && routeData.id !== undefined ? ` (id ${one(routeData.id, 40)})` : ""}`,
     );
-  else lines.push(`rota: nenhuma${route.reason ? ` (${one(route.reason, 160)})` : ""}`);
+  else lines.push(`rota: nenhuma${route.reason ? ` (${free(route.reason, 160)})` : ""}`);
   const expires = utcDateTime(identity.expiresAt);
   if (expires) lines.push(`este contexto vale até ${expires}`);
   if (Array.isArray(p.nextReads) && p.nextReads.length > 0)
@@ -387,15 +393,16 @@ const renderAppsRun: Renderer = (p) => {
   if (typeof p.stdout !== "string" || typeof p.stderr !== "string") return null;
   const exit = typeof p.exitCode === "number" ? ` exit ${p.exitCode}` : "";
   const lines = [
-    `app ${one(p.appId, 60)} ${one(p.operation, 60)}: ${one(p.status, 30)}${exit}${typeof p.durationMs === "number" ? ` em ${Math.round(p.durationMs)} ms` : ""}${p.mutating === true ? " · muda estado" : ""}`,
+    `app ${one(p.appId, 60)} ${one(p.operation, 60)}: ${one(p.status, 30)}${exit}${typeof p.durationMs === "number" ? ` em ${Math.round(p.durationMs)} ms` : ""}${p.mutating === true ? " · declarada como operação que muda estado" : ""}`,
   ];
   // The app's own output, quoted. A result the app gave only as JSON (empty stdout) is printed as quoted JSON.
-  // The operation already ran once. Whether it wrote is only what the manifest declares, and an omitted `mutating`
-  // reads as false: the text never invites a second run (review of #1383, B1).
+  // The operation already ran once. What it changed is only what the app reports below: the manifest declaration
+  // proves no write (review of #1383, B9), and an omitted `mutating` reads as false (B1). The text never invites a
+  // second run and never states that something was or was not written.
   lines.push(
     p.mutating === true
-      ? "a operação já rodou e gravou estado: confira o efeito com a leitura do próprio app, não rode de novo"
-      : "a operação já rodou uma vez: confira o efeito antes de qualquer nova chamada; não a repita para ver detalhes",
+      ? "a operação já rodou uma vez e pode ter mudado estado: o que ela mudou é o que o app reporta abaixo; confira o efeito com a leitura do próprio app, não a rode de novo"
+      : "a operação já rodou uma vez: o que ela fez é o que o app reporta abaixo; confira o efeito antes de qualquer nova chamada, não a repita para ver detalhes",
   );
   if (p.stdout.length > 0) lines.push("saída do app:", quoted(p.stdout));
   else if (p.result !== undefined && p.result !== null)
@@ -407,6 +414,36 @@ const renderAppsRun: Renderer = (p) => {
 
 // ------------------------------------------------------------------------------------------------------------- skills
 
+/** A shell word: kept bare when it is safe, otherwise between single quotes; null when it does not fit one line. */
+function shellWord(value: unknown): string | null {
+  if (typeof value !== "string" || value.length === 0 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value))
+    return null;
+  return /^[A-Za-z0-9._/:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The `skills show` call that selected this skill, with the same source (`--source`, `--installed`, `--project`), so
+ * a suggestion to open another file reads the same skill (review of #1383, B10). Null when the call cannot be
+ * rebuilt: then no suggestion is printed.
+ */
+function skillShowCall(skillName: string, input: Rec): string | null {
+  const ref = shellWord(typeof input.name === "string" ? input.name : skillName);
+  if (!ref) return null;
+  const parts = ["ravi skills show", ref];
+  if (input.source !== undefined && input.source !== null) {
+    const source = shellWord(input.source);
+    if (!source) return null;
+    parts.push("--source", source);
+  }
+  if (input.installed === true) parts.push("--installed");
+  if (input.project !== undefined && input.project !== null) {
+    const project = shellWord(input.project);
+    if (!project) return null;
+    parts.push("--project", project);
+  }
+  return parts.join(" ");
+}
+
 const renderSkillShow: Renderer = (p, input) => {
   // `--raw` asked for the bytes of one file (often redirected to a file): no frame around them.
   if (input.raw === true) return null;
@@ -417,20 +454,32 @@ const renderSkillShow: Renderer = (p, input) => {
   if (file !== null && (!isRec(file) || !str(file.path) || typeof file.content !== "string")) return null;
   const name = one(skill.name, 80);
   const label = str(skill.pluginName) ? `${one(skill.pluginName, 60)}:${name}` : name;
+  const call = skillShowCall(skill.name as string, input);
+  const auxiliary = file !== null && file.path !== "SKILL.md";
   // `# <name>` and `Path:` keep the shape the loaded-skill detection reads from the output of a turn
   // (`parseSkillFromShowOutput` in src/runtime/skill-visibility.ts); quoted content can never match either line.
   const lines = [`# ${name}`];
+  // A Library skill names its ref and version (review of #1383, B11).
+  const library = str(p.ref)
+    ? ` · Biblioteca ${one(p.ref, 120)}${typeof p.version === "number" ? ` versão ${p.version}` : ""}`
+    : "";
   lines.push(
-    file
-      ? `arquivo ${one(file.path, 300)} da skill ${label} (o SKILL.md não está abaixo; abra com ravi skills show ${name})`
-      : `skill ${label}${str(skill.source) ? ` · fonte ${one(skill.source, 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
+    auxiliary
+      ? `arquivo ${one(file.path, 300)} da skill ${label}${library} (o SKILL.md não está abaixo${call ? `; abra com ${call}` : ""})`
+      : `${file ? "SKILL.md da " : ""}skill ${label}${library}${str(skill.source) ? ` · fonte ${one(skill.source, 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
   );
+  // A Library answer from the local cache may not be the published version: same warning as the JSON's `stale`
+  // (review of #1383, B11), with or without `--file`.
+  if (p.stale === true)
+    lines.push(
+      "AVISO: cópia offline do cache local; a Biblioteca não respondeu, pode não ser a versão publicada agora",
+    );
   if (str(skill.path)) lines.push(`Path: ${one(skill.path, 300)}`);
   lines.push(quoted(file ? (file.content as string) : skill.content));
   const files = Array.isArray(p.files) ? p.files.filter((entry): entry is string => typeof entry === "string") : [];
   if (files.length > 1)
     lines.push(
-      `arquivos desta skill: ${files.map((entry) => one(entry, 120)).join(", ")} · abra um: ravi skills show ${name} --file <caminho>`,
+      `arquivos desta skill: ${files.map((entry) => one(entry, 120)).join(", ")}${call ? ` · abra um: ${call} --file <caminho>` : ""}`,
     );
   return lines;
 };
@@ -463,7 +512,7 @@ function cronScheduleLabel(job: Rec): string {
 function cronLastRun(job: Rec): string | null {
   if (!str(job.lastStatus)) return null;
   const at = utcDateTime(job.lastRunAt);
-  return `última: ${one(job.lastStatus, 20)}${at ? ` em ${at}` : ""}${str(job.lastError) ? ` (${one(job.lastError, 200)})` : ""}`;
+  return `última: ${one(job.lastStatus, 20)}${at ? ` em ${at}` : ""}${str(job.lastError) ? ` (${free(job.lastError, 200)})` : ""}`;
 }
 
 /** What keeps a job from running or delivering, or null when nothing does (review of #1383, B4). */
@@ -497,7 +546,7 @@ const renderCronList: Renderer = (p) => {
   for (const job of items) {
     const parts = [
       one(job.id, 40),
-      str(job.name) ? `"${one(job.name, 80)}"` : null,
+      str(job.name) ? q(job.name, 80) : null,
       job.enabled ? "ativo" : "desligado",
       cronProblem(job) ? `NÃO RODA OU NÃO ENTREGA: ${cronProblem(job)}` : null,
       cronScheduleLabel(job),
@@ -517,7 +566,7 @@ const renderCronShow: Renderer = (p) => {
   const job = p.job;
   if (!isCronJob(job)) return null;
   const lines = [
-    `cron ${one(job.id, 40)}${str(job.name) ? ` "${one(job.name, 80)}"` : ""} · ${job.enabled ? "ativo" : "desligado"} · ${cronScheduleLabel(job)}${job.deleteAfterRun === true ? " · apaga depois de rodar" : ""}`,
+    `cron ${one(job.id, 40)}${str(job.name) ? ` ${q(job.name, 80)}` : ""} · ${job.enabled ? "ativo" : "desligado"} · ${cronScheduleLabel(job)}${job.deleteAfterRun === true ? " · apaga depois de rodar" : ""}`,
   ];
   const runsAs =
     job.runsAsOperator === true

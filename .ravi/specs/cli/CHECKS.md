@@ -318,11 +318,11 @@ test identity and platform evidence, not only totals.
   quoted, and each line break CR, VT, FF, NEL, U+2028 and U+2029 inside a message is quoted too (one helper,
   `quoted()`, serves all five reads); `sessions read` names the source chat; a long or
   multi-line value never breaks
-  the first line; `apps run` is a read only with `mutating: false`; `daemon logs --clear|--path` and `permissions
-  inventory --code` keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
+  the first line; `apps run` is never offered as a repeatable read and never claims a write; `daemon logs --clear|--path`,
+  `permissions inventory --code` and `sessions trace --raw|--show-*-prompt|--include-stream` keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
   and an app process and `RAVI_CLI_OUTPUT=json` keep it, and `self whoami` never prints the context id. Guards with a
   killed mutant: the thread turn state, a message kept multi-line, the trace time order, `codeStale`, the `daemon
-  logs` action gate, `apps run` read only when declared, the app's stderr, control sequences stripped, the orphaned
+  logs` action gate, `apps run` never offered for a second run, the app's stderr, control sequences stripped, the orphaned
   grant warning, the first line of a skill description, the context id out of `whoami`, and the cron owner when it
   does not run as the operator; and (review of `dac9e297`) the quote mark, U+2028 as a break, the quoting of the
   message, of the log line, of the app stdout, result and stderr, of the skill and of the cron message, and the source
@@ -330,10 +330,15 @@ test identity and platform evidence, not only totals.
   file, the `# <name>` line that keeps the loaded-skill detection (tested through `markLoadedFromRaviSkillToolCall`),
   answers with uncertain delivery and the wait deadline in `sessions threads`, `closedAt`, `stale`, `envStale` and
   `matchesCli` in `daemon status`, the route pattern in `self whoami`, and a non-completed `apps run` answer keeping
-  the JSON; and (Codex review of `dac9e297`, script `reviews/mutants-1383-codex.sh` in the main workspace) `apps run`
+  the JSON; and (Codex review of `dac9e297`) `apps run`
   never a repeatable read (also through the real CLI, with `--json` byte for byte), `skills show --raw` keeping the
   bytes path, `--fields` keeping the JSON (also through the real CLI), the cron ownership error, the unresolved
   target and the next run, the trace hint for uncertain answers, the source message id and the `--visibility`
   catalog in `sessions read`, the new UTC day and the run key in the trace, the partial chat in `self whoami`, the
   redaction of keys in quoted content and in the trace preview, one line per distinct `daemon status` warning, the
-  inventory totals, and the code-point cut.
+  inventory totals, and the code-point cut; and (Codex re-read of `2da658d1` and the lenses' notes) `apps run` never
+  claiming a write when declared mutating (also through the real CLI, with `--json` byte for byte), the `--source`
+  kept in the next-file suggestion of `skills show` (real CLI), the offline-cache warning and version of a Library
+  skill with `--file` (real CLI), `--file SKILL.md` not labelled auxiliary, the context id redacted in free text, a
+  third party's one-line value between JSON quotes with NEL dropped, controls removed before redaction, the error
+  fields redacted, prose naming a bearer token kept, and the trace flags that keep the JSON.

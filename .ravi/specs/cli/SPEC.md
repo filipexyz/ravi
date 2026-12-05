@@ -299,12 +299,20 @@ details and policy outcome:
   parameters (except the skill catalog `sessions read --visibility` asked
   for), trace payloads and blobs, or process bundle paths from a structured
   field, even when the JSON carries them; free text (a message, a log line, a
-  trace preview) has context keys, bearer tokens and API tokens redacted. A
+  trace preview, an error or reason) has context keys, context ids, bearer
+  tokens and API tokens redacted after control characters are removed, each
+  one replaced by a visible `[REDACTED…]` marker, and prose that only names a
+  bearer token stays as written. A one-line value someone else wrote (a
+  display name, a thread title, a cron name, a trace preview) is printed
+  between JSON quotes, so it MUST NOT close them, and NEL and the other C1
+  controls never reach a one-line value. A
   call with `--fields` keeps the JSON and `skills show --raw` keeps its bytes:
   the text MUST NOT drop a column or frame raw bytes. `apps run` is never
   worded as a repeatable read, whatever `mutating` says (an omitted
   declaration reads as `false`): the text says the operation already ran and
-  to check its effect before any new call. `cron list|show` MUST say an
+  to check its effect before any new call, and MUST NOT state that it wrote
+  or did not write; what changed is what the app reports (the manifest
+  declaration proves no write), and its footer says the same. `cron list|show` MUST say an
   ownership error or an unresolved delivery target instead of presenting the
   job as running or delivering, and give the next run; `cron show` of a shell
   job points at `--json` for the command, error action and timeout. `sessions
@@ -316,9 +324,14 @@ details and policy outcome:
   agent as an error envelope; any `apps run` answer that is not a completed one
   keeps the JSON. `skills show --file` prints the requested file, not the
   SKILL.md, under the `# <name>` and `Path:` lines the loaded-skill detection
-  reads; `sessions threads` names answers with uncertain delivery and the wait
-  deadline. `daemon logs --clear|--path` and
-  `permissions inventory --code` keep the JSON.
+  reads; a suggestion to open another file of the skill carries the call's
+  `--source`, `--installed` and `--project` (or is left out when the call
+  cannot be rebuilt), and a Library skill names its ref and version and warns
+  when the answer came from the offline cache (`stale`), with or without
+  `--file`. `sessions threads` names answers with uncertain delivery and the
+  wait deadline. `daemon logs --clear|--path`, `permissions inventory --code`
+  and `sessions trace --raw|--show-system-prompt|--show-user-prompt|--include-stream`
+  keep the JSON.
 - Exported tool: returns the canonical envelope as tool content without a
   duplicate generic error, plus the canonical `exitCode` and `outcome`. A
   policy block has `outcome: "blocked"` and is not marked as an execution

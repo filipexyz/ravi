@@ -19,18 +19,48 @@ export function isRec(value: unknown): value is Rec {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** One line, no control characters, bounded. */
+/**
+ * One line, no control characters, bounded. Line breaks and tabs (also NEL, U+2028 and U+2029) become a space; the
+ * other C0 and C1 controls are dropped, so no consumer that splits on NEL sees a new line (security review of
+ * #1383, N1).
+ */
 export function one(value: unknown, max = 240): string {
   const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
-  const flat = stripVTControlCharacters(raw)
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+  return cut(flatten(raw), max);
+}
+
+function flatten(raw: string): string {
+  return stripVTControlCharacters(raw)
+    .replace(/[\t\n\u000b\u000c\r\u0085\u2028\u2029]/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function cut(flat: string, max: number): string {
   // Cut on a code point, never inside a surrogate pair (review of #1383, N4).
   const points = Array.from(flat);
   return points.length > max ? `${points.slice(0, max - 1).join("")}…` : flat;
 }
 
+/**
+ * A value someone else wrote (a display name, a thread title, a cron name, a trace preview), on one line between
+ * JSON quotes: a `"` inside it is escaped, so it can never close the quotes and write a field of the frame on the
+ * same line (security review of #1383, N1).
+ */
+export function q(value: unknown, max = 240): string {
+  return JSON.stringify(free(value, max));
+}
+
+/**
+ * Free text on one line (an error, a reason, a preview): flattened first, then context keys, context ids, bearer
+ * tokens and API tokens are redacted, so a control character inside a token cannot split it past the redactor
+ * (security review of #1383, N2).
+ */
+export function free(value: unknown, max = 240): string {
+  const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
+  return cut(redactSecretsInText(flatten(raw)), max);
+}
 /** A present string field, already flattened to one bounded line (ids, names, urls, shas). */
 export function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? one(value, 400) : null;
@@ -50,13 +80,16 @@ export const QUOTE_MARK = "│ ";
  * frame (review of #1383, B1: a contact's message carrying `--- assistant · …` read as a real assistant message).
  * Terminal control sequences and the other C0 controls are dropped; every line break (CR, VT, FF, NEL, U+2028,
  * U+2029) becomes a newline first, so it is marked too. Empty content prints the `empty` placeholder, also marked.
- * Context keys, bearer tokens and API tokens inside it are redacted (review of #1383, N1); `--json` keeps the bytes.
+ * Context keys, context ids, bearer tokens and API tokens inside it are redacted (review of #1383, N1), each one
+ * replaced by a visible `[REDACTED…]` marker; `--json` keeps the bytes.
  */
 export function quoted(value: string, empty = "(vazio)"): string {
-  const text = stripVTControlCharacters(redactSecretsInText(value))
-    .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, "\n")
-    .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "")
-    .replace(/\n+$/, "");
+  // Controls go before the redactor runs, so `rctx_AB\x1b[0mCD` is one token when it is redacted (review N2).
+  const text = redactSecretsInText(
+    stripVTControlCharacters(value)
+      .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, "\n")
+      .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]/g, ""),
+  ).replace(/\n+$/, "");
   return (text.length > 0 ? text : empty)
     .split("\n")
     .map((line) => `${QUOTE_MARK}${line}`)
