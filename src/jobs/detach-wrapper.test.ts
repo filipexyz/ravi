@@ -326,6 +326,26 @@ describe("detach deadline", () => {
     expect(processAlive(workerPid)).toBe(false);
   }, 60_000);
 
+  it("a call already detached as a job keeps running when the runtime that started it ends (own deadline only)", async () => {
+    const stateDir = process.env.RAVI_STATE_DIR;
+    expect(stateDir).toBeTruthy();
+    const tree = `rt_${"fedcba9876543210".repeat(2)}`;
+    const markDir = join(stateDir!, "runtime-trees");
+    mkdirSync(markDir, { recursive: true });
+    const mark = join(markDir, tree);
+    writeFileSync(mark, "{}\n");
+    cleanupDirs.push(mark);
+    const { id } = await runDetached("sleep 5; printf ok", {
+      env: { RAVI_JOBS_DEADLINE_MS: "60000", RAVI_RUNTIME_TREE: tree },
+    });
+    // The runtime ends while the job runs: the job is a Ravi job now, owned by the jobs runner.
+    rmSync(mark, { force: true });
+    const finished = await settled(id);
+    expect(finished.status).toBe("succeeded");
+    expect(finished.exitCode).toBe(0);
+    expect(existsSync(`${finished.logPath}.exit.runtime_ended`)).toBe(false);
+  }, 40_000);
+
   it("a command that exits before the deadline keeps its own exit code", async () => {
     const { id } = await runDetached("sleep 1; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "2500" } });
     const finished = await settled(id);
@@ -442,6 +462,8 @@ describe("detach deadline", () => {
     expect(alive).toBe(true);
     expect(existsSync(`${exitFile}.deadline`)).toBe(false);
     expect(existsSync(exitFile)).toBe(false);
+    // Not even recorded as a reaped leftover: the group is not ours.
+    expect(existsSync(join(dir, "jobs", "reaped.log"))).toBe(false);
   }, 30_000);
 
   it("a lost claim means the natural exit wins: the deadline never stamps 124 over a command that already decided", async () => {

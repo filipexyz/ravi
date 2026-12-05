@@ -1,3 +1,4 @@
+import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import {
   recordTurnPermissionDecisionTrace,
   summarizeTurnPermissionDecision,
@@ -339,6 +340,11 @@ export interface RuntimeStartRequestBuildOptions {
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
   modelBrokerPlanClaim?: ClaimedRuntimeModelBrokerPlan;
+  /**
+   * Runtime tree token (`runtime-tree.ts`): exported to the runtime process so the
+   * jobs wrapper can end the tool calls of this runtime when it ends.
+   */
+  runtimeTreeToken?: string;
   onCapacityRetryExhausted?: RuntimeMessageGeneratorOptions["onCapacityRetryExhausted"];
   onCapacityRetryCancelled?: RuntimeMessageGeneratorOptions["onCapacityRetryCancelled"];
 }
@@ -657,6 +663,8 @@ async function buildRuntimeStartRequestInternal(
     resolvedSource,
     approvalSource,
   });
+  // In raviEnv, not only in the first env: a credential rotation rebuilds the env from raviEnv.
+  if (options.runtimeTreeToken) raviEnv[RUNTIME_TREE_ENV] = options.runtimeTreeToken;
 
   const modelBrokerSelection =
     options.modelBrokerPlanClaim?.plan.selection ??
