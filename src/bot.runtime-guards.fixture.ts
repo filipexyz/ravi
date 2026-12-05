@@ -756,6 +756,11 @@ type TestPromptSource = {
   threadId?: string;
 };
 
+/** A turn's message without the `[runtime]` line the request builder puts on top (pinned in session-trace.test.ts). */
+function turnBody<T>(content: T): T {
+  return (typeof content === "string" ? content.replace(/^\[runtime\] [^\n]*\n/, "") : content) as T;
+}
+
 const WHATSAPP_SURFACE_HINT = "[session surface] This turn came from a WhatsApp chat. A normal reply returns there.";
 
 // A contact's WhatsApp turn is not the operator's: the Knowledge line says so.
@@ -1113,7 +1118,7 @@ describe("RaviBot runtime guards", () => {
       provider: providerId,
       events: (async function* () {
         const first = await request.prompt.next();
-        combinedPrompt = first.value?.message.content ?? "";
+        combinedPrompt = turnBody(first.value?.message.content) ?? "";
         yield {
           type: "turn.complete",
           providerSessionId: `${providerId}-session`,
@@ -1563,7 +1568,7 @@ describe("RaviBot runtime guards", () => {
       provider: providerId,
       events: (async function* () {
         const first = await request.prompt.next();
-        firstPrompt = first.value?.message.content ?? "";
+        firstPrompt = turnBody(first.value?.message.content) ?? "";
         yield {
           type: "turn.complete",
           providerSessionId: `${providerId}-session`,
@@ -1572,7 +1577,7 @@ describe("RaviBot runtime guards", () => {
 
         secondPromptRequestReached?.();
         const second = await request.prompt.next();
-        secondPrompt = second.value?.message.content ?? "";
+        secondPrompt = turnBody(second.value?.message.content) ?? "";
         yield {
           type: "turn.complete",
           providerSessionId: `${providerId}-session`,
@@ -1615,7 +1620,7 @@ describe("RaviBot runtime guards", () => {
         const first = await request.prompt.next();
         seenPrompts.push({
           provider: providerId,
-          prompt: first.value?.message.content ?? "",
+          prompt: turnBody(first.value?.message.content) ?? "",
         });
         yield {
           type: "turn.complete",
@@ -1627,7 +1632,7 @@ describe("RaviBot runtime guards", () => {
         const second = await request.prompt.next();
         seenPrompts.push({
           provider: providerId,
-          prompt: second.value?.message.content ?? "",
+          prompt: turnBody(second.value?.message.content) ?? "",
         });
         yield {
           type: "turn.complete",
@@ -1810,7 +1815,7 @@ describe("RaviBot runtime guards", () => {
       provider: providerId,
       events: (async function* () {
         const first = await request.prompt.next();
-        expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+        expect(turnBody(first.value?.message.content)).toBe(withWhatsAppSurfaceHint("first"));
         await new Promise(() => {});
       })(),
       interrupt,
@@ -1860,7 +1865,7 @@ describe("RaviBot runtime guards", () => {
             provider: providerId,
             events: (async function* () {
               const first = await request.prompt.next();
-              expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+              expect(turnBody(first.value?.message.content)).toBe(withWhatsAppSurfaceHint("first"));
               yield {
                 type: "tool.started",
                 toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
@@ -1894,7 +1899,7 @@ describe("RaviBot runtime guards", () => {
           events: (async function* () {
             const retry = await request.prompt.next();
             // The runtime cut the first turn to deliver "second": the model is told nobody refused it.
-            const retried = String(retry.value?.message.content ?? "");
+            const retried = String(turnBody(retry.value?.message.content) ?? "");
             expect(retried.startsWith(`${withWhatsAppSurfaceHint("second")}\n\n`)).toBe(true);
             expect(retried).toContain("[Runtime] Ninguém recusou nada");
             expect(retried).toContain("a ferramenta que estava rodando foi interrompida pelo runtime");
@@ -1957,7 +1962,7 @@ describe("RaviBot runtime guards", () => {
       interrupt: async () => {},
       events: (async function* () {
         const { value } = await request.prompt.next();
-        prompts.push(String(value?.message.content ?? ""));
+        prompts.push(String(turnBody(value?.message.content) ?? ""));
         yield { type: "assistant.message", text: prompts.length === 1 ? "Prompt is too long" : "ok" };
         yield { type: "turn.complete", providerSessionId: "auto-reset", usage: { inputTokens: 2, outputTokens: 1 } };
       })(),
@@ -1997,7 +2002,7 @@ describe("RaviBot runtime guards", () => {
       interrupt: async () => {},
       events: (async function* () {
         const { value } = await request.prompt.next();
-        prompts.push(String(value?.message.content ?? ""));
+        prompts.push(String(turnBody(value?.message.content) ?? ""));
         if (failBeforeTaking > 0) {
           // What an adapter does when the provider does not take the prompt: the Grok adapter reports the turn
           // started locally before its prompt RPC, then the RPC is rejected; nothing ran.
@@ -2063,7 +2068,7 @@ describe("RaviBot runtime guards", () => {
         interrupt: async () => {},
         events: (async function* () {
           const { value } = await request.prompt.next();
-          prompts.push(String(value?.message.content ?? ""));
+          prompts.push(String(turnBody(value?.message.content) ?? ""));
           yield { type: "assistant.message", text: "ok" };
           yield { type: "turn.complete", providerSessionId: "history-1", usage: { inputTokens: 1, outputTokens: 1 } };
         })(),
@@ -2162,7 +2167,7 @@ describe("RaviBot runtime guards", () => {
         interrupt: async () => {},
         events: (async function* () {
           const { value } = await request.prompt.next();
-          prompts.push(String(value?.message.content ?? ""));
+          prompts.push(String(turnBody(value?.message.content) ?? ""));
           yield { type: "assistant.message", text: "ok" };
           yield {
             type: "turn.complete",
@@ -2205,7 +2210,7 @@ describe("RaviBot runtime guards", () => {
       provider: providerId,
       events: (async function* () {
         const first = await request.prompt.next();
-        expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+        expect(turnBody(first.value?.message.content)).toBe(withWhatsAppSurfaceHint("first"));
         await failureAllowed;
         yield {
           type: "turn.failed",
@@ -2251,7 +2256,7 @@ describe("RaviBot runtime guards", () => {
       provider: providerId,
       events: (async function* () {
         const first = await request.prompt.next();
-        expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+        expect(turnBody(first.value?.message.content)).toBe(withWhatsAppSurfaceHint("first"));
         yield {
           type: "tool.started",
           toolUse: { id: "tool-bash-long", name: "Bash", input: { command: "bun run build" } },
@@ -2323,7 +2328,7 @@ describe("RaviBot runtime guards", () => {
       provider: providerId,
       events: (async function* () {
         const first = await request.prompt.next();
-        expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+        expect(turnBody(first.value?.message.content)).toBe(withWhatsAppSurfaceHint("first"));
         await firstTurnDone;
         yield {
           type: "turn.complete",
@@ -2331,7 +2336,7 @@ describe("RaviBot runtime guards", () => {
           usage: { inputTokens: 1, outputTokens: 1 },
         };
         const second = await request.prompt.next();
-        secondPrompt = second.value?.message.content ?? "";
+        secondPrompt = turnBody(second.value?.message.content) ?? "";
         yield {
           type: "turn.complete",
           providerSessionId: `${providerId}-session`,
