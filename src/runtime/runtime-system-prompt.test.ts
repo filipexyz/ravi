@@ -39,6 +39,9 @@ describe("buildRuntimeSystemPrompt", () => {
       expect(prompt.text).toContain("- agent: `main`");
       // The session's own values ride on each turn, not in the system prompt (one cache entry per agent).
       expect(prompt.text).not.toContain("- session: `dev`");
+      expect(prompt.text).not.toContain("session=dev");
+      expect(prompt.text).not.toContain("current session (dev)");
+      expect(prompt.text).not.toContain("sessions actions dev");
       expect(prompt.currentRuntimeLine).toContain("session: `dev`");
       expect(prompt.text).toContain("`ravi self permissions --json`");
       expect(prompt.text).toContain("## Workspace Instructions");
