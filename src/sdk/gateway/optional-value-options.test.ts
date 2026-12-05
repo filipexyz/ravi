@@ -82,41 +82,18 @@ describe("gateway input for options with an optional value", () => {
     }
   });
 
-  it("cloud scope clear: a bare --workspace resolves to the caller's directory, not the daemon's", async () => {
-    const cmd = find("cloud.scope.clear");
-    const result = await dispatch(
-      cmd,
-      { workspace: true },
-      {},
-      { contextRecord: context(ALL, null), emitAudit: () => {}, cwd: "/tmp/caller-workspace-a" },
-    );
-    const text = await result.response.clone().text();
-    expect(text).toContain("/tmp/caller-workspace-a");
-    expect(text).not.toContain(process.cwd());
-  });
-
-  it("cloud scope clear: a bare --workspace with no caller cwd fails closed instead of using the daemon's", async () => {
-    const result = await dispatch(
-      find("cloud.scope.clear"),
-      { workspace: true },
-      {},
-      { contextRecord: context(ALL, null), emitAudit: () => {} },
-    );
-    const text = await result.response.clone().text();
-    expect(text).toContain("no usable working directory");
-    expect(text).not.toContain(process.cwd());
-  });
-
-  it("cloud scope clear: an agent turn never takes its workspace from the cwd it declares", async () => {
-    const result = await dispatch(
-      find("cloud.scope.clear"),
-      { workspace: true },
-      {},
-      { contextRecord: context(ALL), emitAudit: () => {}, cwd: "/tmp/caller-workspace-a" },
-    );
-    const text = await result.response.clone().text();
-    expect(text).toContain("no usable working directory");
-    expect(text).not.toContain("/tmp/caller-workspace-a");
+  it("cloud scope set/clear: a bare --workspace through the gateway is refused with WORKSPACE_REQUIRED, never the daemon's directory", async () => {
+    for (const [name, body] of [
+      ["cloud.scope.clear", { workspace: true }],
+      ["cloud.scope.clear", { workspace: "" }],
+      ["cloud.scope.set", { project: "p", workspace: true }],
+    ] as const) {
+      const result = await dispatch(find(name), body, {}, { contextRecord: context(ALL), emitAudit: () => {} });
+      const text = await result.response.clone().text();
+      expect(text).toContain("WORKSPACE_REQUIRED");
+      expect(text).toContain("--workspace <path>");
+      expect(text).not.toContain(process.cwd());
+    }
   });
 
   it("a required-value option still refuses the bare flag", async () => {

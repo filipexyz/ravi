@@ -5,7 +5,6 @@ import { CloudAuthError, isCloudAuthError } from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import { DEFAULT_CONSOLE_URL, type CloudCredentials } from "../cloud-auth/types.js";
 import { listCloudProjects, type CloudProjectListResult, type CloudProjectPayload } from "../cloud-projects/client.js";
-import { authenticatedSessionWorkspace, parseCallerCwd } from "../cli/caller-cwd.js";
 import { getContext, type ToolContext } from "../cli/context.js";
 import {
   getConsoleScopeDefault,
@@ -409,7 +408,7 @@ export function scopeTargets(
   context: ToolContext | undefined,
   deps: ConsoleScopeResolverDeps = {},
 ): ConsoleScopeTarget[] {
-  const cwd = normalizeWorkspaceScopeKey(scopeCwd(deps).cwd);
+  const cwd = normalizeWorkspaceScopeKey(deps.cwd ?? process.cwd());
   const targets: ConsoleScopeTarget[] = [];
   const sessionKey = text(context?.sessionKey);
   const sessionName = text(context?.sessionName);
@@ -426,35 +425,6 @@ export function scopeTargets(
   targets.push({ scopeKind: "workspace", scopeKey: cwd });
   targets.push({ scopeKind: "global", scopeKey: "default" });
   return targets;
-}
-
-/**
- * The working directory a workspace default is read and written against, the
- * same for every command that resolves a scope (set, clear, show, explain and
- * the commands that apply the project).
- *
- * - An agent turn (a gateway call that carries an agent or a session) uses the
- *   AUTHENTICATED workspace of its session, never the cwd it declares: the
- *   caller chooses `x-ravi-cwd` (a `cd` moves it), and the scope decides which
- *   project the agent's own view is (Library boundary). An unknown session
- *   workspace is `known: false`; reads then keep the process cwd, as before.
- * - The operator's CLI or SDK (no agent, no session) uses the cwd it declares
- *   (`x-ravi-cwd`), never the daemon's directory.
- * - Anything outside the gateway uses the process cwd.
- *
- * `known: false` makes a write refuse instead of using the daemon's directory.
- */
-export function scopeCwd(deps: ConsoleScopeResolverDeps): { cwd: string; known: boolean } {
-  if (deps.cwd) return { cwd: deps.cwd, known: true };
-  const context = getContext({ localOnly: true });
-  if (context?.transport !== "gateway") return { cwd: process.cwd(), known: true };
-  if (context.sessionKey || context.agentId) {
-    const workspace = authenticatedSessionWorkspace(context);
-    return workspace ? { cwd: workspace, known: true } : { cwd: process.cwd(), known: false };
-  }
-  const parsed = parseCallerCwd(context.cwd);
-  if (parsed.ok && parsed.cwd) return { cwd: parsed.cwd, known: true };
-  return { cwd: process.cwd(), known: false };
 }
 
 export function defaultScopeTarget(
@@ -477,7 +447,7 @@ export function defaultScopeTarget(
   if (input.workspace !== undefined && input.workspace !== false) {
     return {
       scopeKind: "workspace",
-      scopeKey: normalizeWorkspaceScopeKey(optionValueOrDefault(input.workspace, scopeCwd(deps).cwd)),
+      scopeKey: normalizeWorkspaceScopeKey(optionValueOrDefault(input.workspace, deps.cwd ?? process.cwd())),
     };
   }
   if (input.global !== undefined && input.global !== false) {
@@ -488,7 +458,7 @@ export function defaultScopeTarget(
   const session = currentSessionKey(deps);
   if (session) return { scopeKind: "session", scopeKey: session };
   if (context?.agentId) return { scopeKind: "agent", scopeKey: context.agentId };
-  return { scopeKind: "workspace", scopeKey: normalizeWorkspaceScopeKey(scopeCwd(deps).cwd) };
+  return { scopeKind: "workspace", scopeKey: normalizeWorkspaceScopeKey(deps.cwd ?? process.cwd()) };
 }
 
 export function savedDefaultsForCurrentContext(
@@ -706,7 +676,7 @@ function defaultLookupLocalAgent(id: string): { id: string } | null {
 function missingProjectCommand(context: ToolContext | undefined, deps: ConsoleScopeResolverDeps): string {
   const session = text(context?.sessionName) ?? text(context?.sessionKey);
   if (session) return `ravi cloud scope set --project <project-ref> --session ${shellWord(session)}`;
-  return `ravi cloud scope set --project <project-ref> --workspace ${shellWord(resolvePath(scopeCwd(deps).cwd))}`;
+  return `ravi cloud scope set --project <project-ref> --workspace ${shellWord(resolvePath(deps.cwd ?? process.cwd()))}`;
 }
 
 function scopeFromProject(input: {

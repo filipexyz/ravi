@@ -2,8 +2,8 @@ import "reflect-metadata";
 import { z } from "zod";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { getContext } from "../context.js";
 import { ContractError } from "../agent-contract.js";
-import { isAbsolute, resolve as resolvePath } from "node:path";
 import { jsonObjectSchema } from "../return-schemas.js";
 import { CloudAuthError, cloudAuthErrorFromUnknown } from "../../cloud-auth/errors.js";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
@@ -12,7 +12,6 @@ import {
   clearConsoleScopeDefault,
   defaultScopeTarget,
   explainConsoleScope,
-  scopeCwd,
   resolveConsoleScope,
   saveConsoleScopeDefault,
   type ConsoleScopeResolverDeps,
@@ -91,7 +90,8 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const target = scopeWriteTarget({ session, agent, workspace, global }, this.deps);
+      requireWorkspacePathThroughGateway(workspace);
+      const target = defaultScopeTarget({ session, agent, workspace, global }, this.deps);
       const saved = await saveConsoleScopeDefault(
         {
           ...target,
@@ -129,7 +129,8 @@ export class CloudScopeCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     return runCloudScopeCommand(asJson, async () => {
-      const target = scopeWriteTarget({ session, agent, workspace, global }, this.deps);
+      requireWorkspacePathThroughGateway(workspace);
+      const target = defaultScopeTarget({ session, agent, workspace, global }, this.deps);
       const cleared = clearConsoleScopeDefault(target, consoleUrl, this.deps);
       const payload = { success: true as const, action: "clear" as const, target, cleared };
       printPayload(payload, asJson, () => {
@@ -141,30 +142,24 @@ export class CloudScopeCommands {
   }
 }
 
-function scopeWriteTarget(
-  input: { session?: string | boolean; agent?: string | boolean; workspace?: string | boolean; global?: boolean },
-  baseDeps: CloudScopeCommandDeps,
-): ConsoleScopeTarget {
-  const { cwd, known } = scopeCwd(baseDeps);
-  const deps = baseDeps;
-  // An empty value is the bare flag; a relative path is relative to the caller.
-  let workspace = input.workspace;
-  if (typeof workspace === "string") workspace = workspace.trim() || true;
-  if (typeof workspace === "string" && known && !isAbsolute(workspace)) workspace = resolvePath(cwd, workspace);
-  const target = defaultScopeTarget({ ...input, workspace }, deps);
-  if (!known && target.scopeKind === "workspace" && !(typeof workspace === "string" && isAbsolute(workspace))) {
-    // Fail closed: the daemon's own directory is never the caller's workspace.
-    const message =
-      "This call carried no usable working directory, so the workspace cannot be resolved. Pass an absolute --workspace <path>. (An agent turn uses the workspace of its own session and never the cwd it declares; the operator's CLI sends its cwd as x-ravi-cwd.)";
-    throw new ContractError(
-      "cloud scope",
-      "CALLER_CWD_REQUIRED",
-      message,
-      2,
-      errorDiagnostic(message, { operation: "cloud scope" }),
-    );
-  }
-  return target;
+/**
+ * A bare `--workspace` means "the current directory". Through the gateway the
+ * command runs in the daemon, whose directory is not the caller's, so the bare
+ * form is refused instead of silently writing or clearing the daemon's
+ * directory. The local CLI is unchanged.
+ */
+function requireWorkspacePathThroughGateway(workspace: string | boolean | undefined): void {
+  if (getContext({ localOnly: true })?.transport !== "gateway") return;
+  if (workspace !== true && workspace !== "") return;
+  const message =
+    "A bare --workspace means the caller's current directory, which this call cannot know. Pass the workspace path: --workspace <path>.";
+  throw new ContractError(
+    "cloud scope",
+    "WORKSPACE_REQUIRED",
+    message,
+    2,
+    errorDiagnostic(message, { operation: "cloud scope" }),
+  );
 }
 
 function defaultCloudScopeDeps(): CloudScopeCommandDeps {
