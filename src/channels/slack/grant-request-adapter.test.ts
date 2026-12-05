@@ -5,7 +5,12 @@ import { buildAppTrustPlan } from "../../apps/owner-request.js";
 import { getAppManifest } from "../../apps/service.js";
 import { isAppTrusted } from "../../apps/trust.js";
 import { answerSlackApprovalClick } from "../../approval/slack-click-feedback.js";
-import { listSlackInstanceScopeAliases, setApprovalGrantorRouterConfigForTest } from "./grantors.js";
+import {
+  listSlackApprovalGrantorUserIds,
+  listSlackInstanceScopeAliases,
+  MAX_SLACK_APPROVAL_GRANTORS,
+  setApprovalGrantorRouterConfigForTest,
+} from "./grantors.js";
 import type { RouterConfig } from "../../router/types.js";
 import {
   SLACK_PERMISSION_GRANT_ACTION_EXACT,
@@ -189,6 +194,24 @@ describe("slack grant request adapter", () => {
           address: { accountId: "main", instanceId: "main", userId: APPROVAL_TEST_SLACK_OWNER_USER },
         },
       ]);
+    });
+
+    it("limits the approvers to one contact before the cap, so that contact is not displaced by admins who sort first", () => {
+      for (let n = 1; n <= MAX_SLACK_APPROVAL_GRANTORS + 1; n += 1) {
+        seedApprovalContact({
+          phone: `5511987200${String(n).padStart(3, "0")}`,
+          name: `Admin ${n}`,
+          tags: ["permission.admin"],
+          slack: { userId: `UAAA${String(n).padStart(5, "0")}`, instanceId: "main" },
+        });
+      }
+
+      const everyone = listSlackApprovalGrantorUserIds({ instanceId: "main" });
+      const onlyOwner = listSlackApprovalGrantorUserIds({ instanceId: "main", onlyContactId: admin.id });
+
+      expect(everyone).toHaveLength(MAX_SLACK_APPROVAL_GRANTORS);
+      expect(everyone).not.toContain(APPROVAL_TEST_SLACK_OWNER_USER.toUpperCase());
+      expect(onlyOwner).toEqual([APPROVAL_TEST_SLACK_OWNER_USER.toUpperCase()]);
     });
 
     it("sends a private card to the approver's own Slack user, naming contact and chat with their ids", async () => {
