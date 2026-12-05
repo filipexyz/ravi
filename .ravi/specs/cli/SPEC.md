@@ -276,7 +276,9 @@ details and policy outcome:
   and MUST state a dedupe window only when a fresh `queued` receipt has one
   (the window starts at the first accepted send; a duplicate does not renew
   it). `pr publish` confirms only a 40-hex head equal on both sides and equal
-  to the call's `--expect-sha`. Only reads say
+  to the call's `--expect-sha`, taken as typed: a `--expect-sha` that was
+  passed empty or malformed verifies nothing, and without the option the text
+  says the head was not checked against an expected one. Only reads say
   "repeat with --json"; a write says to pass `--json` on the next call. A stop
   request is not a stopped job. `--json` output, the gateway, the SDK and the
   OpenAPI do not change; `--json` stays the only contract for scripts, crons

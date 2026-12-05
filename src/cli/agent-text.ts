@@ -314,7 +314,17 @@ const renderPrPublish: Renderer = (p, input) => {
   const localSha = typeof p.localSha === "string" && SHA_PATTERN.test(p.localSha) ? p.localSha : null;
   // Equal to a valid localSha means valid too: one shape check covers both.
   const remoteSha = typeof p.remoteSha === "string" ? p.remoteSha : null;
-  const expectSha = typeof input.expectSha === "string" && input.expectSha.trim() ? input.expectSha.trim() : null;
+  // Absent and invalid are different: a --expect-sha that was passed is held to the contract as typed (no trim),
+  // and an empty or malformed one verifies nothing (the real service refuses it with USAGE_ERROR).
+  const expectPassed = input.expectSha !== undefined && input.expectSha !== null;
+  const expectSha = typeof input.expectSha === "string" && SHA_PATTERN.test(input.expectSha) ? input.expectSha : null;
+  if (expectPassed && !expectSha)
+    return {
+      incomplete: [
+        `pr publish: NÃO conferido: o --expect-sha desta chamada está vazio ou mal formado ("${one(input.expectSha, 80)}"); um SHA completo de 40 caracteres hexadecimais é obrigatório quando a opção é passada`,
+        "nada abaixo foi conferido contra o head esperado: rode de novo com --expect-sha <sha completo> (git rev-parse HEAD na worktree)",
+      ],
+    };
   // The head this call asked for: a returned head that is not it was not verified by this call.
   if (expectSha && (localSha ?? one(p.localSha, 80)) !== expectSha)
     return {
@@ -344,7 +354,9 @@ const renderPrPublish: Renderer = (p, input) => {
       ],
     };
   return [
-    `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido · pronta para revisão`,
+    expectSha
+      ? `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido com o --expect-sha · pronta para revisão`
+      : `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado (remoto igual ao local), NÃO conferido contra um head esperado: a chamada não passou --expect-sha`,
     `CI: ${one(checks.state, 20)} (${typeof checks.count === "number" ? checks.count : "?"} checks) · follow do CI verificado em ${one(follow.replySession, 120)} (trigger ${one(follow.triggerId, 80)})`,
     `${one(p.repo, 120)}: ${one(p.head, 120)} → ${one(p.base, 120)} · publicação ${one(p.publicationId, 80)}`,
   ];

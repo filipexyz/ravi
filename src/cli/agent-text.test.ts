@@ -507,6 +507,19 @@ describe("every claim has its own evidence (review of #1377 @4237e61)", () => {
     expect(unknown).toContain("não diz como nem por quanto tempo");
   });
 
+  it("pr publish: --expect-sha passed but empty, blank or padded verifies nothing; absent is not 'conferido'", () => {
+    for (const bad of ["", "   ", ` ${sha} `, sha.slice(0, 39)]) {
+      const text = renderAgentSuccessText("pr publish", JSON.stringify(complete), { expectSha: bad })!;
+      const first = text.split("\n")[0]!;
+      expect(first).toContain("NÃO conferido");
+      expect(first).toContain("vazio ou mal formado");
+      expect(text).not.toContain("publicado e conferido");
+    }
+    const absent = renderAgentSuccessText("pr publish", JSON.stringify(complete), {})!.split("\n")[0]!;
+    expect(absent).toContain("NÃO conferido contra um head esperado");
+    expect(absent).not.toContain("publicado e conferido");
+  });
+
   it("pr publish of an existing PR says reused, not updated", () => {
     const text = renderAgentSuccessText(
       "pr publish",

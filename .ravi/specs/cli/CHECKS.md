@@ -302,7 +302,8 @@ test identity and platform evidence, not only totals.
   receipt state, dedupe window and dedupe kind, reopened, continued, confirmed-after-timeout, open decision waits,
   the create-thread status and replayed and pending card, close-thread already closed, the report wait error, the
   read/write footer, the stop request of `jobs kill`, the session-key fallback, the 40-hex shape of the returned head,
-  the returned head equal to the call's `--expect-sha` (otherwise "NÃO conferido" naming both), `pr.reused` as a
+  the returned head equal to the call's `--expect-sha` (otherwise "NÃO conferido" naming both), a `--expect-sha`
+  passed empty, blank or padded verifying nothing, no "conferido" without `--expect-sha`, `pr.reused` as a
   boolean, and the thread-send window promised only on a fresh `queued` receipt with a known dedupe kind (a
   duplicate or a send confirmed after a timeout says the time left is unknown). The create-thread replay window
   reads `SLACK_THREAD_REPLAY_WINDOW_MS`; its mutant to a literal `2 min` is equivalent while the constant is 120 s.

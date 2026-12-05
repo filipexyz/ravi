@@ -314,4 +314,21 @@ describe("ravi CLI in an agent turn: review fixes", () => {
     const result = await runCli(publish, socket);
     expect(result.stdout.split("\n")[0]).toContain("publicado e conferido");
   }, 60_000);
+
+  it("B5 (round 3): --expect-sha passed empty or padded is NÃO conferido; omitted says it was not checked", async () => {
+    const other = "b".repeat(40);
+    const socket = await gateway(() => Response.json({ ...COMPLETE_PUBLISH, localSha: other, remoteSha: other }));
+    const base = ["pr", "publish", "--repo", "filipexyz/ravi", "--base", "dev", "--execute"];
+    for (const bad of ["", `  ${other}  `]) {
+      const result = await runCli([...base, "--expect-sha", bad], socket);
+      expect(result.status).toBe(0);
+      expect(result.stdout.split("\n")[0]).toContain("vazio ou mal formado");
+      expect(result.stdout).not.toContain("publicado e conferido");
+    }
+    const omitted = await runCli(base, socket);
+    const first = omitted.stdout.split("\n")[0]!;
+    expect(first).toContain(other);
+    expect(first).toContain("NÃO conferido contra um head esperado");
+    expect(omitted.stdout).not.toContain("publicado e conferido");
+  }, 90_000);
 });
