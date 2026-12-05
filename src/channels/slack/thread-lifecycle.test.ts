@@ -1900,12 +1900,10 @@ describe("Slack thread orchestration", () => {
     );
     await sendSlackThreadMessage({ parentSession: parent, ref: child.name!, message: "Status?" }, withCards);
 
-    // A report, a repeated close and a send to an open thread leave the card as it is. The card of a Ravi
-    // thread asks for its Fechar and Parar buttons on every render (the builder drops them once it is closed).
+    // A report, a repeated close and a send to an open thread leave the card as it is.
     expect(jobs.map((job) => (job.request.content as { threadCard?: unknown }).threadCard)).toEqual([
       {
         status: "closed",
-        controls: true,
         note: "The branch is fixed",
         updatedAt: expect.any(Number),
         requestedBy: "Ana Souza",
@@ -1913,7 +1911,6 @@ describe("Slack thread orchestration", () => {
       },
       {
         status: "reopened",
-        controls: true,
         updatedAt: expect.any(Number),
         requestedBy: "Ana Souza",
         runtime: "codex · gpt-5.6 · high · verbose",
