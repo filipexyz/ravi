@@ -195,6 +195,34 @@ vazia. Por isso o runner Socket Mode responde a `app_home_opened`:
 O app Slack precisa assinar o evento `app_home_opened` e ligar a Home Tab.
 `views.publish` nao exige escopo.
 
+## App Home do Dono (painel de operacao)
+
+O dono da instalacao (o contato com a tag `permission-owner`, `allowed`) abre a
+aba Home do app e ve o estado do Ravi em vez da Home padrao:
+
+- o runner MUST decidir quem abriu pela identidade de plataforma do `user` do
+  evento nesta instancia (`resolveScopedSlackIdentity` + `isInstallationOwnerContact`);
+  sem identidade, alias ambiguo, contato bloqueado ou qualquer erro de leitura,
+  a pessoa MUST receber a Home padrao (falha fechada). Ninguem alem do dono ve
+  o painel, porque qualquer pessoa do workspace abre a aba;
+- o painel MUST mostrar, de uma leitura `readOpsHealthSnapshot` do core (sem
+  canal): alertas, maquina (carga 1/5/15 em N nucleos, memoria, disco do state
+  dir, tempo ligada), pedidos salvos esperando vaga de runtime (sessao e idade,
+  ocupacao do pool na ultima recusa), as threads abertas da sessao de DM do dono
+  (estado, o que esperam, desde quando; no maximo 15, o resto contado) e as
+  credenciais habilitadas por provider (quantas disponiveis, quando a esgotada
+  volta) so por rotulo;
+- uma secao que nao pode ser medida MUST dizer isso ("nao consegui medir"),
+  nunca aparecer vazia ou zerada; o painel nunca fica em branco;
+- o painel MUST NOT carregar segredo, argv de processo nem prompt;
+  titulos de thread MUST ser escapados;
+- o painel MUST ser medido e publicado de novo a cada abertura da aba e a cada
+  toque no botao *Atualizar* (`action_id` `ravi_home_refresh`, so em view
+  `type: "home"`); esse toque MUST NOT iniciar turno nem chegar a agent, e o
+  usuario do toque e julgado de novo como dono a cada publicacao;
+- a medicao e barata (sem processo externo) e acontece so quando o dono abre
+  ou atualiza a aba: nada roda em segundo plano para manter o painel.
+
 ## Permissoes
 
 As mutacoes seguem dry-run por padrao e exigem `--execute`.

@@ -74,6 +74,9 @@ import {
   resolveSlackApiTimestamp,
 } from "./chat-action-target.js";
 import { buildSlackDefaultHomeView, slackAppHomeOpenedFromEnvelope, type SlackAppHomeOpened } from "./app-home.js";
+import { buildSlackOpsHomeView, slackOpsHomeRefreshFromEnvelope, type SlackOpsHomeThread } from "./ops-home.js";
+import { readOpsHealthSnapshot } from "../../ops/health-snapshot.js";
+import { isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
 import { SlackApiError, SlackWebApiClient } from "./client.js";
 import { resolveSlackCredentialConfigFromEnv, type SlackCredentialResolver } from "./credentials.js";
 import { slackClientMessageId } from "./client-message-id.js";
@@ -131,7 +134,7 @@ import {
   SLACK_INBOUND_ENVELOPE_RETENTION_MS,
   type SlackInboundEnvelopeRecord,
 } from "./inbound-inbox.js";
-import { registerSlackThreadInboundLifecycle } from "./thread-lifecycle.js";
+import { listSlackThreadsForSession, registerSlackThreadInboundLifecycle } from "./thread-lifecycle.js";
 import { buildSlackThreadCard, isSlackInvalidBlocksError, type SlackThreadCardMessage } from "./thread-card.js";
 import { interceptCloudChatMessage } from "../../cloud-agents/chat-routing.js";
 import {
@@ -1019,6 +1022,13 @@ export class SlackSocketModeService {
       return "processed";
     }
 
+    // The owner's "Atualizar" on the operations Home: measured and published again, never forwarded to an agent.
+    const homeRefresh = slackOpsHomeRefreshFromEnvelope(envelope);
+    if (homeRefresh) {
+      await this.publishDefaultAppHome({ userId: homeRefresh.userId, tab: "home" });
+      return "processed";
+    }
+
     const interaction = this.normalizeInteractionEnvelope(envelope);
     if (interaction) {
       await this.publishInteraction("ravi.inbound.interaction", interaction);
@@ -1665,12 +1675,17 @@ export class SlackSocketModeService {
     // only listed agents: an unlisted agent's Home shows its name alone.
     const library = agent ? readLibraryAgentState(agent.id) : null;
     const identity = await this.resolveLocalBotIdentity();
-    const view = buildSlackDefaultHomeView({
-      ...(agent ? { agentId: agent.id, agentName: agent.name ?? agent.id } : {}),
-      description: library?.listed === true ? library.description : null,
-      ...(identity ? { botUserId: identity.userId } : {}),
-    });
-    if (opened.currentPrivateMetadata === view.private_metadata) {
+    // The installation owner gets the operations panel; anyone else, the public default Home. Any doubt about who
+    // opened the tab (no identity, an ambiguous alias, a lookup error) is "not the owner".
+    const owner = this.slackUserIsInstallationOwner(opened.userId);
+    const view = owner
+      ? this.buildOwnerOpsHome(opened.userId, agent)
+      : buildSlackDefaultHomeView({
+          ...(agent ? { agentId: agent.id, agentName: agent.name ?? agent.id } : {}),
+          description: library?.listed === true ? library.description : null,
+          ...(identity ? { botUserId: identity.userId } : {}),
+        });
+    if (!owner && opened.currentPrivateMetadata === view.private_metadata) {
       log.debug("Slack App Home already current", { accountId: this.options.accountId, userId: opened.userId });
       return;
     }
@@ -1684,6 +1699,7 @@ export class SlackSocketModeService {
         accountId: this.options.accountId,
         userId: opened.userId,
         agentId: agent?.id ?? null,
+        view: owner ? "owner_ops" : "default",
       });
     } catch (error) {
       const slackError = error instanceof SlackApiError ? error.slackError : undefined;
@@ -1700,6 +1716,71 @@ export class SlackSocketModeService {
         },
       );
     }
+  }
+
+  /**
+   * Whether this Slack user is the installation owner: the platform identity of this instance resolves to the contact
+   * tagged `permission-owner` and allowed. Fails closed: no identity, an ambiguous alias or any error is not the owner.
+   */
+  private slackUserIsInstallationOwner(userId: string): boolean {
+    try {
+      const routerConfig = this.getRouterConfig();
+      const aliases = resolveSlackInstanceAliases(routerConfig, this.options.instanceId ?? this.options.accountId);
+      const scoped = resolveScopedSlackIdentity(
+        aliases,
+        (instanceId) => resolvePlatformIdentity({ channel: "slack", instanceId, platformUserId: userId }),
+        (identity) => (identity.ownerType && identity.ownerId ? `${identity.ownerType}:${identity.ownerId}` : null),
+      );
+      if (scoped.reason === SLACK_AMBIGUOUS_INSTANCE_ALIAS_REASON) return false;
+      const identity = scoped.identity;
+      return identity?.ownerType === "contact" && isInstallationOwnerContact(identity.ownerId);
+    } catch (error) {
+      log.warn("Slack App Home could not tell whether the user is the owner; publishing the default Home", {
+        accountId: this.options.accountId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  /** The owner's operations Home: a fresh health reading plus the open threads of the owner's DM session. */
+  private buildOwnerOpsHome(userId: string, agent: AgentConfig | undefined) {
+    const snapshot = readOpsHealthSnapshot();
+    let threads: SlackOpsHomeThread[] | null = null;
+    let threadsError: string | null = null;
+    try {
+      const routeAccountId = this.options.routeAccountId ?? this.options.accountId;
+      const sessionKey = matchRoute(this.getRouterConfig(), {
+        phone: userId,
+        channel: "slack",
+        accountId: routeAccountId,
+        isGroup: false,
+        peerKind: "dm",
+      })?.sessionKey;
+      const session = sessionKey ? getSession(sessionKey) : null;
+      threads = session
+        ? listSlackThreadsForSession(session).threads.map((thread) => {
+            const waiting = thread.wait && thread.turnHealth?.state !== "running";
+            return {
+              title: thread.title ?? thread.childSessionName ?? thread.requestId,
+              state: waiting ? "waiting" : (thread.turnHealth?.state ?? "idle"),
+              waitKind: waiting ? (thread.wait?.kind ?? null) : null,
+              since: waiting
+                ? (thread.wait?.since ?? thread.updatedAt)
+                : (thread.turnHealth?.since ?? thread.updatedAt),
+              link: thread.link,
+            };
+          })
+        : [];
+    } catch (error) {
+      threadsError = error instanceof Error ? error.message : String(error);
+    }
+    return buildSlackOpsHomeView({
+      snapshot,
+      threads,
+      threadsError,
+      ...(agent ? { agentName: agent.name ?? agent.id } : {}),
+    });
   }
 
   /** The agent that would answer this user's DM, or the app's own agent when no route says. */

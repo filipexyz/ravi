@@ -41,5 +41,14 @@
   the envelope or stop the runner.
 - Each `views.publish` MUST be bounded by a timeout that aborts the request,
   so an unanswered publish settles its envelope and never blocks the drain.
+- The operations panel MUST be published only to the installation owner
+  (platform identity of this instance resolving to an allowed contact tagged
+  `permission-owner`); anyone else, a blocked owner-tagged contact, an
+  unresolved identity or a lookup error MUST get the default Home.
+- A section of the panel that could not be measured MUST say so and MUST NOT
+  render as empty or zero.
+- A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
+  tapping user (owner check again) and MUST NOT start a turn.
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/health-snapshot.test.ts src/channels/slack/ops-home.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/app-home.test.ts src/channels/slack/client.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/socket-mode.test.ts -t "Slack App Home"`

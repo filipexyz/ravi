@@ -1,0 +1,59 @@
+import { describe, expect, it } from "bun:test";
+import { opsHealthAlerts, readOpsHealthSnapshot, type OpsMachineHealth } from "./health-snapshot.js";
+
+const machine = (overrides: Partial<OpsMachineHealth> = {}): OpsMachineHealth => ({
+  load1: 1,
+  load5: 1,
+  load15: 1,
+  cores: 8,
+  memTotalBytes: 16 * 1024 ** 3,
+  memFreeBytes: 4 * 1024 ** 3,
+  uptimeSeconds: 3600,
+  diskFreeBytes: 100 * 1024 ** 3,
+  diskTotalBytes: 500 * 1024 ** 3,
+  ...overrides,
+});
+
+describe("ops health snapshot", () => {
+  it("reports a section that failed as an error, never as an empty or zero value", () => {
+    const snapshot = readOpsHealthSnapshot({
+      now: () => 1_000,
+      readMachine: () => machine(),
+      readQueue: () => {
+        throw new Error("inbox database is locked");
+      },
+      readCredentials: () => [],
+    });
+    expect(snapshot.queue).toBeNull();
+    expect(snapshot.errors).toEqual([{ section: "queue", message: "inbox database is locked" }]);
+    expect(snapshot.machine).not.toBeNull();
+  });
+
+  it("raises disk, load, queue-age and no-credential alerts from what was measured", () => {
+    const alerts = opsHealthAlerts({
+      takenAt: 60 * 60_000,
+      machine: machine({ diskFreeBytes: 3 * 1024 ** 3, load5: 14 }),
+      queue: { waiting: [{ sessionName: "t1", savedAt: 0 }], total: 3, lastCapacity: null },
+      credentials: [
+        { label: "a", provider: "claude", status: "exhausted", returnsAt: 1 },
+        { label: "b", provider: "codex", status: "healthy", returnsAt: null },
+      ],
+    });
+    expect(alerts.some((alert) => alert.startsWith("Disco crítico"))).toBe(true);
+    expect(alerts.some((alert) => alert.startsWith("Máquina saturada"))).toBe(true);
+    expect(alerts.some((alert) => alert.startsWith("Fila: 3 esperando"))).toBe(true);
+    expect(alerts).toContain("Sem credencial disponível para claude");
+    expect(alerts.some((alert) => alert.includes("codex"))).toBe(false);
+  });
+
+  it("raises nothing when everything is normal, and nothing for an unmeasured disk", () => {
+    expect(
+      opsHealthAlerts({
+        takenAt: 1_000,
+        machine: machine({ diskFreeBytes: null }),
+        queue: { waiting: [], total: 0, lastCapacity: null },
+        credentials: [{ label: "a", provider: "claude", status: "healthy", returnsAt: null }],
+      }),
+    ).toEqual([]);
+  });
+});

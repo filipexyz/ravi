@@ -7119,6 +7119,126 @@ describe("Slack App Home", () => {
     expect(rendered).toContain("Nada por aqui ainda");
   });
 
+  function seedHomeOwner(options: { tagOwner: boolean; status?: "allowed" | "blocked" }): void {
+    const contact = createContact({ phone: "5511900000099", name: "Dono", status: options.status ?? "allowed" });
+    if (options.tagOwner) addContactTag(contact.phone, "permission-owner");
+    linkContactIdentity(contact.id, { channel: "slack", platformUserId: "U123", instanceId: "slack-main" });
+  }
+
+  function opsRefreshEnvelope(input: { envelopeId: string; userId?: string; viewType?: string }): SlackSocketEnvelope {
+    return {
+      envelope_id: input.envelopeId,
+      type: "interactive",
+      payload: {
+        type: "block_actions",
+        user: { id: input.userId ?? "U123" },
+        view: { id: "V123", type: input.viewType ?? "home" },
+        actions: [{ action_id: "ravi_home_refresh", value: "refresh" }],
+      },
+    } as SlackSocketEnvelope;
+  }
+
+  it("publishes the operations panel to the installation owner, with machine, queue, threads and credentials", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-1" }), async () => {})).resolves.toBe(
+      "processed",
+    );
+
+    expect(published).toHaveLength(1);
+    const view = published[0]!.view;
+    expect(view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+    expect(view.blocks.length).toBeLessThanOrEqual(100);
+    const rendered = JSON.stringify(view.blocks);
+    expect(rendered).toContain("Máquina");
+    expect(rendered).toContain("Fila de vagas");
+    expect(rendered).toContain("Threads abertas");
+    expect(rendered).toContain("Credenciais");
+    expect(rendered).toContain("ravi_home_refresh");
+    expect(rendered).not.toContain("Nada por aqui ainda");
+  });
+
+  it("keeps the public default Home for anyone who is not the owner, even an allowed contact", async () => {
+    seedHomeOwner({ tagOwner: false });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-2" }), async () => {});
+
+    expect(published).toHaveLength(1);
+    const rendered = JSON.stringify(published[0]!.view.blocks);
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+    expect(rendered).not.toContain("Máquina");
+    expect(rendered).not.toContain("Credenciais");
+  });
+
+  it("does not show the panel to an owner-tagged contact that is blocked", async () => {
+    seedHomeOwner({ tagOwner: true, status: "blocked" });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-3" }), async () => {});
+
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
+  it("measures and republishes on the owner's refresh tap, and never starts a turn", async () => {
+    seedHomeOwner({ tagOwner: true });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await expect(service.handleEnvelope(opsRefreshEnvelope({ envelopeId: "Ev-ops-4" }), async () => {})).resolves.toBe(
+      "processed",
+    );
+
+    expect(published).toHaveLength(1);
+    expect(published[0]!.userId).toBe("U123");
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.ops.v1:")).toBe(true);
+  });
+
+  it("answers a refresh tap from a non-owner with the default Home, not the panel", async () => {
+    seedHomeOwner({ tagOwner: false });
+    const published: PublishedHome[] = [];
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async (input) => {
+        published.push(input);
+        return { ok: true };
+      },
+    );
+
+    await service.handleEnvelope(opsRefreshEnvelope({ envelopeId: "Ev-ops-5" }), async () => {});
+
+    expect(published).toHaveLength(1);
+    expect(published[0]!.view.private_metadata.startsWith("ravi.home.default.v1:")).toBe(true);
+  });
+
   it("shows the agent that answers this user's DMs, with its directory description", async () => {
     dbSetLibraryAgentDescription("vendas", "Responde propostas e preços.");
     dbSetLibraryAgentListed("vendas", true);
