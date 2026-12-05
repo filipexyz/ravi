@@ -10,7 +10,9 @@
  * - `dispatch()` also accepts `cwd` in `DispatchOptions` and a reserved body
  *   field when the command does not already declare `cwd`.
  * - Handlers read it through {@link getCallerCwd} / {@link resolveCallerPath}.
- * - The value is only used for path resolution. It does not change auth or scope.
+ * - The value is used for path resolution and as the workspace a Console scope
+ *   default is read and written against (`scopeCwd` in `console-scope/resolver`).
+ *   It does not change auth.
  *
  * The daemon reads and writes these paths with its own filesystem authority,
  * so in a runtime context {@link resolveCallerPath} also checks that the

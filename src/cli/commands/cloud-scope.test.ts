@@ -7,6 +7,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import { getReturnsMetadata } from "../decorators.js";
+import { resolveConsoleScope } from "../../console-scope/resolver.js";
 import { CloudScopeCommands } from "./cloud-scope.js";
 
 let stateDir: string | null = null;
@@ -235,6 +236,50 @@ describe("cloud scope CLI commands", () => {
         ),
       );
       expect(JSON.parse(output).target).toEqual({ scopeKind: "workspace", scopeKey: "/tmp/explicit-ws" });
+    });
+
+    it("set, show, explain and the consumers of the scope (resolveConsoleScope) agree on the caller cwd", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-gateway-consumers-");
+      const command = build();
+      await captureConsole(() => command.set("known", undefined, undefined, undefined, true, undefined, true));
+      await captureConsole(() =>
+        gateway("/tmp/caller-ws-a", () =>
+          command.set("duplicate", undefined, undefined, true, undefined, undefined, true),
+        ),
+      );
+      const deps = { client: makeClient(TWO), readCredentials: makeReadCredentials() };
+      // what `pages`, `bases`, `meetings` ... call: plain deps, no cwd of their own
+      const consumer = await gateway("/tmp/caller-ws-a", () => resolveConsoleScope({}, deps));
+      expect(consumer).toMatchObject({ source: "workspace_default", project: { ref: "duplicate" } });
+      const { output } = await captureConsole(() =>
+        gateway("/tmp/caller-ws-a", () => command.explain(undefined, undefined, true)),
+      );
+      expect(JSON.stringify(JSON.parse(output))).toContain("/tmp/caller-ws-a");
+      // another caller directory does not see it
+      const other = await gateway("/tmp/caller-ws-b", () => resolveConsoleScope({}, deps));
+      expect(other).toMatchObject({ source: "global_default", project: { ref: "known" } });
+    });
+
+    it("the tool transport and a local call do not require a caller cwd", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-tool-transport-");
+      const command = build();
+      const { output } = await captureConsole(() =>
+        runWithContext({ transport: "tool" }, () =>
+          command.set("duplicate", undefined, undefined, true, undefined, undefined, true),
+        ),
+      );
+      expect(JSON.parse(output).target).toMatchObject({ scopeKind: "workspace", scopeKey: process.cwd() });
+    });
+
+    it("a workspace with surrounding spaces is trimmed, not read as a relative path", async () => {
+      stateDir = await createIsolatedRaviState("ravi-cloud-scope-gateway-trim-");
+      const command = build();
+      const { output } = await captureConsole(() =>
+        gateway("/tmp/caller-ws-a", () =>
+          command.set("duplicate", undefined, undefined, " /tmp/abs ", undefined, undefined, true),
+        ),
+      );
+      expect(JSON.parse(output).target).toEqual({ scopeKind: "workspace", scopeKey: "/tmp/abs" });
     });
 
     it("a relative workspace resolves against the caller cwd, not the daemon's", async () => {

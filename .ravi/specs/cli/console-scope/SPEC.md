@@ -286,7 +286,14 @@ The resolver MUST use this order:
    reports for the agent), then the process cwd. A command the daemon
    gateway runs for an agent has the daemon's process cwd, so the agent's
    cwd MUST be tried before it; otherwise the install default wins over the
-   agent's own workspace project.
+   agent's own workspace project. The "cwd" of every workspace read or write
+   (`set`, `clear`, `show`, `explain` and the commands that apply the project)
+   is ONE value, `scopeCwd`: the caller's cwd (`x-ravi-cwd`) when the command
+   runs through the gateway, the process cwd otherwise. A write (`set`/`clear`)
+   that needs the cwd (a bare or relative `--workspace`, or no selector) from a
+   gateway call that carried none MUST fail with `CALLER_CWD_REQUIRED` (exit 2)
+   instead of using the daemon's directory; an absolute `--workspace <path>`
+   needs no caller cwd; a relative or empty value resolves against the caller.
 9. Global default for the local installation, scoped to the selected
    organization.
 10. Compatibility `RAVI_PROJECT` fallback.

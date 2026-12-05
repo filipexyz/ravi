@@ -46,6 +46,12 @@ owners:
   - inside an agent, the workspace default of the agent's configured cwd wins
     over the process cwd's, so a gateway-run command resolves the agent's
     project, not the install default;
+  - through the gateway, `set`, `clear`, `show`, `explain` and the commands that
+    apply the project (`resolveConsoleScope`) use the same caller cwd, so a
+    `set` is what the next `show` and `pages`/`bases` read; a write that needs
+    the cwd and got none fails with `CALLER_CWD_REQUIRED`; an absolute
+    `--workspace` needs none; a relative or empty one resolves against the
+    caller (covered in `cloud-scope.test.ts`, "through the gateway");
   - credentials supply organization only when no richer scope exists.
 - Missing project for project-required commands returns `PAYLOAD_INVALID` with a
   next command and names "Project: not selected" rather than org visibility.
