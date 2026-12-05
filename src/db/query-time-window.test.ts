@@ -255,3 +255,21 @@ describe("call sites with spaces and odd function names", () => {
     expect(callSiteFromStack("Error\n    at /opt/ravi/src/top level.ts:4:1", "/opt/ravi")).toBe("src/top level.ts:4");
   });
 });
+
+describe("call sites under any valid directory name (Codex review of f68d5857, B2)", () => {
+  it("names files under accented names, parentheses, the installed package and a ~/src checkout", () => {
+    const frames = (root: string, path: string) =>
+      `Error\n    at a (${root}/src/router/router-db.ts:1:1)\n    at async (anonymous) (${root}/${path}:7:2)`;
+    expect(callSiteFromStack(frames("/opt/ravi", "src/review-probe/área de dados/lookup.ts"), "/opt/ravi")).toBe(
+      "src/review-probe/área de dados/lookup.ts:7",
+    );
+    expect(callSiteFromStack(frames("/opt/ravi", "src/review-probe/dir (legacy)/lookup.ts"), "/opt/ravi")).toBe(
+      "src/review-probe/dir (legacy)/lookup.ts:7",
+    );
+    const installed = "/Users/u/.bun/install/global/node_modules/ravi.bot";
+    expect(callSiteFromStack(frames(installed, "src/threads/wait.ts"), installed)).toBe("src/threads/wait.ts:7");
+    expect(callSiteFromStack(frames("/home/u/src/ravi", "src/threads/wait.ts"), "/home/u/src/ravi")).toBe(
+      "src/threads/wait.ts:7",
+    );
+  });
+});

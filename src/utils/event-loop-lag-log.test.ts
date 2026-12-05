@@ -8,7 +8,7 @@ import {
   eventLoopLagLogFields,
   topSqlFields,
 } from "./event-loop-lag-log.js";
-import { CALL_SITE_LOG_LIMIT, callSiteForLog, logger } from "./logger.js";
+import { CALL_SITE_LOG_LIMIT, TOP_SQL_OMITTED_AT_ERROR, callSiteForLog, logger } from "./logger.js";
 
 describe("the daemon's lag line, through the real logger", () => {
   let stderrSpy: ReturnType<typeof spyOn>;
@@ -369,5 +369,44 @@ describe("the daemon's default window", () => {
     const fields = daemonEventLoopLagOptions({ warn: () => {} }).attribution!();
     expect(JSON.stringify(fields)).toContain("SELECT * FROM daemon_default_probe");
     routerQueryTime.reset();
+  });
+});
+
+describe("error level (Codex review of f68d5857)", () => {
+  it("keeps accented and parenthesized call sites, and says the statements were left out of a lag line", () => {
+    logger.setLevel("info");
+    logger.setTerminalStream("stderr");
+    const stderr = spyOn(process.stderr, "write").mockImplementation((() => true) as never);
+    try {
+      for (const at of ["src/review-probe/área de dados/lookup.ts:1", "src/review-probe/dir (legacy)/lookup.ts:1"]) {
+        logger.error("very slow db query", { ms: 6000, method: "exec", at });
+        expect(String(stderr.mock.calls.at(-1)?.[0] ?? "")).toContain(`at=${at}`);
+      }
+      const window = createQueryTimeWindow(() => 0);
+      window.setRecording(true);
+      window.record("SELECT * FROM t", 900, () => `Error\n    at f (${QUERY_PACKAGE_ROOT}/src/a.ts:5:1)`);
+      let armed: (() => void) | null = null;
+      let now = 0;
+      const reports: EventLoopLagReport[] = [];
+      startEventLoopLagMonitor({
+        ...daemonEventLoopLagOptions({ warn: () => {} }, window),
+        report: (report) => reports.push(report),
+        now: () => now,
+        cpuUsage: () => ({ user: 0, system: 0 }),
+        setTimer: (fn) => {
+          armed = fn;
+          return {};
+        },
+      });
+      now = 4_000;
+      (armed as unknown as () => void)();
+      logger.error("Daemon event loop is running late", eventLoopLagLogFields(reports[0]!));
+      const line = String(stderr.mock.calls.at(-1)?.[0] ?? "");
+      expect(line).toContain("maxLagMs=4000");
+      expect(line).toContain(`topSql=${TOP_SQL_OMITTED_AT_ERROR}`);
+      expect(line).not.toContain("SELECT");
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });

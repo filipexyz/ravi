@@ -68,12 +68,23 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   const method = safeDiagnosticField(source, "method");
   if (typeof method === "string" && /^(run|get|all|values|iterate|exec)$/.test(method)) result.method = method;
   const at = safeDiagnosticField(source, "at");
-  // A call site is `src/<path>.ts:<line>` inside the package (no `..`); spaces are allowed, length is not limited by the
-  // check. A very long one keeps its tail (file and line) with a declared cut, the same at every level.
-  if (typeof at === "string" && /^(?:src\/|…)(?!.*\.\.)[\w./ -]+\.[cm]?[jt]s:\d{1,6}$/.test(at))
+  // A call site is `src/<path>.ts:<line>` inside the package (no `..`, no control character): letters of any script,
+  // digits, spaces and parentheses are allowed, length is not limited by the check. A very long one keeps its tail
+  // (file and line) with a declared cut, the same at every level.
+  if (typeof at === "string" && /^(?:src\/|…)(?!.*\.\.)[\p{L}\p{N}_./ ()+@-]+\.[cm]?[jt]s:\d{1,6}$/u.test(at))
     result.at = callSiteForLog(at);
+  // The lag line's numbers stay; its statements (`topSql`, `topSql1`..) carry SQL text, which this level never prints,
+  // so the line says they were left out instead of reading as "no slow statement".
+  for (const key of ["maxLagMs", "lateTicks", "inFlightCount"] as const) {
+    const value = safeDiagnosticField(source, key);
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) result[key] = value;
+  }
+  if (typeof safeDiagnosticField(source, "topSql") === "string") result.topSql = TOP_SQL_OMITTED_AT_ERROR;
   return result;
 }
+
+/** What an error-level line prints in place of the statements of a lag report. */
+export const TOP_SQL_OMITTED_AT_ERROR = "omitted at error level (statements are only printed below error)";
 
 class Logger {
   private static globalLevel: LogLevel = "info";

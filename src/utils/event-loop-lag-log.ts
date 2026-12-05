@@ -17,8 +17,9 @@ export const EVENT_LOOP_LAG_MESSAGE =
 export const LAG_TOP_STATEMENTS = 3;
 
 /**
- * The longest value a single log field may carry: the diagnostic redactor replaces any line over 2,048 characters with
- * `[redacted:oversize]`, which would erase the whole attribution. A field over this is cut, and says so.
+ * The longest value a single log field may carry: the diagnostic redactor checks each value (not the whole line) and
+ * replaces one over 2,048 characters with `[redacted:oversize]`, which would erase that statement. A field over this
+ * is cut, and says so.
  */
 export const TOP_SQL_FIELD_LIMIT = 1_800;
 

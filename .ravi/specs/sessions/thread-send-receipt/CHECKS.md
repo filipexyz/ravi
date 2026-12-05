@@ -54,7 +54,7 @@ normative: false
   level; callers capped per window instead of after adding both; a non-adjacent window kept; hex, exponent and
   leading-dot literals left in the SQL.
 - Rounds after `a9135ca9`: `normalizeSql` is one tokenizer (strings with doubled-quote escapes, double- and
-  dollar-quoted text, comments, bracket and backtick names become `?`; a token that never closes withholds the
+  dollar-quoted text and bracket and backtick names become `?`, comments are dropped; a token that never closes withholds the
   statement); `topSql` + `topSql1..3`, each capped at 1,800 with a declared cut, print whole even when the line
   passes 2,048 (the redactor limits each value, not the line); call sites with spaces and past 600 characters keep a
   declared form at every level; the daemon's default window is the router's. Mutants killed: comments stripped
