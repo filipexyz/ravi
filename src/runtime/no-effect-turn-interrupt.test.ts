@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { configStore } from "../config-store.js";
 import * as pricing from "../costs/pricing-catalog.js";
 import { nats } from "../nats.js";
 import { dbCreateAgent, getDb } from "../router/router-db.js";
@@ -24,6 +25,8 @@ const cleanups: Array<() => void> = [];
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-no-effect-turn-");
   dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir, provider: "claude", model: "test-model" });
+  // Another test file in the same process may have cached a config without this agent.
+  configStore.refresh();
   const emit = spyOn(nats, "emit").mockImplementation(async () => {});
   const prewarm = spyOn(pricing, "prewarmPricingCatalog").mockImplementation(() => {});
   cleanups.push(

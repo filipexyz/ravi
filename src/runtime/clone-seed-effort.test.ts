@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { configStore } from "../config-store.js";
 import * as pricing from "../costs/pricing-catalog.js";
 import { nats } from "../nats.js";
 import { dbCreateAgent } from "../router/router-db.js";
@@ -27,6 +28,7 @@ const cleanups: Array<() => void> = [];
 beforeEach(async () => {
   stateDir = await createIsolatedRaviState("ravi-clone-seed-effort-");
   dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir, provider: "claude", model: "test-model" });
+  configStore.refresh();
   getOrCreateSession("agent:agent-a:slack:local:group:C123", "agent-a", stateDir, {
     name: "nba-console",
     channel: "slack",
