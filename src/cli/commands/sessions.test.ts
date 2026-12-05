@@ -3067,6 +3067,37 @@ describe("SessionCommands attach hints", () => {
     expectNothingCreated();
   });
 
+  it("refuses with the cause, never a 500, when the operator's Slack DM is on a disabled Slack connection", async () => {
+    seedWhatsAppOnlySession({ contactRoot: true });
+    turnKind = "operator-dm";
+    (routerConfig as any).channels["ravi-slack"].enabled = false;
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      code: "THREAD_NO_SLACK_SURFACE",
+      message: expect.stringContaining("disabled"),
+    });
+    expectNothingCreated();
+  });
+
+  it("refuses with the cause, never a 500, when a Slack turn's own connection is disabled", async () => {
+    resolvedSession = { sessionKey: "agent:dev:main", name: "dev-main", agentId: "dev", agentCwd: "/tmp/dev" } as any;
+    toolContext = {
+      sessionKey: "agent:dev:main",
+      sessionName: "dev-main",
+      source: { channel: "slack", accountId: "ravi-slack", instanceId: "ravi-slack", chatId: "D0C8BEV8QUR" },
+    };
+    sessionSubscriptions = [];
+    routerConfig = {
+      agents: {},
+      channels: { "ravi-slack": { name: "ravi-slack", provider: "slack", enabled: false } },
+      instances: {},
+      instanceToAccount: {},
+    };
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
   it("refuses when the installation has no owner (the main session's Slack DM is not proven to be the operator's)", async () => {
     seedWhatsAppOnlySession();
     turnKind = "operator-dm";

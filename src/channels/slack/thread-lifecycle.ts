@@ -1560,10 +1560,17 @@ export async function closeSlackThreadRecord(
   // The intent this close saved with its handoff. Only that one is cleared after the refresh event:
   // a close that saved a newer intent while this publish was in flight keeps its own.
   let refreshIntent: string | undefined;
+  // A thread asked for from a chat outside Slack always answers there once, even when it closes without a result
+  // (the auto-close after its last report, an idle or a Slack-command close): the person who asked is not in Slack.
+  const effectiveResult =
+    returnResult ??
+    (returnsToAskingChatOutsideSlack(existing)
+      ? withThreadLink(existing, "A thread terminou. O resultado e o último relatório estão na thread do Slack.")
+      : undefined);
   const closed = closeSlackThreadLifecycle({
     childSessionKey: existing.childSessionKey,
     requestId: existing.requestId,
-    returnResult,
+    returnResult: effectiveResult,
     closeContextId: getContext({ localOnly: true })?.contextId,
     // The PR follows this thread armed address the thread while it is open. They move to the durable
     // parent inside the close itself, so a close that is refused leaves them where they were.
@@ -1634,6 +1641,24 @@ export async function closeSlackThreadRecord(
   return { ...closed, parentReturnDelivered };
 }
 
+/**
+ * The session the completion goes to. A thread asked for from a chat outside Slack by another session (a WhatsApp DM
+ * session with no Slack chat of its own, whose thread opened in the operator's Slack DM) returns to that asking
+ * session: the origin chat is one of ITS chats, so its output resolves there; the Slack parent has no such chat and
+ * its output would be dropped. Progress stays with the parent, in Slack. Every other thread returns to its parent.
+ */
+export function slackThreadCompletionSession(record: SlackThreadLifecycleRecord): SessionEntry | null {
+  const parent = getSession(record.parentSessionKey);
+  const initiatorKey = record.initiatorSessionKey;
+  if (!record.origin || !initiatorKey || initiatorKey === record.parentSessionKey) return parent;
+  return getSession(initiatorKey) ?? parent;
+}
+
+/** True when the completion of this thread goes to another session's chat outside Slack (see above). */
+function returnsToAskingChatOutsideSlack(record: SlackThreadLifecycleRecord): boolean {
+  return Boolean(record.origin && record.initiatorSessionKey && record.initiatorSessionKey !== record.parentSessionKey);
+}
+
 export async function deliverSlackThreadParentReturn(
   requestId: string,
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
@@ -1643,7 +1668,7 @@ export async function deliverSlackThreadParentReturn(
   if (!record) return false;
 
   try {
-    const parent = getSession(record.parentSessionKey);
+    const parent = slackThreadCompletionSession(record);
     if (!parent) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
     if (!record.closeResult || !record.parentEventId || !record.providerThreadId) {
       throw new Error(`Slack thread parent return is incomplete: ${record.requestId}`);

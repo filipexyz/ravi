@@ -1607,6 +1607,12 @@ function operatorSlackHome(
       cause: `the main session of agent ${agentId} answers in a Slack channel, not the operator's DM`,
     };
   }
+  if (!slackCredentialConfigured(loadRouterConfig(), chat.instanceId)) {
+    return {
+      ok: false,
+      cause: `the operator's Slack DM is on the Slack connection ${chat.instanceId}, which is disabled or has no credential`,
+    };
+  }
   const presence = ownerPresence();
   if (presence.kind !== "owner") {
     return {
@@ -1749,7 +1755,11 @@ export function resolveSlackThreadCreationTarget(
       },
     });
   if (!slackCredentialConfigured(loadRouterConfig(), instanceId)) {
-    throw new Error("The Slack channel has no enabled brokered credential connection");
+    throw slackThreadError(
+      "THREAD_NO_SLACK_SURFACE",
+      `The Slack connection ${instanceId} of this thread's chat is disabled or has no credential, so the thread cannot be posted.`,
+      `Check and enable the Slack connection (ravi channels show ${instanceId}), or attach a chat of an enabled Slack connection, then ask again.`,
+    );
   }
 
   const origin = contextBelongsToSession && !contextSource ? resolveSlackThreadOrigin(context?.source) : undefined;

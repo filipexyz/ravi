@@ -1051,6 +1051,75 @@ describe("Slack thread asked for from a WhatsApp DM", () => {
     });
   });
 
+  it("returns the completion to the asking WhatsApp session (not the Slack parent) when another session asked; progress stays with the parent", async () => {
+    getOrCreateSession("luis-dm", "ravi", "/tmp/ravi", { name: "luis-dm", chatType: "dm" });
+    const fixture = seedPendingCreation({ origin, initiatorSessionKey: "luis-dm" });
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+    });
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const prompts: Array<{ sessionName: string; payload: Record<string, any> }> = [];
+    const dependencies = {
+      publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+        prompts.push({ sessionName, payload: payload as Record<string, any> });
+      }),
+      publishEvent: mock(async () => {}),
+    };
+
+    await reportSlackThreadProgress(child, "metade pronta", dependencies);
+    await closeSlackThread(child, "Trabalho pronto", dependencies);
+
+    const reports = prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.report");
+    const closes = prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
+    expect(reports.map((entry) => entry.sessionName)).toEqual(["ravi-parent"]);
+    expect(closes).toHaveLength(1);
+    expect(closes[0]?.sessionName).toBe("luis-dm");
+    expect(closes[0]?.payload.source).toMatchObject({ channel: "whatsapp", chatId: "178035101794451@lid" });
+    expect(closes[0]?.payload.prompt).toContain("Trabalho pronto");
+  });
+
+  it("answers the asking WhatsApp session once even when the thread closes without a result", async () => {
+    getOrCreateSession("luis-dm", "ravi", "/tmp/ravi", { name: "luis-dm", chatType: "dm" });
+    const fixture = seedPendingCreation({ origin, initiatorSessionKey: "luis-dm" });
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+    });
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const prompts: Array<{ sessionName: string; payload: Record<string, any> }> = [];
+
+    await closeSlackThread(child, undefined, {
+      publishPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+        prompts.push({ sessionName, payload: payload as Record<string, any> });
+      }),
+      publishEvent: mock(async () => {}),
+    });
+
+    const closes = prompts.filter((entry) => entry.payload._slackThreadLifecycle?.eventType === "thread.closed");
+    expect(closes).toHaveLength(1);
+    expect(closes[0]?.sessionName).toBe("luis-dm");
+    expect(closes[0]?.payload.source).toMatchObject({ channel: "whatsapp" });
+    expect(closes[0]?.payload.prompt).toContain("A thread terminou");
+  });
+
+  it("closes a thread asked by its own parent without a result exactly as before (no return)", async () => {
+    const fixture = seedPendingCreation({ origin });
+    await finalizeSlackThreadCreation(fixture.requestId, {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+    });
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const prompts: Array<Record<string, any>> = [];
+    await closeSlackThread(child, undefined, {
+      publishPrompt: mock(async (_sessionName: string, payload: Record<string, unknown>) => {
+        prompts.push(payload as Record<string, any>);
+      }),
+      publishEvent: mock(async () => {}),
+    });
+    expect(prompts.filter((payload) => payload._slackThreadLifecycle?.eventType === "thread.closed")).toHaveLength(0);
+  });
+
   it("keeps the completion in Slack when the thread has no origin", async () => {
     const fixture = seedPendingCreation();
     await finalizeSlackThreadCreation(fixture.requestId, {
@@ -1985,6 +2054,8 @@ function seedPendingCreation(
     initialPrompt?: string;
     requestId?: string;
     origin?: Parameters<typeof createSlackThreadLifecycle>[0]["origin"];
+    /** The session that asked, when it is not the parent (a WhatsApp DM session whose thread opened in Slack). */
+    initiatorSessionKey?: string;
   } = {},
 ): {
   requestId: string;
@@ -2010,8 +2081,8 @@ function seedPendingCreation(
     requestId,
     parentSessionKey: "ravi-parent",
     parentSessionName: "ravi-parent",
-    initiatorSessionKey: "ravi-parent",
-    initiatorSessionName: "ravi-parent",
+    initiatorSessionKey: input.initiatorSessionKey ?? "ravi-parent",
+    initiatorSessionName: input.initiatorSessionKey ?? "ravi-parent",
     accountId: "ravi-slack",
     instanceId: "slack-instance-1",
     platformChatId: channelId,
