@@ -781,6 +781,7 @@ let turnKind: "operator-dm" | "operator-group" | "contact" | "throws" = "contact
 const actualConnectorTurnModule = await import("../../link/connector-turn.js");
 mock.module("../../link/connector-turn.js", () => ({
   ...actualConnectorTurnModule,
+  isOwnersDirectChat: (chatId: string) => operatorLinkedSlackDms.has(chatId),
   resolveConnectorTurn: () => {
     if (turnKind === "throws") throw new Error("turn classifier unavailable");
     if (turnKind === "contact") {
@@ -798,6 +799,15 @@ mock.module("../../link/connector-turn.js", () => ({
       },
     };
   },
+}));
+
+// Whose Slack DM is whose: the DM's contact (knowledge/contacts) and the DMs of the operator's linked contact.
+let slackDmContacts = new Map<string, string>([["D0C8BEV8QUR", "luis"]]);
+let operatorLinkedSlackDms = new Set<string>(["D0C8BEV8QUR"]);
+const actualKnowledgeContactsModule = await import("../../knowledge/contacts.js");
+mock.module("../../knowledge/contacts.js", () => ({
+  ...actualKnowledgeContactsModule,
+  dmContactForChat: (input: { chatId: string }) => slackDmContacts.get(input.chatId) ?? null,
 }));
 
 // The installation owner reading: only with an owner is the main session's Slack DM the operator's.
@@ -917,6 +927,8 @@ beforeEach(() => {
   createdSlackThreadLifecycles.length = 0;
   turnKind = "contact";
   ownerReading = { kind: "owner", ownerContactIds: ["luis"], blockedOwnerCount: 0 };
+  slackDmContacts = new Map<string, string>([["D0C8BEV8QUR", "luis"]]);
+  operatorLinkedSlackDms = new Set<string>(["D0C8BEV8QUR"]);
   storedSlackThreadRequests.clear();
   blindLifecycleLookups = 0;
   recentSlackThreadRequestQueries.length = 0;
@@ -3093,6 +3105,96 @@ describe("SessionCommands attach hints", () => {
       instances: {},
       instanceToAccount: {},
     };
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
+  /** Adds a Slack DM chat to the main session (`output`: it becomes the main's output chat). */
+  function addMainSlackDm(chatId: string, platformChatId: string, options: { output?: boolean } = {}) {
+    chatRecords.set(chatId, {
+      id: chatId,
+      title: platformChatId,
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId,
+      chatType: "dm",
+    });
+    if (options.output) {
+      sessionSubscriptions = sessionSubscriptions.map((subscription) =>
+        subscription.sessionKey === "agent:dev:main" ? { ...subscription, outputAttachedAt: undefined } : subscription,
+      );
+    }
+    sessionSubscriptions = [
+      ...sessionSubscriptions,
+      {
+        id: `sub_${chatId}`,
+        sessionKey: "agent:dev:main",
+        chatId,
+        role: options.output ? "primary" : "input",
+        ...(options.output ? { outputAttachedAt: 9 } : {}),
+      },
+    ];
+  }
+
+  it("never opens the operator's thread in a colleague's Slack DM subscribed to the main session (before the DM guard)", async () => {
+    seedWhatsAppOnlySession({ home: "none" });
+    addMainSlackDm("chat_slack_colleague", "D0COLLEAG1");
+    slackDmContacts.set("D0COLLEAG1", "colleague");
+    turnKind = "operator-dm";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({
+      code: "THREAD_NO_SLACK_SURFACE",
+      message: expect.stringContaining("belongs to the installation owner"),
+    });
+    expectNothingCreated();
+  });
+
+  it("never opens the operator's thread in a colleague's Slack DM even when it is the main session's output chat", async () => {
+    seedWhatsAppOnlySession({ home: "none" });
+    addMainSlackDm("chat_slack_colleague", "D0COLLEAG1", { output: true });
+    slackDmContacts.set("D0COLLEAG1", "colleague");
+    turnKind = "operator-dm";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
+  it("picks the operator's own Slack DM among the main session's DMs, not a colleague's that comes first", async () => {
+    seedWhatsAppOnlySession();
+    addMainSlackDm("chat_slack_colleague", "D0COLLEAG1", { output: true });
+    slackDmContacts.set("D0COLLEAG1", "colleague");
+    turnKind = "operator-dm";
+
+    const result = await createFromWhatsApp();
+
+    expect(result).toMatchObject({ slack: { channelId: "D0C8BEV8QUR" } });
+  });
+
+  it("refuses a Slack DM whose contact lost the owner tag, even if it is the operator's linked contact", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    ownerReading = { kind: "owner", ownerContactIds: ["someone-else"], blockedOwnerCount: 0 };
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
+  it("with several owners, opens only in the DM of the owner who is the operator, never another owner's", async () => {
+    seedWhatsAppOnlySession({ home: "none" });
+    addMainSlackDm("chat_slack_other_owner", "D0OTHEROWNR", { output: true });
+    slackDmContacts.set("D0OTHEROWNR", "other-owner");
+    ownerReading = { kind: "owner", ownerContactIds: ["luis", "other-owner"], blockedOwnerCount: 0 };
+    turnKind = "operator-dm";
+
+    await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
+    expectNothingCreated();
+  });
+
+  it("refuses a Slack DM whose contact cannot be resolved", async () => {
+    seedWhatsAppOnlySession();
+    turnKind = "operator-dm";
+    slackDmContacts = new Map();
 
     await expect(createFromWhatsApp()).rejects.toMatchObject({ code: "THREAD_NO_SLACK_SURFACE" });
     expectNothingCreated();

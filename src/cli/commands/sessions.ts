@@ -1,5 +1,6 @@
 import { threadAgentWithinCaller } from "../../permissions/source/thread-agent.js";
-import { resolveConnectorTurn } from "../../link/connector-turn.js";
+import { isOwnersDirectChat, resolveConnectorTurn } from "../../link/connector-turn.js";
+import { dmContactForChat } from "../../knowledge/contacts.js";
 import { readOwnerPresence, type OwnerReading } from "../../permissions/source/no-owner.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { isSlackMessageTs } from "../../channels/slack/chat-action-target.js";
@@ -1550,6 +1551,8 @@ export interface SlackThreadCreationTargetDeps {
   sessionsOfAgent?: (agentId: string) => SessionEntry[];
   /** The installation owner reading (default: the local permission source). */
   ownerPresence?: () => OwnerReading;
+  /** Whether a Slack DM is the owner's own (default: its contact is an owner and the operator's linked contact). */
+  isOwnersSlackDm?: (chat: NonNullable<ReturnType<typeof dbGetChat>>, ownerContactIds: readonly string[]) => boolean;
   /** Reads a session by key (default: the CLI's visible sessions). */
   getSessionByKey?: (sessionKey: string) => SessionEntry | null;
 }
@@ -1568,16 +1571,16 @@ function defaultIsOperatorDirectTurn(): boolean {
 }
 
 /** The Slack chat a channel-root session answers in: its output chat first, then the chats it has acted in. */
-function slackChatOfSession(session: SessionEntry): ReturnType<typeof dbGetChat> {
+function slackChatsOfSession(session: SessionEntry): Array<NonNullable<ReturnType<typeof dbGetChat>>> {
   const outputChatId = listSessionSubscriptions(session.sessionKey).find(
     (subscription) => subscription.outputAttachedAt !== undefined,
   )?.chatId;
-  const candidateIds = [outputChatId, ...sessionActionChatIds(session)].filter((value): value is string =>
-    Boolean(value),
-  );
-  return (
-    candidateIds.map((chatId) => dbGetChat(chatId)).find((chat) => chat?.channel.toLowerCase() === "slack") ?? null
-  );
+  const ids = [
+    ...new Set([outputChatId, ...sessionActionChatIds(session)].filter((value): value is string => Boolean(value))),
+  ];
+  return ids
+    .map((chatId) => dbGetChat(chatId))
+    .filter((chat): chat is NonNullable<ReturnType<typeof dbGetChat>> => chat?.channel.toLowerCase() === "slack");
 }
 
 /**
@@ -1595,13 +1598,15 @@ function operatorSlackHome(
   agentId: string,
   sessionsOfAgent: (agentId: string) => SessionEntry[],
   ownerPresence: () => OwnerReading,
+  isOwnersSlackDm: (chat: NonNullable<ReturnType<typeof dbGetChat>>, ownerContactIds: readonly string[]) => boolean,
 ): SlackHomeLookup {
   const mainKey = `agent:${agentId}:main`;
   const main = sessionsOfAgent(agentId).find((candidate) => candidate.sessionKey === mainKey);
   if (!main) return { ok: false, cause: `agent ${agentId} has no main session (${mainKey})` };
-  const chat = slackChatOfSession(main);
-  if (!chat) return { ok: false, cause: `the main session of agent ${agentId} has no Slack chat` };
-  if (chat.chatType !== "dm") {
+  const slackChats = slackChatsOfSession(main);
+  if (slackChats.length === 0) return { ok: false, cause: `the main session of agent ${agentId} has no Slack chat` };
+  const slackDms = slackChats.filter((chat) => chat.chatType === "dm");
+  if (slackDms.length === 0) {
     return {
       ok: false,
       cause: `the main session of agent ${agentId} answers in a Slack channel, not the operator's DM`,
@@ -1613,11 +1618,30 @@ function operatorSlackHome(
       ok: false,
       cause:
         presence.kind === "no_owner"
-          ? "this installation has no owner, so the main session's Slack DM is not proven to be the operator's"
-          : "the installation owner could not be read, so the main session's Slack DM is not proven to be the operator's",
+          ? "this installation has no owner, so no Slack DM of the main session is proven to be the operator's"
+          : "the installation owner could not be read, so no Slack DM of the main session is proven to be the operator's",
+    };
+  }
+  // A Slack DM subscribed to the main session is not proven to be the owner's by the DM guard alone: a colleague's DM
+  // subscribed before the guard (19/11) or during the no-owner grace period stays there. The DM's own contact has to be
+  // an owner and the operator's linked contact (the same check personal connectors use).
+  const chat = slackDms.find((candidate) => isOwnersSlackDm(candidate, presence.ownerContactIds));
+  if (!chat) {
+    return {
+      ok: false,
+      cause: `none of the ${slackDms.length} Slack DM(s) of the main session of agent ${agentId} belongs to the installation owner`,
     };
   }
   return { ok: true, session: main, chat };
+}
+
+/** The owner's own Slack DM: its contact is an installation owner and the operator's linked contact. */
+function defaultIsOwnersSlackDm(
+  chat: NonNullable<ReturnType<typeof dbGetChat>>,
+  ownerContactIds: readonly string[],
+): boolean {
+  const contactId = dmContactForChat({ chatId: chat.platformChatId, channel: "slack" });
+  return Boolean(contactId && ownerContactIds.includes(contactId)) && isOwnersDirectChat(chat.platformChatId, "slack");
 }
 
 export function resolveSlackThreadCreationTarget(
@@ -1692,6 +1716,7 @@ export function resolveSlackThreadCreationTarget(
       session.agentId,
       deps.sessionsOfAgent ?? getSessionsByAgent,
       deps.ownerPresence ?? readOwnerPresence,
+      deps.isOwnersSlackDm ?? defaultIsOwnersSlackDm,
     );
     if (!home.ok) {
       throw slackThreadError(
