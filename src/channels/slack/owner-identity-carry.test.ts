@@ -132,6 +132,14 @@ describe("carryOwnerSlackIdentity", () => {
     expect(links).toEqual([]);
   });
 
+  it("never links when the same user id is also recorded as another (non-owner) contact in this workspace", () => {
+    const { deps, links } = setup({
+      identitiesOf: () => [identity({}), identity({ id: "pi_3", ownerId: "c_someone_else" })],
+    });
+    expect(carryOwnerSlackIdentity(base, deps)).toEqual({ linked: false, reason: "ambiguous_owner" });
+    expect(links).toEqual([]);
+  });
+
   it("never moves an identity that already belongs to someone else on this instance", () => {
     const { deps, links } = setup({
       resolveIdentity: () => identity({ instanceId: "new-slack", ownerId: "c_stranger" }),

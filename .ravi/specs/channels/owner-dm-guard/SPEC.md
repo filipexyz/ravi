@@ -97,20 +97,21 @@ wherever it runs, shared session or not, a group included (spec
 ## The owner on a new Slack instance
 
 - Slack identities stay scoped to the receiving instance; there is no cross-instance fallback when resolving who
-  someone is. When an unknown sender's DM would land in the shared session, the Slack adapter MAY carry the owner's
-  identity to this instance (`src/channels/slack/owner-identity-carry.ts`), and only when every one of these holds:
-  the receiving instance knows its own workspace (`auth.test` team_id), Slack says the sender belongs to that same
-  workspace (`user_team`/origin team), the sender's user id is an identity of a contact tagged owner on ANOTHER
-  instance whose recorded workspace is the same team, exactly one owner contact matches, and the identity on this
-  instance is free. It never matches the receiving instance's own aliases or the legacy empty scope, never moves an
+  someone is. When the guard holds a person's (never a bot's) DM to the shared session, the Slack adapter MAY carry the
+  owner's identity to this instance (`src/channels/slack/owner-identity-carry.ts`), and only when every one of these
+  holds: the receiving instance knows its own workspace (`auth.test` team_id), Slack's `user_team` says the sender
+  belongs to that same workspace (an event without `user_team` proves nothing and is never carried), the sender's user
+  id is an identity of a contact tagged owner on ANOTHER instance whose recorded workspace is the same team, no other
+  contact (owner or not) holds that user id in an instance of the same workspace, and the identity on this instance is
+  free. When it is not carried, the held DM's log line says why (`ownerCarry`). It never matches the receiving instance's own aliases or the legacy empty scope, never moves an
   identity that belongs to someone else, and never reads text. Otherwise nothing is linked and the DM is held as
   before. The link is recorded with reason `owner_same_slack_workspace`.
 - Each Slack instance records its workspace (`slack_instance_teams`) when `auth.test` resolves.
 
 ## The held sender is told once
 
-- When a Slack message is held for review for the first time (a new pending sender or chat), the person who wrote
-  reads one short notice in the same conversation: the message was received and is waiting for release by whoever
+- When a Slack DM is held for review for the first time (a new pending sender), the person who wrote reads one short
+  notice in that DM (never in a shared channel): the message was received and is waiting for release by whoever
   administers this Ravi. It names no identifier, rule, owner or reason. It is sent once per pending entry, never to a
   bot, and a notice that fails to go out changes nothing else.
 

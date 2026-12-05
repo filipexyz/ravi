@@ -2145,7 +2145,8 @@ export class SlackSocketModeService {
       isGroup: input.isGroup,
     });
     if (!isNew) return;
-    await this.noticeHeldSender(input.message);
+    // Only the person who wrote, in their own DM: never posted to a shared channel.
+    if (!input.isGroup) await this.noticeHeldSender(input.message);
     // Same events the omni path emits for a new pending sender or chat.
     for (const event of pendingReviewEvents({
       channel: "slack",
@@ -2381,24 +2382,35 @@ export class SlackSocketModeService {
           senderKind: message.senderKind,
         }).contactId;
       let senderContactId = resolveSender();
-      if (!senderContactId && message.senderKind !== "bot" && isSharedOwnerSessionKey(landingSessionKey)) {
+      let carryOutcome: string | null = null;
+      const guardFor = (contactId: string | null | undefined) =>
+        evaluateOwnerDmGuard({ peerKind, sessionKey: landingSessionKey, senderContactId: contactId });
+      let ownerGuard = guardFor(senderContactId);
+      if (
+        ownerGuard.blocked &&
+        ownerGuard.reason === "non_owner_dm_to_owner_session" &&
+        message.senderKind === "user" &&
+        isSharedOwnerSessionKey(landingSessionKey)
+      ) {
         // The owner writing to a new Slack app of the same workspace: carry the owner's verified identity here
-        // (src/channels/slack/owner-identity-carry.ts). Anyone else stays unknown and is held below.
+        // (src/channels/slack/owner-identity-carry.ts). It never moves an identity that belongs to someone else, so a
+        // sender who already resolves to another contact gets `identity_taken` in the log instead of silence.
         const carried = carryOwnerSlackIdentity({
           instanceId,
           instanceAliases: instanceAliases.scopedAliases,
           platformUserId: senderUserId,
-          // Bounded wait (auth.test timeout) only on this path: an unknown sender's DM to the owner's session.
+          // Bounded wait (auth.test timeout) only on this path: a DM the guard holds.
           localTeamId: message.localTeamId ?? (await this.resolveLocalBotIdentity())?.teamId,
-          senderTeamId: message.userTeamId ?? message.originTeamId,
+          // Only Slack's own word on the user's workspace (`user_team`): the event's team says where it arrived.
+          senderTeamId: message.userTeamId,
         });
-        if (carried.linked) senderContactId = resolveSender();
+        if (carried.linked) {
+          senderContactId = resolveSender();
+          ownerGuard = guardFor(senderContactId);
+        } else {
+          carryOutcome = carried.reason;
+        }
       }
-      const ownerGuard = evaluateOwnerDmGuard({
-        peerKind,
-        sessionKey: landingSessionKey,
-        senderContactId,
-      });
       if (ownerGuard.blocked) {
         ownerSessionBlocked = true;
         log.warn("Slack DM from a non-owner held: it would land in the owner's shared session", {
@@ -2408,6 +2420,8 @@ export class SlackSocketModeService {
           sessionKey: landingSessionKey,
           reason: ownerGuard.reason,
           ...("code" in ownerGuard ? { code: ownerGuard.code } : {}),
+          // Why the owner's identity was not carried here, when it was tried (src/channels/slack/owner-identity-carry.ts).
+          ...(carryOutcome ? { ownerCarry: carryOutcome } : {}),
         });
       }
     }

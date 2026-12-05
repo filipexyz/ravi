@@ -23,6 +23,10 @@
   and that the owner's identity on the first instance belongs to the owner contact. If the workspaces differ (an
   Enterprise Grid org or another workspace), link it by hand from the operator's terminal:
   `ravi contacts link <owner-contact> --channel slack --id <U…> --instance <new-instance>`.
+- The held DM's log line carries `ownerCarry` with the reason the owner was not carried: `identity_taken` means the
+  owner's user id already resolves to another contact on this instance (for example one created by contact intake
+  before): merge that contact into the owner (`ravi contacts merge`) or link the id by hand as above;
+  `local_team_unknown`/`sender_team_unknown` mean Slack did not give the workspace: retry after the bot connects.
 - A person says they got "Recebi sua mensagem. Ela está aguardando a liberação…": their message is held for review
   (`ravi instances pending list <instance>`); they are told once per pending entry.
 - Nothing is held and colleagues still reach the shared session: no contact is

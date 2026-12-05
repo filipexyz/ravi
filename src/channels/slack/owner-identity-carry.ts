@@ -136,9 +136,10 @@ export function carryOwnerSlackIdentity(
   const own = new Set(input.instanceAliases.map((alias) => alias.trim()).filter(Boolean));
   own.add(input.instanceId.trim());
   const teamOf = deps.teamOf ?? readSlackInstanceTeam;
-  const candidates = (deps.identitiesOf ?? listContactPlatformIdentitiesForUser)({
+  const ownerIds = new Set(presence.ownerContactIds.map((id) => id.trim()).filter(Boolean));
+  // Every contact identity of this user id in another instance of the same workspace, owner or not.
+  const sameWorkspace = (deps.identitiesOf ?? listContactPlatformIdentitiesForUser)({
     channel: "slack",
-    contactIds: presence.ownerContactIds,
     platformUserId: userId,
   }).filter((identity) => {
     if (identity.ownerType !== "contact" || !identity.ownerId) return false;
@@ -147,9 +148,11 @@ export function carryOwnerSlackIdentity(
     if (!identity.instanceId.trim()) return false;
     return teamOf(identity.instanceId) === localTeam;
   });
-  const owners = [...new Set(candidates.map((identity) => identity.ownerId as string))];
+  const contacts = [...new Set(sameWorkspace.map((identity) => identity.ownerId as string))];
+  const owners = contacts.filter((id) => ownerIds.has(id));
   if (owners.length === 0) return { linked: false, reason: "no_owner_identity_in_workspace" };
-  if (owners.length > 1) return { linked: false, reason: "ambiguous_owner" };
+  // Two owners, or the same person also recorded as someone else in this workspace: not proven, never linked.
+  if (contacts.length > 1) return { linked: false, reason: "ambiguous_owner" };
   const contactId = owners[0] as string;
   if (deps.contactExists ? !deps.contactExists(contactId) : !getContactById(contactId)) {
     return { linked: false, reason: "owner_unknown" };
