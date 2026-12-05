@@ -22642,6 +22642,123 @@ export type SessionsPruneInput = {
 /** Return shape for `sessions.prune`. */
 export type SessionsPruneReturn = Record<string, unknown>;
 
+/** Input shape for `sessions.queue`. */
+export type SessionsQueueInput = {
+  session?: string;
+};
+
+/** Return shape for `sessions.queue`. */
+export type SessionsQueueReturn = {
+  focus: ({
+    activity: "running" | "idle" | "unknown";
+    activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+    activitySince: number | null;
+    activityUnknownReason: string | null;
+    reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+    requests: {
+      behindOwnTurn: ({
+        count: number;
+        since: number | null;
+      }) | null;
+      noCredential: ({
+        model: string | null;
+        provider: string | null;
+        since: number;
+      }) | null;
+      pendingStart: ({
+        lane: "interactive" | "background";
+        since: number | null;
+      }) | null;
+      saved: ({
+        ahead: number | null;
+        claimed: number;
+        closing: number;
+        count: number;
+        eligible: number;
+        lane: ("interactive" | "background") | null;
+        oldestSince: number;
+        position: number | null;
+      }) | null;
+    };
+    sessionName: string;
+    since: number | null;
+    source: "explicit" | "current";
+    state: "running" | "queued" | "waiting" | "idle" | "unknown";
+    text: string;
+    toolName: string | null;
+    waiting: ({
+      kind: string;
+      reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+      ref: string | null;
+      since: number | null;
+    }) | null;
+  }) | null;
+  hiddenSessions: number;
+  live: {
+    error: string | null;
+    known: boolean;
+    pool: ({
+      active: number;
+      backgroundLimit: number;
+      interactiveReserved: number;
+      limit: number;
+      pendingStarts: number;
+    }) | null;
+  };
+  observedAt: number | null;
+  readAt: number;
+  retained: {
+    claimed: number;
+    closing: number;
+    eligible: number;
+    open: number;
+    truncated: boolean;
+  };
+  sessions: Array<{
+    activity: "running" | "idle" | "unknown";
+    activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+    activitySince: number | null;
+    activityUnknownReason: string | null;
+    reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+    requests: {
+      behindOwnTurn: ({
+        count: number;
+        since: number | null;
+      }) | null;
+      noCredential: ({
+        model: string | null;
+        provider: string | null;
+        since: number;
+      }) | null;
+      pendingStart: ({
+        lane: "interactive" | "background";
+        since: number | null;
+      }) | null;
+      saved: ({
+        ahead: number | null;
+        claimed: number;
+        closing: number;
+        count: number;
+        eligible: number;
+        lane: ("interactive" | "background") | null;
+        oldestSince: number;
+        position: number | null;
+      }) | null;
+    };
+    sessionName: string;
+    since: number | null;
+    state: "running" | "queued" | "waiting" | "idle" | "unknown";
+    text: string;
+    toolName: string | null;
+    waiting: ({
+      kind: string;
+      reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+      ref: string | null;
+      since: number | null;
+    }) | null;
+  }>;
+};
+
 /** Input shape for `sessions.read`. */
 export type SessionsReadInput = {
   count?: string;
@@ -23438,6 +23555,49 @@ export type SessionsThreadConfigureReturn = {
       requested: boolean;
     };
     pendingAnswerCount: number;
+    queue?: {
+      activity: "running" | "idle" | "unknown";
+      activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+      activitySince: number | null;
+      activityUnknownReason: string | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      requests: {
+        behindOwnTurn: ({
+          count: number;
+          since: number | null;
+        }) | null;
+        noCredential: ({
+          model: string | null;
+          provider: string | null;
+          since: number;
+        }) | null;
+        pendingStart: ({
+          lane: "interactive" | "background";
+          since: number | null;
+        }) | null;
+        saved: ({
+          ahead: number | null;
+          claimed: number;
+          closing: number;
+          count: number;
+          eligible: number;
+          lane: ("interactive" | "background") | null;
+          oldestSince: number;
+          position: number | null;
+        }) | null;
+      };
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle" | "unknown";
+      text: string;
+      toolName: string | null;
+      waiting: ({
+        kind: string;
+        reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+        ref: string | null;
+        since: number | null;
+      }) | null;
+    };
     requestId: string;
     runtime: {
       effort: string;
@@ -23529,6 +23689,49 @@ export type SessionsThreadSendReturn = {
       requested: boolean;
     };
     pendingAnswerCount: number;
+    queue?: {
+      activity: "running" | "idle" | "unknown";
+      activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+      activitySince: number | null;
+      activityUnknownReason: string | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      requests: {
+        behindOwnTurn: ({
+          count: number;
+          since: number | null;
+        }) | null;
+        noCredential: ({
+          model: string | null;
+          provider: string | null;
+          since: number;
+        }) | null;
+        pendingStart: ({
+          lane: "interactive" | "background";
+          since: number | null;
+        }) | null;
+        saved: ({
+          ahead: number | null;
+          claimed: number;
+          closing: number;
+          count: number;
+          eligible: number;
+          lane: ("interactive" | "background") | null;
+          oldestSince: number;
+          position: number | null;
+        }) | null;
+      };
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle" | "unknown";
+      text: string;
+      toolName: string | null;
+      waiting: ({
+        kind: string;
+        reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+        ref: string | null;
+        since: number | null;
+      }) | null;
+    };
     requestId: string;
     runtime: {
       effort: string;
@@ -23597,6 +23800,49 @@ export type SessionsThreadsReturn = {
       requested: boolean;
     };
     pendingAnswerCount: number;
+    queue?: {
+      activity: "running" | "idle" | "unknown";
+      activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+      activitySince: number | null;
+      activityUnknownReason: string | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      requests: {
+        behindOwnTurn: ({
+          count: number;
+          since: number | null;
+        }) | null;
+        noCredential: ({
+          model: string | null;
+          provider: string | null;
+          since: number;
+        }) | null;
+        pendingStart: ({
+          lane: "interactive" | "background";
+          since: number | null;
+        }) | null;
+        saved: ({
+          ahead: number | null;
+          claimed: number;
+          closing: number;
+          count: number;
+          eligible: number;
+          lane: ("interactive" | "background") | null;
+          oldestSince: number;
+          position: number | null;
+        }) | null;
+      };
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle" | "unknown";
+      text: string;
+      toolName: string | null;
+      waiting: ({
+        kind: string;
+        reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+        ref: string | null;
+        since: number | null;
+      }) | null;
+    };
     requestId: string;
     runtime: {
       effort: string;

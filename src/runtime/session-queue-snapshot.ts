@@ -1,0 +1,87 @@
+/**
+ * Builds the live part of the session queue state inside the runtime host (the daemon), where the pool,
+ * the starts waiting for a slot and the credential holds live in memory. Read-only: it copies plain
+ * values, never a handle, and answers a request on SESSION_QUEUE_SNAPSHOT_TOPIC.
+ */
+
+import { isBridgeSessionRef } from "../bridge/isolation.js";
+import type { RuntimeHostStreamingSession } from "./host-session.js";
+import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
+import type { RuntimeCredentialWaitSnapshot } from "./credential-wait.js";
+import type { PendingRuntimeSessionStart } from "./session-launcher.js";
+import type { SessionQueueActivity, SessionQueueLiveSession, SessionQueueLiveSnapshot } from "./session-queue-state.js";
+
+export interface SessionQueueSnapshotSource {
+  streamingSessions: ReadonlyMap<string, RuntimeHostStreamingSession>;
+  pendingStarts: readonly PendingRuntimeSessionStart[];
+  credentialHolds(): RuntimeCredentialWaitSnapshot[];
+  pool(): RuntimeSessionPoolSnapshot;
+  now?(): number;
+}
+
+function liveActivity(session: RuntimeHostStreamingSession): SessionQueueActivity | null {
+  if (session.starting) return "starting";
+  if (session.compacting) return "compacting";
+  if (session.currentToolName) return "tool";
+  if (session.turnActive) return "turn";
+  return null;
+}
+
+export function buildLiveSessionQueueEntry(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+): SessionQueueLiveSession {
+  const activity = session.done ? null : liveActivity(session);
+  const queuedTimes = session.pendingMessages
+    .map((message) => message.queuedAt)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return {
+    sessionName,
+    busy: activity !== null,
+    activity,
+    toolName: activity === "tool" ? (session.currentToolName ?? null) : null,
+    toolSince: activity === "tool" && typeof session.toolStartTime === "number" ? session.toolStartTime : null,
+    heldMessages: session.done ? 0 : session.pendingMessages.length,
+    heldSince: queuedTimes.length > 0 ? Math.min(...queuedTimes) : null,
+    lastActivity: typeof session.lastActivity === "number" ? session.lastActivity : null,
+  };
+}
+
+export function buildSessionQueueLiveSnapshot(source: SessionQueueSnapshotSource): SessionQueueLiveSnapshot {
+  const pool = source.pool();
+  const sessions: SessionQueueLiveSession[] = [];
+  // Private bridge conversations never leave the host on this generic surface, not even unfiltered on
+  // the reply topic (human-bridge SPEC: generic list surfaces exclude the reserved namespace).
+  const listable = (name: string, key?: string | null) => !isBridgeSessionRef(name) && !isBridgeSessionRef(key);
+  for (const [name, session] of source.streamingSessions) {
+    if (session.done || !listable(name, session.sessionKey)) continue;
+    sessions.push(buildLiveSessionQueueEntry(name, session));
+  }
+  return {
+    takenAt: source.now?.() ?? Date.now(),
+    pool: {
+      active: pool.active,
+      limit: pool.limit,
+      backgroundLimit: pool.backgroundLimit,
+      interactiveReserved: pool.interactiveReserved,
+      pendingStarts: pool.pendingStarts,
+    },
+    sessions,
+    pendingStarts: source.pendingStarts
+      .filter((start) => !start.cancelled && listable(start.sessionName))
+      .map((start) => ({
+        sessionName: start.sessionName,
+        lane: start.lane ?? "background",
+        since: typeof start.queuedAt === "number" ? start.queuedAt : null,
+      })),
+    credentialHolds: source
+      .credentialHolds()
+      .filter((hold) => listable(hold.sessionName))
+      .map((hold) => ({
+        sessionName: hold.sessionName,
+        since: hold.since,
+        provider: hold.selection.runtimeProvider ?? null,
+        model: hold.selection.model ?? null,
+      })),
+  };
+}
