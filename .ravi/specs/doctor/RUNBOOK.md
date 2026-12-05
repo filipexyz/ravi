@@ -47,9 +47,17 @@ The bands are absolute free space on the disk that holds `~/.ravi`:
 both set with `ravi settings set`. The same bands drive:
 
 - the owner notice (`signals.watch.disk.owner`): one direct message when the
-  disk drops into a band, another when it gets worse, and one a day while it
-  stays short; it names what uses the disk and which areas must never be
-  deleted. Marker: `signals.disk.owner_alert_at` (`{"band","day","at"}`).
+  disk first drops into a band, one at once when it gets worse (warn ->
+  critical), and otherwise at most one a day (never twice within 6 h) while it
+  stays short or bounces around the warn line. An episode ends only when free
+  space is back at a third above the warn band (20 GiB by default); between
+  the warn band and that edge the disk is the same episode. Dips under the
+  warn band after a recovery are counted and folded into the next notice
+  ("fell N times, minimum Y"). A critical disk that really recovered and fell
+  again may speak twice in a day. It names what uses the disk and which areas
+  must never be deleted. Marker: `signals.disk.owner_alert_at`, never cleared
+  (`{"band","day","at","below","newEpisode","dips","minFreeBytes"}`; the old
+  `{"band","day","at"}` and a bare timestamp still read).
 - the heavy-command guard: in the critical band, commands that write a lot
   (`bun install`, `bun test`, `bun run test|build`, `npm|pnpm|yarn install`,
   `git clone`, `git worktree add`, `docker build|pull`, `terraform init`,

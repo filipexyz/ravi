@@ -48,8 +48,6 @@ export interface DiskOwnerNoticeState {
 
 /** Same band again needs this long since the last notice (and a new UTC day while still short). */
 export const DISK_OWNER_SAME_BAND_MIN_GAP_MS = 6 * 3_600_000;
-/** A worse band may follow sooner, but not on every sweep. */
-export const DISK_OWNER_WORSE_BAND_MIN_GAP_MS = 3_600_000;
 
 /**
  * Free space that ends an episode: a third above the warn band (15 -> 20 GiB). Between the
@@ -115,7 +113,8 @@ export function readDiskOwnerNoticeState(raw: string | null | undefined): DiskOw
 /**
  * Whether the owner hears about this band now:
  * - the first notice ever;
- * - a worse band than the last notice, at least an hour after it;
+ * - a worse band than the last notice, at once (a warn notice is followed by at most one critical
+ *   notice, and the critical notice is the one that must never wait);
  * - the same band again only after 6 h, and then only on a new UTC day, whatever the disk did
  *   in between (a warn disk that bounces around the line is one notice a day); the critical band
  *   may also speak twice in a day after a confirmed recovery and a new fall.
@@ -123,11 +122,13 @@ export function readDiskOwnerNoticeState(raw: string | null | undefined): DiskOw
 export function shouldNotifyDiskBand(band: DiskBand, last: DiskOwnerNoticeState | null, now: number): boolean {
   if (band === "ok") return false;
   if (!last) return true;
-  const gap = now - last.at;
-  if (diskBandRank(band) > diskBandRank(last.band)) return gap >= DISK_OWNER_WORSE_BAND_MIN_GAP_MS;
+  if (diskBandRank(band) > diskBandRank(last.band)) return true;
+  // A clock that went back (NTP, a resumed VM) reads as "long ago", never as "just told".
+  const gap = now >= last.at ? now - last.at : Number.POSITIVE_INFINITY;
   if (gap < DISK_OWNER_SAME_BAND_MIN_GAP_MS) return false;
   if (last.day !== utcDay(now)) return true;
   // Same day, same band: only a critical disk that really recovered and fell again speaks twice.
+  // (`last.below === false` is reachable only by a direct call: the sweep tracks the dip first.)
   return band === "critical" && (last.below === false || last.newEpisode === true);
 }
 
@@ -283,7 +284,12 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   }
   const tracked = last ? trackDiskObservation(last, freeBytes) : null;
   if (last && tracked && input.execute && !sameNoticeState(last, tracked)) {
-    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(tracked));
+    try {
+      dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(tracked));
+    } catch (error) {
+      // A full disk can refuse this write; the owner must still be told, so the tracking is dropped for this sweep.
+      log.error("Could not record the disk observation", { error: errorDiagnostic(error) });
+    }
   }
   if (!shouldNotifyDiskBand(band, tracked, now)) {
     return { ...base, notified: false, skipped: "already_notified" };
@@ -330,7 +336,12 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
     dips: 0,
     minFreeBytes: freeBytes,
   };
-  dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
+  try {
+    dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(state));
+  } catch (error) {
+    // The owner was told; a marker that cannot be saved on a full disk must not turn that into a failed sweep.
+    log.error("Could not record the disk notice", { freeBytes, band, error: errorDiagnostic(error) });
+  }
   return { ...base, notified: true };
 }
 

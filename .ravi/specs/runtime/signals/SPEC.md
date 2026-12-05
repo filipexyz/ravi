@@ -223,7 +223,7 @@ One logical delivery is: select → reserve → send → confirm.
 Known producers and their ceilings:
 
 - `doctor` disk/memory/load checks -> `fact`, ceiling `page` or `interrupt`.
-- Host disk free (`host.disk.free`) is checked on every sweep even when `signals.enabled` is unset. With signals off, the sweep warns the owner directly once per crossing below 15% free, tries the owner's direct chats in order until one confirms, and counts the episode as warned only after a delivery; it re-arms when free space is back at 20% or more. A full disk stalls every turn, so this warning must not depend on the signals flag (30/11 incident).
+- Host disk free (`host.disk.free`) is checked on every sweep even when `signals.enabled` is unset. With signals off, the sweep warns the owner directly when free space first drops under the warn band (`disk.warn_free_gib`, default 15 GiB; critical `disk.critical_free_gib`, default 5 GiB), tries the owner's direct chats in order until one confirms, and counts the episode as warned only after a delivery; a worse band speaks at once, the same band at most once a day and never twice within 6 h, and the episode ends only when free space is back at a third above the warn band (20 GiB by default), so a disk that bounces around the line yields one notice a day with the count of dips. A full disk stalls every turn, so this warning must not depend on the signals flag (30/11 incident).
 - daemon watchdog (crash loop, stuck turn) -> `fact`, ceiling `page`.
 - credential resolver (expiring credential) -> `fact`, ceiling `interrupt`.
 - channel runner (instance offline) -> `fact`, ceiling `page`.
