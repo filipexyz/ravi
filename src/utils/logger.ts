@@ -70,7 +70,7 @@ function projectOperationalLogData(source: unknown): Record<string, string | num
   const at = safeDiagnosticField(source, "at");
   // A call site is `src/<path>.ts:<line>` inside the package (no `..`); spaces are allowed, length is not limited by the
   // check. A very long one keeps its tail (file and line) with a declared cut, the same at every level.
-  if (typeof at === "string" && /^src\/(?!.*\.\.)[\w./ -]+\.[cm]?[jt]s:\d{1,6}$/.test(at))
+  if (typeof at === "string" && /^(?:src\/|…)(?!.*\.\.)[\w./ -]+\.[cm]?[jt]s:\d{1,6}$/.test(at))
     result.at = callSiteForLog(at);
   return result;
 }
