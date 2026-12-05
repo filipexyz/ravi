@@ -115,6 +115,12 @@ export interface NativePresenceDeliveryResult {
 export interface NativePresenceDelivery {
   readonly channelId: string;
   supports(target: MessageTarget): boolean;
+  /**
+   * Whether an active indicator on this target can be shown at all (for example, it names the message
+   * or thread the platform anchors the indicator to). Omitted means yes. The channel decides; the
+   * consumer uses it so that an active request it cannot show never replaces one already shown.
+   */
+  canShow?(target: MessageTarget): boolean;
   sendPresence(request: NativePresenceDeliveryRequest): Promise<NativePresenceDeliveryResult>;
 }
 
