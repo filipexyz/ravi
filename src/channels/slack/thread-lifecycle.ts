@@ -83,6 +83,7 @@ import {
   type SlackThreadLifecycleRecord,
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
+import { dbListPendingJobIdsForSession } from "../../jobs/store.js";
 import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
@@ -938,6 +939,8 @@ async function reconcileThreadAutoClose(
       now,
     }),
     otherActiveTrigger: threadHasOtherActiveTrigger(childSessionKey, record.childSessionName),
+    // Any detached job of the session still alive keeps it open, not only the one that woke the thread.
+    liveJob: threadHasLiveJob(childSessionKey, record.childSessionName),
     queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
     attention: health?.state === "attention" && health.turnId === turn?.turnId,
   });
@@ -964,6 +967,16 @@ async function reconcileThreadAutoClose(
     turnId: action.turnId,
   });
   return true;
+}
+
+/**
+ * A detached job of the thread's session that has not finished (`jobs.session_name` holds the session name).
+ * Fail closed: when the name cannot be resolved the thread is taken as having one.
+ */
+function threadHasLiveJob(childSessionKey: string, childSessionName: string | undefined): boolean {
+  const sessionName = childSessionName ?? getSession(childSessionKey)?.name;
+  if (!sessionName) return true;
+  return dbListPendingJobIdsForSession(sessionName).length > 0;
 }
 
 /** An active trigger that replies to the thread and is not a PR follow (a follow is a CI wait, read by `readThreadWait`). */

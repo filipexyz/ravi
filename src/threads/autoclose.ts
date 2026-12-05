@@ -19,13 +19,14 @@ import type { ThreadWait } from "./wait.js";
  *   - no wait (an `--awaiting` handoff, an open decision, an enabled `gh-follow:*` trigger replying
  *     to it, a background task of its session: see `readThreadWait`);
  *   - no other active trigger replying to it;
+ *   - no detached job of its session still pending or running (not only the one that woke it);
  *   - no prompt published to it that has not started a turn;
  *   - no turn-health attention on its latest turn (a failure the parent must hear about first);
  * for `THREAD_AUTOCLOSE_IDLE_MS` after the later of the end of the latest turn and that return.
  *
  * A silent runtime wake does not hide the delivery. A finished background task or detached job wakes the
  * thread after its report; that turn says nothing and asks for nothing. When the latest turn is such a wake
- * (`isSilentWake`: origin `background`, ended `complete` in silence, nothing emitted to any chat) the rule
+ * (`isSilentWake`: origin `background`, ended `complete` in silence, no `response.emitted` and no `delivery.*` record: absence of both is the only evidence of silence) the rule
  * judges the turn before it, again while that one is also a wake with no return of its own, at most
  * `THREAD_AUTOCLOSE_LOOKBACK_TURNS` turns back. Fail closed: any other turn stops the walk and the thread is
  * judged on it as before (a person, including one with no linked contact, published as `unknown`; a parent's
@@ -89,6 +90,8 @@ export interface ThreadAutoCloseInput {
   wait: ThreadWait | null;
   /** An active trigger other than a PR follow replies to the thread. */
   otherActiveTrigger: boolean;
+  /** A detached job of the thread's session is still pending or running (not only the one that woke it). */
+  liveJob: boolean;
   /** A prompt was published to the thread after its latest turn started and has not started a turn yet. */
   queuedPrompt: boolean;
   /** Turn health raised attention on the latest turn (failed, no signal, owner lost). */
@@ -109,6 +112,7 @@ export type ThreadAutoCloseSkip =
   | "no_return"
   | "waiting"
   | "trigger"
+  | "job"
   | "queued"
   | "attention"
   | "idle";
@@ -171,6 +175,7 @@ export function decideThreadAutoClose(input: ThreadAutoCloseInput): ThreadAutoCl
   if (!returnedInTurn && !input.decisionSince(turn.startedAt)) return none("no_return");
   if (input.wait) return none("waiting");
   if (input.otherActiveTrigger) return none("trigger");
+  if (input.liveJob) return none("job");
   if (input.queuedPrompt) return none("queued");
   if (input.attention) return none("attention");
   // The idle time runs from the end of the latest turn, wakes included.

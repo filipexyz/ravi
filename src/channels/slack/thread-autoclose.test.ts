@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { askDecisionRecord } from "../../decisions/store.js";
+import { dbRegisterJob } from "../../jobs/store.js";
 import { acknowledgeHandoff, listHandoffs, openHandoff } from "../../handoffs/store.js";
 import { closeSessionStore, getOrCreateSession } from "../../router/sessions.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
@@ -34,6 +35,7 @@ function input(overrides: Partial<ThreadAutoCloseInput> = {}): ThreadAutoCloseIn
     decisionSince: () => false,
     wait: null,
     otherActiveTrigger: false,
+    liveJob: false,
     queuedPrompt: false,
     attention: false,
     ...overrides,
@@ -73,6 +75,7 @@ describe("decideThreadAutoClose", () => {
 
   it("never closes with another active trigger, a queued prompt or attention on the turn", () => {
     expect(decideThreadAutoClose(input({ otherActiveTrigger: true }))).toMatchObject({ reason: "trigger" });
+    expect(decideThreadAutoClose(input({ liveJob: true }))).toMatchObject({ reason: "job" });
     expect(decideThreadAutoClose(input({ queuedPrompt: true }))).toMatchObject({ reason: "queued" });
     expect(decideThreadAutoClose(input({ attention: true }))).toMatchObject({ reason: "attention" });
   });
@@ -304,6 +307,8 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
       silent?: boolean;
       /** The turn said something to a chat (a comment) before ending in silence. */
       emitted?: boolean;
+      /** The delivery of that comment was recorded but the `response.emitted` write failed. */
+      deliveredOnly?: boolean;
     },
   ) {
     upsertSessionTurn({
@@ -334,6 +339,17 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
       payloadJson: { context_id: context.contextId, provider, turn_provenance: { origin: turn.origin ?? "agent" } },
     });
     if (turn.completedAt === null) return;
+    if (turn.deliveredOnly) {
+      recordSessionEvent({
+        sessionKey: thread.childKey,
+        sessionName: thread.childName,
+        turnId: turn.turnId,
+        eventType: "delivery.delivered",
+        eventGroup: "delivery",
+        timestamp: turn.startedAt + 1_000,
+        payloadJson: { deliveryMessageId: "1.2", hasError: false, mediaCount: 0 },
+      });
+    }
     if (!turn.silent || turn.emitted)
       recordSessionEvent({
         sessionKey: thread.childKey,
@@ -504,10 +520,39 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
     // B3: the parent's continuation (`thread-send --continue`) is an `agent` turn with nothing delivered yet.
     const continued = scenario("continued", [{ origin: "agent", silent: true }, wake]);
     const failed = scenario("failed", [{ ...wake, failed: true }]);
+    // B4: the comment was delivered but the write of its `response.emitted` failed: no record of silence.
+    const deliveredOnly = scenario("delivered-only", [{ ...wake, deliveredOnly: true }]);
+    // B5: another detached job of the session is still running when this one's wake ends in silence.
+    const otherJob = scenario("other-job", [wake]);
+    const lastJob = scenario("last-job", [wake]);
+    for (const [thread, id, running] of [
+      [otherJob, "job_other_done", false],
+      [otherJob, "job_other_live", true],
+      [lastJob, "job_last_done", false],
+    ] as const) {
+      dbRegisterJob({
+        id,
+        sessionName: thread.childName,
+        command: "sleep 1",
+        logPath: `/tmp/${id}.log`,
+        pid: 1,
+        ...(running ? {} : { exit: { status: "succeeded", exitCode: 0, signal: null } }),
+      });
+    }
 
     await tick();
-    for (const thread of [jobWake, fiveWakes]) expect(status(thread.requestId)).toBe("closed");
-    for (const thread of [sixWakes, unlinkedPerson, person, commented, answered, continued, failed]) {
+    for (const thread of [jobWake, fiveWakes, lastJob]) expect(status(thread.requestId)).toBe("closed");
+    for (const thread of [
+      sixWakes,
+      unlinkedPerson,
+      person,
+      commented,
+      answered,
+      continued,
+      failed,
+      deliveredOnly,
+      otherJob,
+    ]) {
       expect(status(thread.requestId)).toBe("open");
     }
   });
