@@ -124,6 +124,30 @@ function lastToldAt(band: DiskNoticeBand, last: DiskOwnerNoticeState): number | 
   return told.length > 0 ? Math.max(...told) : undefined;
 }
 
+/** A recorded time this far ahead of the sample is a clock error, not a notice told in the future. */
+export const DISK_OWNER_FUTURE_TOLERANCE_MS = 3_600_000;
+
+/**
+ * Clamps the recorded times that lie in the future of the sample by more than the tolerance (a clock
+ * that jumped ahead once and was fixed) to the sample: a notice stamped in the future would otherwise
+ * hold its band quiet until the real clock caught up, and the stamp stays in the database across
+ * restarts. Clamped, the band counts as told "now": it is quiet for the next 24 h and its reminders
+ * resume right after, instead of waiting for the date of the jump. A band told only in the clamped
+ * stamp never silences a band nobody told. A clock that merely went back a few minutes (inside the
+ * tolerance) is kept as it is.
+ */
+export function clampFutureStamps(last: DiskOwnerNoticeState | null, sampleNow: number): DiskOwnerNoticeState | null {
+  if (!last) return null;
+  const limit = sampleNow + DISK_OWNER_FUTURE_TOLERANCE_MS;
+  const next: DiskOwnerNoticeState = { ...last, notified: { ...last.notified } };
+  for (const band of ["warn", "critical"] as const) {
+    const at = next.notified[band];
+    if (at !== undefined && at > limit) next.notified[band] = sampleNow;
+  }
+  if (next.seenAt !== undefined && next.seenAt > limit) next.seenAt = sampleNow;
+  return next;
+}
+
 /** The highest clock this state ever trusted. */
 function stateClock(last: DiskOwnerNoticeState | null): number {
   if (!last) return 0;
@@ -185,7 +209,14 @@ function loadNoticeState(): LoadedNoticeState {
   return { last: persisted, unsaved: false, dbRev };
 }
 
-function saveNoticeState(state: DiskOwnerNoticeState, dbRev: number, clock: number): void {
+interface SavedNoticeState {
+  /** The state as saved (its rev bumped); keep building on this one, never on the older object. */
+  state: DiskOwnerNoticeState;
+  /** The rev the database holds after the save: the new one on success, the old one when the save failed. */
+  dbRev: number;
+}
+
+function saveNoticeState(state: DiskOwnerNoticeState, dbRev: number, clock: number): SavedNoticeState {
   const key = getRaviStateDir();
   const next: DiskOwnerNoticeState = {
     ...state,
@@ -195,12 +226,14 @@ function saveNoticeState(state: DiskOwnerNoticeState, dbRev: number, clock: numb
   try {
     dbSetSetting(DISK_OWNER_ALERT_SETTING, JSON.stringify(next));
     unsavedNoticeStates.delete(key);
+    return { state: next, dbRev: next.rev ?? 0 };
   } catch (error) {
     // The owner must still hear about the disk, so a failed save is kept in memory and retried.
     unsavedNoticeStates.set(key, { state: next, dbRev });
     log.error("Could not record the disk notice state; keeping it in memory and retrying", {
       error: errorDiagnostic(error),
     });
+    return { state: next, dbRev };
   }
 }
 
@@ -356,19 +389,25 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   const band = classifyDiskFree(freeBytes, thresholds);
   const value = Number.isFinite(freePct) ? freePct : undefined;
   const base = { id: "signals.watch.disk.owner" as const, ...(value !== undefined ? { value } : {}), band };
-  const { last, unsaved, dbRev } = loadNoticeState();
+  const loaded = loadNoticeState();
+  let last = clampFutureStamps(loaded.last, sampleNow);
+  let dbRev = loaded.dbRev;
   const now = trustedNow(sampleNow, last);
-  if (last && unsaved && input.execute) saveNoticeState(last, dbRev, now);
+  if (last && loaded.unsaved && input.execute) {
+    // The write the last sweep could not do: try again, and build on what was saved.
+    ({ state: last, dbRev } = saveNoticeState(last, dbRev, now));
+  }
   if (band === "ok") {
     // The episode ends only above the recovery edge, not at the warn line.
     if (input.execute) recordRecovery(last, dbRev, now, freeBytes, thresholds);
     return { ...base, notified: false, skipped: "above_threshold" };
   }
   const tracked = last ? trackDiskObservation(last, freeBytes) : null;
+  let current = tracked;
   if (last && tracked && input.execute && !sameNoticeState(last, tracked)) {
-    saveNoticeState(tracked, dbRev, now);
+    ({ state: current, dbRev } = saveNoticeState(tracked, dbRev, now));
   }
-  if (!shouldNotifyDiskBand(band, tracked, now)) {
+  if (!shouldNotifyDiskBand(band, current, now)) {
     return { ...base, notified: false, skipped: "already_notified" };
   }
   if (!input.execute) {
@@ -376,8 +415,8 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   }
   const usage = await (input.measureUsage ?? defaultMeasureUsage)();
   const since =
-    tracked && (tracked.dips ?? 0) >= 1 && tracked.minFreeBytes !== undefined
-      ? { dips: tracked.dips ?? 0, minFreeBytes: tracked.minFreeBytes }
+    current && (current.dips ?? 0) >= 1 && current.minFreeBytes !== undefined
+      ? { dips: current.dips ?? 0, minFreeBytes: current.minFreeBytes }
       : undefined;
   const text = diskOwnerAlertText(result.fields, band, thresholds, usage, since);
   let sent = false;
@@ -405,8 +444,8 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
     return { ...base, notified: false, error: failures.join("; ") };
   }
   const state: DiskOwnerNoticeState = {
-    ...(tracked ?? { notified: {} }),
-    notified: { ...(tracked?.notified ?? {}), [band]: now },
+    ...(current ?? { notified: {} }),
+    notified: { ...(current?.notified ?? {}), [band]: now },
     below: true,
     dips: 0,
     // The next summary counts what happens after this notice, never the sample it just told.
@@ -422,15 +461,19 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
  * otherwise turning signals off later would read an old drop as the same episode.
  */
 export function clearDiskOwnerAlertOnRecovery(
-  input: Pick<DiskOwnerAlertInput, "execute" | "probe" | "thresholds"> = {},
+  input: Pick<DiskOwnerAlertInput, "now" | "execute" | "probe" | "thresholds"> = {},
 ): void {
   if (!input.execute) return;
-  const { last, dbRev } = loadNoticeState();
+  const loaded = loadNoticeState();
+  const sampleNow = input.now ?? Date.now();
+  // Future stamps are clamped by the next sweep of `runDiskOwnerAlert`; here they only travel.
+  const last = loaded.last;
+  const dbRev = loaded.dbRev;
   if (!last || last.below === false) return;
   const probe = input.probe ?? ((probeId: string) => probeSignal(probeId));
   const result = probe("host.disk");
   if (result.error) return;
   const freeBytes = Number(result.fields.free_bytes);
   if (!Number.isFinite(freeBytes)) return;
-  recordRecovery(last, dbRev, trustedNow(Date.now(), last), freeBytes, input.thresholds ?? resolveDiskThresholds());
+  recordRecovery(last, dbRev, trustedNow(sampleNow, last), freeBytes, input.thresholds ?? resolveDiskThresholds());
 }

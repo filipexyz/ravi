@@ -627,6 +627,115 @@ describe("disk owner alert with signals off", () => {
     expect(marker.dips).toBe(1);
   });
 
+  it("one notice when the first write of a sweep works and the second fails (review B1, round 5)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    const real = routerDb.dbSetSetting;
+    let writes = 0;
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation((key: string, value: string) => {
+      writes += 1;
+      // The tracking write of the sweep goes through; the write after the delivery hits a full disk.
+      if (writes > 1) throw new Error("SQLITE_FULL: database or disk is full");
+      real(key, value);
+    });
+    try {
+      await tick(start + 10 * 60_000, 3);
+      expect(sent).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+    // The disk accepts writes again: no second critical, and the marker ends up with the notice.
+    await tick(start + 20 * 60_000, 3);
+    await tick(start + 30 * 60_000, 3);
+    expect(sent).toHaveLength(2);
+    const marker = JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as {
+      notified: { critical?: number };
+    };
+    expect(marker.notified.critical).toBe(start + 10 * 60_000);
+  });
+
+  it("raises the rev on every save, and a state saved by another process wins over a stale one (review N2)", async () => {
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(gib) as never,
+        notifyOwner: async () => true,
+        measureDiskUsage: noUsage,
+      });
+    const rev = () => (JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { rev: number }).rev;
+    await tick(start, 14);
+    expect(rev()).toBe(1);
+    // A silent sweep that only moves the minimum is a save too.
+    await tick(start + 60_000, 13);
+    expect(rev()).toBe(2);
+    await tick(start + 120_000, 12);
+    expect(rev()).toBe(3);
+  });
+
+  it("a clock that jumped far ahead once does not silence the disk afterwards (review N1, round 5)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const day = 86_400_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number, gib: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(gib) as never, notifyOwner, measureDiskUsage: noUsage });
+    await tick(start, 14);
+    // One sample with a clock 30 days ahead: it speaks (its own warn is 30 days old for the state).
+    await tick(start + 30 * day, 14);
+    expect(sent).toHaveLength(2);
+    // The clock is right again: the stamp from the future is a clock error, so a band nobody told speaks.
+    await tick(start + 3_600_000, 3);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toContain("Disco CRÍTICO");
+    // Full recovery, and a new episode days later still reaches the owner.
+    await tick(start + 2 * 3_600_000, 60);
+    await tick(start + 5 * day, 14);
+    await tick(start + 5 * day + 3_600_000, 2);
+    expect(sent).toHaveLength(5);
+  });
+
+  it("a clock 30 days ahead for one sample does not hold the reminders back after it is fixed (review B5)", async () => {
+    const sent: string[] = [];
+    const notifyOwner = async (text: string) => {
+      sent.push(text);
+      return true;
+    };
+    const day = 86_400_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number) =>
+      tickSignals({ execute: true, now: at, probe: diskProbe(3) as never, notifyOwner, measureDiskUsage: noUsage });
+    const marker = () =>
+      JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { notified: { critical?: number } };
+    await tick(start);
+    // One sample with the clock 30 days ahead: by that clock the reminder is due.
+    await tick(start + 30 * day);
+    expect(sent).toHaveLength(2);
+    // The clock is right again, one new process later: no third critical, the stamp reads as "now".
+    resetDiskOwnerAlertProcessState();
+    await tick(start + 2 * min);
+    expect(sent).toHaveLength(2);
+    expect(marker().notified.critical).toBe(start + 2 * min);
+    // 24 h after the correction the reminders resume (not on day 31), and then every 24 h.
+    resetDiskOwnerAlertProcessState();
+    await tick(start + day + 2 * min);
+    expect(sent).toHaveLength(3);
+    await tick(start + 2 * day + 2 * min);
+    expect(sent).toHaveLength(4);
+  });
+
   it("still warns the owner when the marker cannot be written", async () => {
     const sent: string[] = [];
     const at = Date.UTC(2026, 11, 5, 8, 0, 0);
@@ -796,8 +905,8 @@ describe("disk owner alert with signals off", () => {
     dbSetSetting("signals.enabled", "true");
     await tick(FIXED_NOON + h, 25);
     dbSetSetting("signals.enabled", "false");
-    // Next UTC day: the recovery seen with signals on was recorded, so the fall is counted as a dip.
-    await tick(FIXED_NOON + 13 * h, 3);
+    // 25 h after the critical: the recovery seen with signals on was recorded, so the fall is counted as a dip.
+    await tick(FIXED_NOON + 25 * h, 3);
     expect(sent).toHaveLength(2);
     expect(sent[1]).toContain("caiu abaixo de 15 GiB uma vez");
   });
