@@ -7,7 +7,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import { getReturnsMetadata } from "../decorators.js";
-import { resolveConsoleScope } from "../../console-scope/resolver.js";
+import { resolveConsoleProjectRef, resolveConsoleScope } from "../../console-scope/resolver.js";
 import { CloudScopeCommands } from "./cloud-scope.js";
 
 let stateDir: string | null = null;
@@ -255,6 +255,9 @@ describe("cloud scope CLI commands", () => {
         gateway("/tmp/caller-ws-a", () => command.explain(undefined, undefined, true)),
       );
       expect(JSON.stringify(JSON.parse(output))).toContain("/tmp/caller-ws-a");
+      // the entry point `pages list` uses (resolvePagesProject -> resolveConsoleProjectRef)
+      const pagesProject = await gateway("/tmp/caller-ws-a", () => resolveConsoleProjectRef({}, deps));
+      expect(pagesProject.projectRef).toBe("duplicate");
       // another caller directory does not see it
       const other = await gateway("/tmp/caller-ws-b", () => resolveConsoleScope({}, deps));
       expect(other).toMatchObject({ source: "global_default", project: { ref: "known" } });
