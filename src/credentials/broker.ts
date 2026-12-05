@@ -90,6 +90,7 @@ export async function resolveCredentialSecret(input: {
       // Refused in the turn: nothing is pending anywhere, no card exists.
       approvalStatus = "refused_in_turn";
       throw new CredentialBrokerError("approval_required", "Credential write cannot run from an agent turn.", {
+        approval: "refused_in_turn",
         detail: `Credential action ${connection.provider}:${connection.connection} / ${input.action} is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. The operator can run it from their own terminal.`,
       });
     } else if (policy.approval.required) {
@@ -113,26 +114,29 @@ export async function resolveCredentialSecret(input: {
       decision = "needs_approval";
       // An external authority that keeps its own approval open reports it pending; the in-turn refusal set its own status.
       approvalStatus = approvalStatus ?? "pending";
-    } else if (["caller_invalid", "authorization_denied", "approval_denied", "connection_disabled"].includes(code)) {
+    } else if (["caller_invalid", "authorization_denied", "connection_disabled"].includes(code)) {
       decision = "deny";
     }
     audit("failed", code);
     // Backend/parser causes can contain the plaintext. Do not retain them on
     // an error that CLI diagnostics or a runner may serialize.
-    // An approval refusal keeps its reason only when it is fixed text the
-    // approval service wrote (checked where it was thrown), so the caller can
-    // show the way out without echoing an exception or a person's words.
+    // An approval refusal keeps its reason and its cause: both are fixed text
+    // written where it was thrown (this function or the external authority
+    // check), so the caller can show the way out without echoing an exception.
     const detail =
       code === "caller_invalid"
         ? "O chamador da operação não está mais válido. Inicie uma nova tentativa."
-        : error instanceof CredentialBrokerError && (code === "approval_denied" || code === "approval_required")
+        : error instanceof CredentialBrokerError && code === "approval_required"
           ? error.detail
           : undefined;
+    const approval =
+      error instanceof CredentialBrokerError && code === "approval_required" ? error.approval : undefined;
     throw new CredentialBrokerError(
       code,
       `Credential operation failed (${code}): ${input.provider}:${input.connection}`,
       {
         ...(detail ? { detail } : {}),
+        ...(approval ? { approval } : {}),
       },
     );
   }

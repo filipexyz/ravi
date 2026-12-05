@@ -265,7 +265,7 @@ All `ravi permissions` subcommands accept `--json`.
 
 A turn never asks for a capability in the chat (owner decision, 04/12/2026). When it needs one it does not hold, on any provider and in any channel, it is refused at once with a reason that names the missing capability. Nothing is posted to the conversation, to the owner or to anyone else in the session: the action passes because the policy already grants it, or it fails.
 
-- **To allow it:** grant the capability ahead of time. `ravi permissions resolve <denial-id>` shows the least-privilege plan for a denial; `ravi permissions allow` applies a recurring grant.
+- **To allow it:** grant the capability ahead of time. `ravi permissions resolve <denial-id>` shows the least-privilege plan for a denial; `ravi permissions allow` applies a recurring grant. A credential write is different: from an agent turn it fails even with the capability granted, and the operator runs it from their own terminal.
 - **Shell commands:** add the executable to the agent's ceiling to let the agent run it every time.
 - **Terminal turns** work with the agent's ceiling only, like every other turn. A `chat-only` agent's tool requests are denied.
 - Other paths still ask for approval (leaving plan or spec mode, `ravi permissions request`, and a write after a turn read unapproved Knowledge content); this change does not alter them.

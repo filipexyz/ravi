@@ -53,11 +53,9 @@ expired or revoked caller, a timeout, a typed rejection) mean what they say.
 If someone without the permission clicks Approve, they get a private
 "you don't have the permission" answer and the row stays `pending` until an
 authorized grantor decides or the request window ends. The default request
-window is five minutes. For a request linked to a caller context (such as a credential
-broker approval), the context's remaining lifetime can shorten the window and
-revoking the context expires the pending request. Plan and spec requests are not
-linked to a context: revoking one does not expire them, and they keep the full
-request window.
+window is five minutes. Plan and spec requests are not linked to a caller
+context (`src/runtime/host-hooks.ts` passes none): revoking the turn's context
+does not expire them, and they keep the full request window.
 
 ## Validation commands
 

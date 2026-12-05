@@ -108,9 +108,12 @@ audit surfaces while still allowing Ravi to perform approved external actions.
 - Every other provider: an action that is not read-only is refused from an
   agent turn as `approval_required`, before the secret is read and with no
   card, and runs from the operator's terminal (see Broker Flow step 6).
-- A refusal MAY reach the caller as `detail` only when it is fixed text the
-  broker wrote (the `approval_required` detail). Exception messages MUST NOT
-  leave the broker.
+- A refusal MAY reach the caller as `detail` only when it is fixed text
+  written where it was thrown: the broker's in-turn `approval_required` text,
+  or the external authority's pending-approval text. An `approval_required`
+  error carries its cause in `approval`: `refused_in_turn` (the operator can
+  run it from their terminal) or `pending_external` (the external permission
+  provider decides it). Exception messages MUST NOT leave the broker.
 - Read-only actions do not require operation approval on any provider:
   `auth.check`, `auth.test`, `whoami`, `blocks.validate`,
   `canvases.sections.lookup`, `channels.list`, `channels.info`,
@@ -393,7 +396,9 @@ A provider integration MAY declare its read-only actions with
 `registerProviderReadOnlyActions(provider, actions)`, from its own packaged
 catalogue and keyed by provider: one provider's declaration never marks another
 provider's action as a read. The Omie executor declares exactly the read entries of
-its catalogue. Channel reads the broker already knows (such as
+its catalogue. The YouTube client declares the twelve actions it sends as HTTP
+GET (`src/apps/youtube/provider-reads.ts`), when the client module loads and at
+daemon boot; its seven writes (POST, PUT, DELETE) stay sensitive. Channel reads the broker already knows (such as
 `conversations.members`) stay in its own list.
 Neither method name patterns nor client-declared `mutating` flags may downgrade
 a provider write.

@@ -333,10 +333,12 @@ describe("credential broker authorization boundary", () => {
   it("keeps external provider approval pending and never reads or grants locally", async () => {
     externalAuthority([useCapability, { ...readCapability, requiresApproval: true }]);
     const approval = spyOn(approvalService, "requestCascadingApproval");
-    await denied(
-      asCaller(caller(), () => resolve()),
-      "approval_required",
-    );
+    const pending = asCaller(caller(), () => resolve());
+    await denied(pending, "approval_required");
+    // The caller learns it waits on the external provider, not that a write was refused in the turn.
+    const error = await pending.catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ approval: "pending_external" });
+    expect(String((error as { detail?: string }).detail)).toContain("external permission provider");
     expect(approval).not.toHaveBeenCalled();
     expect(audits().at(-1)).toMatchObject({
       decision: "needs_approval",

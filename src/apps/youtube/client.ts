@@ -16,6 +16,26 @@ const BROKER_SETUP_CODES: ReadonlySet<string> = new Set([
   "backend_unavailable",
 ]);
 
+/**
+ * The broker refused this call (as opposed to a connection that is not set
+ * up). Keeps the broker's code, detail and approval cause; the `yt` commands
+ * answer it with a typed refusal by its class, not by its message.
+ */
+export class YouTubeCredentialRefusal extends CredentialBrokerError {
+  constructor(error: CredentialBrokerError, connection: string) {
+    super(
+      error.code,
+      `YouTube credential refused for connection "${connection}" (${error.code}): ${error.message}${error.detail ? ` ${error.detail}` : ""}`,
+      {
+        cause: error,
+        ...(error.detail ? { detail: error.detail } : {}),
+        ...(error.approval ? { approval: error.approval } : {}),
+      },
+    );
+    this.name = "YouTubeCredentialRefusal";
+  }
+}
+
 export interface YouTubeCredential {
   accessToken: string;
 }
@@ -731,11 +751,7 @@ export class YouTubeClient {
       // to do): the caller must read why, not "configure the provider". Only a setup problem, or an error
       // that is not the broker's (it may carry backend text), gets the generic onboarding message.
       if (error instanceof CredentialBrokerError && !BROKER_SETUP_CODES.has(error.code)) {
-        throw new CredentialBrokerError(
-          error.code,
-          `YouTube credential refused for connection "${this.#connection}" (${error.code}): ${error.message}${error.detail ? ` ${error.detail}` : ""}`,
-          { cause: error, ...(error.detail ? { detail: error.detail } : {}) },
-        );
+        throw new YouTubeCredentialRefusal(error, this.#connection);
       }
       const code = error instanceof CredentialBrokerError ? ` (${error.code})` : "";
       throw new Error(

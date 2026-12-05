@@ -1,8 +1,7 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { z } from "zod";
-import { YouTubeClient } from "../../apps/youtube/client.js";
-import { CredentialBrokerError } from "../../credentials/errors.js";
+import { YouTubeClient, YouTubeCredentialRefusal } from "../../apps/youtube/client.js";
 import { CONTRACT_EXIT_POLICY, ContractError, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
 import { fail } from "../context.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
@@ -1394,15 +1393,12 @@ export class YouTubeCommands {
       // carries the exit taxonomy — never let the legacy provider-error funnel
       // swallow it into a generic exit-1 message.
       if (error instanceof ContractError) throw error;
-      if (isBrokerRefusal(error)) {
+      if (error instanceof YouTubeCredentialRefusal) {
         return contractFail("yt", `YOUTUBE_CREDENTIAL_${error.code.toUpperCase()}`, error.message, {
           asJson,
           exitCode: CONTRACT_EXIT_POLICY,
           details: {
-            suggestedAction:
-              error.code === "approval_required"
-                ? "Nothing was run. The operator can run this write from their own terminal; nobody is asked in the chat."
-                : "Nothing was run. Read the cause in the message; the connection itself is configured.",
+            suggestedAction: refusalNextStep(error),
             retryable: false,
           },
           diagnostic: errorDiagnostic(error, { operation: "yt" }),
@@ -1413,9 +1409,22 @@ export class YouTubeCommands {
   }
 }
 
-/** A refusal of this call by the credential broker (the YouTube client marks it "YouTube credential refused"). */
-function isBrokerRefusal(error: unknown): error is CredentialBrokerError {
-  return error instanceof CredentialBrokerError && error.message.startsWith("YouTube credential refused");
+/** The next step for a broker refusal, by its code and, for an approval, by what kind of approval stopped it. */
+function refusalNextStep(error: YouTubeCredentialRefusal): string {
+  switch (error.code) {
+    case "approval_required":
+      return error.approval === "pending_external"
+        ? "Nothing was run. The external permission provider holds an approval for this action; it is decided there, not in this chat. Run the command again after it is decided."
+        : "Nothing was run. The operator can run this write from their own terminal; nobody is asked in the chat.";
+    case "connection_disabled":
+      return "Nothing was run. The YouTube connection is disabled; the operator enables it again in the credential broker.";
+    case "authorization_denied":
+      return "Nothing was run. This turn lacks the capability for this YouTube action or connection; the operator grants it to the agent.";
+    case "caller_invalid":
+      return "Nothing was run. The caller of this call is no longer valid; start a new attempt.";
+    default:
+      return "Nothing was run. Read the cause in the message.";
+  }
 }
 
 function integer(value: string | undefined, fallback: number, min: number, max: number): number {

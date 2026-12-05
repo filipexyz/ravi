@@ -71,8 +71,16 @@ Tests MUST cover:
   them, and a hard link are refused; `sendSlackMedia` refuses before
   resolving credentials or calling the transport (mutants: hard-link check
   removed; guard removed from `sendSlackMedia`).
-- A refusal keeps `detail` only for the broker's fixed `approval_required`
-  text; an arbitrary reason (exception text) is dropped.
+- A refusal keeps `detail` only for fixed `approval_required` text (the
+  broker's in-turn refusal or the external authority's pending text), with its
+  cause in `approval` (`refused_in_turn` or `pending_external`); an
+  arbitrary reason (exception text) is dropped (`broker-authorization.test.ts`
+  "keeps external provider approval pending and never reads or grants locally").
+- YouTube: the read list is exactly the client's GET actions, and each of its
+  seven writes is refused in a granted agent turn before the secret is read
+  (`src/apps/youtube/credential-authority.test.ts`, "derives the reads and the
+  writes from what the client sends" and "runs every entry point's reads in a
+  granted agent turn"; mutants: a read removed from the list, a write added).
 - Conversation reads (`conversations.history` and the rest of the read set)
   ask nobody.
 - An invalid key never falls back to default credentials or operator-control.
