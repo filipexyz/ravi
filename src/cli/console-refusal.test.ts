@@ -4,7 +4,7 @@ import { CloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError } from "./cloud-error-contract.js";
 import { remoteGatewayErrorToContractError } from "./remote-gateway.js";
 import { contractErrorResponse } from "../sdk/gateway/errors.js";
-import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_POLICY, CONTRACT_EXIT_USAGE, ContractError } from "./agent-contract.js";
+import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_USAGE, ContractError } from "./agent-contract.js";
 import { withTurnLinkFlow } from "../identity-link/turn-link.js";
 import {
   consoleRefusalNextStep,
