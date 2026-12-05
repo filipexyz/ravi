@@ -8,6 +8,7 @@ import {
   CLAUDE_IMPORT_MAX_FILE_BYTES,
   findInstructionImports,
   loadCarriedWorkspaceInstructions,
+  readImportFile,
   WORKSPACE_IMPORT_MAX_FILES,
 } from "./agent-instructions.js";
 
@@ -222,7 +223,7 @@ describe("carried workspace instructions (one copy per call for Claude)", () => 
     expect(carried?.carriedPaths).toEqual(expect.arrayContaining([join(alias, "IN.md"), join(real, "IN.md")]));
   });
 
-  it("never reads a FIFO or other special file an agent names as an import (the daemon must not park)", async () => {
+  it("never reads a FIFO an agent names as an import (a FIFO already in place; the daemon must not park)", async () => {
     const cwd = workspace();
     execFileSync("mkfifo", [join(cwd, "pipe.md")]);
     writeFileSync(join(cwd, "AGENTS.md"), "@pipe.md @real.md\n");
@@ -236,6 +237,15 @@ describe("carried workspace instructions (one copy per call for Claude)", () => 
         carried?.imports.map((entry) => entry.path),
       ),
     ).toEqual(["real.md"]);
+  });
+
+  it("an import that turns into a FIFO after the stat is read without blocking and skipped", () => {
+    const cwd = workspace();
+    execFileSync("mkfifo", [join(cwd, "swapped.md")]);
+    // The read step on its own, as it runs after a stat that saw a regular file.
+    expect(readImportFile(join(cwd, "swapped.md"))).toEqual({ kind: "not-regular" });
+    writeFileSync(join(cwd, "plain.md"), "Plain.\n");
+    expect(readImportFile(join(cwd, "plain.md"))).toEqual({ kind: "text", text: "Plain.\n" });
   });
 
   it("stops on an import cycle and reads each file once", async () => {

@@ -12,7 +12,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { Lexer, type Token } from "marked";
-import { safeRealpathSync } from "../fs/safe-realpath.js";
+import { NotARegularFileError, readRegularFileSync, safeRealpathSync } from "../fs/safe-realpath.js";
 
 const GENERATED_AGENTS_BRIDGE_MARKER = "<!-- ravi:generated:agents-bridge -->";
 const GENERATED_CLAUDE_BRIDGE_MARKER = "<!-- ravi:generated:claude-bridge -->";
@@ -365,13 +365,13 @@ export async function loadCarriedWorkspaceInstructions(cwd: string): Promise<Car
         failure = `imported files exceed ${WORKSPACE_IMPORT_MAX_TOTAL_BYTES} bytes`;
         return;
       }
-      let text: string;
-      try {
-        text = readFileSync(target.real, "utf8");
-      } catch (error) {
-        failure = `import ${target.path} could not be read: ${error instanceof Error ? error.message : String(error)}`;
+      const read = readImportFile(target.real);
+      if (read.kind === "not-regular") continue; // it became a FIFO or device after the stat: neither side reads it.
+      if (read.kind === "error") {
+        failure = `import ${target.path} could not be read: ${read.cause}`;
         return;
       }
+      const text = read.text;
       imports.push({ path: target.path, importedBy: file, content: text.trim() });
       carried.add(target.path);
       visit(target.path, text, childDepth);
@@ -435,6 +435,23 @@ export function findInstructionImports(content: string): string[] {
   };
   walk(new Lexer().lex(content));
   return references;
+}
+
+/**
+ * Reads an import without ever blocking on it: the path was a regular file at the `stat`, but an agent can swap it
+ * for a FIFO before the read, and a plain read would park the daemon. Opened non-blocking and checked on the open
+ * descriptor ({@link readRegularFileSync}). Known limit, shared with `safeRealpathSync`: a swap inside the realpath
+ * call itself.
+ */
+export function readImportFile(
+  path: string,
+): { kind: "text"; text: string } | { kind: "not-regular" } | { kind: "error"; cause: string } {
+  try {
+    return { kind: "text", text: readRegularFileSync(path, "utf8") };
+  } catch (error) {
+    if (error instanceof NotARegularFileError) return { kind: "not-regular" };
+    return { kind: "error", cause: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 type ImportTarget =
