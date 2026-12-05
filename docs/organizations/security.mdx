@@ -134,7 +134,7 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. That refusal posts no permission request in the chat, so nobody in a group, a Slack channel or a thread sees a capability prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
 
 - **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
-- Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them.
+- Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); this change does not alter them.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
 
@@ -158,11 +158,15 @@ ravi credentials broker exec --provider slack --connection main --action auth.ch
 ```
 
 - Each `ravi credentials` command checks its own capability, such as `mutate:credentials.broker:exec`.
-- Adding a connection, removing one and `broker exec` are CLI-only: they are not exported as agent tools.
+- Adding a connection, removing one and `broker exec` are CLI-only: they are not exported as agent tools, and a `ravi` command for them from an agent turn is refused.
 - `broker exec` is braked. With `--execute` it resolves the secret inside the process and never prints it.
 - Native Slack reads its tokens through the broker when its channel names a connection.
 
 `policies explain` prints the policy the broker applies to an action. Using a connection needs `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`. The broker applies that policy when it resolves a secret; the credential broker contract describes it.
+
+<Warning>
+These checks do not stop an agent that can run any code, such as a `bootstrap` agent through `bun <file>` on a file its file tools wrote: it can read a secret from its backend directly, without the broker. Give agents that untrusted people reach `chat-only`, or `explicit-only` without file or shell tools.
+</Warning>
 
 ## Keys for apps
 

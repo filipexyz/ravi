@@ -306,7 +306,7 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 
 When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
 
-Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them. See [Permissions](/guides/permissions).
+Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); this change does not alter them. See [Permissions](/guides/permissions).
 
 ## Control Ravi from Slack
 
@@ -378,6 +378,6 @@ ravi channels status                               # health: ready ... connected
 - **Approve does nothing:** Interactivity is off in the Slack app.
 - **`/ravi` fails in Slack or shows nothing:** the command is not registered on that app, the runner is not connected, or the command came from a workspace this instance does not serve. `ravi channels logs` names the refusal ([Control Ravi from Slack](#control-ravi-from-slack)).
 - **The Home tab stays empty or loading:** subscribe the `app_home_opened` event and turn on the Home Tab (step 1), reinstall the app, run `ravi channels restart`, then open the tab again.
-- **A command is refused with "Nobody is asked to approve it in the chat":** the agent's ceiling does not cover it. Add the capability ahead of time (see [Approvals](#approvals)).
+- **A command is refused with a reason that names a capability the agent does not hold:** the agent's ceiling does not cover it. Add the capability ahead of time (see [Approvals](#approvals)).
 
 More in [Troubleshooting](/guides/troubleshooting).
