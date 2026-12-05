@@ -1149,6 +1149,69 @@ describe("permissions request: who may still decide, with two owners, and what t
     await first;
   });
 
+  for (const outcome of ["approve", "reject", "expire"] as const) {
+    it(`the call of a replaced request answers with its replacement's stored state (${outcome})`, async () => {
+      let now = Date.now();
+      setGrantRequestClockForTest(() => now);
+      reachable = () => [ownerA.id];
+      const aGate = gate();
+      holdFor.set(ownerA.id, aGate.promise);
+      const first = ask();
+      await tick();
+      // A stops being the owner while its prompt is going out; the repeat offers the plan to B.
+      removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+      reachable = () => [ownerB.id];
+      const repeat = await ask();
+      expect(repeat).toMatchObject({ status: "pending", reused: false, deliveries: [{ contactId: ownerB.id }] });
+      if (outcome === "expire") {
+        now = (getGrantRequest(repeat.requestId)?.expiresAt ?? now) + 1_000;
+      } else {
+        expect(
+          decideGrantRequest({
+            requestId: repeat.requestId,
+            decision: outcome,
+            deliveredTo: ownerB.id,
+            actor: { channel: "test-channel", senderId: APPROVAL_TEST_SLACK_OWNER_PHONE },
+          }),
+        ).toMatchObject({ kind: "decided" });
+      }
+      aGate.open();
+      const original = await first;
+      const stored = getGrantRequest(repeat.requestId)?.status;
+      if (outcome === "expire") {
+        expect(stored).toBe("expired");
+        expect(original).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED" });
+        expect(String(original.message)).toContain(repeat.requestId);
+      } else {
+        expect(stored).toBe(outcome === "approve" ? "approved" : "rejected");
+        expect(original).toMatchObject({ requestId: repeat.requestId, status: stored, reused: true });
+      }
+    });
+  }
+
+  for (const late of ["confirmation", "error"] as const) {
+    it(`a late transport ${late} does not change how a request closed by someone else is reported`, async () => {
+      reachable = () => [ownerA.id];
+      const aGate = gate();
+      holdFor.set(ownerA.id, aGate.promise);
+      const first = ask();
+      await tick();
+      const [request] = listOpenGrantRequests(Date.now());
+      // The only owner loses the tag; a repeat closes the request (and finds nobody to offer it to).
+      removeContactTag(APPROVAL_TEST_WA_OWNER_PHONE, "permission-owner");
+      reachable = () => [];
+      expect(await ask()).toMatchObject({ code: "FULL_ACCESS_APPROVER_UNAVAILABLE" });
+      const closed = getGrantRequest(request.id);
+      expect(closed?.status).toBe("failed");
+      if (late === "error") failFor.add(ownerA.id);
+      aGate.open();
+      const original = await first;
+      // Reported by the close that won, not by this call's transport: same code either way.
+      expect(original).toMatchObject({ code: "FULL_ACCESS_REQUEST_CLOSED", exitCode: 3 });
+      expect(getGrantRequest(request.id)).toMatchObject({ status: "failed", reason: closed?.reason });
+    });
+  }
+
   it("an owner's own access is asked of nobody, not even the other owner", async () => {
     // A is the grantee; the executor lacks admin, so the plan is not already in place.
     const own = await ask({ to: `contact:${ownerA.id}`, agentId: "plain" });

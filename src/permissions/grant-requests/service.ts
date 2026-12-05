@@ -127,6 +127,14 @@ export type NoEligibleGrantorCause = "no_owner" | "owner_is_grantee" | "owner_un
  */
 const deliveringRequests = new Map<string, Set<string>>();
 
+/**
+ * Which request replaced which: set when a repeat closes an open request and
+ * offers the plan again. The call that was still delivering the closed request
+ * follows this chain to the request that took its place, never a lookup by plan
+ * (another, unrelated request for the same plan must not be taken for it).
+ */
+const replacedBy = new Map<string, string>();
+
 export class GrantRequestError extends Error {
   constructor(
     readonly code: GrantRequestErrorCode,
@@ -447,6 +455,7 @@ export async function requestGrant(
   }
 
   const owners = decidingOwnerContactIds();
+  let superseded: string | null = null;
   const open = findOpenGrantRequest(input.plan, now);
   if (open) {
     // Reused only while a prompt that went out is in the hands of someone who can decide it now.
@@ -461,7 +470,9 @@ export async function requestGrant(
       canDecideNow(open.plan, contactId, owners),
     );
     if (live.length > 0 || goingOut) return { request: open, deliveries: live, reused: true };
-    failGrantRequest(open.id, "no prompt it sent is with someone who can still decide it", now);
+    if (failGrantRequest(open.id, "no prompt it sent is with someone who can still decide it", now)) {
+      superseded = open.id;
+    }
   }
 
   const cooldownMs = dependencies.rejectionCooldownMs ?? GRANT_REQUEST_REJECTION_COOLDOWN_MS;
@@ -488,6 +499,7 @@ export async function requestGrant(
     createdAt: now,
     expiresAt: now + dependencies.ttlMs,
   });
+  if (superseded) replacedBy.set(superseded, request.id);
 
   const failures: string[] = [];
   const pendingContacts = new Set(grantorContactIds);
@@ -559,12 +571,13 @@ function answerFromStore(
   reused: boolean,
   failures: readonly string[],
   dependencies: GrantRequestServiceDependencies,
-  replacementOf?: string,
+  followed: ReadonlySet<string> = new Set(),
 ): RequestGrantResult {
   expireGrantRequests(dependencies.now());
   let current = getGrantRequest(requestId);
   if (!current) throw new GrantRequestError("closed", `Request ${requestId} is gone; nothing is pending.`);
   const recorded = listGrantRequestDeliveries(requestId);
+  let closedHereFor: string | null = null;
   if (current.status === "pending") {
     const owners = decidingOwnerContactIds();
     const requestPlan = current.plan;
@@ -573,35 +586,34 @@ function answerFromStore(
       canDecideNow(requestPlan, contactId, owners),
     );
     if (live.length > 0 || goingOut) return { request: current, deliveries: live, reused };
-    failGrantRequest(
-      requestId,
-      recorded.length === 0 ? "no delivery was confirmed" : "nobody it was sent to can still decide it",
-      dependencies.now(),
-    );
-    // Lost to a concurrent decision or expiry: read what won.
+    const cause = recorded.length === 0 ? "no delivery was confirmed" : "nobody it was sent to can still decide it";
+    if (failGrantRequest(requestId, cause, dependencies.now())) closedHereFor = cause;
+    // Lost to a concurrent decision, expiry or close: read what won.
     current = getGrantRequest(requestId) ?? current;
   }
   if (current.status === "approved" || current.status === "rejected") {
     return { request: current, deliveries: recorded, reused };
   }
-  if (!replacementOf) {
-    const replacement = findOpenGrantRequest(plan, dependencies.now());
-    if (replacement && replacement.id !== requestId) {
-      return answerFromStore(replacement.id, plan, true, [], dependencies, requestId);
-    }
+  // Closed: the request that replaced it, followed to its own stored state, is the answer.
+  const next = replacedBy.get(requestId);
+  if (next && !followed.has(next)) {
+    return answerFromStore(next, plan, true, [], dependencies, new Set([...followed, requestId]));
   }
-  throw closedRequestError(current, recorded.length, failures);
+  // Only a close this call made by its own failed deliveries reports those failures; any other
+  // close (a repeat, a lost owner, an expiry, a failed apply) is reported by its stored cause.
+  const ownFailures = closedHereFor === "no delivery was confirmed" ? failures : [];
+  throw closedRequestError(current, recorded.length, ownFailures);
 }
 
 function closedRequestError(
   request: GrantRequestRecord,
   deliveredCount: number,
-  failures: readonly string[],
+  ownFailures: readonly string[],
 ): GrantRequestError {
-  if (deliveredCount === 0 && failures.length > 0 && request.status === "failed") {
+  if (deliveredCount === 0 && ownFailures.length > 0) {
     return new GrantRequestError(
       "undeliverable",
-      `The owner exists but no delivery was confirmed (${failures.join("; ")}); request ${request.id} is closed.`,
+      `The owner exists but no delivery was confirmed (${ownFailures.join("; ")}); request ${request.id} is closed.`,
       {
         nextStep:
           "The request is closed. Check the connection of the channel named in the error and the owner's direct chat on it, then ask again.",
@@ -613,6 +625,15 @@ function closedRequestError(
       "closed",
       `Request ${request.id} expired before anyone decided it; nothing is pending and nothing was granted.`,
       { nextStep: "Ask again: the new request goes to the owner who can decide it now." },
+    );
+  }
+  if (request.decidedByContactId) {
+    // Approved by the owner, then the apply failed (the plan moved since it was asked).
+    const via = request.decidedVia ? ` on ${request.decidedVia}` : "";
+    return new GrantRequestError(
+      "closed",
+      `The owner approved request ${request.id}${via}, but applying it failed (${request.reason ?? "no detail"}); nothing was granted.`,
+      { nextStep: "Read the reason: if what the plan changes moved since it was asked, ask again for what it is now." },
     );
   }
   return new GrantRequestError(
