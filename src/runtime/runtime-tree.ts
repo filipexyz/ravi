@@ -26,7 +26,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { logger } from "../utils/logger.js";
@@ -66,8 +66,11 @@ export function mintRuntimeTree(
   const path = join(dir, token);
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Written beside and renamed into place: a reader (boot reconciliation of another
+    // daemon on the same state dir, the wrapper's existence check) never sees a partial mark.
+    const partial = `${path}.partial-${process.pid}`;
     writeFileSync(
-      path,
+      partial,
       `${JSON.stringify({
         sessionName: owner.sessionName,
         provider: owner.provider ?? null,
@@ -76,6 +79,7 @@ export function mintRuntimeTree(
       })}\n`,
       { mode: 0o600 },
     );
+    renameSync(partial, path);
   } catch (error) {
     log.warn("Runtime tree mark not written; tool calls keep only the wrapper deadline", {
       sessionName: owner.sessionName,

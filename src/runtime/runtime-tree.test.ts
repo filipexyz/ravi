@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -30,6 +39,9 @@ describe("runtime tree marks", () => {
     const file = join(env.RAVI_STATE_DIR!, RUNTIME_TREE_DIRNAME, mark!.token);
     expect(existsSync(file)).toBe(true);
     expect(statSync(file).mode & 0o077).toBe(0);
+    // Published by rename: no partial file is left beside the mark.
+    expect(readdirSync(join(env.RAVI_STATE_DIR!, RUNTIME_TREE_DIRNAME))).toEqual([mark!.token]);
+    expect(JSON.parse(readFileSync(file, "utf8")).sessionName).toBe("s1");
     mark!.release("runtime_ended");
     expect(existsSync(file)).toBe(false);
     mark!.release("again");
