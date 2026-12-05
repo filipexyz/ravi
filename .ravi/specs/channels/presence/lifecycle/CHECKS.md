@@ -19,6 +19,15 @@
 - Account-name active target plus instance-id runtime source for the same Omni
   instance MUST renew/stop the existing heartbeat without fallback
   `typing=true` or duplicate pause.
+- A background notice taken in before the person's message that is interrupted,
+  completes (with or without a message id) or answers silently while the person's
+  turn runs MUST NOT stop the person's presence; one taken in after it MUST stop it
+  at its end; a notice ending under a queued person's message id MUST NOT drop that
+  message; repeated notice ends MUST NOT push the silence deadline past the person's
+  last activity; a second chat of the same session MUST be lit at once with a notice
+  in between (`src/gateway-session-trace.test.ts`, describes "a background notice's end
+  while the person's turn is on" and "a background notice never moves or stretches the
+  person's indicator").
 - Presence transitions MUST be queryable with
   `ravi sessions trace <session> --only presence`.
 - Presence transitions MUST be replayable from `ravi.presence.typing`.

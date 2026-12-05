@@ -33,6 +33,8 @@ Presence should show that Ravi is actively working, and it should disappear quic
 - Native presence API delivery MUST preserve start/stop order per session while allowing unrelated sessions to progress independently. It MUST NOT share a response-delivery tail.
 - Low-level provider passthrough events such as `provider.raw` MUST NOT start or renew presence unless they are normalized into a semantic runtime event.
 - Background automation sources, including cron prompts that route replies through a chat/session, MUST suppress `typing=true` presence while the automation is working. The target MAY still receive a final response if the automation produces one.
+- A background (presence-suppressed) source MUST only end its own work: while a person's turn is running or queued, the end, interruption or silent answer of a notice taken in before the person's message MUST NOT stop the person's presence, MUST NOT remove the person's queued message, and its activity MUST NOT reset the person's renewal state. A kept presence is bounded by the silence deadline counted from the person's last runtime activity or by the queue deadline. A notice taken in after the person's message may share the person's batch and its end stops presence.
+- The runtime-activity renewal throttle MUST be per presence surface (channel, account/instance, chat, thread), so a second chat of the same session is lit at once.
 - Non-final WhatsApp sends MAY renew presence after a short delay.
 - Presence target matching MUST compare the physical transport target: normalized channel family, resolved Omni instance id, normalized chat JID, and thread id. Account-name targets and instance-id targets that resolve to the same Omni instance MUST be treated as the same target.
 - Presence renewal MUST NOT fall back to a direct `typing=true` send when the active target is only an alias of the runtime event source.
@@ -50,5 +52,6 @@ Presence should show that Ravi is actively working, and it should disappear quic
 - `@@SILENT@@` produces no text but leaves typing visible.
 - Final outbound delivery schedules a delayed renewal.
 - Runtime activity arrives after terminal state and reopens presence.
+- A background notice's end stops the person's presence while the person's turn still runs (2026-12-05 11:30:17Z, session main: stopped 28 ms after it was set, then 30 s of answer with no indicator).
 - Runtime/source events use an instance UUID while the active inbound heartbeat uses the account name, causing repeated presence sends for the same physical chat.
 - No persisted presence trace exists, forcing operators to infer active typing from runtime events or PM2 logs.

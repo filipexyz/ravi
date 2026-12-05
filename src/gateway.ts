@@ -428,6 +428,13 @@ export class Gateway {
   private activeSubscriptions = new Set<string>();
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
+  /** Surface (channel, account/instance, chat, thread) of the last renewal: the renew throttle applies per surface. */
+  private presenceRenewedSurface = new Map<string, string>();
+  /**
+   * Sessions where a background notice was taken in (`prompt.received`) while a person's turn was already
+   * running: that notice sits behind the person, so its end may close a batch that includes the person.
+   */
+  private noticeBehindPersonTurn = new Set<string>();
   /**
    * Per session, the inbound messages whose prompts were published (queued) but not yet received by
    * the runtime, in a burst possibly more than one. While any waits, a terminal event that names none
@@ -531,6 +538,8 @@ export class Gateway {
     log.info("Stopping gateway...");
     await this.requestDrain();
     this.presenceRenewedAt.clear();
+    this.presenceRenewedSurface.clear();
+    this.noticeBehindPersonTurn.clear();
     this.queuedPromptMessages.clear();
     this.receivedPromptMessages.clear();
     this.seenPromptMessages.clear();
@@ -854,7 +863,10 @@ export class Gateway {
           log.debug("Running turn silence presence stop failed", { sessionName, error });
         });
     };
-    const timer = setTimeout(check, this.runningTurnSilenceMs);
+    // The first check is due when the running turn has been silent for the whole window, counted from its
+    // last activity, not from now: arming again (a later notice's end) never pushes the deadline back.
+    const idleFor = Date.now() - (this.lastRuntimeActivityAt.get(sessionName) ?? 0);
+    const timer = setTimeout(check, Math.max(0, this.runningTurnSilenceMs - idleFor));
     timer.unref?.();
     this.runningTurnSilenceStops.set(sessionName, timer);
   }
@@ -922,6 +934,7 @@ export class Gateway {
       return;
     }
     if (type === "prompt.received" || type === "turn.started") {
+      if (type === "prompt.received") this.noticeBehindPersonTurn.delete(sessionName);
       this.runningPromptTurns.set(sessionName, sourceMessageId ?? null);
       if (sourceMessageId) this.receivedPromptMessages.set(sessionName, sourceMessageId);
       // The runtime picked a turn up: it is running, so the queue deadline no longer applies. Any
@@ -1020,6 +1033,9 @@ export class Gateway {
   private keepPersonTurnAfterNoticeEnd(sessionName: string, source: PresenceTarget | undefined): boolean {
     if (!this.personTurnPending(sessionName)) return false;
     if (this.runningPromptTurns.has(sessionName)) {
+      // A notice taken in after the person's message may have run in the same batch, whose end carries the
+      // last message's source: its end is treated as the person's, as before.
+      if (this.noticeBehindPersonTurn.has(sessionName)) return false;
       log.debug("Keeping presence for the person's turn after a background notice ended", { sessionName });
       this.armRunningTurnSilenceStop(sessionName, source);
     } else {
@@ -1207,7 +1223,7 @@ export class Gateway {
     if (!renewed) {
       await this.sendTyping(target, true, { sessionName, reason });
     }
-    this.presenceRenewedAt.set(sessionName, Date.now());
+    this.markPresenceRenewed(sessionName, target, Date.now());
   }
 
   private clearPostDeliveryRenewals(): void {
@@ -1259,6 +1275,8 @@ export class Gateway {
     this.activeRuntimeSessions.delete(sessionName);
     this.terminalRuntimeSessions.add(sessionName);
     this.presenceRenewedAt.delete(sessionName);
+    this.presenceRenewedSurface.delete(sessionName);
+    this.noticeBehindPersonTurn.delete(sessionName);
     this.runtimeActivitySequences.delete(sessionName);
     this.clearPostDeliveryRenewal(sessionName);
     this.clearInterruptedPresenceStop(sessionName);
@@ -1351,6 +1369,13 @@ export class Gateway {
     this.postDeliveryRenewals.set(sessionName, timer);
   }
 
+  private markPresenceRenewed(sessionName: string, target: PresenceTarget | undefined, at: number): void {
+    this.presenceRenewedAt.set(sessionName, at);
+    const surface = this.presenceSurfaceKey(target);
+    if (surface) this.presenceRenewedSurface.set(sessionName, surface);
+    else this.presenceRenewedSurface.delete(sessionName);
+  }
+
   private async renewTypingForRuntimeActivity(
     sessionName: string,
     data: { type?: string; _source?: PresenceTarget },
@@ -1359,11 +1384,13 @@ export class Gateway {
     if (this.terminalRuntimeSessions.has(sessionName)) return;
     const now = Date.now();
     const lastRenewedAt = this.presenceRenewedAt.get(sessionName) ?? 0;
-    if (now - lastRenewedAt < PRESENCE_RENEW_THROTTLE_MS) return;
+    // The throttle is per surface: a message from another chat of the same session gets its indicator at once.
+    const sameSurface = this.presenceRenewedSurface.get(sessionName) === this.presenceSurfaceKey(data._source);
+    if (sameSurface && now - lastRenewedAt < PRESENCE_RENEW_THROTTLE_MS) return;
 
     const target = this.runtimePresenceTarget(sessionName, data._source);
     if (target && this.nativeStatusStillShown(sessionName, target)) {
-      this.presenceRenewedAt.set(sessionName, now);
+      this.markPresenceRenewed(sessionName, target, now);
       return;
     }
     const renewed = target
@@ -1374,7 +1401,7 @@ export class Gateway {
     }
 
     if (renewed || target) {
-      this.presenceRenewedAt.set(sessionName, now);
+      this.markPresenceRenewed(sessionName, target ?? data._source, now);
     }
   }
 
@@ -1643,7 +1670,10 @@ export class Gateway {
     const joinedPartsSilent = textParts.length > 0 && isSilentTokenText(textParts.map((part) => part.text).join(""));
     if (!hasMedia && (allTextPartsSilent || joinedPartsSilent)) {
       log.debug("Silent response, not sending to channel", { sessionName });
-      await this.stopPresenceForSession(sessionName, target);
+      // A background notice answering silently ends only the notice, never the person's turn.
+      if (!(this.isPresenceSuppressed(target) && this.keepPersonTurnAfterNoticeEnd(sessionName, target))) {
+        await this.stopPresenceForSession(sessionName, target);
+      }
       await emitDelivery({ status: "dropped", reason: "silent", target });
       return;
     }
@@ -2447,7 +2477,7 @@ export class Gateway {
     }
 
     if (this.isTerminalRuntimeEvent(data.type, data.status, data.nativeEvent)) {
-      if (this.removeFailedQueuedPrompt(sessionName, data._source)) {
+      if (!this.isPresenceSuppressed(data._source) && this.removeFailedQueuedPrompt(sessionName, data._source)) {
         // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue.
         // Presence stays on while other prompts are queued or a turn is still running; no deadline
         // here, the running turn's own end arms it. With nothing left, presence stops.
@@ -2489,9 +2519,15 @@ export class Gateway {
 
     if (this.isPresenceSuppressed(data._source)) {
       // A background notice's work says nothing about the person's turn: leave its renewal state alone.
-      if (this.personTurnPending(sessionName)) return;
+      if (this.personTurnPending(sessionName)) {
+        if (data.type === "prompt.received" && this.runningPromptTurns.has(sessionName)) {
+          this.noticeBehindPersonTurn.add(sessionName);
+        }
+        return;
+      }
       this.activeRuntimeSessions.delete(sessionName);
       this.presenceRenewedAt.delete(sessionName);
+      this.presenceRenewedSurface.delete(sessionName);
       this.runtimeActivitySequences.delete(sessionName);
       return;
     }
