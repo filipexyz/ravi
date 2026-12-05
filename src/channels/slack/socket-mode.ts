@@ -75,7 +75,12 @@ import {
   resolveSlackApiTimestamp,
 } from "./chat-action-target.js";
 import { buildSlackDefaultHomeView, slackAppHomeOpenedFromEnvelope, type SlackAppHomeOpened } from "./app-home.js";
-import { buildSlackOpsHomeView, slackOpsHomeRefreshFromEnvelope, type SlackOpsHomeThread } from "./ops-home.js";
+import {
+  buildSlackOpsHomeView,
+  opsHomeThreadsFromSummaries,
+  slackOpsHomeRefreshFromEnvelope,
+  type SlackOpsHomeThread,
+} from "./ops-home.js";
 import { readOpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { isInstallationOwnerContact } from "../../permissions/source/owner-contacts.js";
 import { SlackApiError, SlackWebApiClient } from "./client.js";
@@ -1823,23 +1828,7 @@ export class SlackSocketModeService {
         peerKind: "dm",
       })?.sessionKey;
       const session = sessionKey ? getSession(sessionKey) : null;
-      threads = session
-        ? listSlackThreadsForSession(session).threads.map((thread) => {
-            const waiting = thread.wait && thread.turnHealth?.state !== "running";
-            return {
-              title: thread.title ?? thread.childSessionName ?? thread.requestId,
-              state: waiting ? "waiting" : (thread.turnHealth?.state ?? "idle"),
-              waitKind: waiting
-                ? [thread.wait?.kind, thread.wait?.ref].filter((part): part is string => Boolean(part)).join(" ") ||
-                  null
-                : null,
-              since: waiting
-                ? (thread.wait?.since ?? thread.updatedAt)
-                : (thread.turnHealth?.since ?? thread.updatedAt),
-              link: thread.link,
-            };
-          })
-        : [];
+      threads = session ? opsHomeThreadsFromSummaries(listSlackThreadsForSession(session).threads) : [];
     } catch (error) {
       threadsError = error instanceof Error ? error.message : String(error);
     }

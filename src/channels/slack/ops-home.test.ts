@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { OpsHealthSnapshot } from "../../ops/health-snapshot.js";
-import { buildSlackOpsHomeView, slackOpsHomeRefreshFromEnvelope } from "./ops-home.js";
+import { buildSlackOpsHomeView, opsHomeThreadsFromSummaries, slackOpsHomeRefreshFromEnvelope } from "./ops-home.js";
 
 const snapshot = (overrides: Partial<OpsHealthSnapshot> = {}): OpsHealthSnapshot => ({
   takenAt: Date.UTC(2026, 11, 5, 13, 0, 0),
@@ -87,5 +87,24 @@ describe("owner operations Home", () => {
     expect(slackOpsHomeRefreshFromEnvelope(tap("home"))).toEqual({ userId: "U1" });
     expect(slackOpsHomeRefreshFromEnvelope(tap("modal"))).toBeNull();
     expect(slackOpsHomeRefreshFromEnvelope(tap("home", "other"))).toBeNull();
+  });
+
+  it("leaves human bridge threads out and shows what a waiting thread waits for", () => {
+    const uuid = "0b4f6c1e-1d2a-4c3b-9e8f-7a6b5c4d3e2f";
+    const base = { requestId: "r", updatedAt: 5, link: null, turnHealth: null };
+    const rows = opsHomeThreadsFromSummaries([
+      { ...base, title: "bridge", childSessionKey: `agent:main:console:${uuid}`, childSessionName: "x" },
+      { ...base, title: "bridge by name", childSessionKey: "k", childSessionName: `console-${uuid}` },
+      {
+        ...base,
+        title: "correção",
+        childSessionKey: "agent:main:main:thread:1",
+        childSessionName: "main-t-1",
+        wait: { kind: "ci", ref: "filipexyz/ravi#1390", since: 9 },
+      },
+    ]);
+    expect(rows).toEqual([
+      { title: "correção", state: "waiting", waitKind: "ci filipexyz/ravi#1390", since: 9, link: null },
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { opsHealthAlerts, readOpsHealthSnapshot, type OpsMachineHealth } from "./health-snapshot.js";
+import { isBridgeQueueItem, opsHealthAlerts, readOpsHealthSnapshot, type OpsMachineHealth } from "./health-snapshot.js";
 
 const machine = (overrides: Partial<OpsMachineHealth> = {}): OpsMachineHealth => ({
   load1: 1,
@@ -55,5 +55,13 @@ describe("ops health snapshot", () => {
         credentials: [{ label: "a", provider: "claude", status: "healthy", returnsAt: null }],
       }),
     ).toEqual([]);
+  });
+
+  it("leaves the reserved human bridge sessions out of the queue, by name or by key", () => {
+    const uuid = "0b4f6c1e-1d2a-4c3b-9e8f-7a6b5c4d3e2f";
+    expect(isBridgeQueueItem({ sessionName: `console-${uuid}` })).toBe(true);
+    expect(isBridgeQueueItem({ sessionName: "main-t-1", sessionKey: `agent:main:console:${uuid}` })).toBe(true);
+    expect(isBridgeQueueItem({ sessionName: "main-t-1", sessionKey: "agent:main:main:thread:1" })).toBe(false);
+    expect(isBridgeQueueItem({})).toBe(false);
   });
 });

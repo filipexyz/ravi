@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { credentialIsUsable, formatAge, formatBytes, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { SLACK_HOME_VIEW_MAX_BLOCKS, type SlackHomeView } from "./app-home.js";
 import type { SlackSocketEnvelope } from "./types.js";
+import { isBridgeSessionRef } from "../../bridge/isolation.js";
 
 /** `private_metadata` prefix of the owner's operations Home. */
 export const SLACK_OPS_HOME_METADATA_PREFIX = "ravi.home.ops.v1:";
@@ -263,4 +264,38 @@ export function slackOpsHomeRefreshFromEnvelope(envelope: SlackSocketEnvelope): 
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+/** The part of a thread summary the panel reads. */
+export interface OpsHomeThreadSummary {
+  title: string | null;
+  requestId: string;
+  childSessionKey: string | null;
+  childSessionName: string | null;
+  updatedAt: number;
+  link: string | null;
+  turnHealth: { state: string; since: number } | null;
+  wait?: { kind: string; ref: string | null; since: number } | null;
+}
+
+/**
+ * The panel's thread rows: a waiting thread shows what it waits for (with its PR or ref), any other its turn state.
+ * The reserved human bridge namespace (`console-<uuid>`) never appears in a generic listing, not even to the owner
+ * (spec bridge/human-bridge), so those threads are left out.
+ */
+export function opsHomeThreadsFromSummaries(summaries: readonly OpsHomeThreadSummary[]): SlackOpsHomeThread[] {
+  return summaries
+    .filter((thread) => !isBridgeSessionRef(thread.childSessionKey) && !isBridgeSessionRef(thread.childSessionName))
+    .map((thread) => {
+      const waiting = Boolean(thread.wait) && thread.turnHealth?.state !== "running";
+      return {
+        title: thread.title ?? thread.childSessionName ?? thread.requestId,
+        state: waiting ? "waiting" : (thread.turnHealth?.state ?? "idle"),
+        waitKind: waiting
+          ? [thread.wait?.kind, thread.wait?.ref].filter((part): part is string => Boolean(part)).join(" ") || null
+          : null,
+        since: waiting ? (thread.wait?.since ?? thread.updatedAt) : (thread.turnHealth?.since ?? thread.updatedAt),
+        link: thread.link,
+      };
+    });
 }

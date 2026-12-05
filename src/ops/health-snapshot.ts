@@ -13,6 +13,7 @@
 
 import { statfsSync } from "node:fs";
 import os from "node:os";
+import { isBridgeSessionRef } from "../bridge/isolation.js";
 import { getRaviStateDir } from "../utils/paths.js";
 
 /** Disk below this is a warning (matches the disk bands of the daemon doctor). */
@@ -172,7 +173,9 @@ export function readQueueHealth(listLimit = 10): OpsQueueHealth {
   // Loaded lazily: the snapshot module stays importable in processes that never open the inbox database.
   const { listRetainedStarts } =
     require("../runtime/start-admission-resume.js") as typeof import("../runtime/start-admission-resume.js");
-  const items = listRetainedStarts();
+  // The human bridge namespace (`console-<uuid>`) is reserved: generic listings never show it, not even to the owner
+  // (spec bridge/human-bridge). Excluded from the list and the count alike.
+  const items = listRetainedStarts().filter((item) => !isBridgeQueueItem(item.metadata));
   const waiting: OpsQueuedStart[] = [];
   let lastCapacity: OpsQueueHealth["lastCapacity"] = null;
   for (const item of items) {
@@ -198,6 +201,13 @@ export function readQueueHealth(listLimit = 10): OpsQueueHealth {
   }
   waiting.sort((a, b) => a.savedAt - b.savedAt);
   return { waiting, total: items.length, lastCapacity };
+}
+
+/** Whether a saved refusal belongs to the reserved human bridge namespace (by its session name or key). */
+export function isBridgeQueueItem(metadata: Record<string, unknown> | null | undefined): boolean {
+  const name = typeof metadata?.sessionName === "string" ? metadata.sessionName : null;
+  const key = typeof metadata?.sessionKey === "string" ? metadata.sessionKey : null;
+  return isBridgeSessionRef(name) || isBridgeSessionRef(key);
 }
 
 export function readCredentialHealth(): OpsCredentialHealth[] {
