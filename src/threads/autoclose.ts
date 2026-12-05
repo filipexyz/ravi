@@ -39,11 +39,16 @@ export const THREAD_AUTOCLOSE_PER_TICK = 25;
 export const THREAD_AUTOCLOSE_CARD_NOTE = "Concluída: entregou o resultado ao pai e não espera nada.";
 
 export type ThreadAutoCloseTurn = Pick<SessionTurnRecord, "turnId" | "status" | "startedAt" | "completedAt"> & {
-  /** `silent` when the turn emitted nothing to anyone (`session_turns.output_state`). */
+  /** `silent` when the turn ended with intentional silence (`session_turns.output_state`). */
   outputState?: SessionTurnRecord["outputState"];
+  /**
+   * The turn emitted something to a chat while it ran (`response.emitted`), a comment or media included:
+   * a final silence does not undo it. Unknown (undefined) reads as emitted.
+   */
+  emittedOutput?: boolean;
 };
 
-/** Turns that ended before the latest one, newest first, each with its recorded origin. */
+/** A turn that ended before the latest one, with its recorded origin. */
 export interface ThreadAutoCloseEarlierTurn {
   turn: ThreadAutoCloseTurn;
   origin: TurnOrigin | null;
@@ -62,10 +67,11 @@ export interface ThreadAutoCloseInput {
   /** `turn_provenance.origin` of that turn; null when not recorded. */
   turnOrigin: TurnOrigin | null;
   /**
-   * The turns before the latest, newest first (at most THREAD_AUTOCLOSE_LOOKBACK_TURNS). Read only to see
-   * through silent runtime wakes that came after the delivery; absent means the latest turn is the only one.
+   * The turns before the latest, newest first, read one at a time and only while the walk needs the next
+   * (at most THREAD_AUTOCLOSE_LOOKBACK_TURNS). Used to see through runtime wakes that came after the delivery;
+   * absent means the latest turn is the only one.
    */
-  earlierTurns?: readonly ThreadAutoCloseEarlierTurn[];
+  earlierTurns?: () => Iterable<ThreadAutoCloseEarlierTurn>;
   /** When the thread last sent its parent a return (report, close --return); null when never. */
   lastReturnAt: number | null;
   /** The thread opened a decision at or after `since` (also a return). */
@@ -106,12 +112,21 @@ function isDelegatedOrigin(origin: TurnOrigin | null): boolean {
 }
 
 /**
- * A turn that ended well, said nothing to anyone and was not a person's: a wake the runtime sent after the
- * delivery (a finished background job, a notice). It delivers nothing and asks for nothing, so it neither
- * delivers the thread nor keeps it from being delivered. A silent turn of a person still counts as theirs.
+ * A turn the runtime woke on its own after the delivery: it ended well, its origin is `background` (a finished
+ * background task or job: `prompt._backgroundTask`, `prompt._jobOutcome`), it ended in silence and it emitted
+ * nothing to any chat. Such a turn delivers nothing and asks for nothing.
+ *
+ * Fail closed: an origin that is `unknown`, missing, `human` or any other (a parent's instruction is `agent`)
+ * is never a wake, a turn that said anything is not one either, and neither is one whose output is unknown.
  */
-function isSilentWake(turn: ThreadAutoCloseTurn, origin: TurnOrigin | null): boolean {
-  return turn.status === "complete" && turn.completedAt !== null && turn.outputState === "silent" && origin !== "human";
+export function isSilentWake(turn: ThreadAutoCloseTurn, origin: TurnOrigin | null): boolean {
+  return (
+    origin === "background" &&
+    turn.status === "complete" &&
+    turn.completedAt !== null &&
+    turn.outputState === "silent" &&
+    turn.emittedOutput === false
+  );
 }
 
 /** Pure decision. The reconciliation applies it and the close re-checks decisions and triggers atomically. */
@@ -127,14 +142,20 @@ export function decideThreadAutoClose(input: ThreadAutoCloseInput): ThreadAutoCl
   let turn: ThreadAutoCloseTurn = latest;
   let turnOrigin = input.turnOrigin;
   let lookedBack = 0;
-  for (const earlier of input.earlierTurns ?? []) {
-    const returned = input.lastReturnAt !== null && input.lastReturnAt >= turn.startedAt;
-    if (returned || input.decisionSince(turn.startedAt) || !isSilentWake(turn, turnOrigin)) break;
-    if (++lookedBack > THREAD_AUTOCLOSE_LOOKBACK_TURNS) break;
-    if (earlier.turn.completedAt === null) return none("turn_running");
-    if (earlier.turn.status !== "complete") return none("turn_not_complete");
-    turn = earlier.turn;
-    turnOrigin = earlier.origin;
+  if (input.earlierTurns) {
+    const earlierTurns = input.earlierTurns()[Symbol.iterator]();
+    // The next turn is read only when the one in hand is a wake that delivered nothing itself.
+    while (isSilentWake(turn, turnOrigin)) {
+      const returned = input.lastReturnAt !== null && input.lastReturnAt >= turn.startedAt;
+      if (returned || input.decisionSince(turn.startedAt)) break;
+      if (++lookedBack > THREAD_AUTOCLOSE_LOOKBACK_TURNS) break;
+      const next = earlierTurns.next();
+      if (next.done) break;
+      if (next.value.turn.completedAt === null) return none("turn_running");
+      if (next.value.turn.status !== "complete") return none("turn_not_complete");
+      turn = next.value.turn;
+      turnOrigin = next.value.origin;
+    }
   }
   if (!isDelegatedOrigin(turnOrigin)) return none("person_turn");
   const returnedInTurn = input.lastReturnAt !== null && input.lastReturnAt >= turn.startedAt;

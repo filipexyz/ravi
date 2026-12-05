@@ -108,6 +108,7 @@ import {
   markThreadParentReturn,
   CI_WAKE_NUDGE_EVENT_PREFIX,
   readThreadTurnGhFollowWake,
+  readThreadTurnEmittedOutput,
   readThreadTurnOrigin,
   readThreadTurnReplyPreview,
   releaseThreadReturnNudge,
@@ -145,6 +146,7 @@ import { claimThreadCardState, releaseThreadCardState, threadCardStateKey } from
 import {
   decideThreadAutoClose,
   THREAD_AUTOCLOSE_CARD_NOTE,
+  isSilentWake,
   THREAD_AUTOCLOSE_LOOKBACK_TURNS,
   THREAD_AUTOCLOSE_PER_TICK,
 } from "../../threads/autoclose.js";
@@ -894,20 +896,38 @@ async function reconcileThreadAutoClose(
 ): Promise<boolean> {
   if (record.status !== "open" || !record.childSessionKey || budget.closes <= 0) return false;
   const childSessionKey = record.childSessionKey;
-  const recentTurns = listLatestSessionTurns(childSessionKey, 1 + THREAD_AUTOCLOSE_LOOKBACK_TURNS);
-  const turn = recentTurns[0] ?? null;
+  const latest = getLatestSessionTurn(childSessionKey);
+  const latestOrigin = latest ? readThreadTurnOrigin(latest.turnId) : null;
+  // Only a runtime wake (silent, `background`) can hide a delivery behind it: the rest of the history is read
+  // only then, one earlier turn at a time, and only while the walk goes on.
+  const turn = latest
+    ? {
+        ...latest,
+        emittedOutput:
+          latest.outputState === "silent" && latestOrigin === "background"
+            ? readThreadTurnEmittedOutput(latest.turnId)
+            : undefined,
+      }
+    : null;
+  const latestIsWake = turn !== null && isSilentWake(turn, latestOrigin);
   const health = getThreadTurnHealth(record.requestId);
   const action = decideThreadAutoClose({
     now,
     threadOpen: true,
     automationRun: isChildRunSurfaceRef(record.requestId),
     turn,
-    turnOrigin: turn ? readThreadTurnOrigin(turn.turnId) : null,
-    // Only the turns a silent wake could hide the delivery behind are read, and only when the latest is one.
-    earlierTurns:
-      turn?.outputState === "silent"
-        ? recentTurns.slice(1).map((earlier) => ({ turn: earlier, origin: readThreadTurnOrigin(earlier.turnId) }))
-        : undefined,
+    turnOrigin: latestOrigin,
+    earlierTurns: latestIsWake
+      ? function* () {
+          for (const earlier of listLatestSessionTurns(childSessionKey, 1 + THREAD_AUTOCLOSE_LOOKBACK_TURNS).slice(1)) {
+            const origin = readThreadTurnOrigin(earlier.turnId);
+            yield {
+              turn: { ...earlier, emittedOutput: readThreadTurnEmittedOutput(earlier.turnId) },
+              origin,
+            };
+          }
+        }
+      : undefined,
     lastReturnAt: getThreadReturnWatch(record.requestId)?.lastReturnAt ?? null,
     decisionSince: (since) =>
       listDecisions({ type: "thread", id: record.requestId }).some((decision) => decision.createdAt >= since),

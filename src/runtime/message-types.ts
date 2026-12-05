@@ -261,6 +261,11 @@ export interface PromptMessage {
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
    */
   _backgroundTask?: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] };
+  /**
+   * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
+   * wrote it: its turn is `background`, never `unknown`.
+   */
+  _jobOutcome?: { jobId: string; status: string };
   /** Heartbeat runner prompt marker. */
   _heartbeat?: boolean;
   /** Cron runner prompt marker. */

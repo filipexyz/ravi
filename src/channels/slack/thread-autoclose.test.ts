@@ -11,6 +11,8 @@ import {
   THREAD_AUTOCLOSE_CARD_NOTE,
   THREAD_AUTOCLOSE_IDLE_MS,
   THREAD_AUTOCLOSE_PER_TICK,
+  THREAD_AUTOCLOSE_LOOKBACK_TURNS,
+  type ThreadAutoCloseEarlierTurn,
   type ThreadAutoCloseInput,
 } from "../../threads/autoclose.js";
 import { dbCreateTrigger, dbGetTrigger } from "../../triggers/triggers-db.js";
@@ -93,12 +95,13 @@ describe("decideThreadAutoClose", () => {
     expect(decideThreadAutoClose(input({ turn: null }))).toMatchObject({ reason: "no_turn" });
   });
 
-  it("sees through a silent runtime wake that ran after the delivery (a finished job woke the thread)", () => {
+  describe("a runtime wake after the delivery", () => {
     const delivered = {
       turnId: "t1",
       status: "complete" as const,
       startedAt: NOW - 10 * 60_000,
       completedAt: NOW - 8 * 60_000,
+      outputState: "final" as const,
     };
     const wake = {
       turnId: "t2",
@@ -106,84 +109,116 @@ describe("decideThreadAutoClose", () => {
       startedAt: NOW - 7 * 60_000,
       completedAt: NOW - 7 * 60_000 + 3_000,
       outputState: "silent" as const,
+      emittedOutput: false,
     };
-    const wakes = { turn: wake, turnOrigin: "unknown" as const, lastReturnAt: NOW - 8 * 60_000 - 5_000 };
-    // Without the earlier turns the latest turn is the only one read, as before.
-    expect(decideThreadAutoClose(input(wakes))).toMatchObject({ reason: "person_turn" });
-    expect(decideThreadAutoClose(input({ ...wakes, earlierTurns: [{ turn: delivered, origin: "agent" }] }))).toEqual({
-      kind: "close",
-      turnId: "t1",
-      deliveredAt: NOW - 7 * 60_000 + 3_000,
-    });
-    // The idle time runs from the end of the wake.
-    expect(
-      decideThreadAutoClose(
-        input({ ...wakes, now: wake.completedAt + 1_000, earlierTurns: [{ turn: delivered, origin: "agent" }] }),
-      ),
-    ).toMatchObject({ reason: "idle" });
-    // Several wakes in a row.
-    const wake2 = { ...wake, turnId: "t3", startedAt: NOW - 6 * 60_000, completedAt: NOW - 6 * 60_000 + 2_000 };
-    expect(
-      decideThreadAutoClose(
-        input({
-          ...wakes,
-          turn: wake2,
-          earlierTurns: [
-            { turn: wake, origin: "unknown" },
-            { turn: delivered, origin: "agent" },
-          ],
-        }),
-      ),
-    ).toMatchObject({ kind: "close", turnId: "t1" });
-  });
+    const base = { turn: wake, turnOrigin: "background" as const, lastReturnAt: NOW - 8 * 60_000 - 5_000 };
+    const earlier =
+      (...turns: Array<{ turn: ThreadAutoCloseEarlierTurn["turn"]; origin: ThreadAutoCloseEarlierTurn["origin"] }>) =>
+      () =>
+        turns;
+    const deliveredTurn = { turn: delivered, origin: "agent" as const };
 
-  it("does not see through a wake that said something, a person's turn, a failed turn or one that never delivered", () => {
-    const delivered = {
-      turnId: "t1",
-      status: "complete" as const,
-      startedAt: NOW - 10 * 60_000,
-      completedAt: NOW - 8 * 60_000,
-    };
-    const wake = {
-      turnId: "t2",
-      status: "complete" as const,
-      startedAt: NOW - 7 * 60_000,
-      completedAt: NOW - 7 * 60_000 + 3_000,
-      outputState: "silent" as const,
-    };
-    const base = { turn: wake, turnOrigin: "unknown" as const, lastReturnAt: NOW - 8 * 60_000 - 5_000 };
-    const earlierTurns = [{ turn: delivered, origin: "agent" as const }];
-    // The wake answered someone: a reply is waiting on the person, not on the thread's delivery.
-    expect(
-      decideThreadAutoClose(input({ ...base, turn: { ...wake, outputState: "final" }, earlierTurns })),
-    ).toMatchObject({ reason: "person_turn" });
-    // A person's silent turn is still theirs.
-    expect(decideThreadAutoClose(input({ ...base, turnOrigin: "human", earlierTurns }))).toMatchObject({
-      reason: "person_turn",
+    it("is seen through: the delivery before a silent background wake still closes the thread", () => {
+      // Without the earlier turns the latest turn is the only one read, as before.
+      expect(decideThreadAutoClose(input(base))).toMatchObject({ reason: "no_return" });
+      expect(decideThreadAutoClose(input({ ...base, earlierTurns: earlier(deliveredTurn) }))).toEqual({
+        kind: "close",
+        turnId: "t1",
+        deliveredAt: NOW - 7 * 60_000 + 3_000,
+      });
+      // The idle time runs from the end of the wake.
+      expect(
+        decideThreadAutoClose(input({ ...base, now: wake.completedAt + 1_000, earlierTurns: earlier(deliveredTurn) })),
+      ).toMatchObject({ reason: "idle" });
+      // Several wakes in a row.
+      const wake2 = { ...wake, turnId: "t3", startedAt: NOW - 6 * 60_000, completedAt: NOW - 6 * 60_000 + 2_000 };
+      expect(
+        decideThreadAutoClose(
+          input({ ...base, turn: wake2, earlierTurns: earlier({ turn: wake, origin: "background" }, deliveredTurn) }),
+        ),
+      ).toMatchObject({ kind: "close", turnId: "t1" });
     });
-    // The turn before the wake failed or is still running.
-    expect(
-      decideThreadAutoClose(
-        input({ ...base, earlierTurns: [{ turn: { ...delivered, status: "failed" }, origin: "agent" }] }),
-      ),
-    ).toMatchObject({ reason: "turn_not_complete" });
-    expect(
-      decideThreadAutoClose(
-        input({ ...base, earlierTurns: [{ turn: { ...delivered, completedAt: null }, origin: "agent" }] }),
-      ),
-    ).toMatchObject({ reason: "turn_running" });
-    // The turn before the wake reported nothing: there is still no delivery.
-    expect(decideThreadAutoClose(input({ ...base, lastReturnAt: null, earlierTurns }))).toMatchObject({
-      reason: "no_return",
+
+    it("is read one earlier turn at a time and no further than the walk needs", () => {
+      let read = 0;
+      const lazy = function* () {
+        read++;
+        yield deliveredTurn;
+        read++;
+        yield { turn: { ...delivered, turnId: "t0" }, origin: "agent" as const };
+      };
+      decideThreadAutoClose(input({ ...base, earlierTurns: lazy }));
+      expect(read).toBe(1);
     });
-    // An earlier turn that was a person's keeps the thread open.
-    expect(
-      decideThreadAutoClose(input({ ...base, earlierTurns: [{ turn: delivered, origin: "human" }] })),
-    ).toMatchObject({ reason: "person_turn" });
-    // A wake still running is not the latest turn to read through.
-    expect(decideThreadAutoClose(input({ ...base, turn: { ...wake, completedAt: null }, earlierTurns }))).toMatchObject(
-      { reason: "turn_running" },
-    );
+
+    it("fails closed on anything that is not a silent background wake", () => {
+      const open = (overrides: Partial<ThreadAutoCloseInput>) =>
+        decideThreadAutoClose(input({ ...base, earlierTurns: earlier(deliveredTurn), ...overrides }));
+      // Origin unknown, missing, a person or the parent's instruction (`agent`): never a wake (a person without a
+      // linked contact is published as `unknown`).
+      for (const turnOrigin of ["unknown", null, "human", "agent"] as const) {
+        expect(open({ turnOrigin })).toMatchObject({ kind: "none" });
+      }
+      // The wake said something (a comment, media) before its final silence, or the trace cannot say.
+      expect(open({ turn: { ...wake, emittedOutput: true } })).toMatchObject({ kind: "none" });
+      expect(open({ turn: { ...wake, emittedOutput: undefined } })).toMatchObject({ kind: "none" });
+      // A final answer is not silence.
+      expect(open({ turn: { ...wake, outputState: "final" } })).toMatchObject({ kind: "none" });
+      // The turn before the wake failed, still runs, reported nothing or was a person's.
+      expect(
+        open({ earlierTurns: earlier({ turn: { ...delivered, status: "failed" }, origin: "agent" }) }),
+      ).toMatchObject({
+        reason: "turn_not_complete",
+      });
+      expect(
+        open({ earlierTurns: earlier({ turn: { ...delivered, completedAt: null }, origin: "agent" }) }),
+      ).toMatchObject({
+        reason: "turn_running",
+      });
+      expect(open({ lastReturnAt: null })).toMatchObject({ reason: "no_return" });
+      expect(open({ earlierTurns: earlier({ turn: delivered, origin: "human" }) })).toMatchObject({
+        reason: "person_turn",
+      });
+    });
+
+    it("stops at the parent's instruction: a continuation that did not deliver yet keeps the thread open", () => {
+      // delivered -> parent instruction (agent origin, silent, no return) -> background wake
+      const instruction = {
+        turn: {
+          ...delivered,
+          turnId: "t1b",
+          startedAt: NOW - 9 * 60_000 + 1_000,
+          completedAt: NOW - 8 * 60_000,
+          outputState: "silent" as const,
+          emittedOutput: false,
+        },
+        origin: "agent" as const,
+      };
+      const olderDelivery = {
+        turn: { ...delivered, turnId: "t0", startedAt: NOW - 20 * 60_000, completedAt: NOW - 18 * 60_000 },
+        origin: "agent" as const,
+      };
+      expect(
+        decideThreadAutoClose(
+          input({ ...base, lastReturnAt: NOW - 19 * 60_000, earlierTurns: earlier(instruction, olderDelivery) }),
+        ),
+      ).toMatchObject({ reason: "no_return" });
+    });
+
+    it("does not look past the lookback window", () => {
+      const wakes = Array.from({ length: THREAD_AUTOCLOSE_LOOKBACK_TURNS }, (_, i) => ({
+        turn: {
+          ...wake,
+          turnId: `w${i}`,
+          startedAt: wake.startedAt - (i + 1) * 1_000,
+          completedAt: wake.completedAt - (i + 1) * 1_000,
+        },
+        origin: "background" as const,
+      }));
+      expect(decideThreadAutoClose(input({ ...base, earlierTurns: earlier(...wakes, deliveredTurn) }))).toMatchObject({
+        kind: "none",
+      });
+    });
   });
 });
 
@@ -243,6 +278,8 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
       failed?: boolean;
       /** A turn that emitted nothing (a runtime wake: a finished background job, a notice). */
       silent?: boolean;
+      /** The turn said something to a chat (a comment) before ending in silence. */
+      emitted?: boolean;
     },
   ) {
     upsertSessionTurn({
@@ -273,7 +310,7 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
       payloadJson: { context_id: context.contextId, provider, turn_provenance: { origin: turn.origin ?? "agent" } },
     });
     if (turn.completedAt === null) return;
-    if (!turn.silent)
+    if (!turn.silent || turn.emitted)
       recordSessionEvent({
         sessionKey: thread.childKey,
         sessionName: thread.childName,
@@ -417,38 +454,38 @@ describe.each(["claude", "codex", "pi"])("thread that delivered closes by itself
     }
   });
 
-  it("closes a thread whose delivery was followed by a silent runtime wake, and keeps one whose wake was a person's", async () => {
-    const woken = seedThread();
-    seedDelivered(woken, now - 20 * 60_000, "w1");
-    seedTurn(woken, {
-      turnId: "w2",
-      startedAt: now - 19 * 60_000,
-      completedAt: now - 19 * 60_000 + 3_000,
-      origin: "unknown",
-      silent: true,
+  it("sees through silent background wakes after the delivery, and only those", async () => {
+    const at = (i: number) => ({
+      startedAt: now - 19 * 60_000 + i * 10_000,
+      completedAt: now - 19 * 60_000 + i * 10_000 + 3_000,
     });
-    const person = seedThread();
-    seedDelivered(person, now - 20 * 60_000, "p1");
-    seedTurn(person, {
-      turnId: "p2",
-      startedAt: now - 19 * 60_000,
-      completedAt: now - 19 * 60_000 + 3_000,
-      origin: "human",
-      silent: true,
-    });
-    const talked = seedThread();
-    seedDelivered(talked, now - 20 * 60_000, "q1");
-    seedTurn(talked, {
-      turnId: "q2",
-      startedAt: now - 19 * 60_000,
-      completedAt: now - 19 * 60_000 + 3_000,
-      origin: "unknown",
-    });
+    const wake = { origin: "background", silent: true } as const;
+    const scenario = (name: string, turns: Array<Record<string, unknown>>) => {
+      const thread = seedThread();
+      seedDelivered(thread, now - 20 * 60_000, `${name}-d`);
+      for (const [i, turn] of turns.entries()) {
+        seedTurn(thread, { turnId: `${name}-${i}`, ...at(i), ...turn } as never);
+      }
+      return thread;
+    };
+    const jobWake = scenario("job", [wake]);
+    const fiveWakes = scenario("five", [wake, wake, wake, wake, wake]);
+    const sixWakes = scenario("six", [wake, wake, wake, wake, wake, wake]);
+    // B1: a person without a linked contact is published as `unknown`.
+    const unlinkedPerson = scenario("unlinked", [{ origin: "unknown", silent: true }]);
+    const person = scenario("person", [{ origin: "human", silent: true }]);
+    // B2: the job said something before its final silence.
+    const commented = scenario("commented", [{ ...wake, emitted: true }]);
+    const answered = scenario("answered", [{ origin: "background" }]);
+    // B3: the parent's continuation (`thread-send --continue`) is an `agent` turn with nothing delivered yet.
+    const continued = scenario("continued", [{ origin: "agent", silent: true }, wake]);
+    const failed = scenario("failed", [{ ...wake, failed: true }]);
 
     await tick();
-    expect(status(woken.requestId)).toBe("closed");
-    expect(status(person.requestId)).toBe("open");
-    expect(status(talked.requestId)).toBe("open");
+    for (const thread of [jobWake, fiveWakes]) expect(status(thread.requestId)).toBe("closed");
+    for (const thread of [sixWakes, unlinkedPerson, person, commented, answered, continued, failed]) {
+      expect(status(thread.requestId)).toBe("open");
+    }
   });
 
   it("closes the backlog of delivered threads in batches on the first ticks, without notices to the parent", async () => {

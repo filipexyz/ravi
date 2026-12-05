@@ -304,6 +304,17 @@ export function readThreadTurnOrigin(turnId: string): TurnOrigin | null {
   return typeof row?.origin === "string" ? (row.origin as TurnOrigin) : null;
 }
 
+/**
+ * Whether the turn emitted anything to a chat while it ran (`response.emitted`), a comment or media included.
+ * A final silence (`output_state = silent`) does not undo it. True when the trace cannot say.
+ */
+export function readThreadTurnEmittedOutput(turnId: string): boolean {
+  const row = getDb()
+    .prepare("SELECT 1 AS found FROM session_events WHERE turn_id = ? AND event_type = 'response.emitted' LIMIT 1")
+    .get(turnId) as { found: number } | null | undefined;
+  return row !== null && row !== undefined;
+}
+
 /** Preview of the last reply text the turn emitted, preferring the final answer. */
 export function readThreadTurnReplyPreview(turnId: string): string | null {
   const row = getDb()

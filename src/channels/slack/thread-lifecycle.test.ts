@@ -270,7 +270,7 @@ describe("Slack thread lifecycle", () => {
     };
     seedTurn("delivered-turn", now - 20 * 60_000, "agent", false);
     markThreadParentReturn(fixture.requestId, now - 20 * 60_000 + 2_000);
-    seedTurn("job-wake-turn", now - 19 * 60_000, "unknown", true);
+    seedTurn("job-wake-turn", now - 19 * 60_000, "background", true);
 
     const result = await reconcileSlackThreadLifecycle({ ...deps, now: () => now });
     expect(result.failures).toBe(0);
