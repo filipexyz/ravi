@@ -128,23 +128,23 @@ function lastToldAt(band: DiskNoticeBand, last: DiskOwnerNoticeState): number | 
 export const DISK_OWNER_FUTURE_TOLERANCE_MS = 3_600_000;
 
 /**
- * Clamps the recorded times that lie in the future of the sample by more than the tolerance (a clock
- * that jumped ahead once and was fixed) to the sample: a notice stamped in the future would otherwise
- * hold its band quiet until the real clock caught up, and the stamp stays in the database across
- * restarts. Clamped, the band counts as told "now": it is quiet for the next 24 h and its reminders
- * resume right after, instead of waiting for the date of the jump. A band told only in the clamped
- * stamp never silences a band nobody told. A clock that merely went back a few minutes (inside the
+ * Drops the recorded times that lie in the future of the sample by more than the tolerance (a clock
+ * that jumped ahead once and was fixed). A stamp from the future says nothing about when the owner
+ * was really told, and it stays in the database across restarts, so any reading of it as "told at
+ * the sample" would restart the 24 h on every reboot and push the reminder further each time. A band
+ * left without a record counts as never told: it speaks now, at most once more than it already did,
+ * and is stamped with the real time. A clock that merely went back a few minutes (inside the
  * tolerance) is kept as it is.
  */
-export function clampFutureStamps(last: DiskOwnerNoticeState | null, sampleNow: number): DiskOwnerNoticeState | null {
+export function dropFutureStamps(last: DiskOwnerNoticeState | null, sampleNow: number): DiskOwnerNoticeState | null {
   if (!last) return null;
   const limit = sampleNow + DISK_OWNER_FUTURE_TOLERANCE_MS;
   const next: DiskOwnerNoticeState = { ...last, notified: { ...last.notified } };
   for (const band of ["warn", "critical"] as const) {
     const at = next.notified[band];
-    if (at !== undefined && at > limit) next.notified[band] = sampleNow;
+    if (at !== undefined && at > limit) delete next.notified[band];
   }
-  if (next.seenAt !== undefined && next.seenAt > limit) next.seenAt = sampleNow;
+  if (next.seenAt !== undefined && next.seenAt > limit) delete next.seenAt;
   return next;
 }
 
@@ -390,16 +390,11 @@ export async function runDiskOwnerAlert(input: DiskOwnerAlertInput = {}): Promis
   const value = Number.isFinite(freePct) ? freePct : undefined;
   const base = { id: "signals.watch.disk.owner" as const, ...(value !== undefined ? { value } : {}), band };
   const loaded = loadNoticeState();
-  let last = clampFutureStamps(loaded.last, sampleNow);
+  let last = dropFutureStamps(loaded.last, sampleNow);
   let dbRev = loaded.dbRev;
   const now = trustedNow(sampleNow, last);
-  // A clamp that changed a stamp is only worth anything once it is in the database: kept in memory it
-  // would be redone (and lost) on every sweep, while the stamp from the future stayed saved.
-  const stamps = (state: DiskOwnerNoticeState | null) => JSON.stringify([state?.notified, state?.seenAt]);
-  const clamped = stamps(last) !== stamps(loaded.last);
-  if (last && (loaded.unsaved || clamped) && input.execute) {
-    // The write the last sweep could not do, or the clamp of a stamp from the future: save it now
-    // and build on what was saved.
+  if (last && loaded.unsaved && input.execute) {
+    // The write the last sweep could not do: try again, and build on what was saved.
     ({ state: last, dbRev } = saveNoticeState(last, dbRev, now));
   }
   if (band === "ok") {
@@ -471,7 +466,7 @@ export function clearDiskOwnerAlertOnRecovery(
   if (!input.execute) return;
   const loaded = loadNoticeState();
   const sampleNow = input.now ?? Date.now();
-  // Future stamps are clamped by the next sweep of `runDiskOwnerAlert`; here they only travel.
+  // Future stamps are dropped by the next sweep of `runDiskOwnerAlert`; here they only travel.
   const last = loaded.last;
   const dbRev = loaded.dbRev;
   if (!last || last.below === false) return;

@@ -707,33 +707,118 @@ describe("disk owner alert with signals off", () => {
   });
 
   it("a clock 30 days ahead for one sample does not hold the reminders back after it is fixed (review B5)", async () => {
-    const sent: string[] = [];
-    const notifyOwner = async (text: string) => {
-      sent.push(text);
-      return true;
-    };
+    const sent: number[] = [];
     const day = 86_400_000;
     const min = 60_000;
     const start = Date.UTC(2026, 11, 5, 9, 0, 0);
     const tick = (at: number) =>
-      tickSignals({ execute: true, now: at, probe: diskProbe(3) as never, notifyOwner, measureDiskUsage: noUsage });
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
     const marker = () =>
       JSON.parse(dbGetSetting(DISK_OWNER_ALERT_SETTING) ?? "null") as { notified: { critical?: number } };
     await tick(start);
     // One sample with the clock 30 days ahead: by that clock the reminder is due.
     await tick(start + 30 * day);
     expect(sent).toHaveLength(2);
-    // The clock is right again, one new process later: no third critical, the stamp reads as "now".
+    // The clock is right again, one new process later: the stamp from the future says nothing about
+    // when the owner was told, so the band speaks once more and is stamped with the real time.
     resetDiskOwnerAlertProcessState();
     await tick(start + 2 * min);
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(3);
     expect(marker().notified.critical).toBe(start + 2 * min);
     // 24 h after the correction the reminders resume (not on day 31), and then every 24 h.
     resetDiskOwnerAlertProcessState();
     await tick(start + day + 2 * min);
-    expect(sent).toHaveLength(3);
-    await tick(start + 2 * day + 2 * min);
     expect(sent).toHaveLength(4);
+    await tick(start + 2 * day + 2 * min);
+    expect(sent).toHaveLength(5);
+  });
+
+  it("a restart at the due time with the correction never saved still delivers the reminder (review B6)", async () => {
+    const sent: number[] = [];
+    const day = 86_400_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at - start);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    await tick(start);
+    // Two sweeps with the clock 30 days ahead: the second one saves the stamp from the future.
+    await tick(start + 30 * day);
+    await tick(start + 30 * day + 10 * min);
+    sent.length = 0;
+    // The clock is right again but the database refuses the marker for a whole day, sweep after sweep.
+    const spy = spyOn(routerDb, "dbSetSetting").mockImplementation(() => {
+      throw new Error("SQLITE_CONSTRAINT_TRIGGER: refused");
+    });
+    try {
+      for (let at = start + 20 * min; at < start + day + 20 * min; at += 10 * min) await tick(at);
+      // One delivery for the stamp from the future (a band nobody really told), then silence for 24 h.
+      expect(sent).toEqual([20 * min]);
+    } finally {
+      spy.mockRestore();
+    }
+    // The daemon restarts exactly when the reminder is due, and the database accepts writes again: the
+    // memory of the failed saves is gone and the database still holds the stamp from the future.
+    resetDiskOwnerAlertProcessState();
+    await tick(start + day + 20 * min);
+    expect(sent).toEqual([20 * min, day + 20 * min]);
+    // And the next one is due 24 h after that, restart or not.
+    resetDiskOwnerAlertProcessState();
+    await tick(start + 2 * day + 10 * min);
+    expect(sent).toHaveLength(2);
+    await tick(start + 2 * day + 20 * min);
+    expect(sent).toHaveLength(3);
+  });
+
+  it("the correction is saved, lost with the process and saved again: never later than 24 h from a delivery (review B6)", async () => {
+    const sent: number[] = [];
+    const day = 86_400_000;
+    const min = 60_000;
+    const start = Date.UTC(2026, 11, 5, 9, 0, 0);
+    const tick = (at: number) =>
+      tickSignals({
+        execute: true,
+        now: at,
+        probe: diskProbe(3) as never,
+        notifyOwner: async () => {
+          sent.push(at - start);
+          return true;
+        },
+        measureDiskUsage: noUsage,
+      });
+    await tick(start);
+    await tick(start + 30 * day);
+    await tick(start + 30 * day + 10 * min);
+    sent.length = 0;
+    // Restart before the clock is fixed: the sample is still ahead, nothing is due.
+    resetDiskOwnerAlertProcessState();
+    await tick(start + 30 * day + 20 * min);
+    expect(sent).toEqual([]);
+    // Restart after the fix, writes working: delivered once, then every 24 h of the real clock.
+    resetDiskOwnerAlertProcessState();
+    await tick(start + 20 * min);
+    resetDiskOwnerAlertProcessState();
+    await tick(start + day + 10 * min);
+    expect(sent).toEqual([20 * min]);
+    await tick(start + day + 20 * min);
+    expect(sent).toEqual([20 * min, day + 20 * min]);
   });
 
   it("a clock ahead for two sweeps with the disk standing still: the clamp is saved and the reminders resume (review B1, round 6)", async () => {
@@ -761,7 +846,7 @@ describe("disk owner alert with signals off", () => {
     expect(sent).toHaveLength(2);
     // The clock is right again and the disk does not move: no new minimum to save, only the clamp.
     for (let at = start + 20 * min; at <= start + 3 * day; at += 10 * min) await tick(at);
-    expect(sent.slice(2).map((at) => at - start)).toEqual([day + 20 * min, 2 * day + 20 * min]);
+    expect(sent.slice(2).map((at) => at - start)).toEqual([20 * min, day + 20 * min, 2 * day + 20 * min]);
     expect(marker().notified.critical).toBeLessThanOrEqual(start + 3 * day);
   });
 
