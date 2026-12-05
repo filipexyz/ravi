@@ -268,7 +268,7 @@ A turn never asks for a capability in the chat (owner decision, 04/12/2026). Whe
 - **To allow it:** grant the capability ahead of time. `ravi permissions resolve <denial-id>` shows the least-privilege plan for a denial; `ravi permissions allow` applies a recurring grant.
 - **Shell commands:** add the executable to the agent's ceiling to let the agent run it every time.
 - **Terminal turns** work with the agent's ceiling only, like every other turn. A `chat-only` agent's tool requests are denied.
-- **What still asks** (the refusal above covers only a missing capability): plan and spec approvals, and a write through the credential broker that needs approval (today, YouTube writes) from an agent turn. On Slack they reach the people who can grant them privately; on WhatsApp the request is posted in the turn's chat, where everyone in a group can read it. A plan or spec is approved by a contact with `admin:system:*`; a broker write, by a contact that holds `execute:<provider>:<action>` (an admin holds it too). And `ravi permissions request`, sent in private: to the owner for every plan except a contact's access in a chat whose executor already holds admin, which goes to the other admins who can grant it (the beneficiary excluded, the owner included).
+- Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them.
 
 ## The Bash check
 

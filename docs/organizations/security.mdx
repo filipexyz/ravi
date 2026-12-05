@@ -134,7 +134,7 @@ Shell commands get one more check. Unless the agent can run any executable, ever
 When a turn lacks a capability, it is refused at once on every provider and in every channel, with a reason that names what is missing. That refusal posts no permission request in the chat, so nobody in a group, a Slack channel or a thread sees a capability prompt for another person's turn: the action passes because the policy already grants it, or it fails (owner decision, 04/12/2026).
 
 - **To allow it:** grant the capability ahead of time with `ravi permissions allow`, or run `ravi permissions resolve <denial-id>` for the least-privilege plan of a denial.
-- **What still asks** (the refusal above covers only a missing capability): on Claude Code, plans and leaving spec mode; and a write through the credential broker that needs approval (today, YouTube writes) from an agent turn. On Slack the card goes privately to the people who can grant it; on WhatsApp the request is posted in the turn's chat, so everyone in a group can read it. A plan or spec is approved only by a person whose chat identity links to a contact with `admin:system:*`; a broker write, by a person whose contact holds the action's own capability, `execute:<provider>:<action>` (an admin holds it too). On Slack they use the buttons; on WhatsApp 👍 or ❤️ approves, and any other reaction or a reply from a grantor rejects. After 5 minutes without a decision, they are denied.
+- Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them.
 
 Connector writes, such as `ravi gmail send --execute`, follow a separate path. The account owner approves on a Console page, and the command runs again with `--approval <id>`. See [Connect your accounts](/console/connectors).
 
@@ -158,14 +158,14 @@ ravi credentials broker exec --provider slack --connection main --action auth.ch
 ```
 
 - Each `ravi credentials` command checks its own capability, such as `mutate:credentials.broker:exec`. No profile below `full-access` holds these by default.
-- Adding a connection, removing one and running the broker are CLI-only. A `ravi` command from an agent turn is refused for them. An agent reaches a credential only through an app that resolves it inside the turn, such as YouTube, which follows the policy below.
+- Adding a connection, removing one and running the broker are CLI-only. A `ravi` command from an agent turn is refused for them.
 - `broker exec` is braked. With `--execute` it resolves the secret inside the process and never prints it.
 - Native Slack reads its tokens from the broker when its channel names a connection. Its secret holds `appToken` and `botToken`, as JSON or as env lines.
 
-`policies explain` prints the policy the broker declares for an action. Using a connection needs `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`. Every Slack action runs without approval. For any other provider, every action except a short list of reads, such as `auth.check` and `users.list`, is marked as needing approval.
+`policies explain` prints the policy the broker declares for an action. Using a connection needs `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`. Every action except a short list of reads, such as `auth.check` and `users.list`, is marked as needing approval.
 
 <Warning>
-The broker applies this policy when it resolves a secret. The caller must hold both capabilities. From an agent turn, an action that needs approval waits on an approval card in the turn's chat, private to the grantors on Slack and posted in the chat on WhatsApp, and the secret is read only after a grantor approves; from the operator's terminal it runs as operator-control. The audit row records the decision and the approval status. These checks do not stop an agent that can run any code, such as a `bootstrap` agent through `bun <file>` on a file its file tools wrote.
+Today the broker declares this policy but does not enforce it when it resolves a secret. The audit row records the approval as `not_requested`. Treat the command capabilities and the CLI-only rule as the real boundary. They do not stop an agent that can run any code, such as a `bootstrap` agent through `bun <file>` on a file its file tools wrote.
 </Warning>
 
 ## Keys for apps
@@ -322,7 +322,7 @@ These limits exist today. Plan around them.
 | A missing capability is refused on every provider; nobody is asked in the chat. | Raise the ceiling, or grant per chat, ahead of time. |
 | Outside governed chats, any sender who resolves to a contact gets the full ceiling, whatever the contact's status. | Use `pairing` and `allowlist`, and govern group chats that include other people. |
 | Policies default to `open`, and `ravi instances connect` resets them to `open`. | Set them again after every connect. |
-| From an agent turn, a credential broker write that needs approval posts an approval card in the turn's chat, which everyone in a WhatsApp group can read. | Use `chat-only` or `explicit-only` for agents that untrusted people reach, and run such writes from your terminal. |
+| The credential broker declares its policy but does not enforce it on a secret read. | Rely on the command capabilities and the CLI-only rule. Use `chat-only` or `explicit-only` for agents that untrusted people reach. |
 | The external authority reads one assertion, and an assertion names one subject. While it is in the chain, the checks it covers deny every other agent with `external_assertion_subject_mismatch`. Apps whose keys come from `ravi daemon init-admin-key` act as `agent:bootstrap`, so they are denied too. | Enable it on a machine that runs the one agent you want to cap. |
 | The external authority does not cover the tool and shell checks of Claude Code and Codex outside governed chats. | Cap those agents with their ceiling as well. |
 | A machine is linked by whichever Console user runs `ravi login` on it. `ravi logout` asks the Console to revoke that login, but a new `ravi login` links the machine again. | Control who can log in to your organization. See [Machines](/organizations/machines#remove-a-machine). |
@@ -333,6 +333,7 @@ These limits exist today. Plan around them.
 |---|---|
 | Machine identity owned by the organization: an install code, admin approval, removal that survives a new login | Not yet |
 | A Console view of every machine's health, denials or audit | Not yet. Each machine keeps its own. |
+| Enforcement of the credential broker's declared policy | Not yet |
 
 ## Report a vulnerability
 

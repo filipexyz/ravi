@@ -41,12 +41,10 @@ normative: true
 A runtime turn that lacks a capability is refused at once and asks nobody
 (owner decision, 04/12/2026: "essas autorizações não podem mais chegar. ou
 passa, ou falha"; see `permissions/provider-runtime`): it never produces a
-permission card. The approvals that still exist (plan, spec, and a credential broker write
-that needs approval, see `credentials/broker`) MUST resolve
+permission card. Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). The approvals that still use this mechanism MUST resolve
 through authorized Block Kit Approve/Reject buttons, sent privately to the people
 who can grant the request and to nobody else. WhatsApp/Omni keep
-reaction/reply UX: the request text is posted in the turn's own chat, so in a
-group every participant can read it; only a grantor's reaction or reply counts. Every channel MUST enforce the same server-side grantor
+reaction/reply UX. Every channel MUST enforce the same server-side grantor
 rule: only an actor who already has authority to grant the requested
 permission may approve. An approval MUST work end to end: an approved
 request is honored, every click gets an answer, and a request nobody can
@@ -114,7 +112,7 @@ grant fails at once instead of holding the turn.
 - A runtime turn without a capability MUST NOT wait on a person: it is
   refused before any card, so no capability is granted by approval to a
   runtime context.
-- While a remaining approval (plan, spec, Console bridge) waits on a person,
+- While an approval that still exists waits on a person,
   the running tool's inactivity window MUST cover the approval window
   (`APPROVAL_GATED_TOOL_TIMEOUT_MS`) and return to the tool's own window when
   the wait ends.

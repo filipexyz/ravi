@@ -23,11 +23,9 @@ Socket Mode publishes `ravi.inbound.interaction` and does not call
 sqlite3 ~/.ravi/ravi.db "SELECT request_id, user_id, kind, chat_id FROM approval_request_deliveries ORDER BY created_at DESC LIMIT 10;"
 ```
 
-Cards exist only for plan and spec approvals and for a credential broker
-write that needs approval (`credentials/broker`). A runtime turn that lacks a
-capability is refused and never has a request row: nobody is asked
-(`permissions/provider-runtime`). For one of those requests with no delivery
-rows, read the refusal reason first: "nobody can grant" means nobody who can
+A runtime turn that lacks a capability is refused and never has a request
+row: nobody is asked (`permissions/provider-runtime`). For any other request
+with no delivery rows, read the refusal reason first: "nobody can grant" means nobody who can
 grant it has their Slack user linked to their contact on that instance
 (`ravi contacts check <contact>`); a delivery failure expires the request
 before any delivery is recorded and says so in its reason.

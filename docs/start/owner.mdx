@@ -104,7 +104,7 @@ The setup wizard's WhatsApp policy questions do not set any of this. The [Slack]
 
 ## Approvals
 
-When a turn needs something outside what it may do, it is refused at once with a reason that names what is missing. Ravi never asks in the chat, so no prompt reaches you or anyone else in a group: the action passes because the policy already grants it, or it fails. To let the agent do it, grant the capability ahead of time: add the executable to the agent's ceiling, or run `ravi permissions resolve <denial-id>` to see the least-privilege plan ([Permissions](/guides/permissions)). With the agent at `full-access`, few actions are refused at all.
+When a turn needs something outside what it may do, it is refused at once with a reason that names what is missing. That refusal asks nobody in the chat: the action passes because the policy already grants it, or it fails. Other paths still ask for approval (the credential broker, leaving plan or spec mode, `ravi permissions request`); they change in later PRs and are documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in the main workspace). This change does not alter any of them. To let the agent do it, grant the capability ahead of time: add the executable to the agent's ceiling, or run `ravi permissions resolve <denial-id>` to see the least-privilege plan ([Permissions](/guides/permissions)). With the agent at `full-access`, few actions are refused at all.
 
 ## Groups with other people
 

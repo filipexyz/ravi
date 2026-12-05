@@ -125,11 +125,8 @@ Required capability materializers:
   "pass instead of deny" and "ask before deny" each fail 7 tests.
 - The exception is a Console bridge turn (`metadata.bridgeTurnId`,
   `authorizeBridgeAction` in `src/bridge/native.ts`): it opens a pending
-  approval in the Console conversation the bridge serves, decided only by a
-  holder of that delegation with `canApprove` and the matching
-  `approvalCapabilities`. It never posts to a chat channel. Why it stays: the
-  Console delegation is the operator's own surface for approving a bridged
-  agent's action, not a prompt to other people in a shared chat session.
+  approval in the Console (see `bridge`), not in a chat channel. This change
+  does not alter it.
 - On a runtime with host session hooks (Claude Code), every tool call MUST be
   authorized as `use:tool:<name>`, by the name the runtime reports for the call.
 - The check MUST NOT consult a list of known tool names. A name no list holds

@@ -148,24 +148,10 @@ Agents MUST be guided toward explainable least-privilege requests.
   04/12/2026: "essas autorizações não podem mais chegar. ou passa, ou falha").
   The reason names the missing capability and points to
   `ravi permissions resolve <denial-id>`. The rule reads no channel name.
-  This guarantee covers only that refusal. What still asks is outside this
-  path, and these are its real audiences:
-  - plan and spec approvals (Claude Code) and a credential broker write that
-    needs approval from an agent turn (`credentials/broker`, until #1364): on
-    Slack a card sent privately to the people who can grant it; on WhatsApp
-    and other channels the request text is posted in the turn's own chat, so
-    everyone in a group can read it, and only a grantor's reaction or reply
-    counts (a reply rejects). A plan or spec grantor holds `admin:system:*`; a
-    broker grantor holds the action's `execute:<provider>:<action>`;
-  - a Console bridge turn: in the Console conversation, to a holder of the
-    delegation with `canApprove`;
-  - `ravi permissions request`: in private (Slack user, WhatsApp DM) to the
-    owner for every plan (widening an agent, app trust/install/allow, owner
-    commands, contact sandbox, a contact's access that also raises the
-    executor), except a contact's access in a chat whose executor already
-    holds admin, which goes to the admins who can grant it (the beneficiary
-    excluded, the owner included). See
-  `permissions/provider-runtime`.
+  Other paths still ask for approval (the credential broker, leaving plan or
+  spec mode, `ravi permissions request`); they change in later PRs and are
+  documented in the inventory (`reviews/inventario-autorizacoes-04-12.md` in
+  the main workspace). This change does not alter any of them.
 - Agents asking for authorization MUST include: the missing canonical
   capability, the blocking branch when known, the profile/tag they recommend,
   the command used for inspection, and whether the fallback is break-glass.
