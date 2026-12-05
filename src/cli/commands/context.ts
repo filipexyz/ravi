@@ -373,7 +373,8 @@ export class ContextCommands {
 
   @Command({
     name: "authorize",
-    description: "Check a capability on the current runtime context: refused when missing, nobody is asked",
+    description:
+      "Check a capability on the current runtime context: refused when missing, nobody is asked in a chat (a Console bridge turn may open a Console approval)",
   })
   // A mutation because a refusal writes a denial row; medium because it only
   // checks: it asks nobody and grants nothing.

@@ -112,8 +112,9 @@ grant fails at once instead of holding the turn.
 - A runtime turn without a capability MUST NOT wait on a person: it is
   refused before any card, so no capability is granted by approval to a
   runtime context.
-- While an approval that still exists waits on a person,
-  the running tool's inactivity window MUST cover the approval window
+- While an approval that still exists waits on a person and the wait is
+  signalled to the runtime, the running tool's inactivity window MUST cover
+  the approval window
   (`APPROVAL_GATED_TOOL_TIMEOUT_MS`) and return to the tool's own window when
   the wait ends.
 - Inbound approval interactions MUST reuse `ravi.inbound.interaction` and

@@ -105,8 +105,8 @@ Quoting regressions (`bun test src/bash/`):
   executables (`host-services.approval.test.ts`, `parser.test.ts`
   "parseBashCommand flags"). Mutant: dropping the check refuses with the
   generic missing-capability reason instead of naming the flag.
-- A runtime turn without a capability MUST be refused at once and MUST NOT
-  post an approval request anywhere (`service.test.ts` "no approval is asked
+- A runtime turn without a capability, outside a Console bridge turn, MUST be
+  refused at once and MUST NOT post an approval request anywhere (`service.test.ts` "no approval is asked
   in a chat", WhatsApp group and DM, Slack channel and DM). Mutants: "pass
   instead of deny" and "ask before deny" each fail 7 tests.
 - Quoted/escaped executable names, inline flags and piped interpreter receivers
@@ -228,6 +228,7 @@ bun test src/runtime/host-hooks.test.ts
 bun test src/runtime/claude-provider.test.ts src/remote-spawn.test.ts src/remote-spawn-nats.test.ts
 bun test src/hooks/pre-compact-spawn-env.test.ts
 bun test src/runtime/host-services.approval.test.ts
+bun test --preload ./src/test/isolated-runtime-preload.ts src/approval/service.test.ts
 bun test src/bash/parser.test.ts
 bun test src/cli/commands/permissions.test.ts
 bun test src/runtime/runtime-request-context.test.ts
