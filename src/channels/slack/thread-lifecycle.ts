@@ -2253,8 +2253,6 @@ export async function updateSlackThreadCard(
         status,
         // An open decision outranks any other wait: its question and Responder are what the card shows.
         ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
-        // The card of a Ravi thread keeps Fechar and Parar while the thread is not closed.
-        controls: true,
         ...(note?.trim() ? { note: note.trim() } : {}),
         updatedAt: Date.now(),
         ...(record.requestedBy ? { requestedBy: record.requestedBy } : {}),
