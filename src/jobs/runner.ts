@@ -29,7 +29,7 @@ import {
   dbRecordJobDeliveryFailure,
 } from "./store.js";
 import { isJobTerminal, type JobRecord } from "./types.js";
-import { jobStatusFromExitCode, readJobDeadlineState, readJobExitState } from "./detach.js";
+import { jobStatusFromExitCode, readJobCommandPgid, readJobDeadlineState, readJobExitState } from "./detach.js";
 import { sweepJobContinuations } from "./continuation.js";
 
 const log = logger.child("jobs:runner");
@@ -41,6 +41,8 @@ export const JOB_FINISHED_TOPIC = "ravi.jobs.finished";
 
 /** Depois disso, quem ignorou SIGTERM recebe SIGKILL. */
 export const KILL_ESCALATION_MS = 5_000;
+/** Depois do KILL ao comando, o runner tem este prazo para gravar o exit antes de levar KILL também. */
+export const KILL_RUNNER_GRACE_MS = 2_000;
 
 /** Tail que acompanha o aviso de conclusão. Suficiente para decidir, não para afogar. */
 export const JOB_RESULT_TAIL_CHARS = 2_000;
@@ -271,8 +273,17 @@ export class JobsRunner {
     if (!signalled) return false;
     // SIGTERM não é garantia: um processo que ignora o sinal deixaria o job
     // "running" para sempre, e o desfecho nunca chegaria na sessão.
+    // O comando do detach vive em grupo próprio (o runner publica o pgid): TERM
+    // vai aos dois grupos e, na escalada, o KILL vai PRIMEIRO ao grupo do comando
+    // e só depois ao do runner, para o runner ainda gravar o exit antes de morrer.
+    const commandPgid = readJobCommandPgid(job.logPath);
+    if (commandPgid && isPidAlive(commandPgid)) killProcessGroup(commandPgid);
     const escalation = setTimeout(() => {
-      if (isPidAlive(pid)) killProcessGroup(pid, "SIGKILL");
+      if (commandPgid && isPidAlive(commandPgid)) killProcessGroup(commandPgid, "SIGKILL");
+      const runnerEscalation = setTimeout(() => {
+        if (isPidAlive(pid)) killProcessGroup(pid, "SIGKILL");
+      }, KILL_RUNNER_GRACE_MS);
+      runnerEscalation.unref?.();
     }, KILL_ESCALATION_MS);
     escalation.unref?.();
     // Job criado fora do daemon não tem `onExit` para chamar: alguém precisa
@@ -282,7 +293,7 @@ export class JobsRunner {
   }
 
   private async settleKilledJob(jobId: string, pid: number): Promise<void> {
-    const deadline = Date.now() + KILL_ESCALATION_MS + 2_000;
+    const deadline = Date.now() + KILL_ESCALATION_MS + KILL_RUNNER_GRACE_MS + 2_000;
     while (Date.now() < deadline && isPidAlive(pid)) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -398,7 +409,7 @@ export function buildJobOutcomeSummary(job: JobRecord, tailChars = JOB_RESULT_TA
   const deadlineLine = deadline
     ? `\nDEADLINE_EXCEEDED: o job passou do prazo de ${Math.round(deadline.deadlineMs / 1000)} s e o grupo do comando foi encerrado` +
       `${deadline.cpu ? `; CPU gasta (user sys): ${deadline.cpu}` : ""}. ` +
-      "Procure o motivo no log (laço sem saída, erro de sintaxe, espera que não termina) antes de repetir; para um job legítimo mais longo, rode com RAVI_JOBS_DEADLINE_MS maior."
+      "Procure o motivo no log (laço sem saída, erro de sintaxe, espera que não termina) antes de repetir; para um job legítimo mais longo, prefixe o comando com RAVI_JOBS_DEADLINE_MS=<ms> (0 desliga o prazo)."
     : "";
   const tail = readJobTail(job.logPath, tailChars);
   const body = tail.trim() ? `\nÚltimas linhas:\n${tail.trim()}` : "\n(sem saída)";

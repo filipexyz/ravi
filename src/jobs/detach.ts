@@ -65,6 +65,17 @@ export function readJobDeadlineState(logPath: string): { deadlineMs: number; cpu
   }
 }
 
+/** Pgid do comando destacado (grupo próprio), publicado pelo runner; null quando o runner não criou grupo. */
+export function readJobCommandPgid(logPath: string): number | null {
+  try {
+    const parsed = Number.parseInt(readFileSync(`${jobExitStatePath(logPath)}.pgid`, "utf8").trim(), 10);
+    return Number.isInteger(parsed) && parsed > 1 ? parsed : null;
+  } catch {
+    // no-cause: sem arquivo o runner não criou grupo separado; o kill usa só o grupo do runner.
+    return null;
+  }
+}
+
 export const DETACH_DISABLED_ENV = "RAVI_JOBS_DETACH";
 export const DETACH_AFTER_ENV = "RAVI_JOBS_DETACH_AFTER_MS";
 

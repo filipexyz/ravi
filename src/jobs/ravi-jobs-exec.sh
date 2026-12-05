@@ -97,6 +97,14 @@ if [ "${1:-}" = "--__runner" ]; then
   # leva TERM e, 5 s depois, KILL; o desfecho é exit 124 + marcador `.deadline`,
   # nunca 0. `RAVI_JOBS_DEADLINE_MS=0` desliga.
   deadline_ms=${RAVI_JOBS_DEADLINE_MS:-$DEADLINE_MS_DEFAULT}
+  # O agente só alcança o comando, não o ambiente do runner: um prefixo
+  # `RAVI_JOBS_DEADLINE_MS=<ms> <comando>` troca o prazo deste job (0 desliga).
+  case "$runner_command" in
+    RAVI_JOBS_DEADLINE_MS=[0-9]*\ *)
+      deadline_prefix=${runner_command%% *}
+      deadline_ms=${deadline_prefix#RAVI_JOBS_DEADLINE_MS=}
+      ;;
+  esac
   case "$deadline_ms" in
     '' | *[!0-9]*) deadline_ms=$DEADLINE_MS_DEFAULT ;;
   esac
@@ -114,6 +122,12 @@ if [ "${1:-}" = "--__runner" ]; then
     sh -c "$runner_command" </dev/null &
   fi
   runner_child=$!
+  # Grupo do comando: o daemon (`ravi jobs kill`) precisa dele para a escalada
+  # TERM -> KILL alcançar o comando, que não está mais no grupo deste runner.
+  if [ "$runner_group" -eq 1 ]; then
+    printf '%s\n' "$runner_child" >"$runner_exit.pgid.part" 2>/dev/null &&
+      mv "$runner_exit.pgid.part" "$runner_exit.pgid" 2>/dev/null
+  fi
   runner_watchdog=''
   if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
     deadline_s=$(printf '%d.%03d' $((deadline_ms / 1000)) $((deadline_ms % 1000)))
@@ -122,6 +136,9 @@ if [ "${1:-}" = "--__runner" ]; then
       watchdog_sleep=$!
       trap 'kill "$watchdog_sleep" 2>/dev/null; exit 0' TERM
       wait "$watchdog_sleep" 2>/dev/null || exit 0
+      # Comando que já terminou por conta própria não leva marcador: o exit
+      # gravado vence o prazo.
+      kill -0 "$runner_child" 2>/dev/null || exit 0
       printf '%s\n' "$deadline_ms" >"$runner_exit.deadline" 2>/dev/null
       signal_child TERM
       sleep 5
