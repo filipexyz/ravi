@@ -349,8 +349,21 @@ CloudAuthError message text is not a public diagnostic: it may contain the
 Console or auth provider's response body. The public message and cause MUST
 use the local catalog or the existing typed local projections (connector-turn
 copy, TurnRefusalError, link flow, sanitized PAYLOAD_INVALID and Pages domain
-setup). Discarded opaque text MUST be marked as [redacted:provider.body],
-without echoing body content, PII or arbitrary remote details.
+setup, and the Console refusal below). Discarded opaque text MUST be marked as
+[redacted:provider.body], without echoing body content, PII or arbitrary remote
+details.
+
+A Console refusal that names its rule is the exception, because the Console is
+our own server and the agent cannot correct itself without it. For
+PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED, PUBLISH_NOT_ALLOWED,
+CONFLICT and NOT_FOUND, `error.details` MAY carry `reason` (stable, lower
+snake_case), `field`, `rule` (one short sentence of prose), `example` (a value
+that passes) and `requiredRole`. Only those five fields cross, each shape-checked
+by `src/cli/console-refusal.ts`; a provider dump, a URL, a token or text over 200
+characters is dropped and the rest of the fields stay. The message then reads the
+headline plus the sentence, the issues carry the field, and the next step names
+the example or the role. A Console that sends no `details` (an older one) keeps
+exactly the catalog copy.
 
 The diagnostic context MUST retain the operation, provider console, the cloud
 code and a valid HTTP status when supplied. A nested ContractError MAY retain

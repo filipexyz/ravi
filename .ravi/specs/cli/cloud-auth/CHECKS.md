@@ -10,6 +10,12 @@
   Run bun test src/cloud-auth/errors.test.ts for all catalog codes, local
   validation path redaction, typed nested causes, depth/cycle bounds, and
   gateway/SDK propagation without provider bodies or PII.
+- A Console refusal keeps its reason: `bun test src/cli/console-refusal.test.ts`
+  proves the closed shape (reason, field, rule, example, requiredRole), that an
+  unsafe field is dropped while the others stay, that a code outside the list
+  keeps the catalog copy, and that an older Console with no details keeps today's
+  copy. Five mutants die: ignoring the refusal, accepting any code, accepting a
+  URL or a provider dump in the rule, and dropping the next step.
 - A real local TurnRefusalError keeps its refusal reason and job identity;
   a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
   those controls nor its source text in cause.
