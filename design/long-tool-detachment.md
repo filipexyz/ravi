@@ -96,11 +96,29 @@ original**, nunca o wrapper. A reescrita é aplicada depois da autorização.
   revogado quando o último job que o segura termina. Escrita é recusada com
   `job_continuation_read_only`; a recusa marca o job `failed` com o motivo.
 
+- **Prazo de relógio (05/12).** Um job destacado tem prazo (30 min por padrão,
+  contado a partir do limiar de destaque). O cancelamento (`ravi jobs kill`) NÃO
+  muda: o comando segue no grupo do runner e o daemon sinaliza esse grupo (TERM,
+  depois KILL). O prazo é um watchdog em processo SEPARADO (`--__watchdog`, sessão
+  própria), que só age se o runner ainda não gravou o exit e que toma o mesmo
+  `claim` atômico (`mkdir`) do runner: quem chega primeiro decide, então um exit
+  natural já gravado sempre vence o prazo. Ao vencer, o watchdog grava o marcador
+  `.deadline` e a CPU dos processos vivos do grupo (soma de `ps`), mata o grupo do
+  runner do MESMO modo que o cancelamento (TERM, 5 s, KILL, olhando todo membro
+  que não seja zumbi) e fecha o job com 124 (`DEADLINE_EXCEEDED`), nunca 0. O
+  runner que perde o claim espera o marcador e o fim do watchdog e também grava
+  124. O daemon não lê nenhum pgid de arquivo da run. O prazo exige `setsid` ou
+  `perl` para dar sessão própria ao watchdog: sem os dois o comando NÃO é
+  iniciado (exit 126, com a causa), inclusive comando curto. Limites declarados:
+  processo que abre outra sessão fica fora do grupo; o prazo é do ambiente do
+  runner ou de um prefixo `RAVI_JOBS_DEADLINE_MS=<ms> <comando>` (0 desliga).
+
 ## Interruptores
 
 | Variável | Efeito |
 | --- | --- |
 | `RAVI_JOBS_DETACH=0` | o wrapper roda o comando sem destacar nada |
 | `RAVI_JOBS_DETACH_AFTER_MS` | limiar em ms (piso 200) |
+| `RAVI_JOBS_DEADLINE_MS` | prazo do job em ms (0 desliga); o agente pode prefixar o comando: `RAVI_JOBS_DEADLINE_MS=<ms> <comando>` |
 | `RAVI_JOBS_WRAP=0` | volta à promoção antiga, por sintaxe |
 | `RAVI_JOBS_PROMOTE=0` | não reescreve nada |

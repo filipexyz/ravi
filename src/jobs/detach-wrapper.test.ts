@@ -1,6 +1,30 @@
+it("a RAVI_JOBS_DEADLINE_MS=0 prefix turns the deadline off even when the environment sets a short one", async () => {
+  const scriptPath = scriptPathFor(300);
+  // O ambiente diz 1 s; o prefixo 0 do comando manda: o job de 3 s termina em sucesso.
+  const result = runWrapper(scriptPath, "RAVI_JOBS_DEADLINE_MS=0 sleep 3; printf ok", {
+    detachAfterMs: 300,
+    env: { RAVI_JOBS_DEADLINE_MS: "1000" },
+  });
+  const id = detachedJobId(result.stdout);
+  expect(id).toBeTruthy();
+  trackJob(await waitForJob(id!, (job) => job.pid !== null));
+  const finished = await waitForJob(id!, (job) => job.status === "succeeded" || job.status === "failed", 15_000);
+  expect(finished.status).toBe("succeeded");
+  expect(finished.exitCode).toBe(0);
+}, 30_000);
+
 import { afterEach, describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getDb } from "../router/router-db.js";
@@ -65,6 +89,12 @@ function runWrapper(
     stderr: result.stderr ?? "",
     durationMs: Date.now() - started,
   };
+}
+
+/** Vivo = existe e não é zumbi (um zumbi já morreu; só falta o pai colhê-lo). */
+function processAlive(pid: number): boolean {
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
 }
 
 function jobsForSession(): JobRecord[] {
@@ -250,4 +280,309 @@ describe("detach kill path", () => {
     expect(deliveries[0]?.summary).toContain("killed");
     expect(existsSync(killed.logPath)).toBe(true);
   }, 25_000);
+});
+
+describe("detach deadline", () => {
+  async function runDetached(command: string, options: { env?: Record<string, string>; detachAfterMs?: number } = {}) {
+    const scriptPath = scriptPathFor(options.detachAfterMs ?? 300);
+    const result = runWrapper(scriptPath, command, { detachAfterMs: options.detachAfterMs ?? 300, env: options.env });
+    const id = detachedJobId(result.stdout);
+    expect(id).toBeTruthy();
+    const registered = trackJob(await waitForJob(id!, (job) => job.pid !== null));
+    return { id: id!, registered };
+  }
+
+  async function settled(id: string, timeoutMs = 25_000): Promise<JobRecord> {
+    return waitForJob(
+      id,
+      (job) => job.status === "failed" || job.status === "succeeded" || job.status === "killed",
+      timeoutMs,
+    );
+  }
+
+  it("kills the whole group at the deadline, closes the job failed/124 with DEADLINE_EXCEEDED and the group CPU, and no worker is left", async () => {
+    const dir = tempDir("ravi-deadline-");
+    const workerFile = join(dir, "worker.pid");
+    const termFile = join(dir, "term.seen");
+    // Laço de CPU, um worker que ignora TERM e um comando que trata TERM com `exit 0`.
+    const command = `sh -c 'trap "" TERM; sleep 25' & echo $! > ${workerFile}; trap 'echo term > ${termFile}; exit 0' TERM; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; sleep 30 & wait`;
+    const { id } = await runDetached(command, { env: { RAVI_JOBS_DEADLINE_MS: "4000" } });
+    const finished = await settled(id);
+    expect(finished.status).toBe("failed");
+    expect(finished.exitCode).toBe(124);
+
+    const deliveries: string[] = [];
+    const runner = new JobsRunner({ notifySession: async (_job, summary) => void deliveries.push(summary) });
+    await runner.handleJobFinished(id);
+    expect(deliveries[0]).toContain("DEADLINE_EXCEEDED");
+    expect(deliveries[0]).toContain("prazo de 4 s");
+    const cpuMatch = deliveries[0]?.match(/\(soma\): ([0-9.]+) s/);
+    expect(cpuMatch).not.toBeNull();
+    expect(Number.parseFloat(cpuMatch?.[1] ?? "0")).toBeGreaterThan(0.3);
+    // O TERM chegou ao comando antes do KILL (encerramento limpo primeiro, como no cancelamento).
+    expect(existsSync(termFile)).toBe(true);
+    // O worker que ignorava TERM morreu por KILL ao grupo, como no cancelamento.
+    const workerPid = Number.parseInt(readFileSync(workerFile, "utf8").trim(), 10);
+    expect(processAlive(workerPid)).toBe(false);
+  }, 60_000);
+
+  it("a command that exits before the deadline keeps its own exit code", async () => {
+    const { id } = await runDetached("sleep 1; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "2500" } });
+    const finished = await settled(id);
+    expect(finished.exitCode).toBe(37);
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
+  }, 30_000);
+
+  it("a command that already exited with 37 before the deadline keeps 37 even if the runner only resumes after the deadline", async () => {
+    const { id, registered } = await runDetached("sleep 1; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "2500" } });
+    // Runner parado: o comando sai com 37 (vira zumbi, não colhido) bem antes do prazo (2,8 s) e o
+    // watchdog vence o relógio com o runner ainda parado. O comando já tinha terminado: vale o 37.
+    process.kill(registered.pid!, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 4_300));
+    process.kill(registered.pid!, "SIGCONT");
+    const finished = await settled(id);
+    expect(finished.exitCode).toBe(37);
+    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
+  }, 40_000);
+
+  it("the watchdog stops with the runner: a forced (KILL) cancel does not leave it sleeping until the deadline", async () => {
+    const { id, registered } = await runDetached("trap '' TERM; while :; do sleep 0.2; done", {
+      env: { RAVI_JOBS_DEADLINE_MS: "600000" },
+    });
+    const runner = new JobsRunner({ notifySession: async () => undefined });
+    expect(await runner.killJob(id)).toBe(true);
+    await settled(id, 20_000);
+    await new Promise((resolve) => setTimeout(resolve, 4_500));
+    const listing = spawnSync("ps", ["-A", "-o", "command="], { encoding: "utf8" }).stdout;
+    expect(listing.includes(`--__watchdog`) && listing.includes(`${registered.logPath}.exit `)).toBe(false);
+  }, 40_000);
+
+  it("fails closed: a delayed claim helper or a failing process scan never turns an exited 37 into 124", async () => {
+    const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+    const realMkdir = spawnSync("sh", ["-c", "command -v mkdir"], { encoding: "utf8" }).stdout.trim();
+    const shims = tempDir("ravi-shims-");
+    // mkdir só atrasa quando quem o chama é o runner (o auxiliar de claim dele); o do watchdog segue normal.
+    writeFileSync(
+      join(shims, "mkdir"),
+      `#!/bin/sh\ncase "$*" in *.claim*) parent=$(${realPs} -ww -o command= -p "$PPID" 2>/dev/null); case "$parent" in *--__runner*) sleep 4 ;; esac ;; esac\nexec ${realMkdir} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const delayed = await runDetached("sleep 1; exit 37", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1500", PATH: `${shims}:${process.env.PATH}` },
+    });
+    const delayedDone = await settled(delayed.id);
+    expect(delayedDone.exitCode).toBe(37);
+    expect(existsSync(`${delayedDone.logPath}.exit.deadline`)).toBe(false);
+
+    // Varredura indisponível (a consulta de prova do comando falha): inconclusivo, o comando
+    // segue até o fim e fecha com o exit real; nada é morto nem declarado 124.
+    const psShims = tempDir("ravi-psshim-");
+    writeFileSync(join(psShims, "ps"), `#!/bin/sh\ncase "$*" in *stat=*ppid=*) exit 1 ;; esac\nexec ${realPs} "$@"\n`, {
+      mode: 0o755,
+    });
+    const failing = await runDetached("sleep 3; exit 37", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1000", PATH: `${psShims}:${process.env.PATH}` },
+    });
+    const failingDone = await settled(failing.id);
+    expect(failingDone.exitCode).toBe(37);
+    expect(existsSync(`${failingDone.logPath}.exit.deadline`)).toBe(false);
+  }, 60_000);
+
+  it("a failed identity check right before the TERM publishes no deadline marker and keeps the command's own exit", async () => {
+    const realPs = spawnSync("sh", ["-c", "command -v ps"], { encoding: "utf8" }).stdout.trim();
+    const shims = tempDir("ravi-lastcheck-");
+    const counter = join(shims, "count");
+    // A consulta de identidade do runner (`ps -ww -o command= -p <pid>`) é a última antes do TERM:
+    // a 4ª chamada (a do runner no arranque + 3 do watchdog) ela falha uma única vez.
+    writeFileSync(
+      join(shims, "ps"),
+      `#!/bin/sh\ncase "$*" in *-ww*command=*) n=$(cat ${counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${counter}; [ "$n" = "$FAIL_AT" ] && exit 1 ;; esac\nexec ${realPs} "$@"\n`,
+      { mode: 0o755 },
+    );
+    // Prazo 1,3 s com fatias de 2 s: queries de identidade: (1) fim da 1ª fatia... a falha mira a
+    // consulta imediatamente antes do TERM (a de número 2: após a fatia e antes do kill).
+    const done = await runDetached("sleep 3; exit 37", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1000", FAIL_AT: "4", PATH: `${shims}:${process.env.PATH}` },
+    });
+    const finished = await settled(done.id);
+    expect(finished.exitCode).toBe(37);
+    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
+  }, 40_000);
+
+  it("an orphan watchdog never signals a group whose leader is not this run's runner (pid reuse)", async () => {
+    const dir = tempDir("ravi-pidreuse-");
+    // Líder de grupo alheio que "reusou" o pid do runner morto: sessão própria, com um filho vivo no
+    // grupo (parece um comando em andamento), mas sem relação com a run.
+    const decoy = spawn("perl", ["-MPOSIX", "-e", 'POSIX::setsid(); exec "sh", "-c", "sleep 100 & wait"'], {
+      stdio: "ignore",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const decoyPid = decoy.pid as number;
+    const scriptPath = scriptPathFor(300);
+    const exitFile = join(dir, "log.exit");
+    // Watchdog direto, com prazo curto (0,8 s): vence logo depois de o decoy existir.
+    const watchdog = spawnSync(
+      scriptPath,
+      ["--__watchdog", String(decoyPid), exitFile, join(dir, "detach"), join(dir, "job_id"), "800", "800"],
+      {
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, RAVI_JOBS_CLI: "true", RAVI_STATE_DIR: dir },
+      },
+    );
+    expect(watchdog.status).toBe(0);
+    const alive = processAlive(decoyPid);
+    // Limpa o grupo inteiro do decoy (líder e filho), também quando uma asserção falha.
+    try {
+      process.kill(-decoyPid, "SIGKILL");
+    } catch {
+      // no-cause: o grupo pode já ter sumido; o que importa é não deixar o filho órfão.
+    }
+    expect(alive).toBe(true);
+    expect(existsSync(`${exitFile}.deadline`)).toBe(false);
+    expect(existsSync(exitFile)).toBe(false);
+  }, 30_000);
+
+  it("a lost claim means the natural exit wins: the deadline never stamps 124 over a command that already decided", async () => {
+    const { id, registered } = await runDetached("sleep 2.2; exit 37", { env: { RAVI_JOBS_DEADLINE_MS: "1000" } });
+    // Quem decide primeiro toma o claim; aqui ele é tomado por fora para fixar a ordem sem relógio.
+    mkdirSync(`${registered.logPath}.exit.claim`);
+    const finished = await settled(id);
+    expect(finished.exitCode).toBe(37);
+    expect(existsSync(`${finished.logPath}.exit.deadline`)).toBe(false);
+  }, 30_000);
+
+  it("takes the deadline from a prefix on the command; a 0 prefix beats a short environment value; zeros are decimal", async () => {
+    const prefixed = await runDetached("RAVI_JOBS_DEADLINE_MS=1500 sleep 60");
+    const prefixedDone = await settled(prefixed.id);
+    expect(prefixedDone.exitCode).toBe(124);
+    // O arquivo de exit (a verdade do desfecho) também fica em 124: o runner não o sobrescreve com o TERM.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(readFileSync(`${prefixedDone.logPath}.exit`, "utf8").trim()).toBe("124");
+    const padded = await runDetached("RAVI_JOBS_DEADLINE_MS=0001900 sleep 60");
+    expect((await settled(padded.id)).exitCode).toBe(124);
+    const off = await runDetached("RAVI_JOBS_DEADLINE_MS=0 sleep 3; printf ok", {
+      env: { RAVI_JOBS_DEADLINE_MS: "1000" },
+    });
+    const finished = await settled(off.id);
+    expect(finished.status).toBe("succeeded");
+    expect(finished.exitCode).toBe(0);
+  }, 60_000);
+
+  it("counts the deadline from the detach: a short deadline does not kill the synchronous path", () => {
+    const scriptPath = scriptPathFor(2_000);
+    const result = runWrapper(scriptPath, "sleep 1; printf ok", {
+      detachAfterMs: 2_000,
+      env: { RAVI_JOBS_DEADLINE_MS: "450" },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("ok");
+  }, 20_000);
+
+  it("returns the exit that the runner recorded when the wrapper resumes after the detach timer", async () => {
+    const scriptPath = scriptPathFor(300);
+    const proc = spawn(scriptPath, ["--session", SESSION, "--", "sleep 0.6; exit 37"], {
+      env: { ...process.env, RAVI_JOBS_CLI: `bun ${FAKE_CLI}`, RAVI_JOBS_DETACH_AFTER_MS: "300" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    proc.stdout.on("data", (chunk) => {
+      out += String(chunk);
+    });
+    const exited = new Promise<number | null>((resolve) => proc.on("close", (code) => resolve(code)));
+    // Sincroniza por arquivo, não por relógio: para o wrapper assim que o runner publicou o pid
+    // (antes do timer de destaque) e só o libera depois de o runner ter gravado o exit.
+    const runsRoot = join(process.env.RAVI_STATE_DIR ?? "", "jobs", "runs");
+    const findRunDir = (): string | null => {
+      try {
+        const name = readdirSync(runsRoot).find((entry) => entry.startsWith(`run_${proc.pid}_`));
+        return name ? join(runsRoot, name) : null;
+      } catch {
+        // no-cause: o diretório da run ainda não existe; o laço de espera tenta de novo.
+        return null;
+      }
+    };
+    const waitFor = async (predicate: () => boolean, label: string) => {
+      const limit = Date.now() + 10_000;
+      while (!predicate()) {
+        if (Date.now() > limit) throw new Error(`timeout waiting for ${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    await waitFor(() => {
+      const dir = findRunDir();
+      return dir !== null && existsSync(join(dir, "pid"));
+    }, "runner pid");
+    const runDir = findRunDir() as string;
+    process.kill(proc.pid as number, "SIGSTOP");
+    try {
+      await waitFor(() => existsSync(join(runDir, "log.exit")), "runner exit file");
+    } finally {
+      // Sempre libera o wrapper, mesmo se a espera estourar: parado ele ficaria para sempre.
+      process.kill(proc.pid as number, "SIGCONT");
+    }
+    const code = await exited;
+    for (const job of jobsForSession()) trackJob(job);
+    expect(code).toBe(37);
+    expect(out).not.toContain("[detached]");
+  }, 30_000);
+
+  it("a huge prefix deadline is capped at 30 days, not wrapped around into an immediate kill", async () => {
+    const { id } = await runDetached("RAVI_JOBS_DEADLINE_MS=9223372036854775807 sleep 2; printf ok");
+    const finished = await settled(id);
+    expect(finished.status).toBe("succeeded");
+    expect(finished.exitCode).toBe(0);
+  }, 30_000);
+
+  it("says so when the host ps cannot identify the runner, and runs without a deadline instead of staying silent", () => {
+    const shims = tempDir("ravi-psblind-");
+    writeFileSync(join(shims, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const scriptPath = scriptPathFor(25_000);
+    const result = runWrapper(scriptPath, "sleep 1.5; printf ok", {
+      detachAfterMs: 25_000,
+      env: { RAVI_JOBS_DEADLINE_MS: "400", PATH: `${shims}:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("ok");
+    expect(result.stdout).toContain("NÃO será aplicado");
+  }, 30_000);
+
+  it("refuses to start the command when there is no setsid and no perl to supervise the deadline", () => {
+    const dir = tempDir("ravi-nogroup-");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const marker = join(dir, "ran");
+    for (const tool of [
+      "sh",
+      "date",
+      "mkdir",
+      "cat",
+      "rm",
+      "head",
+      "tr",
+      "cut",
+      "sleep",
+      "mv",
+      "sed",
+      "awk",
+      "ps",
+      "env",
+      "bun",
+      "true",
+      "touch",
+    ]) {
+      const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+      if (found) symlinkSync(found, join(bin, tool));
+    }
+    const scriptPath = scriptPathFor(25_000);
+    const result = spawnSync(scriptPath, ["--session", SESSION, "--", `touch ${marker}`], {
+      encoding: "utf8",
+      timeout: 30_000,
+      env: { PATH: bin, HOME: process.env.HOME ?? dir, RAVI_STATE_DIR: dir, RAVI_JOBS_CLI: `bun ${FAKE_CLI}` },
+    });
+    expect(result.status).toBe(126);
+    expect(`${result.stdout}${result.stderr}`).toContain("sem setsid nem perl");
+    expect(existsSync(marker)).toBe(false);
+  }, 30_000);
 });

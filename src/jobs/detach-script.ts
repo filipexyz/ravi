@@ -18,7 +18,7 @@ import { guardedRuntimeArgv } from "../runtime/bun-cwd-guard.js";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
-import { DETACH_AFTER_ENV, DEFAULT_DETACH_AFTER_MS, resolveDetachAfterMs } from "./detach.js";
+import { DEFAULT_DEADLINE_MS, DETACH_AFTER_ENV, DEFAULT_DETACH_AFTER_MS, resolveDetachAfterMs } from "./detach.js";
 import DETACH_SCRIPT_SOURCE from "./ravi-jobs-exec.sh" with { type: "text" };
 
 export const DETACH_SCRIPT_FILENAME = "ravi-jobs-exec.sh";
@@ -69,7 +69,8 @@ export function renderDetachScript(options: RenderDetachScriptOptions = {}): str
   return DETACH_SCRIPT_SOURCE.replaceAll("@@CLI_BIN@@", shellQuoteInner(cli.bin))
     .replaceAll("@@CLI_ARG@@", shellQuoteInner(cli.arg ?? ""))
     .replaceAll("@@CLI_FLAGS@@", shellQuoteInner(cli.flags ?? ""))
-    .replaceAll("@@DETACH_AFTER_MS@@", String(detachAfterMs || DEFAULT_DETACH_AFTER_MS));
+    .replaceAll("@@DETACH_AFTER_MS@@", String(detachAfterMs || DEFAULT_DETACH_AFTER_MS))
+    .replaceAll("@@DEADLINE_MS@@", String(DEFAULT_DEADLINE_MS));
 }
 
 /** O valor entra dentro de `VAR='...'`: aspas simples precisam do truque `'\''`. */
