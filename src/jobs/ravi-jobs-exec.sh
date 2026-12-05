@@ -77,10 +77,20 @@ if [ "${1:-}" = "--__runner" ]; then
   # grava `128 + n`, que é o código que o próprio shell reportaria.
   runner_signal=0
   runner_child=''
-  # O comando tem grupo próprio (job control, abaixo): o sinal que o job recebe
+  # O comando tem grupo próprio (setsid, abaixo): o sinal que o job recebe
   # (`ravi jobs kill`, abort) precisa ser repassado ao grupo dele.
-  trap 'runner_signal=143; [ -n "$runner_child" ] && kill -TERM -- "-$runner_child" 2>/dev/null' TERM
-  trap 'runner_signal=130; [ -n "$runner_child" ] && kill -INT -- "-$runner_child" 2>/dev/null' INT
+  runner_group=0
+  # Repassa o sinal ao comando: ao grupo dele quando existe, senão só a ele.
+  signal_child() {
+    [ -n "$runner_child" ] || return 0
+    if [ "$runner_group" -eq 1 ]; then
+      kill -s "$1" -- "-$runner_child" 2>/dev/null
+    else
+      kill -s "$1" "$runner_child" 2>/dev/null
+    fi
+  }
+  trap 'runner_signal=143; signal_child TERM' TERM
+  trap 'runner_signal=130; signal_child INT' INT
 
   # Prazo de relógio: comando preso (laço sem saída, espera que nunca termina) não
   # pode ocupar CPU e uma vaga para sempre. Estourado o prazo, o grupo do comando
@@ -91,10 +101,18 @@ if [ "${1:-}" = "--__runner" ]; then
     '' | *[!0-9]*) deadline_ms=$DEADLINE_MS_DEFAULT ;;
   esac
   rm -f "$runner_exit.deadline" 2>/dev/null
-  # Job control: o comando ganha grupo de processos próprio (pgid = pid), então
-  # o prazo mata ele e os filhos sem tocar neste runner, que ainda grava o estado.
-  set -m
-  sh -c "$runner_command" </dev/null &
+  # Sessão própria (setsid, como o runner): o comando ganha grupo de processos
+  # próprio (pgid = pid), então o prazo mata ele e os filhos sem tocar neste
+  # runner, que ainda grava o estado. Sem job control (`set -m` falha sem tty).
+  if command -v setsid >/dev/null 2>&1; then
+    setsid sh -c "$runner_command" </dev/null &
+    runner_group=1
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MPOSIX -e 'POSIX::setsid() >= 0 or exit 111; exec @ARGV or exit 127' -- sh -c "$runner_command" </dev/null &
+    runner_group=1
+  else
+    sh -c "$runner_command" </dev/null &
+  fi
   runner_child=$!
   runner_watchdog=''
   if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
@@ -105,9 +123,9 @@ if [ "${1:-}" = "--__runner" ]; then
       trap 'kill "$watchdog_sleep" 2>/dev/null; exit 0' TERM
       wait "$watchdog_sleep" 2>/dev/null || exit 0
       printf '%s\n' "$deadline_ms" >"$runner_exit.deadline" 2>/dev/null
-      kill -TERM -- "-$runner_child" 2>/dev/null
+      signal_child TERM
       sleep 5
-      kill -KILL -- "-$runner_child" 2>/dev/null
+      signal_child KILL
     ) &
     runner_watchdog=$!
   fi
