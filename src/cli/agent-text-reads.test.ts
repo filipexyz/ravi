@@ -1369,3 +1369,25 @@ describe("fatia 2: Codex re-read of d02e65e", () => {
     expect(ok).not.toContain("chave derivada");
   });
 });
+
+describe("fatia 2: two-character escapes match stripVTControlCharacters", () => {
+  // Read from Node v24.11 `util.stripVTControlCharacters` on `a ESC <char> b` for every char 0x20-0x7e: the chars
+  // whose escape Node drops whole. Bun's own `stripVTControlCharacters` drops ESC plus any char, so it is no reference.
+  const NODE_SINGLE_FINALS = "0123456789<=>ABCDEFGHIJKLMNOPRSTZcfghijklmnqrstuy~";
+
+  it("every single-final escape (ESC s and ESC u included) goes whole, as Node drops it", () => {
+    // Model study on 4e61b59: `a ESC s b` kept the `s` (save cursor) and `ESC u` the `u` (restore cursor).
+    expect(one("a\u001bsb")).toBe("ab");
+    expect(one("a\u001bub")).toBe("ab");
+    let dropped = "";
+    for (let code = 0x30; code <= 0x7e; code++) {
+      const final = String.fromCharCode(code);
+      if (final === "[" || final === "]") continue; // CSI and OSC introducers, covered above
+      if (one(`a\u001b${final}b`) === "ab") dropped += final;
+    }
+    expect(dropped).toBe(NODE_SINGLE_FINALS);
+    // A lone ESC before any other char loses only the ESC.
+    expect(one("a\u001bQb")).toBe("aQb");
+    expect(one("a\u001bvb")).toBe("avb");
+  });
+});

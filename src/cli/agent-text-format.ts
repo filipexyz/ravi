@@ -38,7 +38,7 @@ function csiEnd(raw: string, from: number): number {
 
 /**
  * The first character after a two-character escape or an nF escape (`ESC ( B`) that starts at `from`, or -1. The single
- * finals are those `stripVTControlCharacters` dropped (digits, `A-P`, `R-T`, `Z`, `c`, `f-n`, `q`, `r`, `t`, `y`,
+ * finals are those `stripVTControlCharacters` drops (digits, `A-P`, `R-T`, `Z`, `c`, `f-n`, `q-u`, `y`,
  * `=`, `>`, `<`, `~`), so a lone ESC before ordinary text never eats a letter of it.
  */
 function escapeEnd(raw: string, from: number): number {
@@ -47,7 +47,7 @@ function escapeEnd(raw: string, from: number): number {
   if (i >= raw.length) return -1;
   const final = raw.charCodeAt(i);
   if (i > from) return inRange(final, 0x30, 0x7e) ? i + 1 : -1;
-  return /[\dA-PR-TZcf-nqrty=><~]/.test(raw[i] as string) ? i + 1 : -1;
+  return /[\dA-PR-TZcf-nq-uy=><~]/.test(raw[i] as string) ? i + 1 : -1;
 }
 
 function inRange(code: number, low: number, high: number): boolean {
