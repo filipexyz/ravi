@@ -22,6 +22,7 @@ export const AGENT_CONTRACT_DOMAINS = [
   "chats",
   "cloud",
   "commands",
+  "connect",
   "connectors",
   "contacts",
   "context",

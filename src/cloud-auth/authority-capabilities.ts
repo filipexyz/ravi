@@ -204,6 +204,8 @@ export const ADMIN_ONLY_GROUPS: readonly string[] = [
   "cloud_settings",
   "cloud_worker",
   "cloud_worker_key",
+  // ravi connect: terminal-only credential connect (writes a provider secret); spec cli/connect.
+  "connect",
   "connectors",
   "context",
   "context_credentials",
