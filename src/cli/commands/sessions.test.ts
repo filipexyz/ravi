@@ -159,6 +159,8 @@ let sessionModifyAllowed = true;
 // When set, `canModifySession` allows only these references instead of answering one value for all.
 let modifyAllowedRefs: Set<string> | null = null;
 let canAccess = true;
+// Refs a scoped caller may not read while the rest stay readable (null: `canAccess` alone decides).
+let accessDeniedRefs: Set<string> | null = null;
 let sessionGoal: Record<string, unknown> | null = null;
 
 function defaultTurnUsageSummary(): Record<string, unknown> {
@@ -724,7 +726,7 @@ mock.module("../../permissions/scope.js", () => ({
   ...actualScopeModule,
   getScopeContext: () => (scopeEnforced ? { agentId: "dev" } : undefined),
   isScopeEnforced: () => scopeEnforced,
-  canAccessSession: () => canAccess,
+  canAccessSession: (_scope: unknown, ref: string) => canAccess && !accessDeniedRefs?.has(ref),
   canModifySession: (_scope: unknown, ref: string) => {
     modifiedSessionRefs.push(ref);
     return modifyAllowedRefs ? modifyAllowedRefs.has(ref) : sessionModifyAllowed;
@@ -915,6 +917,7 @@ beforeEach(() => {
   modifyAllowedRefs = null;
   resolvedSessionsByRef = null;
   canAccess = true;
+  accessDeniedRefs = null;
   sessionGoal = null;
   chatHistory = [];
   chatHistoryAfterSnapshot = null;
@@ -4869,7 +4872,14 @@ describe("SessionCommands attach hints", () => {
     expectReturnShape(sessionQueueReturnSchema, payload);
 
     const human = await captureLogsAsync(() => new SessionCommands().queue());
-    expect(human).toContain("13/16 runtimes resident (idle warm ones included), 1 running");
+    expect(human).toContain("13/16 runtimes resident (idle warm ones included), 1 visible running");
+    // A scoped caller that may read none of them counts none: the same count as the agent text.
+    scopeEnforced = true;
+    canAccess = false;
+    const scoped = await captureLogsAsync(() => new SessionCommands().queue());
+    expect(scoped).toContain("13/16 runtimes resident (idle warm ones included), 0 visible running");
+    scopeEnforced = false;
+    canAccess = true;
     expect(human).toMatch(/waiting-slot: idle; a start waiting for a slot for \d+[sm] \(no_slot\)/);
     expect(human).toContain("(no_credential)");
   });
@@ -5044,6 +5054,72 @@ describe("SessionCommands attach hints", () => {
     };
     const listed = (await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>;
     expect(listed.threads[0].queue).toBeUndefined();
+  });
+
+  it("sessions queue <session>: one the caller may not read and a bridge conversation answer like a missing one", async () => {
+    providerRequestResponse = {
+      snapshot: {
+        takenAt: Date.now(),
+        pool: { active: 0, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+        sessions: [],
+        pendingStarts: [],
+        credentialHolds: [],
+      },
+    };
+    toolContext = undefined;
+    const notFound = { code: "SESSION_NOT_FOUND" };
+    // Missing.
+    resolvedSession = null;
+    const missing = await new SessionCommands().queue("quiet", true).catch((error: unknown) => error);
+    expect(missing).toMatchObject(notFound);
+    // Exists, but the scoped caller may not read it: the same typed answer.
+    resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
+    scopeEnforced = true;
+    canAccess = false;
+    const denied = await new SessionCommands().queue("quiet", true).catch((error: unknown) => error);
+    expect(denied).toMatchObject(notFound);
+    expect((denied as Error).message).toBe((missing as Error).message);
+    // A private bridge conversation, even for an unscoped caller.
+    scopeEnforced = false;
+    canAccess = true;
+    const bridgeName = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+    resolvedSession = { sessionKey: `agent:main:${bridgeName}`, name: bridgeName, agentId: "main", agentCwd: "/tmp" };
+    await expect(new SessionCommands().queue(bridgeName, true)).rejects.toMatchObject(notFound);
+  });
+
+  it("sessions threads gives no queue state to a child the caller may not read or to a bridge child", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const original = { key: fakeSlackThreadSummary.childSessionKey, name: fakeSlackThreadSummary.childSessionName };
+    const child = (key: string, name: string) => {
+      fakeSlackThreadSummary.childSessionKey = key;
+      fakeSlackThreadSummary.childSessionName = name;
+      resolvedSessionsByRef = { [key]: { sessionKey: key, name, agentId: "dev", agentCwd: "/tmp/dev" } };
+    };
+    const queueOf = async () =>
+      ((await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>).threads[0].queue;
+    try {
+      // Baseline: a readable ordinary child carries its queue state.
+      child(original.key, original.name);
+      expect(await queueOf()).toBeDefined();
+      // Scoped caller that reads the parent but may not read the child.
+      scopeEnforced = true;
+      accessDeniedRefs = new Set([original.name, original.key]);
+      expect(await queueOf()).toBeUndefined();
+      scopeEnforced = false;
+      accessDeniedRefs = null;
+      // Bridge child by name.
+      const bridgeName = "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e";
+      child(original.key, bridgeName);
+      expect(await queueOf()).toBeUndefined();
+      // Bridge child by key, under an ordinary name.
+      child("agent:main:console:0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", original.name);
+      expect(await queueOf()).toBeUndefined();
+    } finally {
+      fakeSlackThreadSummary.childSessionKey = original.key;
+      fakeSlackThreadSummary.childSessionName = original.name;
+    }
   });
 
   it("shows admission wait without an uncertainty cue while delivery is not uncertain", async () => {

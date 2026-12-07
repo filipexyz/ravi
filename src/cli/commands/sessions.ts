@@ -9294,10 +9294,15 @@ export class SessionCommands {
       return payload;
     }
     const pool = result.live?.pool;
-    const running = result.states.filter((state) => state.activity === "running").length;
+    // The same count as the agent text: distinct sessions this caller sees (the list and the focus).
+    const running = new Set(
+      [...visible, ...(focusState ? [focusState] : [])]
+        .filter((state) => state.activity === "running")
+        .map((state) => state.sessionName),
+    ).size;
     if (pool) {
       console.log(
-        `pool (observed ${new Date(result.observedAt ?? result.readAt).toISOString().slice(11, 19)}Z): ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} running; background limit ${pool.backgroundLimit}, ${pool.interactiveReserved} reserved for people`,
+        `pool (observed ${new Date(result.observedAt ?? result.readAt).toISOString().slice(11, 19)}Z): ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} visible running; background limit ${pool.backgroundLimit}, ${pool.interactiveReserved} reserved for people`,
       );
     } else {
       console.log(

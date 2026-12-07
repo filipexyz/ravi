@@ -141,6 +141,51 @@ describe("live snapshot validation", () => {
     expect(result.liveError).toBe("runtime host snapshot has no takenAt");
   });
 
+  it("each field the derivation reads is checked on its own", async () => {
+    const session = {
+      sessionName: "s",
+      busy: true,
+      activity: "turn",
+      toolName: null,
+      toolSince: null,
+      heldMessages: 0,
+      heldSince: null,
+      lastActivity: 1,
+    };
+    const pending = { sessionName: "p", lane: "background", since: null };
+    const hold = { sessionName: "h", since: 1, provider: null, model: null };
+    const snapshot = (patch: Record<string, unknown>) => ({
+      takenAt: 1,
+      pool: { active: 1, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+      sessions: [session],
+      pendingStarts: [pending],
+      credentialHolds: [hold],
+      ...patch,
+    });
+    const ask = (patch: Record<string, unknown>) =>
+      requestSessionQueueLiveSnapshot(50, (async () => ({ snapshot: snapshot(patch) })) as never);
+    expect((await ask({})).liveError).toBeNull();
+    const broken: [string, Record<string, unknown>][] = [
+      ...Object.keys(session)
+        .filter((field) => field !== "sessionName")
+        .map((field) => ["sessions", { sessions: [{ ...session, [field]: {} }] }] as [string, Record<string, unknown>]),
+      ...["lane", "since"].map(
+        (field) =>
+          ["pendingStarts", { pendingStarts: [{ ...pending, [field]: {} }] }] as [string, Record<string, unknown>],
+      ),
+      ...["since", "provider", "model"].map(
+        (field) =>
+          ["credentialHolds", { credentialHolds: [{ ...hold, [field]: {} }] }] as [string, Record<string, unknown>],
+      ),
+      ["sessions", { sessions: {} }],
+    ];
+    for (const [field, patch] of broken) {
+      const result = await ask(patch);
+      expect(result.live).toBeNull();
+      expect(result.liveError).toContain(field);
+    }
+  });
+
   it("a partial entry is an error, never defaulted to idle", async () => {
     const base = {
       takenAt: 1,

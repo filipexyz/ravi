@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, it, mock } from "bun:test";
  */
 let open = 0;
 let replyWith: ((topic: string) => Record<string, unknown> | null) | null = null;
+/** The subscription ends at once, with no event (a closed connection). */
+let endWithoutAnswer = false;
+/** Publishing never completes (a connection that never comes up). */
+let emitHangs = false;
 const waiters = new Map<string, (data: Record<string, unknown>) => void>();
 
 mock.module("../nats.js", () => ({
@@ -14,6 +18,7 @@ mock.module("../nats.js", () => ({
       return (async function* () {
         open += 1;
         try {
+          if (endWithoutAnswer) return;
           while (!options?.signal?.aborted) {
             const data = await new Promise<Record<string, unknown> | null>((resolve) => {
               waiters.set(topic, resolve);
@@ -29,6 +34,7 @@ mock.module("../nats.js", () => ({
       })();
     },
     async emit(_topic: string, payload: Record<string, unknown>) {
+      if (emitHangs) await new Promise(() => {});
       const replyTopic = payload.replyTopic as string;
       const answer = replyWith?.(replyTopic) ?? null;
       if (answer) setTimeout(() => waiters.get(replyTopic)?.(answer), 1);
@@ -41,6 +47,8 @@ const { requestReply, RequestReplyTimeoutError } = await import("./request-reply
 beforeEach(() => {
   open = 0;
   replyWith = null;
+  endWithoutAnswer = false;
+  emitHangs = false;
   waiters.clear();
 });
 
@@ -68,5 +76,44 @@ describe("requestReply subscriptions", () => {
     await expect(requestReply("ravi.x", {}, 500)).rejects.toThrow("boom");
     await settle();
     expect(open).toBe(0);
+  });
+
+  it("a subscription that ends without an answer is a timeout, not a failed reply", async () => {
+    endWithoutAnswer = true;
+    const started = Date.now();
+    await expect(requestReply("ravi.x", {}, 40)).rejects.toBeInstanceOf(RequestReplyTimeoutError);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(30);
+  });
+
+  it("the deadline covers publishing: a publish that never completes times out", async () => {
+    emitHangs = true;
+    // Bounded here too: without the deadline on publishing the request would hang, and that must fail fast.
+    const hung = new Promise((_resolve, reject) => setTimeout(() => reject(new Error("requestReply hung")), 500));
+    await expect(Promise.race([requestReply("ravi.x", {}, 30), hung])).rejects.toBeInstanceOf(RequestReplyTimeoutError);
+    await settle();
+    expect(open).toBe(0);
+  });
+
+  it("leaves no deadline timer pending after a reply", async () => {
+    replyWith = () => ({ ok: true });
+    const pending = new Set<unknown>();
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    globalThis.setTimeout = ((handler: () => void, delay?: number, ...rest: unknown[]) => {
+      const handle = realSet(handler, delay, ...rest);
+      if (delay === 4321) pending.add(handle);
+      return handle;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
+      pending.delete(handle);
+      return realClear(handle);
+    }) as typeof clearTimeout;
+    try {
+      await expect(requestReply("ravi.x", {}, 4321)).resolves.toEqual({ ok: true });
+    } finally {
+      globalThis.setTimeout = realSet;
+      globalThis.clearTimeout = realClear;
+    }
+    expect(pending.size).toBe(0);
   });
 });

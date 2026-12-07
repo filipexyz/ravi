@@ -16,6 +16,10 @@ applies_to:
   - src/runtime/host-subscriptions.ts
   - src/runtime/start-admission-resume.ts
   - src/cli/commands/sessions.ts
+  - src/cli/session-targets.ts
+  - src/cli/agent-text.ts
+  - src/threads/wait.ts
+  - src/utils/request-reply.ts
 owners:
   - ravi-dev
 status: active
@@ -54,7 +58,7 @@ Everything in this capability is in English: command, flags, values, states, CLI
 ## Rules added by the independent review (Codex, 2026-12-05, B1–B8)
 
 - Identity: a saved request MUST be attributed to the session the resume pass would run it under (`resolveRetainedStartTarget`: a renamed session by its current name via the saved key; a request bound to the old name is `closing`), never to the saved name. A thread child shows queue state only when its stored key still resolves to its stored name and the child exists.
-- A receipt in status `assigned` MUST read as `claimed` even without a surviving claim event, as `ravi sessions retained list` reports it. Eligible age (`eligibleSince`) and place come only from the eligible cohort; an older expired or claimed receipt never ages them.
+- A receipt in status `assigned` MUST read as `claimed` even without a surviving claim event, as `ravi sessions retained list` reports it. Eligible age (`eligibleSince`) and place come only from the eligible cohort; an older expired or claimed receipt never ages them. The headline `queued`/`no_slot` covers both a request that has no slot and one a resume pass already claimed; the line text tells them apart (`being resumed or with an uncertain outcome`), and the place is pass order within the same lane, not a time estimate (an interactive refusal in the pass blocks both lanes).
 - Messages "behind its own turn" MUST be the successors of the turn in service (`getPendingRuntimeTurnSuccessors`), the input the turn is answering never counts; between turns every pending message counts.
 - Waits MUST be read in one batch per command (`readThreadWaitsBatch`: each source once, the precedence of `readThreadWait`), discovering every kind (handoff, open thread decision, CI follow, background task), attributed by session key.
 - A read MUST NOT create a schema: when the local inbox was never created, saved requests are `unavailable` with that cause. Every durable source reports its coverage (`ok` or `unavailable` with the cause); the live snapshot MUST be validated whole before use (a partial reply is an error with its cause). An empty result says which sources answered and is qualified by scope.

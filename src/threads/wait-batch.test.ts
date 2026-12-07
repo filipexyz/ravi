@@ -39,4 +39,26 @@ describe("batched thread waits", () => {
     const waits = readThreadWaitsBatch(Date.now(), () => null, sources());
     expect(waits.size).toBe(0);
   });
+
+  it("one session with every kind of wait follows readThreadWait's precedence: handoff, decision, CI, task", () => {
+    const key = "agent:main:all-waits";
+    const all = {
+      handoff: [{ childSessionKey: key, kind: "review", ref: "abc", createdAt: 4 }],
+      decision: [{ id: "dec_1", origin: { type: "thread", sessionKey: key }, createdAt: 3 }],
+      follow: [{ name: "gh-follow:filipexyz/ravi#7", replySession: key, createdAt: 2, enabled: true }],
+      task: [{ session_key: key, task_id: "task_1", started_at: 1 }],
+    };
+    const read = (present: (keyof typeof all)[]) =>
+      readThreadWaitsBatch(Date.now(), (reply) => reply, {
+        handoffs: () => (present.includes("handoff") ? all.handoff : []) as never,
+        decisions: () => (present.includes("decision") ? all.decision : []) as never,
+        triggers: () => (present.includes("follow") ? all.follow : []) as never,
+        tasks: () => (present.includes("task") ? all.task : []),
+      }).get(key);
+    expect(read(["handoff", "decision", "follow", "task"])).toEqual({ kind: "review", ref: "abc", since: 4 });
+    expect(read(["decision", "follow", "task"])).toEqual({ kind: "decision", ref: "dec_1", since: 3 });
+    expect(read(["follow", "task"])).toEqual({ kind: "ci", ref: "filipexyz/ravi#7", since: 2 });
+    expect(read(["task"])).toEqual({ kind: "task", ref: "task_1", since: 1 });
+    expect(read([])).toBeUndefined();
+  });
 });
