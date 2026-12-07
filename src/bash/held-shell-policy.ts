@@ -54,6 +54,8 @@ function operandsAreFiles(tool: string, refused: RegExp | null = null): Validato
  */
 interface OptionSpec {
   flags: string;
+  /** `-5` / `+5` mean a count (head, tail). */
+  numeric?: boolean;
   valued?: string;
   fileValued?: string;
   long?: readonly string[];
@@ -87,6 +89,7 @@ function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOpt
       endOfOptions = true;
       continue;
     }
+    if (spec.numeric && /^-\d+[a-z]?$/.test(word)) continue;
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       const name = eq === -1 ? word.slice(2) : word.slice(2, eq);
@@ -124,6 +127,96 @@ function withSpec(tool: string, spec: OptionSpec, operands: (parsed: ParsedOptio
     return { denial: rest.denial, paths: [...parsed.paths, ...rest.paths] };
   };
 }
+
+const CAT: OptionSpec = {
+  flags: "beEnstTuvAl",
+  long: ["number", "number-nonblank", "squeeze-blank", "show-all", "show-ends", "show-tabs", "show-nonprinting"],
+};
+const HEAD: OptionSpec = {
+  flags: "qvz",
+  numeric: true,
+  valued: "nc",
+  long: ["quiet", "silent", "verbose", "zero-terminated"],
+  longValued: ["lines", "bytes"],
+};
+const TAIL: OptionSpec = {
+  flags: "fFqvrz",
+  numeric: true,
+  valued: "ncbs",
+  long: ["follow", "retry", "quiet", "silent", "verbose", "zero-terminated"],
+  longValued: ["lines", "bytes", "sleep-interval", "max-unchanged-stats", "pid"],
+};
+const NL: OptionSpec = {
+  flags: "p",
+  valued: "bdfhilnsvw",
+  long: ["no-renumber"],
+  longValued: [
+    "body-numbering",
+    "section-delimiter",
+    "footer-numbering",
+    "header-numbering",
+    "line-increment",
+    "join-blank-lines",
+    "number-format",
+    "number-separator",
+    "starting-line-number",
+    "number-width",
+  ],
+};
+const WC: OptionSpec = {
+  flags: "clmwL",
+  long: ["bytes", "chars", "lines", "words", "max-line-length"],
+  longValued: ["total"],
+};
+const LS: OptionSpec = {
+  // ls only lists: every display letter of BSD and GNU ls, and the GNU ones that take a value.
+  flags: "1@%,AaBbCcdeFfGgHhikLlmnOoPpQqRrSsTtUuvWwXxZ",
+  valued: "DI",
+  long: [
+    "all",
+    "almost-all",
+    "author",
+    "escape",
+    "directory",
+    "dired",
+    "classify",
+    "file-type",
+    "full-time",
+    "group-directories-first",
+    "no-group",
+    "human-readable",
+    "si",
+    "dereference-command-line",
+    "dereference",
+    "hide-control-chars",
+    "show-control-chars",
+    "inode",
+    "kibibytes",
+    "literal",
+    "numeric-uid-gid",
+    "quote-name",
+    "reverse",
+    "recursive",
+    "size",
+    "context",
+    "zero",
+  ],
+  longValued: [
+    "block-size",
+    "color",
+    "format",
+    "hide",
+    "hyperlink",
+    "indicator-style",
+    "ignore",
+    "quoting-style",
+    "sort",
+    "time",
+    "time-style",
+    "tabsize",
+    "width",
+  ],
+};
 
 const SORT: OptionSpec = {
   flags: "bdfghiMnRrsuVcCz",
@@ -374,12 +467,12 @@ const NO_PATHS: Validator = () => ({ paths: [] });
 
 const HELD_SHELL_TOOLS: Readonly<Record<string, Validator>> = {
   ravi: () => ({ paths: [] }),
-  cat: operandsAreFiles("cat"),
-  head: operandsAreFiles("head"),
-  tail: operandsAreFiles("tail"),
-  nl: operandsAreFiles("nl"),
-  wc: operandsAreFiles("wc", /^--files0-from/),
-  ls: operandsAreFiles("ls"),
+  cat: withSpec("cat", CAT, (parsed) => ({ paths: parsed.operands })),
+  head: withSpec("head", HEAD, (parsed) => ({ paths: parsed.operands })),
+  tail: withSpec("tail", TAIL, (parsed) => ({ paths: parsed.operands.filter((word) => !/^\+\d+$/.test(word)) })),
+  nl: withSpec("nl", NL, (parsed) => ({ paths: parsed.operands })),
+  wc: withSpec("wc", WC, (parsed) => ({ paths: parsed.operands })),
+  ls: withSpec("ls", LS, (parsed) => ({ paths: parsed.operands.length > 0 ? parsed.operands : ["."] })),
   pwd: NO_PATHS,
   echo: NO_PATHS,
   printf: NO_PATHS,

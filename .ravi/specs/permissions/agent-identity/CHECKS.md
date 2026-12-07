@@ -34,7 +34,10 @@
   listed options; an option that starts or writes another program or file
   (`rg --pre`, `sort --compress-program`/`-o`, `find -exec`/`-fprint`/`-delete`,
   a sed `r`/`R`/`w`/`W`/`e` command or `w`/`e` flag) and a tool off the list
-  MUST be refused (`held-turn-read-confinement.test.ts`).
+  MUST be refused (`held-turn-read-confinement.test.ts`). Every listed tool
+  MUST have an option allowlist, and the options of its manual that start or
+  write another program or file, read a list of files or follow links MUST be
+  in the refused table of `held-shell-policy.test.ts`.
 - A person held below the agent, or narrowed to chat grants, MUST read only the
   session workspace and the session's own temp directory, through Bash and the
   file tools; a dynamic argument, run-time path list or followed link MUST be
