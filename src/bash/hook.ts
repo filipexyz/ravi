@@ -13,6 +13,8 @@
  * enforceScopeCheck() in the CLI process, not here.
  */
 
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import {
   analyzeBashCommand,
   checkDangerousPatterns,
@@ -1133,6 +1135,26 @@ function inputRedirectTargets(text: string): Array<string | null> {
   return targets;
 }
 
+/** A word with no directory part and no leading `~` or `.`: a subcommand or a name in the working directory. */
+function isBareWord(word: string): boolean {
+  return !word.includes("/") && !word.startsWith("~") && !word.startsWith(".");
+}
+
+/**
+ * Whether a bare word names an entry of the working directory. A word that names nothing there (`apps` in
+ * `ravi apps show x`) is not a file the command can read; one that does (`secret.json` with the working directory in
+ * the operator's state) is checked like any path. An unreadable directory counts as naming it (fail closed).
+ */
+function namesExistingEntry(word: string, cwd: string | undefined): boolean {
+  try {
+    lstatSync(join(cwd ?? process.cwd(), word));
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
 /** A word the shell hands a program that may name a file: anything but options, URLs and plain flags. */
 function pathCandidates(word: string): string[] {
   if (URL_WORD.test(word)) return [];
@@ -1194,6 +1216,7 @@ function heldTurnReadDenial(
         return `${who} or write other files through a sed script (r, R, w, W, e) for the person who asked`;
       }
       for (const candidate of pathCandidates(word)) {
+        if (isBareWord(candidate) && !namesExistingEntry(candidate, ctx.cwd)) continue;
         const denial = outside(candidate);
         if (denial) return denial;
       }

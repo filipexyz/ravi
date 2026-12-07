@@ -107,11 +107,25 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "wc -l notes.txt",
     "git status",
     "cat notes.txt > /dev/null",
+    "ravi apps show sample",
   ];
   test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
     const decision = evaluateBashPermission(cmd, heldCtx());
     if (!decision.allowed) console.log(cmd, decision);
     expect(decision.allowed).toBe(true);
+  });
+
+  test("a bare name that exists in a working directory inside the operator's state is refused", () => {
+    const previous = process.env.RAVI_STATE_DIR;
+    process.env.RAVI_STATE_DIR = outsideDir;
+    try {
+      expect(evaluateBashPermission("cat secret.json", heldCtx({ cwd: outsideDir })).allowed).toBe(false);
+      // A bare word that names nothing there is a subcommand, not a file.
+      expect(evaluateBashPermission("ravi apps show sample", heldCtx({ cwd: outsideDir })).allowed).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_STATE_DIR;
+      else process.env.RAVI_STATE_DIR = previous;
+    }
   });
 
   test("the agent's own turn is not confined by this rule", () => {
