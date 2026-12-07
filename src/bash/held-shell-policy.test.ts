@@ -39,10 +39,13 @@ const CLASS: Record<string, { refused: string[][]; allowed: string[][] }> = {
     refused: [
       ["--weird", "f"],
       ["-x", "f"],
+      ["-f", "f"],
+      ["-F", "f"],
+      ["--follow", "f"],
+      ["--pid=1", "f"],
     ],
     allowed: [
       ["-n", "5", "f"],
-      ["-f", "f"],
       ["-5", "f"],
       ["+3", "f"],
       ["--lines=3", "f"],
@@ -62,7 +65,10 @@ const CLASS: Record<string, { refused: string[][]; allowed: string[][] }> = {
       ["-lw", "f"],
     ],
   },
-  ls: { refused: [["--weird"], ["-Y"]], allowed: [["-la"], ["-1R", "."], ["--color=never"], ["-I", "x*"]] },
+  ls: {
+    refused: [["--weird"], ["-Y"], ["-L"], ["-H"], ["--dereference"], ["--dereference-command-line"]],
+    allowed: [["-la"], ["-1R", "."], ["--color=never"], ["-I", "x*"]],
+  },
   date: {
     refused: [
       ["-s", "2026-01-01"],
@@ -142,6 +148,7 @@ const CLASS: Record<string, { refused: string[][]; allowed: string[][] }> = {
       ["--ignore-file=f", "x"],
       ["--files-from=f"],
     ],
+    // --files and --type-list: no pattern, every operand is a path (checked by the caller).
     allowed: [
       ["-in", "x", "f"],
       ["--glob", "*.ts", "x"],
@@ -217,6 +224,11 @@ describe("held shell policy: the class of each tool, from its manual", () => {
     expect(run("sed", "-n", "p", "a").paths).toEqual(["a"]);
     expect(run("find", ".", "-newer", "ref").paths).toEqual([".", "ref"]);
     expect(run("tail", "+3", "a").paths).toEqual(["a"]);
+    expect(run("rg", "--files", "/etc").paths).toEqual(["/etc"]);
+    expect(run("rg", "--files", "--hidden", "a", "b").paths).toEqual(["a", "b"]);
+    expect(run("ravi", "sessions", "report", "--body-file", "/x/y.md", "hi").paths).toEqual(["/x/y.md"]);
+    expect(run("ravi", "pages", "ship", "--html=./p.html").paths).toEqual(["./p.html"]);
+    expect(run("ravi", "specs", "get", "/reset").paths).toEqual([]);
   });
 });
 
@@ -238,4 +250,44 @@ describe("sed scripts", () => {
     ["v"],
     ["s/a/b"],
   ])("refuses %s", (script) => expect(sedScriptProblem(script)).toBeString());
+});
+
+/**
+ * The matrix: for each listed tool, what else changes what it does besides its options. Environment variables are
+ * all refused in a confined turn (the hook refuses any assignment before the tool), so no row depends on them.
+ * Configuration files: rg reads one only through RIPGREP_CONFIG_PATH (refused) and ignore files that only filter;
+ * sed, sort, uniq, wc, cat, head, tail, nl, ls, date and find read none. Subcommands: only ravi has them, and the
+ * daemon authorizes each one for the turn. git, xargs and the interpreters are not on the list (withheld).
+ */
+const MATRIX: Record<string, { env: string; configFiles: string; subcommands: string }> = {
+  cat: { env: "none used", configFiles: "none", subcommands: "none" },
+  head: { env: "none used", configFiles: "none", subcommands: "none" },
+  tail: { env: "none used", configFiles: "none", subcommands: "none" },
+  nl: { env: "none used", configFiles: "none", subcommands: "none" },
+  wc: { env: "none used", configFiles: "none", subcommands: "none" },
+  ls: { env: "LS_COLORS, CLICOLOR, COLUMNS (display only; refused anyway)", configFiles: "none", subcommands: "none" },
+  date: { env: "TZ (refused)", configFiles: "none", subcommands: "none" },
+  sort: { env: "TMPDIR, LC_* (refused)", configFiles: "none", subcommands: "none" },
+  uniq: { env: "LC_* (refused)", configFiles: "none", subcommands: "none" },
+  find: { env: "none that runs a program", configFiles: "none", subcommands: "none" },
+  rg: {
+    env: "RIPGREP_CONFIG_PATH (refused)",
+    configFiles: ".ignore/.rgignore/.gitignore (filters only)",
+    subcommands: "none",
+  },
+  sed: { env: "POSIXLY_CORRECT (refused)", configFiles: "none", subcommands: "none" },
+  ravi: {
+    env: "RAVI_* (refused by the identity guard)",
+    configFiles: "daemon-side",
+    subcommands: "authorized per turn by the daemon",
+  },
+};
+
+describe("the matrix covers every listed tool", () => {
+  test("every tool on the list has a row", () => {
+    const listed = HELD_SHELL_TOOL_NAMES.filter(
+      (name) => !["pwd", "echo", "printf", "true", "false", "test", "["].includes(name),
+    );
+    expect(Object.keys(MATRIX).sort()).toEqual([...listed].sort());
+  });
 });

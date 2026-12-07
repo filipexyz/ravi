@@ -65,6 +65,8 @@ interface OptionSpec {
 
 interface ParsedOptions {
   denial?: string;
+  /** Long flags without a value that were given (`--files`). */
+  flags: Set<string>;
   operands: string[];
   paths: string[];
   /** Values of options that name a script or a pattern (`-e`, `--regexp`), in order. */
@@ -72,7 +74,7 @@ interface ParsedOptions {
 }
 
 function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOptions {
-  const out: ParsedOptions = { operands: [], paths: [], values: [] };
+  const out: ParsedOptions = { flags: new Set(), operands: [], paths: [], values: [] };
   const long = new Set(spec.long ?? []);
   const longValued = new Set([...(spec.longValued ?? []), ...(spec.longFileValued ?? [])]);
   const longFileValued = new Set(spec.longFileValued ?? []);
@@ -93,7 +95,10 @@ function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOpt
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       const name = eq === -1 ? word.slice(2) : word.slice(2, eq);
-      if (long.has(name) && eq === -1) continue;
+      if (long.has(name) && eq === -1) {
+        out.flags.add(`--${name}`);
+        continue;
+      }
       if (!longValued.has(name)) return { ...out, denial: refuse(tool, `--${name}`).denial };
       const value = eq === -1 ? argv[++index] : word.slice(eq + 1);
       if (value === undefined) return { ...out, denial: refuse(tool, `--${name} without a value`).denial };
@@ -140,11 +145,12 @@ const HEAD: OptionSpec = {
   longValued: ["lines", "bytes"],
 };
 const TAIL: OptionSpec = {
-  flags: "fFqvrz",
+  // -f/-F/--follow wait forever and would hold the turn: not on the list.
+  flags: "qvrz",
   numeric: true,
-  valued: "ncbs",
-  long: ["follow", "retry", "quiet", "silent", "verbose", "zero-terminated"],
-  longValued: ["lines", "bytes", "sleep-interval", "max-unchanged-stats", "pid"],
+  valued: "ncb",
+  long: ["quiet", "silent", "verbose", "zero-terminated"],
+  longValued: ["lines", "bytes"],
 };
 const NL: OptionSpec = {
   flags: "p",
@@ -170,7 +176,8 @@ const WC: OptionSpec = {
 };
 const LS: OptionSpec = {
   // ls only lists: every display letter of BSD and GNU ls, and the GNU ones that take a value.
-  flags: "1@%,AaBbCcdeFfGgHhikLlmnOoPpQqRrSsTtUuvWwXxZ",
+  // -L/-H and --dereference* follow links out of the workspace: not on the list.
+  flags: "1@%,AaBbCcdeFfGghikmlnOoPpQqRrSsTtUuvWwXxZ",
   valued: "DI",
   long: [
     "all",
@@ -186,8 +193,6 @@ const LS: OptionSpec = {
     "no-group",
     "human-readable",
     "si",
-    "dereference-command-line",
-    "dereference",
     "hide-control-chars",
     "show-control-chars",
     "inode",
@@ -338,7 +343,9 @@ const SED_OPTIONS: OptionSpec = {
 const RG_VALIDATOR = withSpec("rg", RG, (parsed) => {
   // Without -e/--regexp/-f/--file the first operand is the pattern, not a file.
   const patternGiven = parsed.values.some((entry) => ["-e", "--regexp", "-f", "--file"].includes(entry.option));
-  return { paths: patternGiven ? parsed.operands : parsed.operands.slice(1) };
+  // --files and --type-list take no pattern: every operand is a path.
+  const noPattern = parsed.flags.has("--files") || parsed.flags.has("--type-list");
+  return { paths: patternGiven || noPattern ? parsed.operands : parsed.operands.slice(1) };
 });
 
 const SED_VALIDATOR = withSpec("sed", SED_OPTIONS, (parsed) => {
@@ -462,11 +469,23 @@ const UNIQ_VALIDATOR = withSpec("uniq", UNIQ, (parsed) =>
 
 const SORT_VALIDATOR = withSpec("sort", SORT, (parsed) => ({ paths: parsed.operands }));
 
+/**
+ * The words of a `ravi` command that name files: the daemon authorizes the command itself, but the CLI process reads
+ * file arguments (`--body-file`, `--html`) as the agent's user. A word that starts with `~`, `./`, `../` or `file://`,
+ * or an absolute path with more than one segment, is checked; a single-segment word such as `/reset` is message text.
+ */
+function raviPathWords(argv: string[]): string[] {
+  const looksLikePath = (word: string) => /^(?:~|\.\.?\/|file:\/\/)/i.test(word) || /^\/[^/]+\/./.test(word);
+  return argv
+    .map((word) => (word.startsWith("-") && word.includes("=") ? word.slice(word.indexOf("=") + 1) : word))
+    .filter(looksLikePath);
+}
+
 /** Builtins and tools with nothing to run and nothing to write: every operand is a file, or nothing. */
 const NO_PATHS: Validator = () => ({ paths: [] });
 
 const HELD_SHELL_TOOLS: Readonly<Record<string, Validator>> = {
-  ravi: () => ({ paths: [] }),
+  ravi: (argv) => ({ paths: raviPathWords(argv) }),
   cat: withSpec("cat", CAT, (parsed) => ({ paths: parsed.operands })),
   head: withSpec("head", HEAD, (parsed) => ({ paths: parsed.operands })),
   tail: withSpec("tail", TAIL, (parsed) => ({ paths: parsed.operands.filter((word) => !/^\+\d+$/.test(word)) })),

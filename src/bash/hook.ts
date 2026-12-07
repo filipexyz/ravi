@@ -13,9 +13,6 @@
  * enforceScopeCheck() in the CLI process, not here.
  */
 
-import { lstatSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
 import {
   analyzeBashCommand,
   checkDangerousPatterns,
@@ -1061,8 +1058,6 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     };
   }
 
-  // A person's turn held below the agent reads like it writes: only the session workspace and the session's own temp
-  // directory. The agent's operating-system user reaches the operator's files; the person who asked does not.
   for (const exec of parsed.executables) {
     if (BUILTIN_EXECUTABLES.has(exec)) continue;
 
@@ -1087,8 +1082,10 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     };
   }
 
+  // A person's turn held below the agent reads like it writes: only the session workspace and the session's own temp
+  // directory. The agent's operating-system user reaches the operator's files; the person who asked does not.
   if (readsConfinedToWorkspace(ctx)) {
-    const readDenial = heldTurnShellDenial(commands, levels, ctx);
+    const readDenial = heldTurnShellDenial(commands, levels, ctx, parsed.assignments ?? []);
     if (readDenial) {
       return {
         allowed: false,
@@ -1107,12 +1104,6 @@ function heldShellNames(ctx: BashPermissionContext, allowed: string[]): string[]
   if (!isTurnHeldBelowAgent(ctx)) return allowed;
   return allowed.filter((name) => HELD_SHELL_TOOL_NAMES.includes(name));
 }
-
-/**
- * Output redirects at every level: a `> file` inside `$(...)` or a here-doc
- * substitution writes a file too. Nested levels start in the outer working
- * directory, so a directory change anywhere makes their targets unknowable.
- */
 
 const URL_WORD = /^[a-z][a-z0-9+.-]*:\/\//i;
 const FILE_URL = /^file:\/\//i;
@@ -1145,22 +1136,6 @@ function fileOfWord(word: string): string | null {
 }
 
 /**
- * Whether a word names an entry on disk, from the working directory (`~` is the home directory). A word that names
- * nothing (`apps` in `ravi apps show x`, a sed address `/ok/`) is not a file the command can read; one that does is
- * checked. An entry the check cannot stat counts as named (fail closed).
- */
-function namesExistingEntry(word: string, cwd: string | undefined): boolean {
-  const expanded = word.replace(/^~(?=\/|$)/, homedir());
-  try {
-    lstatSync(isAbsolute(expanded) ? expanded : join(cwd ?? process.cwd(), expanded));
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code !== "ENOENT" && code !== "ENOTDIR";
-  }
-}
-
-/**
  * Why a held person's command would run something off the list or read outside the session workspace, or undefined.
  * The tools and their options are an allowlist (`held-shell-policy.ts`); every word they take as a file, and every
  * input redirect, must be inside the session workspace or the session's own temp directory.
@@ -1169,16 +1144,26 @@ function heldTurnShellDenial(
   commands: AnalyzedCommand[],
   levels: ShellLevel[],
   ctx: BashPermissionContext,
+  assignments: readonly string[],
 ): string | undefined {
   const who = `Permission denied: agent:${ctx.agentId ?? "unknown"}`;
+  // An environment variable can point a listed tool at a configuration file or a helper program
+  // (RIPGREP_CONFIG_PATH, TMPDIR, PAGER, LESSOPEN, LD_*, ...): none is set in a confined turn.
+  if (assignments.length > 0) {
+    return `${who} cannot set environment variables (${[...new Set(assignments)].join(", ")}) for the person who asked: they change how the tools run`;
+  }
   const tempRoot = sessionTempRoot(ctx.sessionKey);
   const strict = isTurnHeldBelowAgent(ctx);
   const can = (permission: string, objectType: string, objectId: string) =>
     canWithBashContext(ctx, permission, objectType, objectId);
+  // Paths are checked as written, whether or not they exist: a check that skipped missing paths would tell the
+  // person which paths exist outside the workspace.
   const outside = (word: string): string | undefined => {
     const target = fileOfWord(word);
     if (target === null || DEVICE_READS.has(target)) return undefined;
-    if (!namesExistingEntry(target, ctx.cwd)) return undefined;
+    if (/^~(?!\/|$)/.test(target)) {
+      return `${who} cannot read ${target} for the person who asked: ~user, ~+ and ~- name directories outside the session workspace`;
+    }
     return providerFileReadDenial({
       can,
       agentId: ctx.agentId,
@@ -1221,6 +1206,11 @@ function heldTurnShellDenial(
   return undefined;
 }
 
+/**
+ * Output redirects at every level: a `> file` inside `$(...)` or a here-doc
+ * substitution writes a file too. Nested levels start in the outer working
+ * directory, so a directory change anywhere makes their targets unknowable.
+ */
 function analyzeRedirectsAcrossLevels(
   levels: ShellLevel[],
   cwd: string | undefined,

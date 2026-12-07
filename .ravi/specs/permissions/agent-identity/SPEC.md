@@ -200,9 +200,17 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `head`, `tail`, `nl`, `wc`, `ls`, `pwd`, `date` (format only), `sort`,
   `uniq`, `find` (tests and printing only), `rg` and `sed` (print, delete,
   substitute; no command or flag that reads, writes or runs another file or
-  program), the `ravi` CLI and plain builtins. A tool, option or sed command
+  program), the `ravi` CLI and, when the agent holds them, the inert builtins
+  `echo`, `printf`, `true`, `false`, `test`/`[` and `pwd` (other builtins such as
+  `export`, `exit` or `cd` need the owner to grant them). A tool, option or sed command
   off the list is refused, not guessed; so is an argument the shell resolves at
-  run time (variable, glob, substitution) and one read at run time (`xargs`).
+  run time (variable, glob, substitution, `~user`, `~+`, `~-`), one read at run
+  time (`xargs`), any environment assignment before a command (it can point a
+  tool at a configuration file or helper program, e.g. `RIPGREP_CONFIG_PATH`,
+  `TMPDIR`), link following (`ls -L`, `find -L`, `rg --follow`) and `tail -f`
+  (it never ends). `rg --files` takes every operand as a path. Words of a `ravi`
+  command that look like paths are checked too: the CLI reads file arguments
+  as the agent's user.
   A person narrowed to chat grants keeps the executables granted there, but
   the listed tools still follow their option lists.
 - File reads for that person are the same allowlist as writes, without the
@@ -212,8 +220,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   tools of every provider (`Read`, `Grep`, `Glob` and their aliases; a Glob
   whose first segment is a brace reads as the root) and every word the listed
   tools take as a file, glued option values and `file://` included, and input
-  redirects. A word that names nothing on disk is not a file the command can
-  read and is not refused (a sed address, a `ravi` argument). A person narrowed
+  redirects. Paths are checked as written, whether or not they exist, so the
+  check does not tell the person which paths exist outside. A person narrowed
   to chat grants reads under the same rule: a grant to run `cat` does not
   cover the operator's files. Break-glass lifts it. Known false positives:
   globs in arguments (`ls *.txt`) are refused even inside the workspace.

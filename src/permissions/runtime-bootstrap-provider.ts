@@ -40,11 +40,13 @@ export const BASELINE_BASES_READ_ACTIONS = [
   ["bases.charts", "data"],
 ] as const;
 /**
- * Executables every bootstrap agent holds, and so every person's turn keeps
- * after the agent's break-glass is withheld. `node` sits next to `bun`: both
- * run arbitrary JavaScript, so allowing one and refusing the other protects
- * nothing and only breaks scripts written for `node` (Convit, 29/11: a PDF
- * build refused on `node` in a contact's turn while `bun` was allowed).
+ * Executables every bootstrap agent holds for its own work. `node` sits next
+ * to `bun`: both run arbitrary JavaScript. A person's turn does not keep the
+ * ones that run other programs (`bun`, `node`, `git`, `xargs`): they are
+ * withheld like break-glass unless the person holds them
+ * (`ARBITRARY_CODE_EXECUTABLES`, spec permissions/agent-identity). This
+ * reverses 29/11 (Convit: a PDF build in a contact's turn ran `node`); such a
+ * script now needs the owner to grant the executable to that contact or chat.
  */
 export const SAFE_EXECUTABLES: readonly string[] = [
   "bun",

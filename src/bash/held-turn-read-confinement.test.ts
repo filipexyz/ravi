@@ -124,6 +124,23 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "rg x file://OUTSIDE/secret.json",
     "awk '{print}' notes.txt",
     "tar -cf x.tar notes.txt",
+    // Round 3: environment, home of another user, link following, file lists and missing paths.
+    "RIPGREP_CONFIG_PATH=cfg rg x notes.txt",
+    "TMPDIR=/tmp sort notes.txt",
+    "LC_ALL=C sort notes.txt",
+    "PAGER=cat ls",
+    "cat ~root/.profile",
+    "cat ~+/notes.txt",
+    "cat ~-/x",
+    "rg --files OUTSIDE",
+    "rg --files --hidden ~",
+    "ls -L .",
+    "ls --dereference .",
+    "tail -f notes.txt",
+    "tail -F notes.txt",
+    "cat /no/such/file/at/all",
+    "ravi sessions report --body-file OUTSIDE/.env x",
+    "ravi pages ship --html=OUTSIDE/.env",
   ];
   test.each(refused.map((cmd) => [cmd]))("refuses %s", (cmd) => {
     const decision = evaluateBashPermission(cmd.replaceAll("OUTSIDE", outsideDir), heldCtx());
@@ -150,7 +167,6 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "find . -name '*.txt' -type f -maxdepth 2",
     "head -n 5 notes.txt",
     "ravi specs get '/reset'",
-    "cat /no/such/file/at/all",
     "ravi apps show sample",
   ];
   test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
@@ -275,5 +291,18 @@ describe("a held person runs only the tools on the list", () => {
         cwd: workspace,
       } as never).allowed,
     ).toBe(true);
+  });
+});
+
+describe("cd, when the owner grants it, stays in the workspace", () => {
+  test("refused outside, allowed inside", () => {
+    const ctx = heldCtx({
+      capabilities: withholdFromTurn(
+        [...floor, { permission: "execute", objectType: "executable", objectId: "cd", source: "test" }],
+        denies,
+      ),
+    });
+    expect(evaluateBashPermission(`cd ${outsideDir} && cat secret.json`, ctx).allowed).toBe(false);
+    expect(evaluateBashPermission("cd . && cat notes.txt", ctx).allowed).toBe(true);
   });
 });
