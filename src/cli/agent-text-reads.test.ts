@@ -1391,3 +1391,50 @@ describe("fatia 2: two-character escapes match stripVTControlCharacters", () => 
     expect(one("a\u001bvb")).toBe("avb");
   });
 });
+
+describe("fatia 2: CodeRabbit on 980298c", () => {
+  // Built at run time: no token-shaped literal in the repository (GitGuardian, 05/12).
+  const SECRET = ["zq9", "Xw2", "Lm7"].join("");
+  const SECOND = ["pk4", "Rt8", "Vn1"].join("");
+
+  it("every item of an Authorization list is redacted, and what follows the list stays", () => {
+    const cases: Array<[string, string]> = [
+      [
+        `{"Authorization":["Basic ${SECRET}","Basic ${SECOND}"]}`,
+        '{"Authorization":["Basic [REDACTED]","Basic [REDACTED]"]}',
+      ],
+      [
+        `{"authorization": [ "Negotiate ${SECRET}" , 'Bearer ${SECOND}' ], "status": 200}`,
+        `{"authorization": [ "Negotiate [REDACTED]" , 'Bearer [REDACTED]' ], "status": 200}`,
+      ],
+      [`{"authorization":[${SECRET}, ${SECOND}],"next":1}`, '{"authorization":[[REDACTED], [REDACTED]],"next":1}'],
+      [`{"authorization":["${SECRET}"],"x":"${SECOND}"}`, `{"authorization":["[REDACTED]"],"x":"${SECOND}"}`],
+      ['{"authorization":[]}', '{"authorization":[]}'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(free(input)).toBe(expected);
+      expect(quoted(input)).toBe(`│ ${expected}`);
+    }
+    // A header line whose list item is bare still loses the rest of the line.
+    expect(free(`Authorization: [Basic ${SECRET} ${SECOND}]`)).toBe("Authorization: [Basic [REDACTED]");
+    expect(free(`Authorization: ["${SECRET}", "${SECOND}"]`)).toBe('Authorization: ["[REDACTED]", "[REDACTED]"]');
+    // A list never reaches the next line.
+    expect(quoted(`{"authorization":["${SECRET}",\n"plain"]}`)).toBe('│ {"authorization":["[REDACTED]",\n│ "plain"]}');
+  });
+
+  it("a long Authorization list is redacted in linear time", () => {
+    const item = `"Basic ${SECRET}"`;
+    const time = (n: number) => {
+      const text = `{"authorization":[${Array.from({ length: n }, () => item).join(",")}]}`;
+      const t0 = performance.now();
+      const out = free(text);
+      const ms = performance.now() - t0;
+      expect(out).not.toContain(SECRET);
+      return ms;
+    };
+    time(256);
+    const small = Math.max(time(1024), 0.5);
+    const big = time(16384);
+    expect(big / small).toBeLessThan(64);
+  });
+});

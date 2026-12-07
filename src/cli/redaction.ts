@@ -254,8 +254,10 @@ function tokenEnd(text: string, from: number): number {
 /**
  * Redacts the value of every `Authorization` field, whatever its scheme (Codex review of d02e65e, N9), in one forward
  * pass (linear in the length of the text):
- * - a quoted value (`"Authorization": "…"`, `Authorization: '…'`, `"authorization": ["…"]`): everything up to the
- *   closing quote on the same line, escaped quotes included (`Digest username=\"x\", response=\"…\"`);
+ * - a quoted value (`"Authorization": "…"`, `Authorization: '…'`): everything up to the closing quote on the same
+ *   line, escaped quotes included (`Digest username=\"x\", response=\"…\"`);
+ * - a list (`"authorization": ["…", "…"]`): every item on the same line, quoted or bare, each as above, with the
+ *   separators and the fields after the list kept;
  * - a header line (`Authorization: Negotiate …`, `Proxy-Authorization: …`): the rest of the line;
  * - a quoted key with a bare value, or the `=` form (`authorization=…`): one token, up to the next space, quote,
  *   comma, semicolon, `&`, `}` or `]`, after an optional known scheme.
@@ -265,15 +267,8 @@ function tokenEnd(text: string, from: number): number {
 export function redactAuthorizationValues(text: string): string {
   const out: string[] = [];
   let copied = 0;
-  AUTHORIZATION_KEY_PATTERN.lastIndex = 0;
-  for (let match = AUTHORIZATION_KEY_PATTERN.exec(text); match; match = AUTHORIZATION_KEY_PATTERN.exec(text)) {
-    const keyQuoted = match[1] !== "";
-    const separator = match[2];
-    let i = match.index + match[0].length;
-    if (text[i] === "[") {
-      i++;
-      while (isBlank(text[i])) i++;
-    }
+  /** Redacts the value that starts at `i`; returns where it ends. */
+  const redactValue = (i: number, keyQuoted: boolean, separator: string | undefined): number => {
     let start = i;
     let end = i;
     const open = text[i];
@@ -297,6 +292,32 @@ export function redactAuthorizationValues(text: string): string {
       const keep = scheme && start + scheme[0].length < end ? scheme[0].length : 0;
       out.push(text.slice(copied, start + keep), "[REDACTED]");
       copied = end;
+    }
+    return end;
+  };
+  AUTHORIZATION_KEY_PATTERN.lastIndex = 0;
+  for (let match = AUTHORIZATION_KEY_PATTERN.exec(text); match; match = AUTHORIZATION_KEY_PATTERN.exec(text)) {
+    const keyQuoted = match[1] !== "";
+    const separator = match[2];
+    let i = match.index + match[0].length;
+    const inList = text[i] === "[";
+    if (inList) {
+      i++;
+      while (isBlank(text[i])) i++;
+    }
+    let end = redactValue(i, keyQuoted, separator);
+    // Every item of a list on the same line (CodeRabbit on 980298c): past the closing quote, a comma and the next item.
+    while (inList) {
+      let k = end;
+      const open = text[i];
+      if ((open === '"' || open === "'") && text[k] === open) k++;
+      while (isBlank(text[k])) k++;
+      if (text[k] !== ",") break;
+      k++;
+      while (isBlank(text[k])) k++;
+      if (k >= text.length || /[\s\],}]/.test(text[k] as string)) break;
+      i = k;
+      end = Math.max(redactValue(i, keyQuoted, separator), k);
     }
     AUTHORIZATION_KEY_PATTERN.lastIndex = Math.max(end, match.index + match[0].length);
   }

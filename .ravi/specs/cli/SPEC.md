@@ -165,8 +165,9 @@ The canonical failure value is a `ContractError` and its envelope:
   `Authorization` and `Proxy-Authorization` values and bearer tokens of 16+
   characters with a digit (`src/cli/redaction.ts`, `redactSecretsInText`) as
   defense in depth. An `Authorization` value is redacted whole whatever its
-  scheme, in the listed forms only: a quoted value (JSON, single quotes, a
-  JSON list) up to its closing quote on the same line; a header line
+  scheme, in the listed forms only: a quoted value (JSON, single quotes) up
+  to its closing quote on the same line; every item of a list on the same
+  line, separators and the fields after the list kept; a header line
   (`Authorization: …`) up to the end of the line; the `=` form and a bare
   value after a quoted key as one token. A known scheme (`Bearer`, `Basic`,
   `Digest`, `Negotiate`, `AWS4-HMAC-SHA256`, …) stays in front of the
