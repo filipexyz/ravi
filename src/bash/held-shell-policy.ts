@@ -1,0 +1,568 @@
+/**
+ * The shell of a person's turn held below the agent (spec permissions/agent-identity): an allowlist, not a denylist.
+ *
+ * A person held below the agent runs only the read-only tools listed here, each with the options listed for it; an
+ * option, tool or sed command not on the list is refused, never guessed. Every word a tool takes as a file is
+ * returned as a path, so the caller confines it to the session workspace. Programs that run other programs
+ * (interpreters, shells, launchers, git) are withheld from the person's turn by the permission source
+ * (`actor-break-glass.ts`); this module is the second layer for the tools the person keeps.
+ *
+ * A turn narrowed to chat grants keeps whatever executables the owner granted there, but the tools listed here still
+ * follow their option lists: a grant to run `sort` is not a grant to run the program `sort` would start.
+ */
+
+import type { AnalyzedCommand } from "./types.js";
+
+export interface HeldShellCheck {
+  /** Why the command is refused, or undefined. */
+  denial?: string;
+  /** Words the command reads as files (checked against the session workspace by the caller). */
+  paths: string[];
+}
+
+type Validator = (argv: string[]) => HeldShellCheck;
+
+const refuse = (tool: string, what: string): HeldShellCheck => ({
+  denial: `${tool} ${what} is not on the list of what a person held below the agent may run`,
+  paths: [],
+});
+
+/** Options with no file and no program, for tools that only read their operands. */
+function operandsAreFiles(tool: string, refused: RegExp | null = null): Validator {
+  return (argv) => {
+    const paths: string[] = [];
+    let endOfOptions = false;
+    for (const word of argv) {
+      if (!endOfOptions && word === "--") {
+        endOfOptions = true;
+        continue;
+      }
+      if (!endOfOptions && word.startsWith("-") && word !== "-") {
+        if (refused?.test(word)) return refuse(tool, word);
+        continue;
+      }
+      paths.push(word);
+    }
+    return { paths };
+  };
+}
+
+/**
+ * Short and long options of one tool. `flags`: single-letter options with no value (may be combined, `-nr`).
+ * `valued`: single letters that take a value (separate or glued). `fileValued`: the subset whose value is a file.
+ * `long`/`longValued`/`longFileValued`: the same for `--name` / `--name=value`.
+ */
+interface OptionSpec {
+  flags: string;
+  valued?: string;
+  fileValued?: string;
+  long?: readonly string[];
+  longValued?: readonly string[];
+  longFileValued?: readonly string[];
+}
+
+interface ParsedOptions {
+  denial?: string;
+  operands: string[];
+  paths: string[];
+  /** Values of options that name a script or a pattern (`-e`, `--regexp`), in order. */
+  values: Array<{ option: string; value: string }>;
+}
+
+function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOptions {
+  const out: ParsedOptions = { operands: [], paths: [], values: [] };
+  const long = new Set(spec.long ?? []);
+  const longValued = new Set([...(spec.longValued ?? []), ...(spec.longFileValued ?? [])]);
+  const longFileValued = new Set(spec.longFileValued ?? []);
+  const valued = spec.valued ?? "";
+  const fileValued = spec.fileValued ?? "";
+  let endOfOptions = false;
+  for (let index = 0; index < argv.length; index++) {
+    const word = argv[index]!;
+    if (endOfOptions || word === "-" || !word.startsWith("-")) {
+      out.operands.push(word);
+      continue;
+    }
+    if (word === "--") {
+      endOfOptions = true;
+      continue;
+    }
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      const name = eq === -1 ? word.slice(2) : word.slice(2, eq);
+      if (long.has(name) && eq === -1) continue;
+      if (!longValued.has(name)) return { ...out, denial: refuse(tool, `--${name}`).denial };
+      const value = eq === -1 ? argv[++index] : word.slice(eq + 1);
+      if (value === undefined) return { ...out, denial: refuse(tool, `--${name} without a value`).denial };
+      if (longFileValued.has(name)) out.paths.push(value);
+      out.values.push({ option: `--${name}`, value });
+      continue;
+    }
+    // A short cluster: letters until one that takes a value, which takes the rest (or the next word).
+    for (let at = 1; at < word.length; at++) {
+      const letter = word[at]!;
+      if (spec.flags.includes(letter)) continue;
+      if (valued.includes(letter) || fileValued.includes(letter)) {
+        const rest = word.slice(at + 1);
+        const value = rest !== "" ? rest : argv[++index];
+        if (value === undefined) return { ...out, denial: refuse(tool, `-${letter} without a value`).denial };
+        if (fileValued.includes(letter)) out.paths.push(value);
+        out.values.push({ option: `-${letter}`, value });
+        break;
+      }
+      return { ...out, denial: refuse(tool, `-${letter}`).denial };
+    }
+  }
+  return out;
+}
+
+function withSpec(tool: string, spec: OptionSpec, operands: (parsed: ParsedOptions) => HeldShellCheck): Validator {
+  return (argv) => {
+    const parsed = parseOptions(tool, argv, spec);
+    if (parsed.denial) return { denial: parsed.denial, paths: [] };
+    const rest = operands(parsed);
+    return { denial: rest.denial, paths: [...parsed.paths, ...rest.paths] };
+  };
+}
+
+const SORT: OptionSpec = {
+  flags: "bdfghiMnRrsuVcCz",
+  valued: "ktS",
+  long: [
+    "ignore-leading-blanks",
+    "dictionary-order",
+    "ignore-case",
+    "general-numeric-sort",
+    "human-numeric-sort",
+    "ignore-nonprinting",
+    "month-sort",
+    "numeric-sort",
+    "random-sort",
+    "reverse",
+    "version-sort",
+    "check",
+    "stable",
+    "unique",
+    "zero-terminated",
+  ],
+  longValued: ["key", "field-separator", "buffer-size", "sort"],
+};
+
+const UNIQ: OptionSpec = {
+  flags: "cdDiuz",
+  valued: "fsw",
+  long: ["count", "repeated", "ignore-case", "unique", "zero-terminated", "all-repeated"],
+  longValued: ["skip-fields", "skip-chars", "check-chars", "group"],
+};
+
+const RG: OptionSpec = {
+  flags: "iIlNncwvFxosSHUqba0huV",
+  valued: "egtTABCmMjdrE",
+  fileValued: "f",
+  long: [
+    "ignore-case",
+    "smart-case",
+    "case-sensitive",
+    "line-number",
+    "no-line-number",
+    "files-with-matches",
+    "files-without-match",
+    "count",
+    "count-matches",
+    "word-regexp",
+    "invert-match",
+    "fixed-strings",
+    "line-regexp",
+    "only-matching",
+    "hidden",
+    "no-ignore",
+    "no-ignore-vcs",
+    "no-ignore-dot",
+    "no-ignore-parent",
+    "no-ignore-global",
+    "no-ignore-exclude",
+    "files",
+    "type-list",
+    "json",
+    "heading",
+    "no-heading",
+    "with-filename",
+    "no-filename",
+    "multiline",
+    "multiline-dotall",
+    "unrestricted",
+    "null",
+    "trim",
+    "stats",
+    "vimgrep",
+    "column",
+    "byte-offset",
+    "quiet",
+    "text",
+    "binary",
+    "pcre2",
+    "crlf",
+    "passthru",
+    "no-messages",
+    "no-config",
+  ],
+  longValued: [
+    "sort",
+    "sortr",
+    "color",
+    "colors",
+    "max-depth",
+    "max-count",
+    "max-columns",
+    "max-filesize",
+    "context",
+    "after-context",
+    "before-context",
+    "glob",
+    "iglob",
+    "type",
+    "type-not",
+    "type-add",
+    "regexp",
+    "replace",
+    "threads",
+    "encoding",
+    "engine",
+    "path-separator",
+    "context-separator",
+    "field-match-separator",
+  ],
+  longFileValued: ["file"],
+};
+
+const SED_OPTIONS: OptionSpec = {
+  flags: "nErsuz",
+  valued: "e",
+  long: ["quiet", "silent", "regexp-extended", "separate", "unbuffered", "null-data", "posix", "debug", "sandbox"],
+  longValued: ["expression", "line-length"],
+};
+
+const RG_VALIDATOR = withSpec("rg", RG, (parsed) => {
+  // Without -e/--regexp/-f/--file the first operand is the pattern, not a file.
+  const patternGiven = parsed.values.some((entry) => ["-e", "--regexp", "-f", "--file"].includes(entry.option));
+  return { paths: patternGiven ? parsed.operands : parsed.operands.slice(1) };
+});
+
+const SED_VALIDATOR = withSpec("sed", SED_OPTIONS, (parsed) => {
+  const scripts = parsed.values.filter((entry) => entry.option === "-e" || entry.option === "--expression");
+  const operands = [...parsed.operands];
+  if (scripts.length === 0) {
+    const script = operands.shift();
+    if (script === undefined) return refuse("sed", "without a script");
+    scripts.push({ option: "-e", value: script });
+  }
+  for (const { value } of scripts) {
+    const problem = sedScriptProblem(value);
+    if (problem)
+      return {
+        denial: `sed ${problem}: only printing, deleting and substituting are allowed for a person held below the agent`,
+        paths: [],
+      };
+  }
+  return { paths: operands };
+});
+
+const FIND_TESTS_WITH_VALUE = new Set([
+  "-name",
+  "-iname",
+  "-path",
+  "-ipath",
+  "-wholename",
+  "-iwholename",
+  "-regex",
+  "-iregex",
+  "-type",
+  "-xtype",
+  "-maxdepth",
+  "-mindepth",
+  "-size",
+  "-mtime",
+  "-mmin",
+  "-atime",
+  "-amin",
+  "-ctime",
+  "-cmin",
+  "-perm",
+  "-user",
+  "-group",
+  "-links",
+  "-uid",
+  "-gid",
+]);
+const FIND_TESTS_WITH_FILE = new Set(["-newer", "-anewer", "-cnewer", "-samefile"]);
+const FIND_WORDS = new Set([
+  "-empty",
+  "-print",
+  "-print0",
+  "-prune",
+  "-not",
+  "!",
+  "(",
+  ")",
+  "-a",
+  "-o",
+  "-and",
+  "-or",
+  "-depth",
+  "-true",
+  "-false",
+  "-readable",
+  "-writable",
+  "-executable",
+  "-quit",
+  "-ls",
+  "-nouser",
+  "-nogroup",
+  ",",
+]);
+
+const FIND_VALIDATOR: Validator = (argv) => {
+  const paths: string[] = [];
+  let index = 0;
+  // Global options before the start points: -P (never follow links) only.
+  while (index < argv.length && argv[index] === "-P") index++;
+  while (index < argv.length && !argv[index]!.startsWith("-") && !["!", "(", ")", ","].includes(argv[index]!)) {
+    paths.push(argv[index]!);
+    index++;
+  }
+  for (; index < argv.length; index++) {
+    const word = argv[index]!;
+    if (FIND_WORDS.has(word)) continue;
+    if (FIND_TESTS_WITH_VALUE.has(word)) {
+      if (argv[++index] === undefined) return refuse("find", `${word} without a value`);
+      continue;
+    }
+    if (FIND_TESTS_WITH_FILE.has(word)) {
+      const value = argv[++index];
+      if (value === undefined) return refuse("find", `${word} without a value`);
+      paths.push(value);
+      continue;
+    }
+    return refuse("find", word);
+  }
+  if (paths.length === 0) paths.push(".");
+  return { paths };
+};
+
+const DATE_VALIDATOR: Validator = (argv) => {
+  for (const word of argv) {
+    if (word.startsWith("+")) continue;
+    if (
+      /^-(?:u|R|I\w*)$/.test(word) ||
+      /^--(?:utc|universal|rfc-email|rfc-2822|iso-8601(?:=\w+)?|rfc-3339=\w+)$/.test(word)
+    )
+      continue;
+    return refuse("date", word);
+  }
+  return { paths: [] };
+};
+
+const UNIQ_VALIDATOR = withSpec("uniq", UNIQ, (parsed) =>
+  // A second operand is a file uniq writes.
+  parsed.operands.length > 1 ? refuse("uniq", "with an output file") : { paths: parsed.operands },
+);
+
+const SORT_VALIDATOR = withSpec("sort", SORT, (parsed) => ({ paths: parsed.operands }));
+
+/** Builtins and tools with nothing to run and nothing to write: every operand is a file, or nothing. */
+const NO_PATHS: Validator = () => ({ paths: [] });
+
+const HELD_SHELL_TOOLS: Readonly<Record<string, Validator>> = {
+  ravi: () => ({ paths: [] }),
+  cat: operandsAreFiles("cat"),
+  head: operandsAreFiles("head"),
+  tail: operandsAreFiles("tail"),
+  nl: operandsAreFiles("nl"),
+  wc: operandsAreFiles("wc", /^--files0-from/),
+  ls: operandsAreFiles("ls"),
+  pwd: NO_PATHS,
+  echo: NO_PATHS,
+  printf: NO_PATHS,
+  true: NO_PATHS,
+  false: NO_PATHS,
+  test: operandsAreFiles("test"),
+  "[": operandsAreFiles("["),
+  date: DATE_VALIDATOR,
+  sort: SORT_VALIDATOR,
+  uniq: UNIQ_VALIDATOR,
+  find: FIND_VALIDATOR,
+  rg: RG_VALIDATOR,
+  sed: SED_VALIDATOR,
+};
+
+/**
+ * What a person's held shell may run of this command. `strict`: the turn is held below the agent, so a tool not on
+ * the list is refused; otherwise (chat grants) a tool off the list runs as granted, with its operands checked as files.
+ */
+export function heldShellCheck(
+  command: AnalyzedCommand,
+  strict: boolean,
+  allowedNames: readonly string[] = Object.keys(HELD_SHELL_TOOLS),
+): HeldShellCheck {
+  const argv = command.argv.filter((word): word is string => word !== null);
+  if (argv.length !== command.argv.length) {
+    return {
+      denial: `${command.name} with an argument the shell expands at run time (a variable, glob or substitution) is not allowed for a person held below the agent; write it literally`,
+      paths: [],
+    };
+  }
+  const validator = HELD_SHELL_TOOLS[command.name];
+  if (validator) return validator(argv);
+  if (strict) {
+    return {
+      denial: `${command.name} is not on the list of tools a person held below the agent may run${
+        allowedNames.length > 0 ? ` (allowed here: ${[...allowedNames].sort().join(", ")})` : ""
+      }`,
+      paths: [],
+    };
+  }
+  return operandsAreFiles(command.name)(argv);
+}
+
+/** Exported for tests: the tools on the list. */
+export const HELD_SHELL_TOOL_NAMES: readonly string[] = Object.keys(HELD_SHELL_TOOLS);
+
+// sed scripts ---------------------------------------------------------------
+
+const SED_SIMPLE_COMMANDS = new Set([
+  "p",
+  "P",
+  "d",
+  "D",
+  "q",
+  "Q",
+  "=",
+  "n",
+  "N",
+  "g",
+  "G",
+  "h",
+  "H",
+  "x",
+  "l",
+  "z",
+  "F",
+]);
+
+/**
+ * Why a sed script is not only printing, deleting and substituting, or undefined. Accepts addresses (numbers, `$`,
+ * `/re/`, `\cREc`, ranges, `!`), blocks, labels and branches, `a`/`i`/`c` text, `s` with flags `g p i I m M` and a
+ * number, and `y`. Refuses `r R w W e v` and any `s` flag that writes or executes (`w`, `e`).
+ */
+export function sedScriptProblem(script: string): string | undefined {
+  let at = 0;
+  const n = script.length;
+  const skipBlank = () => {
+    while (at < n && (script[at] === " " || script[at] === "\t")) at++;
+  };
+  const readDelimited = (delim: string): boolean => {
+    // Reads up to an unescaped delimiter; `at` ends after it.
+    while (at < n) {
+      const char = script[at]!;
+      if (char === "\\") {
+        at += 2;
+        continue;
+      }
+      if (char === "\n" && delim !== "\n") return false;
+      at++;
+      if (char === delim) return true;
+    }
+    return false;
+  };
+  const readAddress = (): boolean => {
+    const char = script[at];
+    if (char === undefined) return false;
+    if (/\d/.test(char)) {
+      while (at < n && /[\d~]/.test(script[at]!)) at++;
+      return true;
+    }
+    if (char === "$") {
+      at++;
+      return true;
+    }
+    if (char === "/") {
+      at++;
+      if (!readDelimited("/")) return false;
+      while (at < n && /[IM]/.test(script[at]!)) at++;
+      return true;
+    }
+    if (char === "\\" && at + 1 < n) {
+      const delim = script[at + 1]!;
+      at += 2;
+      return readDelimited(delim);
+    }
+    return false;
+  };
+  while (at < n) {
+    skipBlank();
+    if (at >= n) break;
+    const head = script[at]!;
+    if (head === ";" || head === "\n" || head === "}") {
+      at++;
+      continue;
+    }
+    if (head === "#") {
+      while (at < n && script[at] !== "\n") at++;
+      continue;
+    }
+    // Address, optional range, optional negation.
+    if (/[\d$/\\]/.test(head)) {
+      if (!readAddress()) return "has an address it cannot read";
+      skipBlank();
+      if (script[at] === ",") {
+        at++;
+        skipBlank();
+        if (script[at] === "+" || script[at] === "~") {
+          at++;
+          while (at < n && /\d/.test(script[at]!)) at++;
+        } else if (!readAddress()) return "has a range it cannot read";
+      }
+      skipBlank();
+      while (script[at] === "!") {
+        at++;
+        skipBlank();
+      }
+    }
+    const command = script[at];
+    if (command === undefined) return "ends with an address and no command";
+    at++;
+    if (command === "{") continue;
+    if (SED_SIMPLE_COMMANDS.has(command)) {
+      // q/Q may take an exit code.
+      if (command === "q" || command === "Q") {
+        skipBlank();
+        while (at < n && /\d/.test(script[at]!)) at++;
+      }
+    } else if (command === ":" || command === "b" || command === "t" || command === "T") {
+      while (at < n && script[at] !== ";" && script[at] !== "\n") at++;
+    } else if (command === "a" || command === "i" || command === "c") {
+      while (at < n && script[at] !== "\n") at++;
+    } else if (command === "s" || command === "y") {
+      const delim = script[at];
+      if (delim === undefined || delim === "\n" || delim === "\\") return `has an ${command} command it cannot read`;
+      at++;
+      if (!readDelimited(delim) || !readDelimited(delim)) return `has an ${command} command it cannot read`;
+      if (command === "s") {
+        const flagsStart = at;
+        while (at < n && /[gpiImM\d]/.test(script[at]!)) at++;
+        const next = script[at];
+        if (next !== undefined && !/[\s;}]/.test(next)) {
+          return `uses the s flag "${script.slice(flagsStart, at + 1)}"`;
+        }
+      }
+    } else {
+      return `uses the command "${command}"`;
+    }
+    skipBlank();
+    const after = script[at];
+    if (after !== undefined && after !== ";" && after !== "\n" && after !== "}" && after !== "#") {
+      return `has "${after}" after a command`;
+    }
+  }
+  return undefined;
+}

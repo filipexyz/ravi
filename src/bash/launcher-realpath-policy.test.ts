@@ -1124,7 +1124,10 @@ describe("bootstrap_runs_node_like_bun", () => {
     }
   });
 
-  it("keeps node and bun for a person's turn held below the agent's break-glass", () => {
+  it("refuses node and bun for a person's turn held below the agent's break-glass", () => {
+    // They run any program as the agent's user: withheld from a person who does not hold them
+    // (spec permissions/agent-identity), and off the held person's tool list even when a context
+    // built by hand still carries them.
     const held: BashPermissionContext = {
       ...bootstrap(),
       capabilities: [
@@ -1133,8 +1136,8 @@ describe("bootstrap_runs_node_like_bun", () => {
         { permission: "deny_execute", objectType: "executable", objectId: "*" },
       ],
     };
-    expect(evaluateBashPermission("node build-v4.mjs", held).allowed).toBe(true);
-    expect(evaluateBashPermission("bun build-v4.mjs", held).allowed).toBe(true);
+    expect(evaluateBashPermission("node build-v4.mjs", held).allowed).toBe(false);
+    expect(evaluateBashPermission("bun build-v4.mjs", held).allowed).toBe(false);
     const refused = evaluateBashPermission("rm -f x", held);
     expect(refused.allowed).toBe(false);
     expect(refused.reason).toContain("cannot execute: rm");

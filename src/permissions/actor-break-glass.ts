@@ -1,17 +1,45 @@
 import type { ContextCapability } from "../router/router-db.js";
+import { isInterpreterName, isShellName } from "../bash/executable-path.js";
 import { BREAK_GLASS_CAPABILITIES } from "./break-glass.js";
 import { canWithCapabilities, materializeSubjectCapabilities } from "./provider-runtime.js";
 
 /**
- * Interpreters that run any program they are handed. The agent's executable
- * floor keeps them for the agent's own work, but in a person's turn they are the
- * same power as `execute:executable:*`: a script reaches everything the agent's
- * operating-system user can reach, which no shell guard can follow. They are
- * withheld from a person's turn like break-glass, unless the person holds them.
+ * Programs that run other programs: interpreters, shells, launchers and git (whose repository configuration
+ * names programs it runs). The agent's executable floor keeps some of them for the agent's own work, but in a
+ * person's turn they are the same power as `execute:executable:*`: what they start reaches everything the agent's
+ * operating-system user can reach, which no shell guard can follow. They are withheld from a person's turn like
+ * break-glass, unless the person holds them. The named ones are those of the floor; any other one the agent holds
+ * by name is found by kind (`runsOtherPrograms`).
  */
-export const ARBITRARY_CODE_EXECUTABLES: readonly string[] = ["bun", "node"];
+export const ARBITRARY_CODE_EXECUTABLES: readonly string[] = ["bun", "node", "git", "xargs"];
 
-/** The break-glass set of permissions/break-glass, plus the interpreters above, as targets to withhold. */
+const LAUNCHERS = new Set([
+  "xargs",
+  "env",
+  "timeout",
+  "nice",
+  "nohup",
+  "stdbuf",
+  "time",
+  "sudo",
+  "doas",
+  "watch",
+  "parallel",
+  "make",
+  "git",
+  "script",
+  "chroot",
+  "flock",
+  "setsid",
+  "unbuffer",
+]);
+
+/** An executable name that runs other programs (interpreter, shell, launcher, git). */
+export function runsOtherPrograms(name: string): boolean {
+  return LAUNCHERS.has(name) || isInterpreterName(name) || isShellName(name);
+}
+
+/** The break-glass set of permissions/break-glass, as targets to withhold. */
 const BREAK_GLASS_TARGETS: ReadonlyArray<Pick<ContextCapability, "permission" | "objectType" | "objectId">> = [
   ...BREAK_GLASS_CAPABILITIES.map((value) => {
     const [permission = "", objectType = "", objectId = ""] = value.split(":");
@@ -19,6 +47,26 @@ const BREAK_GLASS_TARGETS: ReadonlyArray<Pick<ContextCapability, "permission" | 
   }),
   ...ARBITRARY_CODE_EXECUTABLES.map((objectId) => ({ permission: "execute", objectType: "executable", objectId })),
 ];
+
+/** The targets to withhold for one agent: break-glass, the floor's program runners, and any it holds by name. */
+function targetsFor(agentCapabilities: ContextCapability[]) {
+  const named = agentCapabilities
+    .filter(
+      (capability) =>
+        capability.permission === "execute" &&
+        capability.objectType === "executable" &&
+        capability.objectId !== "*" &&
+        runsOtherPrograms(capability.objectId),
+    )
+    .map((capability) => ({ permission: "execute", objectType: "executable", objectId: capability.objectId }));
+  const seen = new Set<string>();
+  return [...BREAK_GLASS_TARGETS, ...named].filter((target) => {
+    const key = `${target.permission}:${target.objectType}:${target.objectId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 /**
  * A turn a person triggered in a chat with no contact grants acts through the
@@ -34,16 +82,18 @@ export function breakGlassDeniesForContact(
   contactId: string,
   contactCapabilities: ContextCapability[] = materializeSubjectCapabilities("contact", contactId),
 ): ContextCapability[] {
-  return BREAK_GLASS_TARGETS.filter(
-    (target) =>
-      canWithCapabilities(agentCapabilities, target.permission, target.objectType, target.objectId) &&
-      !canWithCapabilities(contactCapabilities, target.permission, target.objectType, target.objectId),
-  ).map((target) => ({
-    permission: `deny_${target.permission}`,
-    objectType: target.objectType,
-    objectId: target.objectId,
-    source: ACTOR_BREAK_GLASS_SOURCE,
-  }));
+  return targetsFor(agentCapabilities)
+    .filter(
+      (target) =>
+        canWithCapabilities(agentCapabilities, target.permission, target.objectType, target.objectId) &&
+        !canWithCapabilities(contactCapabilities, target.permission, target.objectType, target.objectId),
+    )
+    .map((target) => ({
+      permission: `deny_${target.permission}`,
+      objectType: target.objectType,
+      objectId: target.objectId,
+      source: ACTOR_BREAK_GLASS_SOURCE,
+    }));
 }
 
 /**
@@ -76,6 +126,9 @@ export const ACTOR_BREAK_GLASS_SOURCE = "actor-break-glass";
 export function isActorBreakGlassDeny(capability: ContextCapability): boolean {
   if (!capability.permission.startsWith("deny_")) return false;
   const permission = capability.permission.slice("deny_".length);
+  if (permission === "execute" && capability.objectType === "executable" && runsOtherPrograms(capability.objectId)) {
+    return true;
+  }
   return BREAK_GLASS_TARGETS.some(
     (target) =>
       target.permission === permission &&

@@ -86,14 +86,16 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   chat is ungoverned, the turn keeps everything of the agent identity, including
   what the `admin:system:*` shortcut grants (images, web, tools), but carries a
   `deny_<permission>` entry for each break-glass power the agent holds and the
-  contact does not: `admin:system:*` and `execute:executable:*`, and the
-  arbitrary-code interpreters `execute:executable:bun` and
-  `execute:executable:node` (`ARBITRARY_CODE_EXECUTABLES`), which run any program
-  as the agent's operating-system user and so are the same power. For an
-  interpreter the agent holds by name (its executable floor) the named entry is
-  dropped from the turn as well (`withholdFromTurn`), since the matcher lets an
-  exact entry outrank its deny. A person keeps an interpreter only when their
-  own capabilities hold it. Because of the interpreters, a person's turn in an
+  contact does not: `admin:system:*` and `execute:executable:*`, and every
+  program that runs other programs the agent holds by name: the floor's `bun`,
+  `node`, `git` (its repository configuration names programs it runs) and
+  `xargs` (`ARBITRARY_CODE_EXECUTABLES`), plus any interpreter, shell or
+  launcher found by kind (`runsOtherPrograms`, e.g. a `python3` the operator
+  granted the agent). They reach everything the agent's operating-system user
+  reaches, so they are the same power. For one the agent holds by name the
+  named entry is dropped from the turn as well (`withholdFromTurn`), since the
+  matcher lets an exact entry outrank its deny. A person keeps one only when
+  their own capabilities hold it. Because of them, a person's turn in an
   agent without break-glass is held below the agent too. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
   non-wildcard capability for the exact object still allows it), and the Bash
@@ -193,17 +195,33 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   config and shell startup files are always refused for the limited person,
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
-- File reads for that person are the same allowlist, without the shared temp
-  directory: the session workspace and the session's own temp directory,
-  symlinks resolved, the always-refused roots above included
+- The shell of a person held below the agent is an allowlist of read-only
+  tools, each with its own option list (`held-shell-policy.ts`): `cat`,
+  `head`, `tail`, `nl`, `wc`, `ls`, `pwd`, `date` (format only), `sort`,
+  `uniq`, `find` (tests and printing only), `rg` and `sed` (print, delete,
+  substitute; no command or flag that reads, writes or runs another file or
+  program), the `ravi` CLI and plain builtins. A tool, option or sed command
+  off the list is refused, not guessed; so is an argument the shell resolves at
+  run time (variable, glob, substitution) and one read at run time (`xargs`).
+  A person narrowed to chat grants keeps the executables granted there, but
+  the listed tools still follow their option lists.
+- File reads for that person are the same allowlist as writes, without the
+  shared temp directory: the session workspace and the session's own temp
+  directory, symlinks resolved, the always-refused roots above included
   (`providerFileReadDenial`, `readsConfinedToWorkspace`). It covers the file
-  tools of every provider (`Read`, `Grep`, `Glob` and their aliases) and the
-  Bash hook: every literal argument and input redirect is checked as a path; an
-  argument the shell resolves at run time (variable, glob, substitution,
-  `xargs`, `find -exec`, `--files0-from`), a followed link (`find -L`,
-  `rg --follow`) or a sed script that opens another file is refused, not
-  guessed. A person narrowed to their chat grants reads under the same rule: a
-  grant to run `cat` does not cover the operator's files. Break-glass lifts it.
+  tools of every provider (`Read`, `Grep`, `Glob` and their aliases; a Glob
+  whose first segment is a brace reads as the root) and every word the listed
+  tools take as a file, glued option values and `file://` included, and input
+  redirects. A word that names nothing on disk is not a file the command can
+  read and is not refused (a sed address, a `ravi` argument). A person narrowed
+  to chat grants reads under the same rule: a grant to run `cat` does not
+  cover the operator's files. Break-glass lifts it. Known false positives:
+  globs in arguments (`ls *.txt`) are refused even inside the workspace.
+- A relay or thread opened from such a turn is held too (`relayNarrowing`),
+  so it carries the same withheld programs and the same confinement.
+- Derived contexts inherit the hold through `inheritedTurnLimits`
+  (`permissions/source/lineage.ts`): the `deny_*` capabilities and the
+  `actorBreakGlassWithheld` and `actorAuthorizationMode` metadata.
 - Known residual risk: this is a policy over what the agent's tools are asked
   to do, not an operating-system boundary. Turns with no person (cron,
   trigger, heartbeat) and the operator's own turns keep their interpreters and

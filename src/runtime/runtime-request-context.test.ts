@@ -2644,7 +2644,8 @@ describe("runtime request context chat-scoped user overlay", () => {
 
     const strangerTurn = contextFor(stranger.id, chat);
     expect(strangerTurn.metadata?.ownerAuthority).toBeUndefined();
-    expect(canWithCapabilities(strangerTurn.capabilities, "execute", "executable", "git")).toBe(true);
+    // git runs programs its repository configuration names: withheld from a person who does not hold it.
+    expect(canWithCapabilities(strangerTurn.capabilities, "execute", "executable", "git")).toBe(false);
     expect(canWithCapabilities(strangerTurn.capabilities, "execute", "executable", "codex")).toBe(false);
     expect(canWithCapabilities(strangerTurn.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(strangerTurn.capabilities, "use", "tool", "WebSearch")).toBe(false);
@@ -2737,6 +2738,8 @@ describe("runtime request context chat-scoped user overlay", () => {
       "execute:executable:*",
       "execute:executable:bun",
       "execute:executable:node",
+      "execute:executable:git",
+      "execute:executable:xargs",
     ]);
 
     const ownerContext = contextFor(owner.id, chat);
@@ -2755,6 +2758,8 @@ describe("runtime request context chat-scoped user overlay", () => {
       "execute:executable:*",
       "execute:executable:bun",
       "execute:executable:node",
+      "execute:executable:git",
+      "execute:executable:xargs",
     ]);
     // Even an inform relay (not a work handoff) is capped at the caller's positive authority.
     expect(relayed.metadata?.relayNarrowing).toBe(true);
@@ -3119,7 +3124,16 @@ describe("verified human work handoffs", () => {
       label: "Interpreters",
       kind: "system",
       source: "permissions",
-      metadata: { permissions: { capabilities: ["execute:executable:bun", "execute:executable:node"] } },
+      metadata: {
+        permissions: {
+          capabilities: [
+            "execute:executable:bun",
+            "execute:executable:node",
+            "execute:executable:git",
+            "execute:executable:xargs",
+          ],
+        },
+      },
     });
   });
   afterEach(async () => {
@@ -3379,6 +3393,8 @@ describe("verified human work handoffs", () => {
       "execute:executable:*",
       "execute:executable:bun",
       "execute:executable:node",
+      "execute:executable:git",
+      "execute:executable:xargs",
     ]);
     const strangerThread = handoff(strangerTurn, "session.bootstrap", {}, originAgent);
     const heldBack = handoff(strangerThread, "session.return", {}, originAgent);

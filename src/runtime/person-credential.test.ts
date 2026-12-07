@@ -111,6 +111,8 @@ describe("person credentials", () => {
       "execute:executable:*",
       "execute:executable:bun",
       "execute:executable:node",
+      "execute:executable:git",
+      "execute:executable:xargs",
     ]);
     // Held: automation guards refuse what this turn would write with the agent's power.
     expect(isActorBreakGlassLimitedContext(turn)).toBe(true);

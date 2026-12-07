@@ -25,15 +25,21 @@
   "keeps the owner's break-glass"; `runtime-request-context.test.ts`,
   "never lets a person's turn in an ungoverned chat inherit the agent's
   break-glass").
-- A contact turn in an ungoverned chat MUST NOT run `bun` or `node` unless the
-  contact holds them, even when the agent holds them by name in its floor and
+- A contact turn in an ungoverned chat MUST NOT run a program that runs other
+  programs (`bun`, `node`, `git`, `xargs`, or an interpreter, shell or launcher
+  the agent holds by name) unless the contact holds it, even when the agent
   has no break-glass; the agent's own turn keeps them
-  (`held-turn-read-confinement.test.ts`, "arbitrary-code interpreters").
+  (`held-turn-read-confinement.test.ts`).
+- A person held below the agent MUST run only the listed tools with their
+  listed options; an option that starts or writes another program or file
+  (`rg --pre`, `sort --compress-program`/`-o`, `find -exec`/`-fprint`/`-delete`,
+  a sed `r`/`R`/`w`/`W`/`e` command or `w`/`e` flag) and a tool off the list
+  MUST be refused (`held-turn-read-confinement.test.ts`).
 - A person held below the agent, or narrowed to chat grants, MUST read only the
   session workspace and the session's own temp directory, through Bash and the
-  file tools; a dynamic argument, run-time path list, followed link or sed file
-  command MUST be refused, and the agent's own turn MUST NOT be confined by
-  this rule (`held-turn-read-confinement.test.ts`).
+  file tools; a dynamic argument, run-time path list or followed link MUST be
+  refused, and the agent's own turn MUST NOT be confined by this rule
+  (`held-turn-read-confinement.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
   contact grant (`permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary

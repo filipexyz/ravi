@@ -91,7 +91,37 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "rg --follow token .",
     "sed '1r /etc/hosts' notes.txt",
     "git --git-dir=/tmp/x log",
+    "git status",
     "ls ~",
+    // Tools on the list run only their listed options: nothing that starts or writes another program or file.
+    "rg --pre=sh x notes.txt",
+    "rg --pre sh x notes.txt",
+    "rg -z x notes.txt",
+    "rg --hostname-bin=sh x notes.txt",
+    "sort --compress-program=sh notes.txt",
+    "sort -o out.txt notes.txt",
+    "sort -T /tmp notes.txt",
+    "uniq notes.txt out.txt",
+    "date -f notes.txt",
+    "date -r OUTSIDE/secret.json",
+    "find . -fprint out.txt",
+    "find . -delete",
+    "find . -execdir cat {} +",
+    "sed -i s/a/b/ notes.txt",
+    "sed -f script.sed notes.txt",
+    "sed 's/ok/x/pw out.txt' notes.txt",
+    "sed 's/ok/x/ge' notes.txt",
+    "sed '1rOUTSIDE/secret.json' notes.txt",
+    "sed 'R OUTSIDE/secret.json' notes.txt",
+    "sed 'w out.txt' notes.txt",
+    "sed '1e id' notes.txt",
+    "sed -e p -e 'e id' notes.txt",
+    "sed 'e' notes.txt",
+    "sed '$!N;e' notes.txt",
+    "rg -fOUTSIDE/secret.json notes.txt",
+    "rg x file://OUTSIDE/secret.json",
+    "awk '{print}' notes.txt",
+    "tar -cf x.tar notes.txt",
   ];
   test.each(refused.map((cmd) => [cmd]))("refuses %s", (cmd) => {
     const decision = evaluateBashPermission(cmd.replaceAll("OUTSIDE", outsideDir), heldCtx());
@@ -105,8 +135,20 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "find . -name '*.txt'",
     "ls",
     "wc -l notes.txt",
-    "git status",
     "cat notes.txt > /dev/null",
+    "sed '/ok/d' notes.txt",
+    "sed -n '/a/,/b/p' notes.txt",
+    "sed -n -e '1,3p' -e '$=' notes.txt",
+    "sed 's|ok|OK|g;s/x/y/2' notes.txt",
+    "rg '/api' .",
+    "rg -in --glob '*.txt' ok",
+    "sort -t, -k2 -nr notes.txt",
+    "uniq -c notes.txt",
+    "date +%Y-%m-%d",
+    "find . -name '*.txt' -type f -maxdepth 2",
+    "head -n 5 notes.txt",
+    "ravi specs get '/reset'",
+    "cat /no/such/file/at/all",
     "ravi apps show sample",
   ];
   test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
@@ -179,5 +221,57 @@ describe("file-reading tools of a held person", () => {
     expect(deny("Read", { file_path: join(workspace, "notes.txt") })).toBeUndefined();
     expect(deny("Grep", { pattern: "ok" })).toBeUndefined();
     expect(deny("Glob", { pattern: "**/*.txt" })).toBeUndefined();
+  });
+});
+
+describe("program runners the agent holds by name are withheld from a person", () => {
+  test("python granted to the agent is withheld; a contact holding it keeps it", () => {
+    const agent = [...floor, { permission: "execute", objectType: "executable", objectId: "python3", source: "test" }];
+    expect(breakGlassDeniesForContact(agent, "c-person", []).map((d) => d.objectId)).toContain("python3");
+    const own = breakGlassDeniesForContact(agent, "c-person", [
+      { permission: "execute", objectType: "executable", objectId: "python3", source: "test" },
+    ]);
+    expect(own.map((d) => d.objectId)).not.toContain("python3");
+  });
+
+  test("git and xargs are withheld from the floor", () => {
+    const withheld = denies.map((d) => d.objectId);
+    expect(withheld).toContain("git");
+    expect(withheld).toContain("xargs");
+  });
+});
+
+describe("a Glob whose first segment is a brace cannot hide an absolute path", () => {
+  test("refused", () => {
+    const deny = providerFileReadDenial({
+      can: () => false,
+      agentId: "probe-agent",
+      targets: fileReadToolTargets("Glob", { pattern: "{/etc,x}/passwd" }),
+      cwd: workspace,
+      restrictToWorkspace: true,
+      sessionTempRoot: null,
+    });
+    expect(deny).toBeString();
+  });
+});
+
+describe("a held person runs only the tools on the list", () => {
+  test("an executable the agent holds by name but that is not on the list is refused", () => {
+    const ctx = heldCtx({
+      capabilities: withholdFromTurn(
+        [...floor, { permission: "execute", objectType: "executable", objectId: "curl", source: "test" }],
+        denies,
+      ),
+    });
+    expect(evaluateBashPermission("curl https://example.com", ctx).allowed).toBe(false);
+    // The agent's own turn keeps it.
+    expect(
+      evaluateBashPermission("curl https://example.com", {
+        agentId: "probe-agent",
+        kind: "agent-runtime",
+        capabilities: [...floor, { permission: "execute", objectType: "executable", objectId: "curl", source: "test" }],
+        cwd: workspace,
+      } as never).allowed,
+    ).toBe(true);
   });
 });

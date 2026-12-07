@@ -130,6 +130,8 @@ export function fileReadToolTargets(toolName: string, input: unknown): string[] 
     .map((value) => value.replace(/^file:\/\//, ""));
   const pattern = nativeName === "Glob" ? stringValue(record.pattern) : undefined;
   if (pattern) {
+    // A brace in the first segment can hold an absolute alternative (`{/etc,x}/...`): read as the root.
+    if (/^[^\\/]*\{/.test(pattern)) targets.push("/");
     const fixed = pattern.split(/[\\/]/);
     const cut = fixed.findIndex((segment) => GLOB_CHARS.test(segment));
     const prefix = (cut === -1 ? fixed : fixed.slice(0, cut)).join("/");

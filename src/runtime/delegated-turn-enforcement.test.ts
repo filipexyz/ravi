@@ -229,6 +229,8 @@ describe("delegated turn enforcement (end-to-end)", () => {
       "execute:executable:*",
       "execute:executable:bun",
       "execute:executable:node",
+      "execute:executable:git",
+      "execute:executable:xargs",
     ]);
   });
 
