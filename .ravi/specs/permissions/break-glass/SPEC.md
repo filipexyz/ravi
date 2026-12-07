@@ -51,11 +51,13 @@ carries it.
 - A narrow executable grant (`execute:executable:git*`, `execute:executable:curl`)
   is not break-glass.
 
-A named entry under a break-glass wildcard (`execute:executable:ssh`) is not
-break-glass and can be granted without the operator's approval, but a grant
-never writes it on an agent that already holds the wildcard: in a person's turn
-the explicit entry would pass the wildcard's hold, opening it to every person
-with no chat grant (`permissions/agent-identity`).
+A named executable (`execute:executable:ssh`) is not break-glass and can be
+granted without the operator's approval; a named admin entry
+(`admin:system:users`) is break-glass, like any `admin` on `system`. Either way,
+a grant never writes such a named entry on an agent that already holds the
+wildcard above it: in a person's turn the explicit entry would pass the
+wildcard's hold, opening it to every person with no chat grant
+(`permissions/agent-identity`).
 
 ## Rules
 

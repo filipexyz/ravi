@@ -319,7 +319,9 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
       : !result.changed
         ? "Agent runtime ceiling already includes this capability."
         : result.coveredByBreakGlass
-          ? "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it."
+          ? input.dryRun
+            ? "Will add the capability to the agent runtime ceiling explicitly; today only a break-glass wildcard covers it."
+            : "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it."
           : "Added capability to agent runtime ceiling.",
   };
 }

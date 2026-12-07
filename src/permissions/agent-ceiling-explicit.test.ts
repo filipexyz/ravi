@@ -92,6 +92,40 @@ describe("an ordinary capability only break-glass covered is written explicitly"
     );
   });
 
+  it("writes a different break-glass entry that only another break-glass wildcard covered", () => {
+    withBreakGlass(cap("admin", "system", "*"));
+    const result = runApprovedBreakGlassGrant("test fixture", () =>
+      ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "*") }),
+    );
+    expect(result.status).toBe("applied");
+    expect(ceilingKeys()).toEqual(expect.arrayContaining(["admin:system:*", "execute:executable:*"]));
+  });
+
+  it("a preview writes nothing, directly and through allow", () => {
+    withBreakGlass(cap("admin", "system", "*"));
+    const before = ceilingKeys();
+    const direct = ensureAgentCeilingCapability({
+      agentId: AGENT,
+      capability: cap("mutate", "apps", "run"),
+      dryRun: true,
+    });
+    expect(direct.status).toBe("applied");
+    expect(direct.message).toContain("Will add");
+    expect(ceilingKeys()).toEqual(before);
+    const payload = new PermissionsCommands().allow(
+      "apps-run",
+      `agent:${AGENT}`,
+      undefined,
+      "mutate:apps:run",
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    expect(payload.operations.find((op) => op.kind === "agent-profile")?.status).toBe("planned");
+    expect(ceilingKeys()).toEqual(before);
+  });
+
   it("does not duplicate the break-glass entry the agent already holds", () => {
     withBreakGlass(cap("admin", "system", "*"));
     const again = runApprovedBreakGlassGrant("test fixture", () =>
