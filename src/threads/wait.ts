@@ -323,29 +323,15 @@ export function readThreadWait(input: {
  * scanned every trigger for each of them). Discovery covers every wait kind, so a session whose only
  * wait is a decision or a background task is found too. Keyed by session key.
  */
-export function readThreadWaitsBatch(
-  now: number,
-  resolveKey: (replySession: string) => string | null,
-): Map<string, ThreadWait> {
-  const handoffByKey = new Map<string, ThreadWait>();
-  for (const handoff of listHandoffs()) {
-    // listHandoffs is oldest first: the latest one per thread wins, as in readThreadWait.
-    handoffByKey.set(handoff.childSessionKey, { kind: handoff.kind, ref: handoff.ref, since: handoff.createdAt });
-  }
-  const decisionByKey = new Map<string, ThreadWait>();
-  for (const decision of listDecisions(undefined, true)) {
-    if (decision.origin.type !== "thread" || !decision.origin.sessionKey) continue;
-    decisionByKey.set(decision.origin.sessionKey, { kind: "decision", ref: decision.id, since: decision.createdAt });
-  }
-  const followByReply = new Map<string, { name: string; createdAt: number }>();
-  for (const trigger of dbListTriggers({ enabledOnly: true })) {
-    if (!isGhFollowTriggerName(trigger.name) || trigger.replySession === undefined) continue;
-    const previous = followByReply.get(trigger.replySession);
-    if (!previous || trigger.createdAt > previous.createdAt) {
-      followByReply.set(trigger.replySession, { name: trigger.name, createdAt: trigger.createdAt });
-    }
-  }
-  const taskRows = getDb()
+export interface ThreadWaitBatchSources {
+  handoffs(): ReturnType<typeof listHandoffs>;
+  decisions(): ReturnType<typeof listDecisions>;
+  triggers(): ReturnType<typeof dbListTriggers>;
+  tasks(since: number): { session_key: string; task_id: unknown; started_at: number }[];
+}
+
+function readOpenBackgroundTasks(since: number): { session_key: string; task_id: unknown; started_at: number }[] {
+  return getDb()
     .prepare(`
     SELECT s.session_key AS session_key, json_extract(s.payload_json, '$.taskId') AS task_id, s.timestamp AS started_at
     FROM session_events s
@@ -359,11 +345,41 @@ export function readThreadWaitsBatch(
       )
     ORDER BY s.timestamp ASC
   `)
-    .all(now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS) as {
-    session_key: string;
-    task_id: unknown;
-    started_at: number;
-  }[];
+    .all(since) as { session_key: string; task_id: unknown; started_at: number }[];
+}
+
+/** The stores the batch reads; tests pass their own so they never depend on shared state. */
+export const defaultThreadWaitBatchSources: ThreadWaitBatchSources = {
+  handoffs: () => listHandoffs(),
+  decisions: () => listDecisions(undefined, true),
+  triggers: () => dbListTriggers({ enabledOnly: true }),
+  tasks: readOpenBackgroundTasks,
+};
+
+export function readThreadWaitsBatch(
+  now: number,
+  resolveKey: (replySession: string) => string | null,
+  sources: ThreadWaitBatchSources = defaultThreadWaitBatchSources,
+): Map<string, ThreadWait> {
+  const handoffByKey = new Map<string, ThreadWait>();
+  for (const handoff of sources.handoffs()) {
+    // listHandoffs is oldest first: the latest one per thread wins, as in readThreadWait.
+    handoffByKey.set(handoff.childSessionKey, { kind: handoff.kind, ref: handoff.ref, since: handoff.createdAt });
+  }
+  const decisionByKey = new Map<string, ThreadWait>();
+  for (const decision of sources.decisions()) {
+    if (decision.origin.type !== "thread" || !decision.origin.sessionKey) continue;
+    decisionByKey.set(decision.origin.sessionKey, { kind: "decision", ref: decision.id, since: decision.createdAt });
+  }
+  const followByReply = new Map<string, { name: string; createdAt: number }>();
+  for (const trigger of sources.triggers()) {
+    if (!isGhFollowTriggerName(trigger.name) || trigger.replySession === undefined) continue;
+    const previous = followByReply.get(trigger.replySession);
+    if (!previous || trigger.createdAt > previous.createdAt) {
+      followByReply.set(trigger.replySession, { name: trigger.name, createdAt: trigger.createdAt });
+    }
+  }
+  const taskRows = sources.tasks(now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS);
   const taskByKey = new Map<string, ThreadWait>();
   for (const row of taskRows) {
     taskByKey.set(row.session_key, {
