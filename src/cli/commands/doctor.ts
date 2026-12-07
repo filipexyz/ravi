@@ -99,7 +99,8 @@ import { dbListCronJobs } from "../../cron/cron-db.js";
 import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { resolveCronTarget, type CronTargetState } from "../../cron/target-resolver.js";
 import { resolveSession } from "../../router/sessions.js";
-import { inspectKnowledgeExposure, agentHasNoExec } from "../../knowledge/safety/exposure.js";
+import { inspectOutsideReachableExec, agentHasNoExec } from "../../knowledge/safety/exposure.js";
+import { redactDiagnosticText } from "../../utils/error-diagnostic.js";
 import { knowledgeSettings } from "../../knowledge/settings.js";
 import { resolveOwnerDirectTarget } from "../../knowledge/owner.js";
 import { codexKnowledgeParityHolds } from "../../permissions/codex-knowledge-parity.js";
@@ -330,7 +331,7 @@ type DoctorDeps = {
   /** Whether Omni's own database logs Omni's user in without a password. */
   probeOmniDatabaseAuth: () => Promise<OmniDbAuthReport>;
   inspectStateDirPermissions: typeof inspectStateDirPermissions;
-  inspectKnowledgeExposure: typeof inspectKnowledgeExposure;
+  inspectOutsideReachableExec: typeof inspectOutsideReachableExec;
   knowledgeSettings: typeof knowledgeSettings;
   resolveOwnerDirectTarget: () => ReturnType<typeof resolveOwnerDirectTarget>;
   agentHasNoExec: (agentId: string) => boolean;
@@ -449,7 +450,7 @@ const DEFAULT_DEPS: DoctorDeps = {
   probeNatsExposure: () => probeNatsExposure(resolveNatsUrl()),
   probeOmniDatabaseAuth: () => probeOmniDatabaseAuth(omniDatabaseUrlFromConfig(readOmniConfig())),
   inspectStateDirPermissions,
-  inspectKnowledgeExposure,
+  inspectOutsideReachableExec,
   knowledgeSettings,
   resolveOwnerDirectTarget: () => resolveOwnerDirectTarget(),
   agentHasNoExec: (agentId: string) => agentHasNoExec(agentId),
@@ -4377,7 +4378,7 @@ function readPackageVersion(): string | undefined {
 }
 
 const OUTSIDE_REACHABLE_EXEC_FIX_HINT =
-  "Make these agents chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes if outsiders should not be able to make them read local files or run code.";
+  "Make these agents chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes if outsiders should not be able to drive them: such an agent can read local files and run commands, and a full-access one can run them as the operator (including `ravi knowledge`).";
 
 /**
  * Agents people outside the org can reach and that can read local files or
@@ -4387,9 +4388,9 @@ const OUTSIDE_REACHABLE_EXEC_FIX_HINT =
  * reading what other sessions left on disk.
  */
 function buildOutsideReachableExecCheck(deps: DoctorDeps): LegacyDoctorCheck {
-  let report: ReturnType<typeof inspectKnowledgeExposure>;
+  let report: ReturnType<typeof inspectOutsideReachableExec>;
   try {
-    report = deps.inspectKnowledgeExposure({
+    report = deps.inspectOutsideReachableExec({
       listAgents: deps.dbListAgents,
       listInstances: deps.dbListInstances,
       listRoutes: deps.dbListRoutes,
@@ -4402,7 +4403,10 @@ function buildOutsideReachableExecCheck(deps: DoctorDeps): LegacyDoctorCheck {
       status: "warn",
       summary: "cannot read agents, instances and routes, so outside-reachable agents are unknown",
       fixHint: OUTSIDE_REACHABLE_EXEC_FIX_HINT,
-      data: { reason: "exposure_unavailable", cause: error instanceof Error ? error.message : String(error) },
+      data: {
+        reason: "exposure_unavailable",
+        cause: redactDiagnosticText(error instanceof Error ? error.message : String(error)),
+      },
     };
   }
   if (!report.ok) {
@@ -4411,7 +4415,7 @@ function buildOutsideReachableExecCheck(deps: DoctorDeps): LegacyDoctorCheck {
       domain: "permissions",
       title: "Outside-reachable agents that run code",
       status: "warn",
-      summary: `${report.offenders.length} agent(s) reachable from outside the org can read files or run code`,
+      summary: `${report.offenders.length} agent(s) reachable from outside the org can read files or run code (a full-access one can run commands as the operator)`,
       details: report.offenders.map(
         (offender) => `agent:${offender.agentId} (${offender.profile}): ${offender.reasons.join("; ")}`,
       ),

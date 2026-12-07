@@ -45,7 +45,7 @@ Knowledge answers only the operator's own turns:
 
 Every other turn (a group, a contact's DM, a heartbeat, a trigger, another agent) exits 3 with `KNOWLEDGE_TURN_NOT_OPERATOR`, and the agent tells the person to ask in private.
 
-Other agents never block the operator: an agent that people outside the organization can reach (through an open instance, a route, or an enabled trigger on mail, inbound interactions, the Console inbox, watches, webhooks or a custom topic) and that can read files or run code shows up in `ravi doctor` as the warning `permissions.outside_reachable_exec`. It does not turn Knowledge off. Make such an agent `chat-only` (`ravi agents permissions <id> chat-only`) or close its outside routes if outsiders should not be able to drive it.
+Other agents never block the operator: an agent that people outside the organization can reach (through an open instance, a route, or an enabled trigger on mail, inbound interactions, the Console inbox, watches, webhooks or a custom topic) and that can read files or run code shows up in `ravi doctor` as the warning `permissions.outside_reachable_exec`. It does not turn Knowledge off. A full-access agent fired by outside content (a mail or webhook trigger) can be prompt-injected into running commands as the operator, `ravi knowledge` included, so treat that warning as a real exposure. Make such an agent `chat-only` (`ravi agents permissions <id> chat-only`) or close its outside routes if outsiders should not be able to drive it.
 
 ### The agent grant
 

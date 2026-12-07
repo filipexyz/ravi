@@ -58,7 +58,7 @@ describe("assertKnowledgeAllowed", () => {
     // Any read of the installation-wide exposure report would be an
     // installation-wide gate: the operator must not depend on other agents.
     let read = 0;
-    const spy = spyOn(exposure, "inspectKnowledgeExposure").mockImplementation(() => {
+    const spy = spyOn(exposure, "inspectOutsideReachableExec").mockImplementation(() => {
       read += 1;
       return {
         ok: false,
@@ -77,7 +77,7 @@ describe("assertKnowledgeAllowed", () => {
   });
 
   it("does not need the exposure report to be readable", () => {
-    const spy = spyOn(exposure, "inspectKnowledgeExposure").mockImplementation(() => {
+    const spy = spyOn(exposure, "inspectOutsideReachableExec").mockImplementation(() => {
       throw new Error("db locked");
     });
     spies.push(spy);

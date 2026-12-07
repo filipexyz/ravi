@@ -16,17 +16,21 @@ import type { AgentConfig, RouteConfig } from "../../router/types.js";
 import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { OWNER_CONTACT_TAG } from "../owner.js";
 
-export type KnowledgeExposureOffender = { agentId: string; profile: string; reasons: string[] };
-export type KnowledgeExposureReport = { ok: boolean; offenders: KnowledgeExposureOffender[]; checkedAgents: number };
+export type OutsideReachableExecOffender = { agentId: string; profile: string; reasons: string[] };
+export type OutsideReachableExecReport = {
+  ok: boolean;
+  offenders: OutsideReachableExecOffender[];
+  checkedAgents: number;
+};
 
-export type KnowledgeExposureTrigger = { id: string; agentId?: string; topic: string; enabled: boolean };
+export type OutsideReachableExecTrigger = { id: string; agentId?: string; topic: string; enabled: boolean };
 
-export interface KnowledgeExposureDeps {
+export interface OutsideReachableExecDeps {
   listAgents?: () => AgentConfig[];
   listInstances?: () => InstanceConfig[];
   listRoutes?: () => RouteConfig[];
   /** Triggers as `{agentId, topic, enabled}`; a missing agentId means the default agent. */
-  listTriggers?: () => KnowledgeExposureTrigger[];
+  listTriggers?: () => OutsideReachableExecTrigger[];
   defaultAgentId?: () => string;
   isLinkedContact?: (contactId: string) => boolean;
   /** The contact a DM route pattern names, with its tags; null when unknown. */
@@ -86,7 +90,7 @@ export function triggerTopicCarriesOutsideContent(topic: string): boolean {
 
 type Profile = "bootstrap" | "chat-only" | "explicit-only" | "full-access";
 
-export function inspectKnowledgeExposure(deps: KnowledgeExposureDeps = {}): KnowledgeExposureReport {
+export function inspectOutsideReachableExec(deps: OutsideReachableExecDeps = {}): OutsideReachableExecReport {
   const agents = (deps.listAgents ?? dbListAgents)();
   const allInstances = (deps.listInstances ?? dbListInstances)();
   const live = (instance: InstanceConfig) => instance.enabled !== false && !instance.deletedAt;
@@ -98,7 +102,7 @@ export function inspectKnowledgeExposure(deps: KnowledgeExposureDeps = {}): Know
   const triggers = (deps.listTriggers ?? dbListTriggers)().filter((trigger) => trigger.enabled);
   const defaultAgent = (deps.defaultAgentId ?? getDefaultAgentId)();
 
-  const offenders: KnowledgeExposureOffender[] = [];
+  const offenders: OutsideReachableExecOffender[] = [];
   for (const agent of agents) {
     const reach = [
       ...reachabilityReasons(agent.id, instances, routes, disabledAccounts, isLinked, contactForPattern),
@@ -172,7 +176,7 @@ function reachabilityReasons(
 
 function triggerReachabilityReasons(
   agentId: string,
-  triggers: KnowledgeExposureTrigger[],
+  triggers: OutsideReachableExecTrigger[],
   defaultAgent: string,
 ): string[] {
   const reasons: string[] = [];

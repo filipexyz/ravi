@@ -257,7 +257,7 @@ function makeHealthyDeps() {
     probeNatsExposure: async () => natsReport(),
     probeOmniDatabaseAuth: async () => omniDbReport(),
     inspectStateDirPermissions: (path: string) => stateDirPermissions(path),
-    inspectKnowledgeExposure: () => ({ ok: true, offenders: [], checkedAgents: 2 }),
+    inspectOutsideReachableExec: () => ({ ok: true, offenders: [], checkedAgents: 2 }),
     knowledgeSettings: () => knowledgeSettingsFixture(),
     resolveOwnerDirectTarget: () => ({
       channel: "whatsapp",
@@ -1320,7 +1320,7 @@ describe("runDoctor", () => {
     it("warns (never fails) about an outside-reachable agent that runs code", () => {
       const report = inspectDoctor({
         ...makeHealthyDeps(),
-        inspectKnowledgeExposure: () => ({
+        inspectOutsideReachableExec: () => ({
           ok: false,
           checkedAgents: 2,
           offenders: [
@@ -1337,6 +1337,25 @@ describe("runDoctor", () => {
       expect(finding?.fixHint).toContain("chat-only");
       expect(JSON.stringify(finding?.evidence)).toContain("agent:main");
       expect(report.checks.some((check) => check.id === "permissions.knowledge_exposure")).toBe(false);
+      expect(report.summary.errors).toBe(0);
+    });
+
+    it("warns with a redacted cause when agents, instances or routes cannot be read", () => {
+      const token = ["fixture", "token"].join("-");
+      const report = inspectDoctor({
+        ...makeHealthyDeps(),
+        inspectOutsideReachableExec: () => {
+          throw new Error(`db locked at https://user:pw@db.example.test/x?token=${token}`);
+        },
+      } as any);
+      const { exposure } = knowledgeChecks(report);
+      expect(exposure?.severity).toBe("warn");
+      expect(JSON.stringify(report)).toContain("cannot read agents, instances and routes");
+      const serialized = JSON.stringify(report);
+      expect(serialized).toContain("exposure_unavailable");
+      expect(serialized).toContain("db locked");
+      expect(serialized).not.toContain(token);
+      expect(serialized).not.toContain("user:pw");
       expect(report.summary.errors).toBe(0);
     });
 

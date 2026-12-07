@@ -11,13 +11,13 @@ normative: false
 
 ## Enable for an agent
 
-1. Make sure no outsider-reachable agent can read files:
+1. Review agents outsiders can reach (optional, does not block Knowledge):
 
    ```bash
    ravi doctor --json
    ```
 
-   `permissions.outside_reachable_exec` is a warning, not a Knowledge blocker: it lists agents outsiders can reach that can read files or run code. Make them chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes if outsiders should not be able to drive them.
+   `permissions.outside_reachable_exec` is a warning, not a Knowledge blocker: it lists agents outsiders can reach that can read files or run code; a full-access one, prompt-injected through an outside-content trigger, can run commands as the operator, `ravi knowledge` included. Make them chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes if outsiders should not be able to drive them.
 
 2. Grant the agent Knowledge:
 
