@@ -20,8 +20,8 @@ const cap = (permission: string, objectType: string, objectId: string): ContextC
   objectId,
 });
 const ceilingKeys = () =>
-  (getAgentRuntimePermissionsConfigFromDefaults(dbGetAgent(AGENT)?.defaults)?.capabilities ?? []).map(
-    (c: ContextCapability) => `${c.permission}:${c.objectType}:${c.objectId}`,
+  (getAgentRuntimePermissionsConfigFromDefaults(dbGetAgent(AGENT)?.defaults)?.capabilities ?? []).map((c) =>
+    typeof c === "string" ? c : `${c.permission}:${c.objectType}:${c.objectId}`,
   );
 
 describe("an agent grant is written even when a break-glass wildcard already covers it", () => {
