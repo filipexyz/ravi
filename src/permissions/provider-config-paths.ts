@@ -107,6 +107,37 @@ export function fileWriteToolTargets(toolName: string, input: unknown): string[]
   return targets;
 }
 
+const FILE_READ_TOOLS = new Set(["Read", "Glob", "Grep", "LSP"]);
+const GLOB_CHARS = /[*?[{]/;
+
+/** Whether a tool call reads files by path (Read, Glob, Grep, LSP, by native name). */
+export function isFileReadTool(toolName: string): boolean {
+  return FILE_READ_TOOLS.has(normalizeRuntimeBuiltinToolName(toolName) ?? toolName);
+}
+
+/**
+ * The paths a file-reading tool call would read, by the input shapes the
+ * providers use. A tool with no path reads from its working directory (`"."`).
+ * A glob pattern counts by its fixed prefix: `~/.x/**` reads under `~/.x`.
+ */
+export function fileReadToolTargets(toolName: string, input: unknown): string[] {
+  const nativeName = normalizeRuntimeBuiltinToolName(toolName) ?? toolName;
+  if (!FILE_READ_TOOLS.has(nativeName)) return [];
+  const record = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const targets = [record.file_path, record.notebook_path, record.path, record.filePath, record.uri]
+    .map(stringValue)
+    .filter((value): value is string => Boolean(value))
+    .map((value) => value.replace(/^file:\/\//, ""));
+  const pattern = nativeName === "Glob" ? stringValue(record.pattern) : undefined;
+  if (pattern) {
+    const fixed = pattern.split(/[\\/]/);
+    const cut = fixed.findIndex((segment) => GLOB_CHARS.test(segment));
+    const prefix = (cut === -1 ? fixed : fixed.slice(0, cut)).join("/");
+    targets.push(prefix === "" ? (pattern.startsWith("/") ? "/" : ".") : prefix);
+  }
+  return targets.length > 0 ? targets : ["."];
+}
+
 type CanCheck = (permission: string, objectType: string, objectId: string) => boolean;
 
 export function contextCan(context: CapabilityContextLike | undefined): CanCheck {

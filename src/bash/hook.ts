@@ -23,6 +23,7 @@ import {
   type ShellOutputRedirect,
 } from "./parser.js";
 import { collectShellLevels, type ShellLevel } from "./shell-structure.js";
+import type { AnalyzedCommand } from "./types.js";
 import { checkExecutablePath, isInterpreterName, isShellName } from "./executable-path.js";
 import { logger } from "../utils/logger.js";
 import { getScopeContext } from "../permissions/scope.js";
@@ -37,8 +38,15 @@ import { isWithheldByDeny } from "../permissions/capability-snapshot.js";
 import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
-import { fileWriteToolTargets, providerConfigWriteDenial } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassLimitedContext } from "../permissions/source/hold.js";
+import {
+  fileReadToolTargets,
+  fileWriteToolTargets,
+  isFileReadTool,
+  providerConfigWriteDenial,
+  providerFileReadDenial,
+  sessionTempRoot,
+} from "../permissions/provider-config-paths.js";
+import { isActorBreakGlassLimitedContext, readsConfinedToWorkspace } from "../permissions/source/hold.js";
 import {
   carriesOwnerAuthority,
   hasTurnCapabilityNarrowing,
@@ -1045,6 +1053,20 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     };
   }
 
+  // A person's turn held below the agent reads like it writes: only the session workspace and the session's own temp
+  // directory. The agent's operating-system user reaches the operator's files; the person who asked does not.
+  if (readsConfinedToWorkspace(ctx)) {
+    const readDenial = heldTurnReadDenial(commands, levels, ctx);
+    if (readDenial) {
+      return {
+        allowed: false,
+        reason: readDenial,
+        blockType: "bash_held_read_outside_workspace",
+        deniedCapabilities: [{ relation: "execute", objectType: "executable", objectId: "*" }],
+      };
+    }
+  }
+
   for (const exec of parsed.executables) {
     if (BUILTIN_EXECUTABLES.has(exec)) continue;
 
@@ -1077,6 +1099,118 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
  * substitution writes a file too. Nested levels start in the outer working
  * directory, so a directory change anywhere makes their targets unknowable.
  */
+
+const URL_WORD = /^[a-z][a-z0-9+.-]*:\/\//i;
+const DEVICE_READS = new Set(["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero", "/dev/urandom"]);
+/** Arguments that make a command read a list of other paths, or follow links, at run time. */
+const HELD_DYNAMIC_READ_FLAGS: Record<string, RegExp> = {
+  find: /^-(?:exec|execdir|ok|okdir|L|H|follow|files0-from|fprint\w*|fls)$/,
+  rg: /^(?:-L|--follow|--files-from(?:=.*)?|--ignore-file(?:=.*)?)$/,
+  ls: /^-[A-Za-z]*L[A-Za-z]*$/,
+  wc: /^--files0-from(?:=.*)?$/,
+  sort: /^--files0-from(?:=.*)?$/,
+};
+/** A sed script command that reads, writes or runs another file or program (`r`, `R`, `w`, `W`, `e`). */
+const SED_FILE_OR_EXEC = /(?:^|[;{}\n!]|\d|\$|\/)\s*[rRwWe](?:\s|$)/;
+
+/**
+ * Input redirections (`< file`, `0< file`) of one shell level. Here-documents and
+ * here-strings (`<<`, `<<<`), process substitutions (`<(`) and duplications (`<&`) are
+ * not file reads. A target the analyzer cannot read literally is reported as `null`.
+ */
+function inputRedirectTargets(text: string): Array<string | null> {
+  const targets: Array<string | null> = [];
+  const pattern = /(?:^|[^<>&\d])\d*<(?![<(&>])\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g;
+  for (const match of text.matchAll(pattern)) {
+    const raw = match[1] ?? "";
+    if (raw.startsWith("'") || raw.startsWith('"')) {
+      const inner = raw.slice(1, -1);
+      targets.push(raw.startsWith('"') && /[$`\\]/.test(inner) ? null : inner);
+    } else {
+      targets.push(/[$`*?[{\\]/.test(raw) ? null : raw);
+    }
+  }
+  return targets;
+}
+
+/** A word the shell hands a program that may name a file: anything but options, URLs and plain flags. */
+function pathCandidates(word: string): string[] {
+  if (URL_WORD.test(word)) return [];
+  if (word.startsWith("-")) {
+    const eq = word.indexOf("=");
+    if (eq === -1) return [];
+    const value = word.slice(eq + 1);
+    return value && !URL_WORD.test(value) ? [value] : [];
+  }
+  return [word];
+}
+
+/**
+ * Why a held person's command would read outside the session workspace, or undefined. Every argument
+ * is taken as a possible path (`s/a/b/` resolves inside the workspace and passes); a dynamic argument,
+ * one read at run time (xargs, `find -exec`, `--files0-from`), a followed link or a sed script that opens
+ * another file cannot be checked and is refused.
+ */
+function heldTurnReadDenial(
+  commands: AnalyzedCommand[],
+  levels: ShellLevel[],
+  ctx: BashPermissionContext,
+): string | undefined {
+  const who = `Permission denied: agent:${ctx.agentId ?? "unknown"} cannot read`;
+  const tempRoot = sessionTempRoot(ctx.sessionKey);
+  const can = (permission: string, objectType: string, objectId: string) =>
+    canWithBashContext(ctx, permission, objectType, objectId);
+  const outside = (target: string): string | undefined => {
+    if (DEVICE_READS.has(target)) return undefined;
+    return providerFileReadDenial({
+      can,
+      agentId: ctx.agentId,
+      targets: [target],
+      cwd: ctx.cwd,
+      restrictToWorkspace: true,
+      sessionTempRoot: tempRoot,
+    });
+  };
+  for (const analyzed of commands) {
+    if (analyzed.openArgs) {
+      return `${who} files whose names ${analyzed.launcher ?? analyzed.name} reads at run time for the person who asked; name the files in the session workspace`;
+    }
+    if (
+      ["cd", "pushd"].includes(analyzed.name) &&
+      analyzed.argv.filter((word) => word !== null && !word.startsWith("-")).length === 0
+    ) {
+      return `${who} outside the session workspace for the person who asked (${analyzed.name} without a directory goes home)`;
+    }
+    if (analyzed.name === "popd") return `${who} outside the session workspace for the person who asked (popd)`;
+    const flags = HELD_DYNAMIC_READ_FLAGS[analyzed.name];
+    for (const word of analyzed.argv) {
+      if (word === null) {
+        return `${who} through an argument the shell expands at run time (a variable, glob or substitution) for the person who asked; write the path literally, inside the session workspace`;
+      }
+      if (flags?.test(word)) {
+        return `${who} through ${analyzed.name} ${word} for the person who asked: it follows links or reads other paths at run time`;
+      }
+      if (analyzed.name === "sed" && SED_FILE_OR_EXEC.test(word)) {
+        return `${who} or write other files through a sed script (r, R, w, W, e) for the person who asked`;
+      }
+      for (const candidate of pathCandidates(word)) {
+        const denial = outside(candidate);
+        if (denial) return denial;
+      }
+    }
+  }
+  for (const level of levels) {
+    for (const target of inputRedirectTargets(level.text)) {
+      if (target === null) {
+        return `${who} through an input redirect the shell expands at run time for the person who asked; write the path literally, inside the session workspace`;
+      }
+      const denial = outside(target);
+      if (denial) return denial;
+    }
+  }
+  return undefined;
+}
+
 function analyzeRedirectsAcrossLevels(
   levels: ShellLevel[],
   cwd: string | undefined,
@@ -1540,6 +1674,34 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
           permissionDecisionReason: configWriteDenial,
         },
       };
+    }
+
+    if (readsConfinedToWorkspace(bashContext) && isFileReadTool(toolName)) {
+      const readDenial = providerFileReadDenial({
+        can: (permission, objectType, objectId) => canWithBashContext(bashContext, permission, objectType, objectId),
+        agentId,
+        targets: fileReadToolTargets(toolName, input.tool_input),
+        cwd: input.cwd,
+        restrictToWorkspace: true,
+        sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
+      });
+      if (readDenial) {
+        log.warn("Tool blocked: held read outside the workspace", { agentId, tool: toolName });
+        emitPermissionDeniedAudit({
+          type: "tool",
+          agentId,
+          denied: `tool:${toolName}`,
+          reason: readDenial,
+          blockType: "tool_held_read_outside_workspace",
+        });
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: readDenial,
+          },
+        };
+      }
     }
 
     return {};

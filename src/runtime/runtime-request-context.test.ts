@@ -2430,9 +2430,12 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(chained.capabilities).toEqual([]);
     expect(chained.metadata).toMatchObject({ relayNarrowing: true, relayCallerContactId: ana.id });
 
+    // Ana's turn in the ungoverned chat holds the agent minus its interpreters, so her relay is narrowed to
+    // that: the other executables stay, bun does not.
     const plain = relayFor(plainCaller);
-    expect(plain.metadata?.relayNarrowing).toBeUndefined();
+    expect(plain.metadata?.relayNarrowing).toBe(true);
     expect(canWithCapabilities(plain.capabilities, "execute", "executable", "curl")).toBe(true);
+    expect(canWithCapabilities(plain.capabilities, "execute", "executable", "bun")).toBe(false);
     expect(dbGetContext(plainCaller.contextId)?.metadata?.permissionProfileRevokedAt).toBeUndefined();
   });
 
@@ -2729,7 +2732,12 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(canWithCapabilities(strangerContext.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(strangerContext.capabilities, "execute", "executable", "rm")).toBe(false);
     expect(canWithCapabilities(strangerContext.capabilities, "mutate", "image", "generate")).toBe(true);
-    expect(strangerContext.metadata?.actorBreakGlassWithheld).toEqual(["admin:system:*", "execute:executable:*"]);
+    expect(strangerContext.metadata?.actorBreakGlassWithheld).toEqual([
+      "admin:system:*",
+      "execute:executable:*",
+      "execute:executable:bun",
+      "execute:executable:node",
+    ]);
 
     const ownerContext = contextFor(owner.id, chat);
     expect(canWithCapabilities(ownerContext.capabilities, "admin", "system", "*")).toBe(true);
@@ -2742,7 +2750,12 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(canWithCapabilities(relayed.capabilities, "mutate", "image", "generate")).toBe(true);
     expect(canWithCapabilities(relayed.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(relayed.capabilities, "execute", "executable", "rm")).toBe(false);
-    expect(relayed.metadata?.actorBreakGlassWithheld).toEqual(["admin:system:*", "execute:executable:*"]);
+    expect(relayed.metadata?.actorBreakGlassWithheld).toEqual([
+      "admin:system:*",
+      "execute:executable:*",
+      "execute:executable:bun",
+      "execute:executable:node",
+    ]);
     // Even an inform relay (not a work handoff) is capped at the caller's positive authority.
     expect(relayed.metadata?.relayNarrowing).toBe(true);
 
@@ -3099,6 +3112,15 @@ describe("verified human work handoffs", () => {
     sequence = 0;
     dbCreateAgent(originAgent);
     dbCreateAgent(workerAgent);
+    // The requester holds the agent's interpreters, so a person's turn here carries the agent's
+    // whole authority unless a test narrows it: these tests are about lineage, not about the floor.
+    dbCreateTagDefinition({
+      slug: "permission-interpreters",
+      label: "Interpreters",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["execute:executable:bun", "execute:executable:node"] } },
+    });
   });
   afterEach(async () => {
     await cleanupIsolatedRaviState(handoffState);
@@ -3122,7 +3144,7 @@ describe("verified human work handoffs", () => {
   }
 
   function humanTurn(phone = "5511900098001") {
-    const contact = createContact({ phone, name: "Requester" });
+    const contact = createContact({ phone, name: "Requester", tags: ["permission-interpreters"], status: "allowed" });
     const prompt = promptForContact(contact.id, "Read the project database in a new work thread");
     const caller = runtimeFor(prompt);
     return { contact, caller, prompt };
@@ -3352,7 +3374,12 @@ describe("verified human work handoffs", () => {
     // names the relay instead of anyone's chat permissions.
     const stranger = createContact({ phone: "5511900098102", name: "Stranger" });
     const strangerTurn = runtimeFor(promptForContact(stranger.id, "Plan it in a thread"), originAgent, "stranger-dm");
-    expect(strangerTurn.metadata?.actorBreakGlassWithheld).toEqual(["admin:system:*", "execute:executable:*"]);
+    expect(strangerTurn.metadata?.actorBreakGlassWithheld).toEqual([
+      "admin:system:*",
+      "execute:executable:*",
+      "execute:executable:bun",
+      "execute:executable:node",
+    ]);
     const strangerThread = handoff(strangerTurn, "session.bootstrap", {}, originAgent);
     const heldBack = handoff(strangerThread, "session.return", {}, originAgent);
     expect(heldBack.metadata?.relayCallerUnrestricted).toBeUndefined();

@@ -59,11 +59,15 @@ import { isLibraryPluginSkillAllowedForTurn } from "../library/session-plugins.j
 import { isOperatorOwnTurn } from "../library/turn.js";
 import {
   contextCan,
+  fileReadToolTargets,
   fileWriteToolTargets,
+  isFileReadTool,
   isFileWriteTool,
   providerConfigWriteDenial,
+  providerFileReadDenial,
+  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassLimitedContext } from "../permissions/source/hold.js";
+import { isActorBreakGlassLimitedContext, readsConfinedToWorkspace } from "../permissions/source/hold.js";
 import {
   commandLineRunsSkillRemediation,
   extractRequestedSkillsFromCommandLine,
@@ -1033,6 +1037,29 @@ async function authorizeRuntimeToolUse(
       detail: { toolName: request.toolName },
     });
     return { approved: false, reason: configWriteDenial };
+  }
+
+  // Reads of a person held below the agent (or narrowed to chat grants) stay in the session workspace, as in the
+  // Claude tool hook: a provider's file-reading tool runs as the agent's operating-system user.
+  if (readsConfinedToWorkspace(options.context) && isFileReadTool(request.toolName)) {
+    const readDenial = providerFileReadDenial({
+      can: contextCan(options.context),
+      agentId: options.agentId,
+      targets: fileReadToolTargets(request.toolName, request.input),
+      cwd: options.cwd,
+      restrictToWorkspace: true,
+      sessionTempRoot: sessionTempRoot(options.context.sessionKey),
+    });
+    if (readDenial) {
+      emitRuntimePolicyDenied(options, {
+        type: "tool",
+        denied: `tool:${request.toolName}`,
+        reason: readDenial,
+        blockType: "runtime_held_read_outside_workspace",
+        detail: { toolName: request.toolName },
+      });
+      return { approved: false, reason: readDenial };
+    }
   }
 
   const deniedToolSkill = extractRequestedSkillsFromToolCall(request.toolName, request.input).find(

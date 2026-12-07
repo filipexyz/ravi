@@ -2,10 +2,16 @@
   "no-grant-ungoverned-chat": {
     "capabilities": [
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
         "objectId": "bun",
-        "source": "effective"
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
@@ -53,12 +59,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -354,6 +354,10 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "execute:executable:bun",
+        "execute:executable:node"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
       "turnCapabilityCount": 0,
@@ -496,10 +500,16 @@
   "blocked-contact": {
     "capabilities": [
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
         "objectId": "bun",
-        "source": "effective"
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
@@ -547,12 +557,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -848,6 +852,10 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "execute:executable:bun",
+        "execute:executable:node"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
       "turnCapabilityCount": 0,
@@ -857,10 +865,16 @@
   "unknown-contact-id": {
     "capabilities": [
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
         "objectId": "bun",
-        "source": "effective"
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
@@ -908,12 +922,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -1209,6 +1217,10 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "execute:executable:bun",
+        "execute:executable:node"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
       "turnCapabilityCount": 0,
@@ -1586,10 +1598,16 @@
   "with-task-barrier": {
     "capabilities": [
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
         "objectId": "bun",
-        "source": "effective"
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
@@ -1637,12 +1655,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -1959,6 +1971,10 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 52,
+      "actorBreakGlassWithheld": [
+        "execute:executable:bun",
+        "execute:executable:node"
+      ],
       "taskSelfCapabilityCount": 2,
       "taskSelfTaskId": "<task>",
       "actorCapabilityCount": 0,
@@ -1988,15 +2004,21 @@
         "source": "actor-break-glass"
       },
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
-        "objectId": "*",
-        "source": "effective"
+        "objectId": "bun",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
         "objectType": "executable",
-        "objectId": "bun",
+        "objectId": "*",
         "source": "effective"
       },
       {
@@ -2039,12 +2061,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -2342,7 +2358,9 @@
       "agentIdentityCapabilityCount": 51,
       "actorBreakGlassWithheld": [
         "admin:system:*",
-        "execute:executable:*"
+        "execute:executable:*",
+        "execute:executable:bun",
+        "execute:executable:node"
       ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,

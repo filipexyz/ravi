@@ -67,6 +67,19 @@ export function isTurnHeldBelowAgent(context: ActorLimitContextLike | null | und
   return isActorBreakGlassLimitedContext(context) || isRelayHeldBelowAgent(context.metadata);
 }
 
+/** `USER_OVERLAY_AUTHORIZATION_MODE` of the contact-policy provider (no imports here); pinned by test. */
+export const CHAT_GRANTS_AUTHORIZATION_MODE = "user-overlay";
+
+/**
+ * Whether a turn reads only from the session workspace (and the session's own temp directory): a person held below
+ * the agent, a held relay, or a person narrowed to their chat grants. A grant to read a file never covers the
+ * operator's files; break-glass, checked by the denial itself, does.
+ */
+export function readsConfinedToWorkspace(context: ActorLimitContextLike | null | undefined): boolean {
+  if (!context) return false;
+  return isTurnHeldBelowAgent(context) || context.metadata?.actorAuthorizationMode === CHAT_GRANTS_AUTHORIZATION_MODE;
+}
+
 /**
  * Why a turn may not write automation that runs later as the executor agent,
  * and the fixed advice for each cause. Pure, no imports: the daemon's guard

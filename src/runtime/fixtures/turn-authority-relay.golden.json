@@ -2,10 +2,16 @@
   "relay-of-a-person-in-an-ungoverned-chat": {
     "capabilities": [
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
         "objectId": "bun",
-        "source": "effective"
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
@@ -53,12 +59,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -370,11 +370,306 @@
       "agentIdentityPrincipal": "agent_identity:relay-golden-agent:workspace:default",
       "agentIdentityCompartment": "workspace:default",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "execute:executable:bun",
+        "execute:executable:node"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
-      "turnCapabilityCount": 0,
+      "turnCapabilityCount": 48,
+      "turnCapabilities": [
+        {
+          "permission": "use",
+          "objectType": "tool",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "use",
+          "objectType": "toolgroup",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "context",
+          "objectId": "codex-bash-hook",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "sessions",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "tasks",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "specs",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "skills",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "self",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "doctor",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "group",
+          "objectId": "identity",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.views",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.views",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.views",
+          "objectId": "query",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.charts",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.charts",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "bases.charts",
+          "objectId": "data",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "show",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "explain",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "signals",
+          "objectId": "budget",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "signals",
+          "objectId": "raise",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "signals",
+          "objectId": "ack",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "mcp.tools",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "mcp.tools",
+          "objectId": "call",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "mcp.skills",
+          "objectId": "read",
+          "source": "effective"
+        },
+        {
+          "permission": "read",
+          "objectType": "mcp.calls",
+          "objectId": "list",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "mcp.calls",
+          "objectId": "cancel",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "cat",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "date",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "find",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "git",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "head",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "ls",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "nl",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "pwd",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "ravi",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "rg",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "sed",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "sort",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "tail",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "uniq",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "wc",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "xargs",
+          "source": "effective"
+        },
+        {
+          "permission": "read_own_contacts",
+          "objectType": "system",
+          "objectId": "*",
+          "source": "effective"
+        },
+        {
+          "permission": "mutate",
+          "objectType": "image",
+          "objectId": "generate",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "curl",
+          "source": "effective"
+        }
+      ],
+      "relayNarrowing": true,
       "relayCallerContactId": "<contact>",
-      "effectiveCapabilityCount": 50,
+      "effectiveCapabilityCount": 48,
       "approvalSource": {
         "channel": "whatsapp",
         "accountId": "main",
@@ -1859,15 +2154,21 @@
         "source": "actor-break-glass"
       },
       {
-        "permission": "execute",
+        "permission": "deny_execute",
         "objectType": "executable",
-        "objectId": "*",
-        "source": "effective"
+        "objectId": "bun",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_execute",
+        "objectType": "executable",
+        "objectId": "node",
+        "source": "actor-break-glass"
       },
       {
         "permission": "execute",
         "objectType": "executable",
-        "objectId": "bun",
+        "objectId": "*",
         "source": "effective"
       },
       {
@@ -1910,12 +2211,6 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
-        "source": "effective"
-      },
-      {
-        "permission": "execute",
-        "objectType": "executable",
-        "objectId": "node",
         "source": "effective"
       },
       {
@@ -2229,11 +2524,13 @@
       "agentIdentityCapabilityCount": 51,
       "actorBreakGlassWithheld": [
         "admin:system:*",
-        "execute:executable:*"
+        "execute:executable:*",
+        "execute:executable:bun",
+        "execute:executable:node"
       ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
-      "turnCapabilityCount": 51,
+      "turnCapabilityCount": 49,
       "turnCapabilities": [
         {
           "permission": "use",
@@ -2407,18 +2704,6 @@
           "permission": "mutate",
           "objectType": "mcp.calls",
           "objectId": "cancel",
-          "source": "effective"
-        },
-        {
-          "permission": "execute",
-          "objectType": "executable",
-          "objectId": "bun",
-          "source": "effective"
-        },
-        {
-          "permission": "execute",
-          "objectType": "executable",
-          "objectId": "node",
           "source": "effective"
         },
         {

@@ -224,7 +224,12 @@ describe("delegated turn enforcement (end-to-end)", () => {
     expect(runWithContext(ctx, () => agentCan(agent.id, "admin", "system", "*"))).toBe(false);
     expect(evaluateBashPermission("ssh host uptime", bashCtx).allowed).toBe(false);
     expect(evaluateBashPermission("rm -rf /tmp/x", bashCtx).allowed).toBe(false);
-    expect(ctx.context?.metadata?.actorBreakGlassWithheld).toEqual(["admin:system:*", "execute:executable:*"]);
+    expect(ctx.context?.metadata?.actorBreakGlassWithheld).toEqual([
+      "admin:system:*",
+      "execute:executable:*",
+      "execute:executable:bun",
+      "execute:executable:node",
+    ]);
   });
 
   it("keeps the owner's break-glass in the same chat", () => {
