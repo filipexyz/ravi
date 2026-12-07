@@ -100,18 +100,10 @@
   writable (`caller-cwd.test.ts`). A leading `~` in a CLI path MUST be read as
   the home directory before the check, so the path handed to a worker is the
   one checked.
-- `allow --to agent:<id>` of a capability the agent reaches only through a
-  break-glass wildcard MUST write it explicitly, keeping the break-glass entry it
-  already held; a different break-glass entry does not cover it; an ordinary
-  covering capability or the same break-glass entry leaves it unchanged
-  (`agent-ceiling-explicit.test.ts`).
-- A named executable written that way MUST be told to the operator as running in
-  turns of people with no chat grant, and in such a turn it MUST pass while any
-  other command and `admin:system:*` stay held (`agent-ceiling-explicit.test.ts`).
-- The executor ceiling that comes with a contact grant (`allow --to contact
-  --agent`, `resolve`, an approved card through `applyPermissionGrant`) MUST
-  stay unchanged when a break-glass entry covers the capability, and a person
-  with no grant in another chat MUST still be held from that executable; only
-  `allow --to agent:<id>` writes it (`agent-ceiling-explicit.test.ts`).
-- The `allow` preview MUST carry the same warning as the apply, writing nothing
-  (`agent-ceiling-explicit.test.ts`).
+- With a break-glass wildcard on the agent, every ceiling path (`allow --to
+  agent`, `allow --to contact --agent`, `resolve` including a held denial relayed
+  from a person's turn, an approved card) MUST write an ordinary capability
+  explicitly, keeping the break-glass entry, and MUST leave a named entry under
+  the wildcard (`execute:executable:<x>`, `admin:system:<x>`) unwritten with the
+  message, the preview included; a person with no grant in another chat MUST
+  stay held from it (`agent-ceiling-explicit.test.ts`).

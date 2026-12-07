@@ -2943,8 +2943,6 @@ function planAgentCapabilityOperation(input: {
     const result = ensureAgentCeilingCapability({
       agentId: input.agentId,
       capability: input.capability,
-      // Only the agent itself as the target; the executor ceiling of a contact grant keeps the rule it had.
-      explicitOverBreakGlass: input.kind === undefined,
     });
     input.operations.push({
       kind: input.kind ?? "agent-profile",
@@ -2961,7 +2959,6 @@ function planAgentCapabilityOperation(input: {
     preview = ensureAgentCeilingCapability({
       agentId: input.agentId,
       capability: input.capability,
-      explicitOverBreakGlass: input.kind === undefined,
       dryRun: true,
     });
   } catch {
@@ -2974,7 +2971,9 @@ function planAgentCapabilityOperation(input: {
     target: `agent:${input.agentId}`,
     capability,
     message:
-      preview?.status === "applied" && preview.message !== "Added capability to agent runtime ceiling."
+      preview &&
+      preview.message !== "Added capability to agent runtime ceiling." &&
+      preview.message !== "Agent runtime ceiling already includes this capability."
         ? `Would ensure agent runtime ceiling includes this capability. ${preview?.message}`
         : "Would ensure agent runtime ceiling includes this capability.",
   });

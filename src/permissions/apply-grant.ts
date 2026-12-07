@@ -18,7 +18,7 @@ import { addContactTag, getContactById, type ContactPolicyActor } from "../conta
 import { getDb } from "../router/router-db.js";
 import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/context-registry.js";
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
-import { ensureAgentRuntimeCapability, namesUnderBreakGlass } from "./agent-default-capabilities-provider.js";
+import { ensureAgentRuntimeCapability } from "./agent-default-capabilities-provider.js";
 import { runApprovedBreakGlassGrant } from "./break-glass.js";
 import {
   formatCanonicalCapability,
@@ -282,13 +282,6 @@ export function grantContactProfile(input: GrantContactProfileInput): GrantConta
 export interface EnsureAgentCeilingInput {
   readonly agentId: string;
   readonly capability: PermissionCapability;
-  /**
-   * Only for a grant to the agent itself (`permissions allow --to agent:<id>`): write the capability even when a
-   * break-glass wildcard already covers it. Never for the executor ceiling that comes with a contact grant
-   * (`permissions resolve`, `allow --agent`, an approved card): there a written named executable would let every
-   * person with no chat grant, in any chat, run it, while the grant was meant for one person in one chat.
-   */
-  readonly explicitOverBreakGlass?: boolean;
   /** Preview only: report what the ensure would do and the same message, writing nothing. */
   readonly dryRun?: boolean;
 }
@@ -307,8 +300,10 @@ export interface EnsureAgentCeilingResult {
  */
 export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): EnsureAgentCeilingResult {
   const capability = normalizeGrantCapability(input.capability);
+  // Every caller gets the same rule (allow --to agent, the executor ceiling of a contact grant, resolve, an approved
+  // card): an ordinary capability that only break-glass covered is written, a named entry under it never is.
   const result = ensureAgentRuntimeCapability(input.agentId, capability, {
-    explicitOverBreakGlass: input.explicitOverBreakGlass === true,
+    explicitOverBreakGlass: true,
     dryRun: input.dryRun === true,
   });
   if (!result.agent) {
@@ -319,10 +314,10 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
     changed: result.changed,
     target: `agent:${input.agentId}`,
     capability: formatCanonicalCapability(capability),
-    message: !result.changed
-      ? "Agent runtime ceiling already includes this capability."
-      : result.coveredByBreakGlass && namesUnderBreakGlass(capability)
-        ? `${input.dryRun ? "Vou gravar" : "Gravei"} ${formatCanonicalCapability(capability)} explícito no teto do agente ${input.agentId}. Antes ele só vinha do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat; a partir daí qualquer pessoa sem grant de chat que fale com este agente pode fazê-lo rodar isso. Para retirar: veja o teto com ravi agents permissions ${input.agentId} e regrave as capacidades sem essa entrada.`
+    message: result.keptBehindBreakGlass
+      ? `Não gravei ${formatCanonicalCapability(capability)} no teto do agente ${input.agentId}: hoje ela só vem do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat. Gravá-la explícita liberaria o comando para qualquer pessoa sem grant de chat que fale com este agente. Ele segue rodando nos turnos que não são de pessoa (operador, cron, o próprio agente). Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)}.`
+      : !result.changed
+        ? "Agent runtime ceiling already includes this capability."
         : result.coveredByBreakGlass
           ? "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it."
           : "Added capability to agent runtime ceiling.",

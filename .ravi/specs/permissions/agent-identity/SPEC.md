@@ -236,29 +236,28 @@ For denials recorded with `authorityMode=agent-identity`, `resolve` MUST infer
 `actorAuthorizationMode=user-overlay`, `resolve` MUST plan a chat-scoped grant
 for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
 
-`allow --to agent:<id>` (the agent itself as the target) MUST leave the asked
-capability on the agent's ceiling as an explicit entry. Coverage by a
-break-glass capability the agent holds (any `admin:system:*`-class entry,
-`execute:executable:*`) does not count as "already includes": the grant is written, so it outlives the break-glass and the
-inventory names its source. A break-glass entry covers only itself: a request
-for `execute:executable:*` on an agent that holds only `admin:system:*` is
-written too. Only an ordinary capability that already covers it, or the same
-break-glass entry, leaves the ceiling unchanged.
+When the agent already reaches the asked capability only through a
+break-glass wildcard it holds (`admin:system:*`, `execute:executable:*`), every
+path that ensures the agent ceiling (`allow --to agent:<id>`, the executor
+ceiling of `allow --to contact:<id> --agent`, `resolve`, an approved grant card)
+follows one rule:
 
-Writing a named entry under a break-glass wildcard (`execute:executable:ssh`
-under `execute:executable:*`) widens what a person's turn may do: the turn's
-`deny_execute:executable:*` holds the wildcard back but lets an explicit, named
-executable through (see "Break-glass never reaches a person"). So, once written,
-any person with no chat grant who talks to that agent can make it run that one
-command; any other command stays held. `allow` MUST say so to the operator in
-that case, in Portuguese, when it applies the grant, and how to take it back
-(`ravi agents permissions <agent>`).
+- An ordinary capability (`mutate:apps:run`, `use:app:<id>`) MUST be written as
+  an explicit entry: it outlives the break-glass and the inventory names its
+  source. Nothing a turn may do changes, because the admin shortcut already
+  reached it in every turn.
+- A named entry under a break-glass wildcard (`execute:executable:ssh`,
+  `admin:system:users`) MUST NOT be written. A person's turn holds the wildcard
+  back (`deny_*`) but lets an explicit, named entry through (see "Break-glass
+  never reaches a person"), so writing it would open that power to every person
+  with no chat grant who talks to the agent, whoever asked. The ceiling stays
+  unchanged and the operator is told why, in Portuguese, with the per-chat
+  contact grant as the way to give it to one person; the preview says the same.
+- A break-glass entry covers only itself when deciding "already includes"; the
+  identical entry still counts, so it is never written twice.
 
-The executor ceiling that comes with a contact grant (`permissions resolve`,
-`allow --to contact:<id> --agent <agent>`, an approved grant card) MUST keep the
-old rule: a capability a break-glass entry already covers is not written. That
-grant is meant for one person in one chat; writing a named executable on the
-agent's ceiling would let every person with no chat grant, in any chat, run it.
+`ravi agents permissions <agent>` still sets a ceiling directly, including named
+executables; that path is outside this rule.
 
 Contact grants are chat-scoped (`--chat`, `--chat-tag`) or explicitly global
 (`--force`). They only narrow what the agent does for that contact; they are

@@ -196,6 +196,8 @@ export function ensureAgentRuntimeCapability(
   runtimePermissions: AgentRuntimePermissionsConfig | null;
   /** Written although a break-glass wildcard the agent holds already reached it. */
   coveredByBreakGlass?: boolean;
+  /** Not written: a named entry under a break-glass wildcard the agent holds (see `namesUnderBreakGlass`). */
+  keptBehindBreakGlass?: boolean;
 } {
   const agent = dbGetAgent(agentId);
   if (!agent) {
@@ -230,9 +232,14 @@ export function ensureAgentRuntimeCapability(
   const alreadyCovered = covers(coveringCapabilities);
   const coveredByBreakGlass =
     !alreadyCovered && coveringCapabilities !== existingCapabilities && covers(existingCapabilities);
-  // Covered: nothing to write. A preview answers what the write would be and stops here too.
-  if (alreadyCovered || options.dryRun) {
-    return { changed: !alreadyCovered, agent, runtimePermissions: current, coveredByBreakGlass };
+  // A named entry under a break-glass wildcard (`execute:executable:ssh`) is never written over that wildcard: a
+  // person's turn holds the wildcard back but would let the explicit entry through, so writing it would open the
+  // command to every person with no chat grant, whoever asked for it. It stays reachable only through the wildcard.
+  const keptBehindBreakGlass = coveredByBreakGlass && namesUnderBreakGlass(normalizedCapability);
+  // Covered, or kept behind break-glass: nothing to write. A preview answers what the write would be and stops here.
+  if (alreadyCovered || keptBehindBreakGlass || options.dryRun) {
+    const changed = !alreadyCovered && !keptBehindBreakGlass;
+    return { changed, agent, runtimePermissions: current, coveredByBreakGlass, keptBehindBreakGlass };
   }
 
   const nextConfig: AgentRuntimePermissionsConfig = {
@@ -425,14 +432,15 @@ function sameCapability(
 }
 
 /**
- * A named entry under a break-glass wildcard (`execute:executable:ssh` under `execute:executable:*`). A person's turn
- * holds the wildcard back with a `deny_*` but lets an explicit, named entry through, so writing it lets that one
- * command run in turns of people with no chat grant too.
+ * A named entry under a break-glass wildcard: `execute:executable:ssh` under `execute:executable:*`, or
+ * `admin:system:users` under `admin:system:*`. A person's turn holds the wildcard back with a `deny_*` but lets an
+ * explicit, named entry through, so writing it would open that one power to every person with no chat grant who talks
+ * to the agent. The wildcard itself is never named.
  */
 export function namesUnderBreakGlass(
   capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
 ): boolean {
-  if (capability.objectId === "*" || isBreakGlassCapability(capability)) return false;
+  if (capability.objectId === "*") return false;
   return BREAK_GLASS_CAPABILITIES.some((entry) => {
     const [permission, objectType, objectId] = entry.split(":");
     return objectId === "*" && permission === capability.permission && objectType === capability.objectType;

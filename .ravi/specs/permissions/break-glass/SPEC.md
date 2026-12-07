@@ -52,13 +52,10 @@ carries it.
   is not break-glass.
 
 A named entry under a break-glass wildcard (`execute:executable:ssh`) is not
-break-glass: it can be granted without the operator's approval, and a grant to
-the agent itself (`allow --to agent:<id>`) writes it explicitly even when the
-agent already holds the wildcard (`permissions/agent-identity`); the executor
-ceiling of a contact grant does not. Unlike the wildcard, it is not held back in a
-person's turn with no chat grant, so writing it on an agent's ceiling lets any
-such person make the agent run that one command; `allow` says so when it
-applies it.
+break-glass and can be granted without the operator's approval, but a grant
+never writes it on an agent that already holds the wildcard: in a person's turn
+the explicit entry would pass the wildcard's hold, opening it to every person
+with no chat grant (`permissions/agent-identity`).
 
 ## Rules
 
