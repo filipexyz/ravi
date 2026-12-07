@@ -188,7 +188,13 @@ export function ensureAgentRuntimeCapability(
      */
     explicitOverBreakGlass?: boolean;
   } = {},
-): { changed: boolean; agent: AgentConfig | null; runtimePermissions: AgentRuntimePermissionsConfig | null } {
+): {
+  changed: boolean;
+  agent: AgentConfig | null;
+  runtimePermissions: AgentRuntimePermissionsConfig | null;
+  /** Written although a break-glass wildcard the agent holds already reached it. */
+  coveredByBreakGlass?: boolean;
+} {
   const agent = dbGetAgent(agentId);
   if (!agent) {
     return { changed: false, agent: null, runtimePermissions: null };
@@ -205,10 +211,13 @@ export function ensureAgentRuntimeCapability(
 
   const current = getAgentRuntimePermissionsConfigFromDefaults(agent.defaults);
   const existingCapabilities = explicitCapabilities(current?.capabilities, "existing").map(stripCapabilitySource);
-  const coveringCapabilities =
-    options.explicitOverBreakGlass && !isBreakGlassEntry(normalizedCapability)
-      ? existingCapabilities.filter((existing) => !isBreakGlassEntry(existing))
-      : existingCapabilities;
+  // A break-glass entry covers only itself: any other one (admin:system:* for an execute:executable:* request too) is
+  // set aside, and the identical entry still counts, so it is not written twice.
+  const coveringCapabilities = options.explicitOverBreakGlass
+    ? existingCapabilities.filter(
+        (existing) => !isBreakGlassEntry(existing) || sameCapability(existing, normalizedCapability),
+      )
+    : existingCapabilities;
   if (
     canWithCapabilities(
       coveringCapabilities,
@@ -219,6 +228,12 @@ export function ensureAgentRuntimeCapability(
   ) {
     return { changed: false, agent, runtimePermissions: current };
   }
+  const coveredByBreakGlass = canWithCapabilities(
+    existingCapabilities,
+    normalizedCapability.permission,
+    normalizedCapability.objectType,
+    normalizedCapability.objectId,
+  );
 
   const nextConfig: AgentRuntimePermissionsConfig = {
     ...(current ?? {}),
@@ -226,7 +241,7 @@ export function ensureAgentRuntimeCapability(
   };
   const nextDefaults = buildAgentRuntimePermissionsDefaults(agent.defaults, nextConfig);
   const updated = routerDb.dbRebaseAgentDefaults(agentId, agent.defaults, nextDefaults);
-  return { changed: true, agent: updated, runtimePermissions: nextConfig };
+  return { changed: true, agent: updated, runtimePermissions: nextConfig, coveredByBreakGlass };
 }
 
 export function ensureAgentCanViewAgent(agentId: string | null | undefined, targetAgentId: string): boolean {
@@ -402,4 +417,28 @@ function notApplicableDecision(request: PermissionProviderRequest): PermissionPr
 
 function isBreakGlassEntry(capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">): boolean {
   return BREAK_GLASS_CAPABILITIES.includes(`${capability.permission}:${capability.objectType}:${capability.objectId}`);
+}
+
+function sameCapability(
+  left: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+  right: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+): boolean {
+  return (
+    left.permission === right.permission && left.objectType === right.objectType && left.objectId === right.objectId
+  );
+}
+
+/**
+ * A named entry under a break-glass wildcard (`execute:executable:ssh` under `execute:executable:*`). A person's turn
+ * holds the wildcard back with a `deny_*` but lets an explicit, named entry through, so writing it lets that one
+ * command run in turns of people with no chat grant too.
+ */
+export function namesUnderBreakGlass(
+  capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+): boolean {
+  if (capability.objectId === "*") return false;
+  return BREAK_GLASS_CAPABILITIES.some((entry) => {
+    const [permission, objectType, objectId] = entry.split(":");
+    return objectId === "*" && permission === capability.permission && objectType === capability.objectType;
+  });
 }

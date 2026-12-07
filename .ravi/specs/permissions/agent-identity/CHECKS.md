@@ -101,6 +101,10 @@
   the home directory before the check, so the path handed to a worker is the
   one checked.
 - `allow --to agent:<id>` of a capability the agent reaches only through a
-  break-glass wildcard MUST write it explicitly; an ordinary covering capability
-  or the same break-glass entry leaves it unchanged
+  break-glass wildcard MUST write it explicitly, keeping the break-glass entry it
+  already held; a different break-glass entry does not cover it; an ordinary
+  covering capability or the same break-glass entry leaves it unchanged
   (`agent-ceiling-explicit.test.ts`).
+- A named executable written that way MUST be told to the operator as running in
+  turns of people with no chat grant, and in such a turn it MUST pass while any
+  other command and `admin:system:*` stay held (`agent-ceiling-explicit.test.ts`).

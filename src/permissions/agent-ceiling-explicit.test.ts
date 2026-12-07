@@ -11,6 +11,7 @@ import {
 } from "./agent-default-capabilities-provider.js";
 import { ensureAgentCeilingCapability } from "./apply-grant.js";
 import { runApprovedBreakGlassGrant } from "./break-glass.js";
+import { canWithCapabilities } from "./capability-snapshot.js";
 
 let stateDir: string | null = null;
 const AGENT = "ceiling-explicit-agent";
@@ -39,6 +40,13 @@ describe("an agent grant is written even when a break-glass wildcard already cov
     const result = ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("mutate", "apps", "run") });
     expect(result.status).toBe("applied");
     expect(ceilingKeys()).toContain("mutate:apps:run");
+    // The break-glass entry the agent already held stays on the ceiling.
+    expect(ceilingKeys()).toContain("admin:system:*");
+    expect(result.message).toContain("break-glass");
+    // A second run finds the explicit entry and writes nothing.
+    expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("mutate", "apps", "run") }).status).toBe(
+      "unchanged",
+    );
   });
 
   it("writes an executable on an agent that holds execute:executable:*", () => {
@@ -48,6 +56,9 @@ describe("an agent grant is written even when a break-glass wildcard already cov
     const result = ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "ssh") });
     expect(result.status).toBe("applied");
     expect(ceilingKeys()).toContain("execute:executable:ssh");
+    expect(ceilingKeys()).toContain("execute:executable:*");
+    // The operator is told the real effect: the named command now runs in turns of people with no chat grant.
+    expect(result.message).toContain("sem grant de chat");
   });
 
   it("stays unchanged when an ordinary capability already covers it, and on a second run", () => {
@@ -68,5 +79,34 @@ describe("an agent grant is written even when a break-glass wildcard already cov
     );
     expect(again.status).toBe("unchanged");
     expect(ceilingKeys().filter((key) => key === "admin:system:*")).toHaveLength(1);
+  });
+
+  it("writes a different break-glass entry that only another break-glass wildcard covered", () => {
+    runApprovedBreakGlassGrant("test fixture", () => ensureAgentRuntimeCapability(AGENT, cap("admin", "system", "*")));
+    const result = runApprovedBreakGlassGrant("test fixture", () =>
+      ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "*") }),
+    );
+    expect(result.status).toBe("applied");
+    expect(ceilingKeys()).toEqual(expect.arrayContaining(["admin:system:*", "execute:executable:*"]));
+  });
+});
+
+// The effect the grant has, fixed on purpose: a person's turn with no chat grant holds the break-glass wildcards back
+// (`deny_execute:executable:*`), and an explicit, named executable on the agent ceiling passes that hold. So writing
+// `execute:executable:ssh` lets that one command run in such a turn; any other command stays held.
+describe("a named executable written on an admin agent's ceiling, in a person's turn with no chat grant", () => {
+  const personTurn = (ceiling: ContextCapability[]) => [
+    ...ceiling,
+    { permission: "deny_admin", objectType: "system", objectId: "*" },
+    { permission: "deny_execute", objectType: "executable", objectId: "*" },
+  ];
+  const admin = [cap("admin", "system", "*"), cap("execute", "executable", "*")];
+
+  it("is held while only the wildcard covers it, and runs once written; other commands stay held", () => {
+    expect(canWithCapabilities(personTurn(admin), "execute", "executable", "ssh")).toBe(false);
+    const written = personTurn([...admin, cap("execute", "executable", "ssh")]);
+    expect(canWithCapabilities(written, "execute", "executable", "ssh")).toBe(true);
+    expect(canWithCapabilities(written, "execute", "executable", "rm")).toBe(false);
+    expect(canWithCapabilities(written, "admin", "system", "*")).toBe(false);
   });
 });

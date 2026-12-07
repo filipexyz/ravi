@@ -88,7 +88,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `deny_<permission>` entry for each break-glass power the agent holds and the
   contact does not: `admin:system:*` and `execute:executable:*`. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
-  non-wildcard capability for the exact object still allows it), and the Bash
+  non-wildcard capability for the exact object still allows it, so a named
+  executable written on the agent's ceiling runs in that turn), and the Bash
   PreToolUse hook honors it before the live executor ceiling, so the person gets
   neither system admin nor arbitrary commands. The contact's own capabilities
   count in full; turns with no contact actor (cron, trigger, agent-to-agent)
@@ -239,8 +240,18 @@ for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
 as an explicit entry. Coverage by a break-glass wildcard the agent holds
 (`admin:system:*`, `execute:executable:*`) does not count as "already
 includes": the grant is written, so it outlives the break-glass and the
-inventory names its source. Only an ordinary capability that already covers it,
-or the same break-glass entry, leaves the ceiling unchanged.
+inventory names its source. A break-glass entry covers only itself: a request
+for `execute:executable:*` on an agent that holds only `admin:system:*` is
+written too. Only an ordinary capability that already covers it, or the same
+break-glass entry, leaves the ceiling unchanged.
+
+Writing a named entry under a break-glass wildcard (`execute:executable:ssh`
+under `execute:executable:*`) widens what a person's turn may do: the turn's
+`deny_execute:executable:*` holds the wildcard back but lets an explicit, named
+executable through (see "Break-glass never reaches a person"). So, once written,
+any person with no chat grant who talks to that agent can make it run that one
+command; any other command stays held. `allow` MUST say so to the operator in
+that case, in Portuguese, when it applies the grant.
 
 Contact grants are chat-scoped (`--chat`, `--chat-tag`) or explicitly global
 (`--force`). They only narrow what the agent does for that contact; they are

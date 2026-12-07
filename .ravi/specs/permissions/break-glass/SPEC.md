@@ -51,6 +51,14 @@ carries it.
 - A narrow executable grant (`execute:executable:git*`, `execute:executable:curl`)
   is not break-glass.
 
+A named entry under a break-glass wildcard (`execute:executable:ssh`) is not
+break-glass: it can be granted without the operator's approval, and an agent
+grant writes it explicitly even when the agent already holds the wildcard
+(`permissions/agent-identity`). Unlike the wildcard, it is not held back in a
+person's turn with no chat grant, so writing it on an agent's ceiling lets any
+such person make the agent run that one command; `allow` says so when it
+applies it.
+
 ## Rules
 
 - `ravi permissions allow --apply` (and `ravi permissions resolve --apply`, which
