@@ -58,14 +58,11 @@ import { formatSkillNotAuthorizedReason, isSkillAuthorizedForAgent } from "./ski
 import { isLibraryPluginSkillAllowedForTurn } from "../library/session-plugins.js";
 import { isOperatorOwnTurn } from "../library/turn.js";
 import {
+  confinedToolDenial,
   contextCan,
-  fileReadToolTargets,
   fileWriteToolTargets,
-  isFileReadTool,
   isFileWriteTool,
   providerConfigWriteDenial,
-  providerFileReadDenial,
-  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
 import { isActorBreakGlassLimitedContext, readsConfinedToWorkspace } from "../permissions/source/hold.js";
 import {
@@ -1041,14 +1038,14 @@ async function authorizeRuntimeToolUse(
 
   // Reads of a person held below the agent (or narrowed to chat grants) stay in the session workspace, as in the
   // Claude tool hook: a provider's file-reading tool runs as the agent's operating-system user.
-  if (readsConfinedToWorkspace(options.context) && isFileReadTool(request.toolName)) {
-    const readDenial = providerFileReadDenial({
+  if (readsConfinedToWorkspace(options.context)) {
+    const readDenial = confinedToolDenial({
       can: contextCan(options.context),
       agentId: options.agentId,
-      targets: fileReadToolTargets(request.toolName, request.input),
+      toolName: request.toolName,
+      toolInput: request.input,
       cwd: options.cwd,
-      restrictToWorkspace: true,
-      sessionTempRoot: sessionTempRoot(options.context.sessionKey),
+      sessionKey: options.context.sessionKey,
     });
     if (readDenial) {
       emitRuntimePolicyDenied(options, {

@@ -41,9 +41,8 @@ import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
 import {
-  fileReadToolTargets,
+  confinedToolDenial,
   fileWriteToolTargets,
-  isFileReadTool,
   providerConfigWriteDenial,
   providerFileReadDenial,
   sessionTempRoot,
@@ -1172,6 +1171,9 @@ function heldTurnShellDenial(
   // Paths are checked as written, whether or not they exist: a check that skipped missing paths would tell the
   // person which paths exist outside the workspace.
   const outside = (word: string): string | undefined => {
+    if (!ctx.cwd) {
+      return `${who} cannot read ${word} for the person who asked: the turn has no session workspace to keep the read in`;
+    }
     const target = fileOfWord(word);
     if (target === null || DEVICE_READS.has(target)) return undefined;
     if (/\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(target)) {
@@ -1701,17 +1703,17 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       };
     }
 
-    if (readsConfinedToWorkspace(bashContext) && isFileReadTool(toolName)) {
-      const readDenial = providerFileReadDenial({
+    if (readsConfinedToWorkspace(bashContext)) {
+      const readDenial = confinedToolDenial({
         can: (permission, objectType, objectId) => canWithBashContext(bashContext, permission, objectType, objectId),
         agentId,
-        targets: fileReadToolTargets(toolName, input.tool_input),
+        toolName,
+        toolInput: input.tool_input,
         cwd: input.cwd,
-        restrictToWorkspace: true,
-        sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
+        sessionKey: scopeCtx.sessionKey,
       });
       if (readDenial) {
-        log.warn("Tool blocked: held read outside the workspace", { agentId, tool: toolName });
+        log.warn("Tool blocked: confined person's tool call", { agentId, tool: toolName });
         emitPermissionDeniedAudit({
           type: "tool",
           agentId,

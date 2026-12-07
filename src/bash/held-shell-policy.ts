@@ -179,7 +179,9 @@ const LS: OptionSpec = {
   // ls only lists: every display letter of BSD and GNU ls, and the GNU ones that take a value.
   // -L/-H and --dereference* follow links out of the workspace: not on the list.
   flags: "1@%,AaBbCcdeFfGghikmlnOoPpQqRrSsTtUuvWwXxZ",
-  valued: "DI",
+  // No letter takes a value: -I and -D are flags in one ls and take a value in the other (BSD -I, GNU -D is
+  // --dired, GNU -I PATTERN), so a value letter could swallow a path operand on one platform. The long forms with
+  // `=` (--ignore=, --hide=) carry their value inside the word.
   long: [
     "all",
     "almost-all",
@@ -547,8 +549,24 @@ export function heldShellCheck(
       paths: [],
     };
   }
-  return operandsAreFiles(command.name)(argv);
+  // A tool off the list that the owner granted in the chat: its words are checked like ravi's, every word with a path
+  // form and every plain word that names an entry of the working directory (its subcommands are not files).
+  return { paths: raviPathWords(argv), pathsIfPresent: raviPlainWords(argv) };
 }
+
+/** Exported for tests: the option letters of each listed tool that take a value. */
+export const HELD_SHELL_VALUED_LETTERS: Readonly<Record<string, string>> = {
+  head: HEAD.valued ?? "",
+  tail: TAIL.valued ?? "",
+  nl: NL.valued ?? "",
+  sort: SORT.valued ?? "",
+  uniq: UNIQ.valued ?? "",
+  rg: `${RG.valued ?? ""}${RG.fileValued ?? ""}`,
+  sed: SED_OPTIONS.valued ?? "",
+  ls: (LS as OptionSpec).valued ?? "",
+  cat: (CAT as OptionSpec).valued ?? "",
+  wc: (WC as OptionSpec).valued ?? "",
+};
 
 /** Exported for tests: the tools on the list. */
 export const HELD_SHELL_TOOL_NAMES: readonly string[] = Object.keys(HELD_SHELL_TOOLS);

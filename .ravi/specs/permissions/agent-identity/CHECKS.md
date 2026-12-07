@@ -43,6 +43,10 @@
   file tools; a dynamic argument, run-time path list or followed link MUST be
   refused, and the agent's own turn MUST NOT be confined by this rule
   (`held-turn-read-confinement.test.ts`).
+- Every provider's file-reading tools, under each name the provider uses, MUST
+  be confined for a confined person, and a tool whose effect on files is not
+  known MUST be refused for them; Grok asking under several names MUST NOT get
+  an outside read approved (`confined-tool.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
   contact grant (`permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary

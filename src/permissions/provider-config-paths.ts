@@ -83,17 +83,23 @@ function stringValue(value: unknown): string | undefined {
 
 /** Whether a tool call writes files (Write, Edit, MultiEdit, NotebookEdit, by native name). */
 export function isFileWriteTool(toolName: string): boolean {
-  return FILE_WRITE_TOOLS.has(normalizeRuntimeBuiltinToolName(toolName) ?? toolName);
+  return (
+    FILE_WRITE_TOOLS.has(normalizeRuntimeBuiltinToolName(toolName) ?? toolName) || fileToolKind(toolName) === "write"
+  );
 }
 
 /** The paths a file-writing tool call would change, by the input shapes the providers use. */
 export function fileWriteToolTargets(toolName: string, input: unknown): string[] {
-  const nativeName = normalizeRuntimeBuiltinToolName(toolName) ?? toolName;
-  if (!FILE_WRITE_TOOLS.has(nativeName) || !input || typeof input !== "object") return [];
+  if (!isFileWriteTool(toolName) || !input || typeof input !== "object") return [];
   const record = input as Record<string, unknown>;
-  const targets = [record.file_path, record.notebook_path, record.path, record.filePath]
-    .map(stringValue)
-    .filter((value): value is string => Boolean(value));
+  const targets: string[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (!/(?:path|file|dir|directory|folder|target|uri|location|destination|source)$/i.test(key)) continue;
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      const text = stringValue(entry);
+      if (text) targets.push(text.replace(/^file:\/\//, ""));
+    }
+  }
   for (const text of [record.patch, record.input, record.content].map(stringValue)) {
     if (!text?.includes("*** ")) continue;
     for (const match of text.matchAll(PATCH_PATH_LINE)) targets.push(match[1]!.trim());
@@ -107,29 +113,145 @@ export function fileWriteToolTargets(toolName: string, input: unknown): string[]
   return targets;
 }
 
-const FILE_READ_TOOLS = new Set(["Read", "Glob", "Grep", "LSP"]);
 const GLOB_CHARS = /[*?[{]/;
 
-/** Whether a tool call reads files by path (Read, Glob, Grep, LSP, by native name). */
-export function isFileReadTool(toolName: string): boolean {
-  return FILE_READ_TOOLS.has(normalizeRuntimeBuiltinToolName(toolName) ?? toolName);
+/** A tool name with case, spaces, `_` and `-` removed: `ReadFile`, `read_file` and `read-file` are one name. */
+function toolKey(toolName: string): string {
+  return toolName
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
 }
 
 /**
- * The paths a file-reading tool call would read, by the input shapes the
- * providers use. A tool with no path reads from its working directory (`"."`).
+ * File tools by what they do, under every name a provider uses (Claude, Codex, Pi, Grok and the common aliases).
+ * A name here is confined to the session workspace for a person held below the agent, whatever the provider.
+ */
+const FILE_READ_TOOL_KEYS = new Set([
+  "read",
+  "readfile",
+  "fileread",
+  "fsread",
+  "viewfile",
+  "view",
+  "openfile",
+  "cat",
+  "imageview",
+  "viewimage",
+  "readimage",
+  "notebookread",
+  "listdir",
+  "listdirectory",
+  "ls",
+  "list",
+  "listfiles",
+  "glob",
+  "globfiles",
+  "find",
+  "findfiles",
+  "filesearch",
+  "searchfiles",
+  "grep",
+  "grepsearch",
+  "codebasesearch",
+  "lsp",
+]);
+const FILE_WRITE_TOOL_KEYS = new Set([
+  "write",
+  "writefile",
+  "filewrite",
+  "fswrite",
+  "createfile",
+  "edit",
+  "editfile",
+  "fileedit",
+  "fsedit",
+  "multiedit",
+  "notebookedit",
+  "strreplace",
+  "strreplaceeditor",
+  "strreplacebasededittool",
+  "applypatch",
+  "filechange",
+  "deletefile",
+  "removefile",
+  "movefile",
+  "renamefile",
+]);
+const SHELL_TOOL_KEYS = new Set([
+  "bash",
+  "shell",
+  "execcommand",
+  "commandexecution",
+  "runcommand",
+  "runterminalcmd",
+  "runterminalcommand",
+  "terminal",
+  "execute",
+]);
+/** Tools that touch no file of the host. */
+const NON_FILE_TOOL_KEYS = new Set([
+  "websearch",
+  "webfetch",
+  "task",
+  "taskoutput",
+  "taskstop",
+  "todowrite",
+  "askuserquestion",
+  "enterplanmode",
+  "exitplanmode",
+  "toolsearch",
+  "skill",
+  "sendmessage",
+  "teamcreate",
+  "teamdelete",
+  "agent",
+  "bashoutput",
+  "killshell",
+  "killbash",
+  "updateplan",
+]);
+
+export type FileToolKind = "read" | "write" | "shell" | "none" | "mcp" | "unknown";
+
+/** What a tool does to files, by any of its names. An unknown name is `unknown`: a confined turn refuses it. */
+export function fileToolKind(toolName: string): FileToolKind {
+  if (toolName.startsWith("mcp__")) return "mcp";
+  const key = toolKey(toolName);
+  if (FILE_READ_TOOL_KEYS.has(key)) return "read";
+  if (FILE_WRITE_TOOL_KEYS.has(key)) return "write";
+  if (SHELL_TOOL_KEYS.has(key)) return "shell";
+  if (NON_FILE_TOOL_KEYS.has(key)) return "none";
+  return "unknown";
+}
+
+/** Whether a tool call reads files by path, under any provider's name for it. */
+export function isFileReadTool(toolName: string): boolean {
+  return fileToolKind(toolName) === "read";
+}
+
+const PATH_KEYS = /(?:path|file|dir|directory|folder|target|uri|location|root|cwd)$/i;
+
+/**
+ * The paths a file-reading tool call would read, by the input shapes the providers use (`file_path`, `path`,
+ * `target_file`, `target_directory`, `uri`, ...). A tool with no path reads from its working directory (`"."`).
  * A glob pattern counts by its fixed prefix: `~/.x/**` reads under `~/.x`.
  */
 export function fileReadToolTargets(toolName: string, input: unknown): string[] {
-  const nativeName = normalizeRuntimeBuiltinToolName(toolName) ?? toolName;
-  if (!FILE_READ_TOOLS.has(nativeName)) return [];
+  if (!isFileReadTool(toolName)) return [];
   const record = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-  const targets = [record.file_path, record.notebook_path, record.path, record.filePath, record.uri]
-    .map(stringValue)
-    .filter((value): value is string => Boolean(value))
-    .map((value) => value.replace(/^file:\/\//, ""));
-  const pattern = nativeName === "Glob" ? stringValue(record.pattern) : undefined;
-  if (pattern) {
+  const targets: string[] = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (!PATH_KEYS.test(key)) continue;
+    const values = Array.isArray(value) ? value : [value];
+    for (const entry of values) {
+      const text = stringValue(entry);
+      if (text) targets.push(text.replace(/^file:\/\//, ""));
+    }
+  }
+  const pattern = stringValue(record.pattern) ?? stringValue(record.glob) ?? stringValue(record.glob_pattern);
+  const key = toolKey(toolName);
+  if (pattern && (key.includes("glob") || key === "findfiles" || key === "find")) {
     // A brace in the first segment can hold an absolute alternative (`{/etc,x}/...`): read as the root.
     if (/^[^\\/]*\{/.test(pattern)) targets.push("/");
     const fixed = pattern.split(/[\\/]/);
@@ -141,6 +263,39 @@ export function fileReadToolTargets(toolName: string, input: unknown): string[] 
 }
 
 type CanCheck = (permission: string, objectType: string, objectId: string) => boolean;
+
+/**
+ * Why a confined person's tool call is refused before it runs, or undefined: a tool whose effect on files is not
+ * known (a name no provider table lists) is refused, and a file-reading tool reads only the session workspace and
+ * the session's own temp directory. Break-glass lifts both. Shell tools, MCP tools and tools that touch no file are
+ * decided elsewhere.
+ */
+export function confinedToolDenial(input: {
+  can: CanCheck;
+  agentId?: string | null;
+  toolName: string;
+  toolInput: unknown;
+  cwd?: string;
+  sessionKey?: string | null;
+}): string | undefined {
+  if (input.can("admin", "system", "*") || input.can("execute", "executable", "*")) return undefined;
+  const kind = fileToolKind(input.toolName);
+  if (kind === "unknown") {
+    return `Permission denied: agent:${input.agentId ?? "unknown"} cannot use tool:${input.toolName} for the person who asked: what it does to files is not known, so it cannot be kept to the session workspace`;
+  }
+  if (kind !== "read") return undefined;
+  if (!input.cwd) {
+    return `Permission denied: agent:${input.agentId ?? "unknown"} cannot use tool:${input.toolName} for the person who asked: the turn has no session workspace to keep the read in`;
+  }
+  return providerFileReadDenial({
+    can: input.can,
+    agentId: input.agentId,
+    targets: fileReadToolTargets(input.toolName, input.toolInput),
+    cwd: input.cwd,
+    restrictToWorkspace: true,
+    sessionTempRoot: sessionTempRoot(input.sessionKey),
+  });
+}
 
 export function contextCan(context: CapabilityContextLike | undefined): CanCheck {
   return (permission, objectType, objectId) =>

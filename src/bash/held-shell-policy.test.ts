@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { HELD_SHELL_TOOL_NAMES, heldShellCheck, sedScriptProblem } from "./held-shell-policy.js";
+import {
+  HELD_SHELL_TOOL_NAMES,
+  HELD_SHELL_VALUED_LETTERS,
+  heldShellCheck,
+  sedScriptProblem,
+} from "./held-shell-policy.js";
 import type { AnalyzedCommand } from "./types.js";
 
 const run = (name: string, ...argv: string[]) =>
@@ -66,8 +71,18 @@ const CLASS: Record<string, { refused: string[][]; allowed: string[][] }> = {
     ],
   },
   ls: {
-    refused: [["--weird"], ["-Y"], ["-L"], ["-H"], ["--dereference"], ["--dereference-command-line"]],
-    allowed: [["-la"], ["-1R", "."], ["--color=never"], ["-I", "x*"]],
+    refused: [
+      ["--weird"],
+      ["-Y"],
+      ["-L"],
+      ["-I", "/etc"],
+      ["-lRI", "/etc"],
+      ["-D", "/etc"],
+      ["-H"],
+      ["--dereference"],
+      ["--dereference-command-line"],
+    ],
+    allowed: [["-la"], ["-1R", "."], ["--color=never"], ["--ignore=x*"]],
   },
   date: {
     refused: [
@@ -215,6 +230,14 @@ describe("held shell policy: the class of each tool, from its manual", () => {
     const curl = { name: "curl", word: "curl", argv: ["x"], origin: "segment", text: "curl x" } as AnalyzedCommand;
     expect(heldShellCheck(curl, true).denial).toBeString();
     expect(heldShellCheck(curl, false).denial).toBeUndefined();
+    const gitC = {
+      name: "git",
+      word: "git",
+      argv: ["-C", "/etc", "status"],
+      origin: "segment",
+      text: "git -C /etc status",
+    } as AnalyzedCommand;
+    expect(heldShellCheck(gitC, false).paths).toEqual(["/etc"]);
   });
 
   test("words read as files are returned as paths", () => {
@@ -293,4 +316,40 @@ describe("the matrix covers every listed tool", () => {
     );
     expect(Object.keys(MATRIX).sort()).toEqual([...listed].sort());
   });
+});
+
+/**
+ * Arity of every value-taking letter on both platforms, from the manuals (macOS/BSD and GNU/Linux). A letter that is
+ * a flag on one platform and takes a value on the other would swallow a path operand there; each one here takes a
+ * value on both, or is an invalid option on the other (the command fails, nothing is read).
+ */
+const ARITY: Record<string, Record<string, { bsd: "value" | "invalid"; gnu: "value" | "invalid" }>> = {
+  head: { n: { bsd: "value", gnu: "value" }, c: { bsd: "value", gnu: "value" } },
+  tail: { n: { bsd: "value", gnu: "value" }, c: { bsd: "value", gnu: "value" }, b: { bsd: "value", gnu: "invalid" } },
+  nl: Object.fromEntries([..."bdfhilnsvw"].map((letter) => [letter, { bsd: "value" as const, gnu: "value" as const }])),
+  sort: { k: { bsd: "value", gnu: "value" }, t: { bsd: "value", gnu: "value" }, S: { bsd: "value", gnu: "value" } },
+  uniq: { f: { bsd: "value", gnu: "value" }, s: { bsd: "value", gnu: "value" }, w: { bsd: "invalid", gnu: "value" } },
+  // ripgrep is one program on every platform.
+  rg: Object.fromEntries(
+    [..."egtTABCmMjdrEf"].map((letter) => [letter, { bsd: "value" as const, gnu: "value" as const }]),
+  ),
+  sed: { e: { bsd: "value", gnu: "value" } },
+  ls: {},
+  cat: {},
+  wc: {},
+};
+
+describe("value-taking letters have the same arity on BSD and GNU", () => {
+  for (const [tool, letters] of Object.entries(HELD_SHELL_VALUED_LETTERS)) {
+    test(`${tool}: ${letters || "(none)"}`, () => {
+      const table = ARITY[tool];
+      expect(table).toBeDefined();
+      for (const letter of letters) expect(table?.[letter], `${tool} -${letter}`).toBeDefined();
+      expect(
+        Object.keys(table ?? {})
+          .sort()
+          .join(""),
+      ).toBe([...letters].sort().join(""));
+    });
+  }
 });

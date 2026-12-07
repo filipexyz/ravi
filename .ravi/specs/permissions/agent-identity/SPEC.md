@@ -218,7 +218,10 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   directory (a link there that points outside is caught); `/reset` as a `ravi`
   argument is refused like any other path outside. The environment and path
   rules apply to a person narrowed to chat grants as well: a chat grant to run
-  a tool does not grant setting its environment. Words of a `ravi`
+  a tool does not grant setting its environment. No `ls` letter takes a value
+  (`-I` and `-D` differ between BSD and GNU and could swallow a path operand);
+  every value-taking letter of the listed tools has the same arity on both, or
+  is an invalid option on one (tested against both manuals). Words of a `ravi`
   command that look like paths are checked too: the CLI reads file arguments
   as the agent's user.
   A person narrowed to chat grants keeps the executables granted there, but
@@ -227,8 +230,14 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   shared temp directory: the session workspace and the session's own temp
   directory, symlinks resolved, the always-refused roots above included
   (`providerFileReadDenial`, `readsConfinedToWorkspace`). It covers the file
-  tools of every provider (`Read`, `Grep`, `Glob` and their aliases; a Glob
-  whose first segment is a brace reads as the root) and every word the listed
+  tools of every provider, recognized by what they do under every name a
+  provider uses (`fileToolKind`: `Read`, `read_file`, `ReadFile`,
+  `ListDir`, `list_directory`, `view_image`, `ls`, `find`, `grep`...; a path is
+  taken from every path-like input field; a Glob whose first segment is a brace
+  reads as the root). A tool whose effect on files is not known (a name no
+  table lists) is refused for a confined person (`confinedToolDenial`), so a
+  provider that retries under another name cannot get around the check. Shell
+  tools go through the shell rules, MCP tools through their own authorization and every word the listed
   tools take as a file, glued option values and `file://` included, and input
   redirects. Paths are checked as written, whether or not they exist, so the
   check does not tell the person which paths exist outside. A person narrowed
