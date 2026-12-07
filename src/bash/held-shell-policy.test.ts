@@ -218,13 +218,15 @@ describe("held shell policy: the class of each tool, from its manual", () => {
   });
 
   test("words read as files are returned as paths", () => {
-    expect(run("rg", "x", "a", "b").paths).toEqual(["a", "b"]);
+    expect(run("rg", "x", "a", "b").paths).toEqual(["x", "a", "b"]);
     expect(run("rg", "-e", "x", "a").paths).toEqual(["a"]);
     expect(run("rg", "-fpat", "a").paths).toEqual(["pat", "a"]);
-    expect(run("sed", "-n", "p", "a").paths).toEqual(["a"]);
+    expect(run("sed", "-n", "p", "a").paths).toEqual(["p", "a"]);
     expect(run("find", ".", "-newer", "ref").paths).toEqual([".", "ref"]);
     expect(run("tail", "+3", "a").paths).toEqual(["a"]);
     expect(run("rg", "--files", "/etc").paths).toEqual(["/etc"]);
+    expect(run("rg", "pattern", "a").paths).toEqual(["pattern", "a"]);
+    expect(run("sed", "1,5p", "a").paths).toEqual(["1,5p", "a"]);
     expect(run("rg", "--files", "--hidden", "a", "b").paths).toEqual(["a", "b"]);
     expect(run("ravi", "sessions", "report", "--body-file", "/x/y.md", "hi").paths).toEqual(["/x/y.md"]);
     expect(run("ravi", "pages", "ship", "--html=./p.html").paths).toEqual(["./p.html"]);

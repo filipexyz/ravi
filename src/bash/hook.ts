@@ -1161,6 +1161,9 @@ function heldTurnShellDenial(
   const outside = (word: string): string | undefined => {
     const target = fileOfWord(word);
     if (target === null || DEVICE_READS.has(target)) return undefined;
+    if (/\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(target)) {
+      return `${who} cannot read ${target} for the person who asked: the shell expands braces into other paths; name each file in the session workspace`;
+    }
     if (/^~(?!\/|$)/.test(target)) {
       return `${who} cannot read ${target} for the person who asked: ~user, ~+ and ~- name directories outside the session workspace`;
     }
@@ -1191,7 +1194,11 @@ function heldTurnShellDenial(
     if (check.denial) return `${who}: ${check.denial}`;
     for (const path of check.paths) {
       const denial = outside(path);
-      if (denial) return denial;
+      if (denial) {
+        return analyzed.name === "rg" || analyzed.name === "sed"
+          ? `${denial}. Every operand is read as a path; give a pattern or script that starts with / or ~ with -e`
+          : denial;
+      }
     }
   }
   for (const level of levels) {

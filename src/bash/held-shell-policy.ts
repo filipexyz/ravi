@@ -340,19 +340,18 @@ const SED_OPTIONS: OptionSpec = {
   longValued: ["expression", "line-length"],
 };
 
-const RG_VALIDATOR = withSpec("rg", RG, (parsed) => {
-  // Without -e/--regexp/-f/--file the first operand is the pattern, not a file.
-  const patternGiven = parsed.values.some((entry) => ["-e", "--regexp", "-f", "--file"].includes(entry.option));
-  // --files and --type-list take no pattern: every operand is a path.
-  const noPattern = parsed.flags.has("--files") || parsed.flags.has("--type-list");
-  return { paths: patternGiven || noPattern ? parsed.operands : parsed.operands.slice(1) };
-});
+// Every operand is checked as a path, the pattern included: a check that guessed which operand is the pattern was
+// how `rg --files <outside>` slipped through. A pattern that looks like a path outside the workspace (`/api`) is
+// given with `-e` instead (option values are not paths).
+const RG_VALIDATOR = withSpec("rg", RG, (parsed) => ({ paths: parsed.operands }));
 
 const SED_VALIDATOR = withSpec("sed", SED_OPTIONS, (parsed) => {
   const scripts = parsed.values.filter((entry) => entry.option === "-e" || entry.option === "--expression");
   const operands = [...parsed.operands];
   if (scripts.length === 0) {
-    const script = operands.shift();
+    // The script operand is checked as a path too (every operand is); a script that looks like a path outside the
+    // workspace (`/x/d`) is given with `-e`.
+    const script = operands[0];
     if (script === undefined) return refuse("sed", "without a script");
     scripts.push({ option: "-e", value: script });
   }

@@ -141,6 +141,15 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "cat /no/such/file/at/all",
     "ravi sessions report --body-file OUTSIDE/.env x",
     "ravi pages ship --html=OUTSIDE/.env",
+    // Every operand is a path, the pattern or script operand included.
+    "rg '/api' .",
+    "sed '/ok/d' notes.txt",
+    // Shell expansions: brace, command and process substitution, here-string, variables, globs.
+    "cat {OUTSIDE/.env,notes.txt}",
+    "cat $(echo OUTSIDE/.env)",
+    "cat <(cat OUTSIDE/.env)",
+    "rg x <<< OUTSIDE/.env OUTSIDE",
+    "cat OUTSIDE/*.json",
   ];
   test.each(refused.map((cmd) => [cmd]))("refuses %s", (cmd) => {
     const decision = evaluateBashPermission(cmd.replaceAll("OUTSIDE", outsideDir), heldCtx());
@@ -155,11 +164,8 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "ls",
     "wc -l notes.txt",
     "cat notes.txt > /dev/null",
-    "sed '/ok/d' notes.txt",
-    "sed -n '/a/,/b/p' notes.txt",
     "sed -n -e '1,3p' -e '$=' notes.txt",
     "sed 's|ok|OK|g;s/x/y/2' notes.txt",
-    "rg '/api' .",
     "rg -in --glob '*.txt' ok",
     "sort -t, -k2 -nr notes.txt",
     "uniq -c notes.txt",
@@ -167,6 +173,10 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "find . -name '*.txt' -type f -maxdepth 2",
     "head -n 5 notes.txt",
     "ravi specs get '/reset'",
+    "sed -e '/ok/d' notes.txt",
+    "sed -n -e '/a/,/b/p' notes.txt",
+    "rg -e '/api' .",
+    "rg -e x notes.txt",
     "ravi apps show sample",
   ];
   test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
