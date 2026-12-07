@@ -9308,18 +9308,20 @@ export class SessionCommands {
     console.log(
       `saved requests (no_slot): ${retained.eligible} eligible for the next resume pass, ${retained.claimed} being resumed or uncertain, ${retained.closing} closing${retained.truncated ? "; the listing hit its limit, more exist" : ""}`,
     );
+    const unavailable = [
+      result.live ? null : "live runtime state",
+      result.coverage.retained.status === "ok" ? null : "saved requests",
+      result.coverage.waits.status === "ok" ? null : "thread waits",
+    ].filter((name): name is string => name !== null);
     if (explicit && focusState) {
+      // An unavailable source is said before the state, so a zero from it never reads as confirmed.
+      if (unavailable.length > 0) console.log(`incomplete: ${unavailable.join(", ")} unavailable`);
       console.log(`${focusState.sessionName}: ${describeSessionQueueState(focusState, result.readAt)}`);
       return payload;
     }
     if (focusState) {
       console.log(`this session (${focusState.sessionName}): ${describeSessionQueueState(focusState, result.readAt)}`);
     }
-    const unavailable = [
-      result.live ? null : "live runtime state",
-      result.coverage.retained.status === "ok" ? null : "saved requests",
-      result.coverage.waits.status === "ok" ? null : "thread waits",
-    ].filter((name): name is string => name !== null);
     if (visible.length === 0) {
       console.log(
         `no ${enforced ? "visible " : ""}session is running, has a request waiting or waits on someone${unavailable.length ? ` in the sources that answered (unavailable: ${unavailable.join(", ")})` : ""}`,

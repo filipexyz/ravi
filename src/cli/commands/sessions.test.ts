@@ -5010,6 +5010,26 @@ describe("SessionCommands attach hints", () => {
     expect(payload.focus).toMatchObject({ source: "explicit", sessionName: "quiet", state: "idle", activity: "idle" });
   });
 
+  it("sessions queue <session> says which sources are unavailable before the state", async () => {
+    providerRequestResponse = { success: true };
+    resolvedSession = { sessionKey: "agent:dev:quiet", name: "quiet", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = undefined;
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      await new SessionCommands().queue("quiet", false);
+    } finally {
+      console.log = original;
+    }
+    const incomplete = lines.findIndex((line) => line.startsWith("incomplete:") && line.includes("live runtime state"));
+    const state = lines.findIndex((line) => line.startsWith("quiet:"));
+    expect(incomplete).toBeGreaterThanOrEqual(0);
+    expect(state).toBeGreaterThan(incomplete);
+  });
+
   it("a thread whose stored child name now belongs to another session gets no queue state", async () => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };

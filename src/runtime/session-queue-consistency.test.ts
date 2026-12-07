@@ -10,7 +10,8 @@ import { getOrCreateSession, renameSessionName } from "../router/sessions.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { dbCreateTrigger } from "../triggers/triggers-db.js";
 import { preserveRejectedRuntimeStart } from "./start-admission-inbox.js";
-import { readSessionQueue } from "./session-queue-read.js";
+import { readRetainedStartsForQueue, readSessionQueue } from "./session-queue-read.js";
+import { getDb } from "../router/router-db.js";
 import type { SessionQueueLiveSnapshot, SessionQueueState } from "./session-queue-state.js";
 
 const NOW = Date.now();
@@ -117,5 +118,21 @@ describe("session queue matches its real sources", () => {
       waiting: { ref: "filipexyz/ravi#9999" },
     });
     expect([...states.keys()].some((name) => name.includes(BRIDGE_UUID))).toBe(false);
+  });
+
+  it("an inbox missing one index is reported unavailable and the read creates nothing", () => {
+    // The previous case created the inbox; drop one of its indexes.
+    const indexExists = () =>
+      (
+        getDb()
+          .prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_inbox_items_snoozed'")
+          .get() as { n: number }
+      ).n;
+    expect(indexExists()).toBe(1);
+    getDb().exec("DROP INDEX idx_inbox_items_snoozed");
+    const read = readRetainedStartsForQueue(NOW);
+    expect(read.coverage.status).toBe("unavailable");
+    expect(read.items).toEqual([]);
+    expect(indexExists()).toBe(0);
   });
 });

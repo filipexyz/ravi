@@ -129,7 +129,7 @@ describe("saved requests: identity, assigned status and a missing inbox", () => 
     expect(read.items).toEqual([]);
     expect(read.coverage).toEqual({
       status: "unavailable",
-      error: "the local inbox has never been created on this installation",
+      error: "the local inbox schema is missing or incomplete on this installation",
     });
   });
 });
@@ -139,6 +139,27 @@ describe("live snapshot validation", () => {
     const result = await requestSessionQueueLiveSnapshot(50, (async () => ({ snapshot: { sessions: [] } })) as never);
     expect(result.live).toBeNull();
     expect(result.liveError).toBe("runtime host snapshot has no takenAt");
+  });
+
+  it("a partial entry is an error, never defaulted to idle", async () => {
+    const base = {
+      takenAt: 1,
+      pool: { active: 1, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 0 },
+      sessions: [],
+      pendingStarts: [],
+      credentialHolds: [],
+    };
+    const cases: [Record<string, unknown>, string][] = [
+      [{ sessions: [{ sessionName: "s" }] }, "sessions"],
+      [{ pendingStarts: [{ sessionName: "s", lane: "sideways", since: null }] }, "pendingStarts"],
+      [{ credentialHolds: [{ sessionName: "s", since: 1 }] }, "credentialHolds"],
+    ];
+    for (const [patch, field] of cases) {
+      const result = await requestSessionQueueLiveSnapshot(50, (async () => ({
+        snapshot: { ...base, ...patch },
+      })) as never);
+      expect(result).toEqual({ live: null, liveError: `runtime host snapshot has a malformed ${field} entry` });
+    }
   });
 });
 

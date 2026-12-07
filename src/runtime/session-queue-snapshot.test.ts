@@ -170,4 +170,36 @@ describe("live session queue snapshot", () => {
     expect(Object.keys(entry)).not.toContain("sessionKey");
     expect(Object.keys(entry)).not.toContain("agentId");
   });
+
+  it("a session still starting holds everything pending: no turn is in service yet", () => {
+    const entry = buildLiveSessionQueueEntry(
+      "a",
+      streaming({ starting: true, pendingMessages: [{ queuedAt: NOW - 3_000 }, { queuedAt: NOW - 1_000 }] as never }),
+    );
+    expect([entry.activity, entry.heldMessages, entry.heldSince]).toEqual(["starting", 2, NOW - 3_000]);
+  });
+
+  it("an entry whose identity lookup fails is left out, never treated as not-a-bridge", () => {
+    const snapshot = buildSessionQueueLiveSnapshot({
+      streamingSessions: new Map<string, RuntimeHostStreamingSession>([["ordinary", streaming({ turnActive: true })]]),
+      pendingStarts: [{ sessionName: "unreadable", lane: "background", queuedAt: NOW }] as never,
+      credentialHolds: () => [{ sessionName: "unreadable", since: NOW, selection: {} as never }],
+      keyForName: (name: string) => {
+        if (name === "unreadable") throw new Error("database is locked");
+        return null;
+      },
+      pool: () =>
+        ({
+          active: 1,
+          limit: 16,
+          pendingStarts: 1,
+          interactiveReserved: 4,
+          backgroundLimit: 12,
+        }) as never,
+      now: () => NOW,
+    });
+    expect(snapshot.sessions.map((entry) => entry.sessionName)).toEqual(["ordinary"]);
+    expect(snapshot.pendingStarts).toEqual([]);
+    expect(snapshot.credentialHolds).toEqual([]);
+  });
 });

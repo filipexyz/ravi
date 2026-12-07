@@ -24,12 +24,8 @@ export interface SessionQueueSnapshotSource {
 
 /** Default key lookup: the router's session row for that name. */
 export function routerKeyForName(name: string): string | null {
-  try {
-    return getSessionByName(name)?.sessionKey ?? null;
-  } catch {
-    // no-cause: an unreadable session row only means this name is matched without its key
-    return null;
-  }
+  // A failed read throws: the snapshot then leaves the entry out instead of treating it as "not a bridge".
+  return getSessionByName(name)?.sessionKey ?? null;
 }
 
 function liveActivity(session: RuntimeHostStreamingSession): SessionQueueActivity | null {
@@ -48,9 +44,11 @@ export function buildLiveSessionQueueEntry(
   // Messages "behind its own turn" are the successors of the turn in service, the same set the host
   // carries into a replacement runtime: the input the running turn is answering stays in pendingMessages
   // until the turn completes and is not waiting behind itself. Between turns, everything pending waits.
+  // A session still starting has no turn in service yet: everything it holds is waiting.
+  const turnInService = activity !== null && activity !== "starting";
   const waiting = session.done
     ? []
-    : activity !== null
+    : turnInService
       ? getPendingRuntimeTurnSuccessors(session)
       : (session.pendingMessages ?? []);
   const queuedTimes = waiting
@@ -73,8 +71,15 @@ export function buildSessionQueueLiveSnapshot(source: SessionQueueSnapshotSource
   const sessions: SessionQueueLiveSession[] = [];
   // Private bridge conversations never leave the host on this generic surface, not even unfiltered on
   // the reply topic (human-bridge SPEC: generic list surfaces exclude the reserved namespace).
-  const listable = (name: string, key?: string | null) =>
-    !isBridgeSessionRef(name) && !isBridgeSessionRef(key) && !isBridgeSessionRef(source.keyForName(name));
+  const listable = (name: string, key?: string | null) => {
+    if (isBridgeSessionRef(name) || isBridgeSessionRef(key)) return false;
+    try {
+      return !isBridgeSessionRef(source.keyForName(name));
+    } catch {
+      // no-cause: an identity that cannot be checked is left out of this generic list, never shown
+      return false;
+    }
+  };
   for (const [name, session] of source.streamingSessions) {
     if (session.done || !listable(name, session.sessionKey)) continue;
     sessions.push(buildLiveSessionQueueEntry(name, session));

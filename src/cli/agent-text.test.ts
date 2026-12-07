@@ -714,6 +714,27 @@ describe("sessions queue agent text", () => {
     expect(text).toContain("(2 more not visible to this context)");
   });
 
+  it("counts an explicit query's running focus once in the running total", () => {
+    const text = renderAgentSuccessText(
+      "sessions queue",
+      JSON.stringify({
+        ...payload,
+        focus: { source: "explicit", sessionName: "busy", activity: "running", text: "running (turn)" },
+        sessions: [],
+      }),
+    );
+    expect(text).toContain("1 visible running");
+    const both = renderAgentSuccessText(
+      "sessions queue",
+      JSON.stringify({
+        ...payload,
+        focus: { source: "current", sessionName: "busy", activity: "running", text: "running (turn)" },
+        sessions: [{ sessionName: "busy", activity: "running", text: "running (turn)" }],
+      }),
+    );
+    expect(both).toContain("1 visible running");
+  });
+
   it("says the live state is unknown, never that nothing runs", () => {
     const text = renderAgentSuccessText(
       "sessions queue",

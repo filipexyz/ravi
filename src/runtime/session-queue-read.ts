@@ -47,6 +47,40 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 /** The whole snapshot must be well formed before anything reads it: a partial reply is an error, not a crash. */
+const LIVE_ACTIVITIES = new Set(["starting", "turn", "tool", "compacting"]);
+const isNumberOrNull = (value: unknown) => value === null || isFiniteNumber(value);
+const isStringOrNull = (value: unknown) => value === null || typeof value === "string";
+
+function isValidLiveSession(entry: Record<string, unknown>): boolean {
+  return (
+    typeof entry.sessionName === "string" &&
+    typeof entry.busy === "boolean" &&
+    (entry.activity === null || LIVE_ACTIVITIES.has(entry.activity as string)) &&
+    isStringOrNull(entry.toolName) &&
+    isNumberOrNull(entry.toolSince) &&
+    isFiniteNumber(entry.heldMessages) &&
+    isNumberOrNull(entry.heldSince) &&
+    isNumberOrNull(entry.lastActivity)
+  );
+}
+
+function isValidPendingStart(entry: Record<string, unknown>): boolean {
+  return (
+    typeof entry.sessionName === "string" &&
+    (entry.lane === "interactive" || entry.lane === "background") &&
+    isNumberOrNull(entry.since)
+  );
+}
+
+function isValidCredentialHold(entry: Record<string, unknown>): boolean {
+  return (
+    typeof entry.sessionName === "string" &&
+    isFiniteNumber(entry.since) &&
+    isStringOrNull(entry.provider) &&
+    isStringOrNull(entry.model)
+  );
+}
+
 export function validateSessionQueueLiveSnapshot(value: unknown): string | null {
   if (!value || typeof value !== "object") return "runtime host answered without a snapshot";
   const snapshot = value as Record<string, unknown>;
@@ -61,15 +95,16 @@ export function validateSessionQueueLiveSnapshot(value: unknown): string | null 
   ) {
     return "runtime host snapshot has no valid pool";
   }
+  const checks = {
+    sessions: isValidLiveSession,
+    pendingStarts: isValidPendingStart,
+    credentialHolds: isValidCredentialHold,
+  } as const;
   for (const field of ["sessions", "pendingStarts", "credentialHolds"] as const) {
     const list = snapshot[field];
     if (!Array.isArray(list)) return `runtime host snapshot has no ${field} list`;
-    if (
-      !list.every(
-        (entry) =>
-          entry && typeof entry === "object" && typeof (entry as { sessionName?: unknown }).sessionName === "string",
-      )
-    ) {
+    // Every field the state derivation reads is checked: a partial entry is an error, never a default.
+    if (!list.every((entry) => entry && typeof entry === "object" && checks[field](entry as Record<string, unknown>))) {
       return `runtime host snapshot has a malformed ${field} entry`;
     }
   }
@@ -107,11 +142,25 @@ export interface RetainedStartsForQueue {
   coverage: SessionQueueSourceCoverage;
 }
 
+/**
+ * Every object `ensureLocalInboxSchema` creates (tables and indexes): the inbox reader runs that DDL on
+ * each call, so the queue reads it only when all of them already exist and the DDL is a no-op.
+ */
+const LOCAL_INBOX_SCHEMA_OBJECTS = [
+  "inbox_items",
+  "inbox_item_events",
+  "idx_inbox_items_status_updated",
+  "idx_inbox_items_source",
+  "idx_inbox_items_snoozed",
+  "idx_inbox_item_events_item",
+] as const;
+
 function localInboxTablesExist(): boolean {
+  const placeholders = LOCAL_INBOX_SCHEMA_OBJECTS.map(() => "?").join(", ");
   const rows = getDb()
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('inbox_items', 'inbox_item_events')")
-    .all() as { name: string }[];
-  return rows.length === 2;
+    .prepare(`SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name IN (${placeholders})`)
+    .all(...LOCAL_INBOX_SCHEMA_OBJECTS) as { name: string }[];
+  return rows.length === LOCAL_INBOX_SCHEMA_OBJECTS.length;
 }
 
 /**
@@ -134,7 +183,10 @@ export function readRetainedStartsForQueue(
       return {
         items: [],
         truncated: false,
-        coverage: { status: "unavailable", error: "the local inbox has never been created on this installation" },
+        coverage: {
+          status: "unavailable",
+          error: "the local inbox schema is missing or incomplete on this installation",
+        },
       };
     }
     listed = listRetainedStarts();

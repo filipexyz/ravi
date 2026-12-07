@@ -434,7 +434,13 @@ const renderSessionsQueue: Renderer = (p) => {
   const lines: string[] = [];
   const pool = isRec(p.live.pool) ? p.live.pool : null;
   if (pool && typeof pool.active === "number" && typeof pool.limit === "number") {
-    const running = (p.sessions as unknown[]).filter((entry) => isRec(entry) && entry.activity === "running").length;
+    // Distinct sessions across the focus and the list: an explicit query returns its session only in focus.
+    const runningNames = new Set<string>();
+    for (const entry of [p.focus, ...(p.sessions as unknown[])]) {
+      if (isRec(entry) && entry.activity === "running" && str(entry.sessionName))
+        runningNames.add(str(entry.sessionName)!);
+    }
+    const running = runningNames.size;
     lines.push(
       `pool: ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} visible running; background limit ${one(pool.backgroundLimit, 6)}, ${one(pool.interactiveReserved, 6)} reserved for people`,
     );
