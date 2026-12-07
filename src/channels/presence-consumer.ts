@@ -23,17 +23,7 @@ export interface ChannelPresenceRequest {
 export interface ChannelPresenceState {
   activeTargetsBySession: Map<string, MessageTarget>;
   recentTargetsBySession?: Map<string, Map<string, MessageTarget>>;
-  /** Indicators whose clear the platform refused or failed: retried on the session's next requests. */
-  pendingClearsBySession?: Map<string, Map<string, PendingPresenceClear>>;
 }
-
-interface PendingPresenceClear {
-  target: MessageTarget;
-  attempts: number;
-}
-
-/** A clear that keeps failing stops being retried after this many attempts (the platform TTL ends it). */
-const MAX_PENDING_CLEAR_ATTEMPTS = 5;
 
 export interface ChannelPresenceConsumerOptions {
   deliveries: NativePresenceDelivery[];
@@ -114,7 +104,6 @@ export async function processChannelPresenceRequest(
 ): Promise<void> {
   const state = options.presenceState;
   const currentTarget = state?.activeTargetsBySession.get(request.sessionName);
-  await retryPendingClears(request, options);
   const adapter = options.deliveries.find((candidate) => candidate.supports(request.target));
   if (!adapter) {
     log.debug("No native presence adapter registered for channel", {
@@ -124,17 +113,16 @@ export async function processChannelPresenceRequest(
     // The session moved to a target no adapter serves (another installation that failed to start, a
     // channel without presence). The indicator it left on is still cleared by its own adapter: a missing
     // adapter for the new target must never keep the old one lit.
-    // A clear the platform refuses stays pending and is retried on the next request, so a transient API
-    // error never leaves the old indicator lit for good.
     if (state && currentTarget && !presenceTargetsMatch(currentTarget, request.target)) {
-      await clearShownTarget(
-        options,
-        request.sessionName,
-        currentTarget,
-        appendPresenceReason(request.reason, "current-anchor"),
-      );
+      await sendPresenceUpdate(adapterFor(options, currentTarget), {
+        sessionName: request.sessionName,
+        target: currentTarget,
+        active: false,
+        reason: appendPresenceReason(request.reason, "current-anchor"),
+      });
       state.activeTargetsBySession.delete(request.sessionName);
     }
+    if (!request.active) await clearRecentTargetsAtStop(request, options, currentTarget);
     return;
   }
 
@@ -179,22 +167,24 @@ export async function processChannelPresenceRequest(
     // adapter of the new request: a session that moves to another channel or Slack installation must still
     // turn off the indicator it left on the first one.
     for (const target of uniquePresenceTargets(cleanupTargets)) {
-      await clearShownTarget(
-        options,
-        request.sessionName,
+      await sendPresenceUpdate(adapterFor(options, target), {
+        sessionName: request.sessionName,
         target,
-        appendPresenceReason(request.reason, "replace-anchor"),
-      );
+        active: false,
+        reason: appendPresenceReason(request.reason, "replace-anchor"),
+      });
     }
 
     if (!request.active && currentTarget && !presenceTargetsMatch(currentTarget, request.target)) {
-      await clearShownTarget(
-        options,
-        request.sessionName,
-        currentTarget,
-        appendPresenceReason(request.reason, "current-anchor"),
-      );
+      await sendPresenceUpdate(adapterFor(options, currentTarget), {
+        sessionName: request.sessionName,
+        target: currentTarget,
+        active: false,
+        reason: appendPresenceReason(request.reason, "current-anchor"),
+      });
     }
+
+    if (!request.active) await clearRecentTargetsAtStop(request, options, currentTarget);
 
     const result = await adapter.sendPresence({
       sessionName: request.sessionName,
@@ -220,6 +210,38 @@ export async function processChannelPresenceRequest(
   }
 }
 
+/**
+ * At the stop, every other indicator this session lit is cleared once more by its own adapter. A clear the
+ * platform refused or failed earlier (a transient API error while the session moved to another chat,
+ * installation or channel, or only one of two indicators going through) gets this second attempt, as `dev`'s
+ * repeated clear at the anchorless renew used to give it by accident. The adapter's result is not trusted to
+ * say what is lit (a partial failure comes back as `inactive`), so the stop clears regardless. A chat where
+ * another session holds an active indicator is skipped: that session may have lit the same message or thread,
+ * and only its own stop turns it off.
+ */
+async function clearRecentTargetsAtStop(
+  request: ChannelPresenceRequest,
+  options: ChannelPresenceConsumerOptions,
+  alreadyCleared?: MessageTarget,
+): Promise<void> {
+  const state = options.presenceState;
+  if (!state) return;
+  const heldByOthers = Array.from(state.activeTargetsBySession.entries())
+    .filter(([sessionName]) => sessionName !== request.sessionName)
+    .map(([, target]) => target);
+  for (const target of recentPresenceTargets(state, request.sessionName)) {
+    if (presenceTargetsMatch(target, request.target)) continue;
+    if (alreadyCleared && presenceTargetsMatch(target, alreadyCleared)) continue;
+    if (heldByOthers.some((held) => samePresenceSurface(held, target))) continue;
+    await sendPresenceUpdate(adapterFor(options, target), {
+      sessionName: request.sessionName,
+      target,
+      active: false,
+      reason: appendPresenceReason(request.reason, "recent-anchor"),
+    });
+  }
+}
+
 function adapterFor(
   options: ChannelPresenceConsumerOptions,
   target: MessageTarget,
@@ -230,85 +252,24 @@ function adapterFor(
 function samePresenceSurface(left: MessageTarget, right: MessageTarget): boolean {
   return (
     left.channel.toLowerCase() === right.channel.toLowerCase() &&
-    (left.accountId ?? left.instanceId) === (right.accountId ?? right.instanceId) &&
+    (left.instanceId ?? left.accountId) === (right.instanceId ?? right.accountId) &&
     left.chatId === right.chatId
   );
 }
 
-/** Clears a target on its own adapter; a failed clear is kept to be retried, a done one is forgotten. */
-async function clearShownTarget(
-  options: ChannelPresenceConsumerOptions,
-  sessionName: string,
-  target: MessageTarget,
-  reason: string,
-): Promise<void> {
-  const done = await sendPresenceUpdate(adapterFor(options, target), { sessionName, target, active: false, reason });
-  const pending = pendingClears(options.presenceState, sessionName);
-  if (!pending) return;
-  const key = presenceTargetKey(target);
-  if (done) {
-    pending.delete(key);
-    return;
-  }
-  const attempts = (pending.get(key)?.attempts ?? 0) + 1;
-  if (attempts >= MAX_PENDING_CLEAR_ATTEMPTS) {
-    log.warn("Giving up on a presence clear the platform keeps refusing", { sessionName, attempts });
-    pending.delete(key);
-    return;
-  }
-  pending.set(key, { target, attempts });
-}
-
-async function retryPendingClears(
-  request: ChannelPresenceRequest,
-  options: ChannelPresenceConsumerOptions,
-): Promise<void> {
-  const pending = pendingClears(options.presenceState, request.sessionName);
-  if (!pending || pending.size === 0) return;
-  for (const [key, entry] of Array.from(pending.entries())) {
-    if (request.active && presenceTargetsMatch(entry.target, request.target)) {
-      // Lit again by this request: nothing to clear.
-      pending.delete(key);
-      continue;
-    }
-    await clearShownTarget(
-      options,
-      request.sessionName,
-      entry.target,
-      appendPresenceReason(request.reason, "retry-clear"),
-    );
-  }
-}
-
-function pendingClears(
-  state: ChannelPresenceState | undefined,
-  sessionName: string,
-): Map<string, PendingPresenceClear> | undefined {
-  if (!state) return undefined;
-  state.pendingClearsBySession ??= new Map();
-  let pending = state.pendingClearsBySession.get(sessionName);
-  if (!pending) {
-    pending = new Map();
-    state.pendingClearsBySession.set(sessionName, pending);
-  }
-  return pending;
-}
-
-/** True when the clear is done or cannot ever be done here (no adapter); false when the platform failed. */
 async function sendPresenceUpdate(
   adapter: NativePresenceDelivery | undefined,
   request: Parameters<NativePresenceDelivery["sendPresence"]>[0],
-): Promise<boolean> {
+): Promise<void> {
   if (!adapter) {
     log.debug("No native presence adapter serves the target to clear", {
       sessionName: request.sessionName,
       channel: request.target.channel,
     });
-    return true;
+    return;
   }
   try {
     await adapter.sendPresence(request);
-    return true;
   } catch (error) {
     log.debug("Native channel presence cleanup failed", {
       channelId: adapter.channelId,
@@ -316,7 +277,6 @@ async function sendPresenceUpdate(
       active: request.active,
       error,
     });
-    return false;
   }
 }
 
@@ -328,7 +288,6 @@ function normalizePresenceState(state: ChannelPresenceState | undefined): Channe
   return {
     activeTargetsBySession: state?.activeTargetsBySession ?? new Map(),
     recentTargetsBySession: state?.recentTargetsBySession ?? new Map(),
-    pendingClearsBySession: state?.pendingClearsBySession ?? new Map(),
   };
 }
 
