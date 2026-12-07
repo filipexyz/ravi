@@ -218,22 +218,17 @@ export function ensureAgentRuntimeCapability(
         (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
       )
     : existingCapabilities;
-  if (
+  const covers = (capabilities: ContextCapability[]) =>
     canWithCapabilities(
-      coveringCapabilities,
+      capabilities,
       normalizedCapability.permission,
       normalizedCapability.objectType,
       normalizedCapability.objectId,
-    )
-  ) {
+    );
+  if (covers(coveringCapabilities)) {
     return { changed: false, agent, runtimePermissions: current };
   }
-  const coveredByBreakGlass = canWithCapabilities(
-    existingCapabilities,
-    normalizedCapability.permission,
-    normalizedCapability.objectType,
-    normalizedCapability.objectId,
-  );
+  const coveredByBreakGlass = coveringCapabilities !== existingCapabilities && covers(existingCapabilities);
 
   const nextConfig: AgentRuntimePermissionsConfig = {
     ...(current ?? {}),
