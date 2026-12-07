@@ -13,6 +13,8 @@
  * enforceScopeCheck() in the CLI process, not here.
  */
 
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import {
   analyzeBashCommand,
   checkDangerousPatterns,
@@ -1140,6 +1142,17 @@ function fileOfWord(word: string): string | null {
  * The tools and their options are an allowlist (`held-shell-policy.ts`); every word they take as a file, and every
  * input redirect, must be inside the session workspace or the session's own temp directory.
  */
+/** Whether a plain word names an entry of the working directory (an unreadable one counts: fail closed). */
+function entryExistsInWorkingDirectory(word: string, cwd: string | undefined): boolean {
+  try {
+    lstatSync(join(cwd ?? process.cwd(), word));
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
 function heldTurnShellDenial(
   commands: AnalyzedCommand[],
   levels: ShellLevel[],
@@ -1192,6 +1205,11 @@ function heldTurnShellDenial(
     if (analyzed.name === "popd") return `${who} cannot popd for the person who asked`;
     const check = heldShellCheck(analyzed, strict, heldShellNames(ctx, allowedExecutables(ctx)));
     if (check.denial) return `${who}: ${check.denial}`;
+    for (const word of check.pathsIfPresent ?? []) {
+      if (!entryExistsInWorkingDirectory(word, ctx.cwd)) continue;
+      const denial = outside(word);
+      if (denial) return denial;
+    }
     for (const path of check.paths) {
       const denial = outside(path);
       if (denial) {

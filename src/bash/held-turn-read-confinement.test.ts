@@ -141,6 +141,16 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "cat /no/such/file/at/all",
     "ravi sessions report --body-file OUTSIDE/.env x",
     "ravi pages ship --html=OUTSIDE/.env",
+    // One resolution for every word of every tool, ravi included: .. in the middle, //, ./, a link, one segment.
+    "ravi bases rows add --body-file sub/../../operator/secret.json",
+    "ravi bases rows add --body-file ./../operator/secret.json",
+    "ravi bases rows add --body-file link.json",
+    "ravi bases rows add --body-file /passwd",
+    "ravi bases rows add --body-file //etc/hosts",
+    "cat sub/../../operator/secret.json",
+    "cat .//../operator/secret.json",
+    "rg -e x sub/../../operator",
+    "ravi specs get '/reset'",
     // Every operand is a path, the pattern or script operand included.
     "rg '/api' .",
     "sed '/ok/d' notes.txt",
@@ -172,11 +182,13 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "date +%Y-%m-%d",
     "find . -name '*.txt' -type f -maxdepth 2",
     "head -n 5 notes.txt",
-    "ravi specs get '/reset'",
     "sed -e '/ok/d' notes.txt",
     "sed -n -e '/a/,/b/p' notes.txt",
     "rg -e '/api' .",
     "rg -e x notes.txt",
+    "ravi bases rows add --body-file notes.txt",
+    "ravi bases rows add --body-file=./notes.txt",
+    "ravi specs get hello",
     "ravi apps show sample",
   ];
   test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
@@ -185,13 +197,16 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     expect(decision.allowed).toBe(true);
   });
 
-  test("a bare name that exists in a working directory inside the operator's state is refused", () => {
+  test("a working directory inside the operator's state reads nothing", () => {
     const previous = process.env.RAVI_STATE_DIR;
     process.env.RAVI_STATE_DIR = outsideDir;
     try {
       expect(evaluateBashPermission("cat secret.json", heldCtx({ cwd: outsideDir })).allowed).toBe(false);
-      // A bare word that names nothing there is a subcommand, not a file.
+      // A ravi word with no path form is a command word or an id, not a file.
       expect(evaluateBashPermission("ravi apps show sample", heldCtx({ cwd: outsideDir })).allowed).toBe(true);
+      expect(
+        evaluateBashPermission("ravi bases rows add --body-file ./secret.json", heldCtx({ cwd: outsideDir })).allowed,
+      ).toBe(false);
     } finally {
       if (previous === undefined) delete process.env.RAVI_STATE_DIR;
       else process.env.RAVI_STATE_DIR = previous;

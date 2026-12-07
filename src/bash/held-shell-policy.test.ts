@@ -230,7 +230,8 @@ describe("held shell policy: the class of each tool, from its manual", () => {
     expect(run("rg", "--files", "--hidden", "a", "b").paths).toEqual(["a", "b"]);
     expect(run("ravi", "sessions", "report", "--body-file", "/x/y.md", "hi").paths).toEqual(["/x/y.md"]);
     expect(run("ravi", "pages", "ship", "--html=./p.html").paths).toEqual(["./p.html"]);
-    expect(run("ravi", "specs", "get", "/reset").paths).toEqual([]);
+    expect(run("ravi", "specs", "get", "/reset").paths).toEqual(["/reset"]);
+    expect(run("ravi", "bases", "add", "--body-file", "sub/../../x").paths).toEqual(["sub/../../x"]);
   });
 });
 

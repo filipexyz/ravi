@@ -18,6 +18,12 @@ export interface HeldShellCheck {
   denial?: string;
   /** Words the command reads as files (checked against the session workspace by the caller). */
   paths: string[];
+  /**
+   * Plain words (no path form) that may name a file in the working directory: checked when an entry of that name
+   * exists there, so a link in the workspace that points outside is caught. Existence inside the person's own
+   * workspace tells them nothing they cannot list.
+   */
+  pathsIfPresent?: string[];
 }
 
 type Validator = (argv: string[]) => HeldShellCheck;
@@ -65,8 +71,6 @@ interface OptionSpec {
 
 interface ParsedOptions {
   denial?: string;
-  /** Long flags without a value that were given (`--files`). */
-  flags: Set<string>;
   operands: string[];
   paths: string[];
   /** Values of options that name a script or a pattern (`-e`, `--regexp`), in order. */
@@ -74,7 +78,7 @@ interface ParsedOptions {
 }
 
 function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOptions {
-  const out: ParsedOptions = { flags: new Set(), operands: [], paths: [], values: [] };
+  const out: ParsedOptions = { operands: [], paths: [], values: [] };
   const long = new Set(spec.long ?? []);
   const longValued = new Set([...(spec.longValued ?? []), ...(spec.longFileValued ?? [])]);
   const longFileValued = new Set(spec.longFileValued ?? []);
@@ -95,10 +99,7 @@ function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOpt
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       const name = eq === -1 ? word.slice(2) : word.slice(2, eq);
-      if (long.has(name) && eq === -1) {
-        out.flags.add(`--${name}`);
-        continue;
-      }
+      if (long.has(name) && eq === -1) continue;
       if (!longValued.has(name)) return { ...out, denial: refuse(tool, `--${name}`).denial };
       const value = eq === -1 ? argv[++index] : word.slice(eq + 1);
       if (value === undefined) return { ...out, denial: refuse(tool, `--${name} without a value`).denial };
@@ -469,22 +470,36 @@ const UNIQ_VALIDATOR = withSpec("uniq", UNIQ, (parsed) =>
 const SORT_VALIDATOR = withSpec("sort", SORT, (parsed) => ({ paths: parsed.operands }));
 
 /**
- * The words of a `ravi` command that name files: the daemon authorizes the command itself, but the CLI process reads
- * file arguments (`--body-file`, `--html`) as the agent's user. A word that starts with `~`, `./`, `../` or `file://`,
- * or an absolute path with more than one segment, is checked; a single-segment word such as `/reset` is message text.
+ * The words of a `ravi` command that can name a file, checked with the same resolution as every other tool (normalize,
+ * then follow links): the daemon authorizes the command itself, but the CLI process reads file arguments
+ * (`--body-file`, `--html`) as the agent's user. Every word with a path separator, a leading `~` or `.`, or a
+ * `file://` URL counts, option values given with `=` included; a word with none of them is a command word, an id or
+ * a name in the working directory (the session workspace), and a `ravi` argument such as `/reset` is refused like
+ * any other path outside.
  */
 function raviPathWords(argv: string[]): string[] {
-  const looksLikePath = (word: string) => /^(?:~|\.\.?\/|file:\/\/)/i.test(word) || /^\/[^/]+\/./.test(word);
   return argv
-    .map((word) => (word.startsWith("-") && word.includes("=") ? word.slice(word.indexOf("=") + 1) : word))
-    .filter(looksLikePath);
+    .flatMap((word) => {
+      if (!word.startsWith("-")) return [word];
+      const eq = word.indexOf("=");
+      return eq === -1 ? [] : [word.slice(eq + 1)];
+    })
+    .filter(isPathForm);
+}
+
+function isPathForm(word: string): boolean {
+  return word.includes("/") || word.startsWith("~") || word.startsWith(".");
+}
+
+function raviPlainWords(argv: string[]): string[] {
+  return argv.filter((word) => !word.startsWith("-") && !isPathForm(word));
 }
 
 /** Builtins and tools with nothing to run and nothing to write: every operand is a file, or nothing. */
 const NO_PATHS: Validator = () => ({ paths: [] });
 
 const HELD_SHELL_TOOLS: Readonly<Record<string, Validator>> = {
-  ravi: (argv) => ({ paths: raviPathWords(argv) }),
+  ravi: (argv) => ({ paths: raviPathWords(argv), pathsIfPresent: raviPlainWords(argv) }),
   cat: withSpec("cat", CAT, (parsed) => ({ paths: parsed.operands })),
   head: withSpec("head", HEAD, (parsed) => ({ paths: parsed.operands })),
   tail: withSpec("tail", TAIL, (parsed) => ({ paths: parsed.operands.filter((word) => !/^\+\d+$/.test(word)) })),

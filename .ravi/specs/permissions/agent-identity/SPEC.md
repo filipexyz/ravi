@@ -210,8 +210,15 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `TMPDIR`), link following (`ls -L`, `find -L`, `rg --follow`) and `tail -f`
   (it never ends). Every operand of a listed tool is checked as a path, the
   pattern of `rg` and the script operand of `sed` included (a pattern or script
-  that looks like a path outside goes with `-e`); a word with brace expansion
-  (`{a,b}`, `{1..3}`) is refused. Words of a `ravi`
+  that looks like a path outside goes with `-e`); a path word with brace
+  expansion (`{a,b}`, `{1..3}`) is refused, so a regular expression with a
+  repetition such as `a{1,3}` goes with `-e` too (option values are not paths).
+  The words of `ravi` are checked the same way when they have a path form
+  (separator, leading `~` or `.`, `file://`), or name an entry of the working
+  directory (a link there that points outside is caught); `/reset` as a `ravi`
+  argument is refused like any other path outside. The environment and path
+  rules apply to a person narrowed to chat grants as well: a chat grant to run
+  a tool does not grant setting its environment. Words of a `ravi`
   command that look like paths are checked too: the CLI reads file arguments
   as the agent's user.
   A person narrowed to chat grants keeps the executables granted there, but
