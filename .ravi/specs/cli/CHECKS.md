@@ -348,4 +348,8 @@ test identity and platform evidence, not only totals.
   `Authorization` value redacted in its JSON, `=` and `Basic` forms, `apps run` rendered only when completed, the
   trace footer naming the flags that load prompts and blobs, `sessions read` naming a chat or metadata fallback, the
   daemon state not claimed without PM2, the PM2 exit warning of `daemon logs`, the inventory warnings, the
-  unavailable history line, a skill name kept whole, and the tag and partial visibility of `cron list`.
+  unavailable history line, a skill name kept whole, and the tag and partial visibility of `cron list`. After the
+  reviews of `980298c`: every item of an `Authorization` list redacted (quoted or bare, separators and later fields
+  kept, linear in the number of items), a quoted value that never crosses a line break even after a backslash, the
+  `Authorization` value redacted whole when it holds a context key or id, and no PM2 alignment or infrastructure
+  default printed as a reading when PM2 is unavailable.

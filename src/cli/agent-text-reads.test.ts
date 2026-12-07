@@ -1457,6 +1457,21 @@ describe("fatia 2: CodeRabbit on 980298c", () => {
     expect(free(`key rctx_DEMO${SECRET} id ctx_DEMO${SECRET}`)).toBe("key [REDACTED:rctx] id [REDACTED:ctx]");
   });
 
+  it("N1 (#1383): a quoted Authorization value never crosses a line break, escaped or not", () => {
+    // Unclosed quote: the value ends at the line break and the next line stays as written (mutant M4).
+    expect(quoted(`{"Authorization": "abc${SECRET}\n"plain": "x"}`)).toBe(
+      '│ {"Authorization": "[REDACTED]\n│ "plain": "x"}',
+    );
+    // A backslash right before the line break does not escape it (mutant M3).
+    expect(quoted(`{"Authorization": "abc${SECRET}\\\n"plain": "x"}`)).toBe(
+      '│ {"Authorization": "[REDACTED]\n│ "plain": "x"}',
+    );
+    // The same inside a list.
+    expect(quoted(`{"Authorization": ["abc${SECRET}\\\n"plain", "x"]}`)).toBe(
+      '│ {"Authorization": ["[REDACTED]\n│ "plain", "x"]}',
+    );
+  });
+
   it("a long Authorization list is redacted in linear time", () => {
     const item = `"Basic ${SECRET}"`;
     const time = (n: number) => {
