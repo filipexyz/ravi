@@ -162,4 +162,34 @@ describe("carryOwnerSlackIdentity", () => {
     });
     expect(carryOwnerSlackIdentity(base, deps)).toEqual({ linked: false, reason: "link_failed" });
   });
+
+  it("leaves the DM held, without throwing, when a read of its proof fails", () => {
+    const boom = () => {
+      throw new Error("db");
+    };
+    for (const override of [
+      { ownerPresence: boom },
+      { identitiesOf: boom },
+      { teamOf: boom },
+      { resolveIdentity: boom },
+      { contactExists: boom },
+    ] as Partial<OwnerIdentityCarryDeps>[]) {
+      const { deps, links } = setup(override);
+      expect(carryOwnerSlackIdentity(base, deps)).toEqual({ linked: false, reason: "proof_unavailable" });
+      expect(links).toEqual([]);
+    }
+  });
+
+  it("never links when the event names another workspace than the receiving one", () => {
+    const { deps, links } = setup();
+    expect(carryOwnerSlackIdentity({ ...base, eventTeamIds: [OTHER_TEAM] }, deps)).toEqual({
+      linked: false,
+      reason: "sender_other_workspace",
+    });
+    expect(carryOwnerSlackIdentity({ ...base, eventTeamIds: [null, TEAM] }, deps)).toEqual({
+      linked: true,
+      contactId: OWNER,
+    });
+    expect(links).toHaveLength(1);
+  });
 });

@@ -100,20 +100,29 @@ wherever it runs, shared session or not, a group included (spec
   someone is. When the guard holds a person's (never a bot's) DM to the shared session, the Slack adapter MAY carry the
   owner's identity to this instance (`src/channels/slack/owner-identity-carry.ts`), and only when every one of these
   holds: the receiving instance knows its own workspace (`auth.test` team_id), Slack's `user_team` says the sender
-  belongs to that same workspace (an event without `user_team` proves nothing and is never carried), the sender's user
+  belongs to that same workspace (an event without `user_team` proves nothing and is never carried; an event whose
+  `source_team` or team names another workspace contradicts it and is never carried), the sender's user
   id is an identity of a contact tagged owner on ANOTHER instance whose recorded workspace is the same team, no other
   contact (owner or not) holds that user id in an instance of the same workspace, and the identity on this instance is
-  free. When it is not carried, the held DM's log line says why (`ownerCarry`). It never matches the receiving instance's own aliases or the legacy empty scope, never moves an
-  identity that belongs to someone else, and never reads text. Otherwise nothing is linked and the DM is held as
-  before. The link is recorded with reason `owner_same_slack_workspace`.
-- Each Slack instance records its workspace (`slack_instance_teams`) when `auth.test` resolves.
+  free. When it is not carried, the held DM's log line says why (`ownerCarry`); a read that fails while gathering the
+  proof is `proof_unavailable` and the DM stays held. It never matches the receiving instance's own aliases or the
+  legacy empty scope, never moves an identity that belongs to someone else, and never reads text. Otherwise nothing
+  is linked and the DM is held as before. The link is recorded with reason `owner_same_slack_workspace`.
+- The carried link says WHO the sender is (the same Slack user of the same workspace), not what they may do. Authority
+  is never read from it: the guard reads the owner set on every message, so once the owner tag is removed the next DM
+  from that identity is held again, like the owner's identity on the first instance.
+- A `pairing` policy reads the sender's approval after the carry: the owner's first DM to the new app is delivered.
+- Each Slack instance records its workspace (`slack_instance_teams`) when `auth.test` resolves. When an instance
+  records a workspace different from the one it had (the app was reinstalled elsewhere), every identity carried to it
+  (reason `owner_same_slack_workspace`) is unlinked first.
 
 ## The held sender is told once
 
-- When a Slack DM is held for review for the first time (a new pending sender), the person who wrote reads one short
-  notice in that DM (never in a shared channel): the message was received and is waiting for release by whoever
-  administers this Ravi. It names no identifier, rule, owner or reason. It is sent once per pending entry, never to a
-  bot, and a notice that fails to go out changes nothing else.
+- When a Slack DM is held for review, the person who wrote reads one short notice in that DM (never in a shared
+  channel): the message was received and is waiting for release by whoever administers this Ravi. It names no
+  identifier, rule, owner or reason. It is sent once per person per instance (`slack_held_notices`, claimed
+  atomically), independent of the review queue: removing a pending entry never sends it again. Never to a bot, and a
+  notice that fails to go out changes nothing else.
 
 ## The owner's turn
 

@@ -7672,6 +7672,31 @@ export function listContactPlatformIdentitiesForUser(input: {
   return rows.map(rowToPlatformIdentity);
 }
 
+/**
+ * Platform identities of a channel, on the given instances, still owned by the contact a `link` event with this
+ * reason linked them to. Read-only; used to undo a link whose proof no longer holds.
+ */
+export function listContactIdentityIdsLinkedWithReason(input: {
+  channel: string;
+  instanceIds: readonly string[];
+  reason: string;
+}): string[] {
+  const instanceIds = [...new Set(input.instanceIds.map((id) => id.trim()).filter(Boolean))];
+  if (instanceIds.length === 0) return [];
+  const placeholders = instanceIds.map(() => "?").join(", ");
+  const rows = ensureDb()
+    .prepare(
+      `SELECT DISTINCT pi.id AS id FROM platform_identities pi
+         JOIN identity_link_events ile
+           ON ile.platform_identity_id = pi.id AND ile.event_type = 'link' AND ile.reason = ?
+              AND ile.target_owner_type = 'contact' AND ile.target_owner_id = pi.owner_id
+        WHERE pi.channel = ? AND pi.owner_type = 'contact' AND pi.instance_id IN (${placeholders})
+        ORDER BY pi.id`,
+    )
+    .all(input.reason, input.channel, ...instanceIds) as { id: string }[];
+  return rows.map((row) => row.id);
+}
+
 export function resolveAgentPlatformIdentity(input: {
   channel: string;
   platformUserId: string;

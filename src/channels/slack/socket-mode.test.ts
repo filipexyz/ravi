@@ -16,6 +16,8 @@ import {
   linkContactIdentity,
   listAccountPendingChats,
   listAccountPendingContacts,
+  removeAccountPending,
+  removeContactTag,
   resolvePlatformIdentity,
   unlinkContactIdentity,
   updateContact,
@@ -6617,6 +6619,99 @@ describe("Slack owner DM guard", () => {
     expect(authTest).toHaveBeenCalled();
     expect(readSlackInstanceTeam(accountId)).toBe("T123");
     expect(readSlackInstanceTeam(instanceUuid)).toBe("T123");
+  });
+
+  it("delivers the owner's first DM to a new app under a pairing policy: approval is read after the carry", async () => {
+    seedOwnerOnFirstInstance();
+    recordSlackInstanceTeam(["first-slack"], "T123");
+    const config = routerConfig();
+    (config.instances?.[accountId] as InstanceConfig).dmPolicy = "pairing";
+    const published: Array<{ sessionName: string }> = [];
+    const postMessage = mock(async () => ({ ok: true }));
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T123" }));
+
+    await service(config, published, { authTest, postMessage }).handleEnvelope(
+      dmFromTeam("Ev-owner-pairing", "D0OWNER", ownerUser, "1713000000.000151", "T123"),
+    );
+
+    expect(published).toHaveLength(1);
+    expect(getSessionByName(published[0]!.sessionName)?.sessionKey).toBe("agent:main:main");
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
+  it("holds the carried identity again once the owner tag is removed: authority is read live, not from the link", async () => {
+    const ownerId = seedOwnerOnFirstInstance();
+    recordSlackInstanceTeam(["first-slack"], "T123");
+    const published: Array<{ sessionName: string }> = [];
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T123" }));
+    const slack = service(routerConfig(), published, { authTest, postMessage: mock(async () => ({ ok: true })) });
+
+    await slack.handleEnvelope(dmFromTeam("Ev-carry-1", "D0OWNER", ownerUser, "1713000000.000152", "T123"));
+    expect(published).toHaveLength(1);
+    // Another owner stays, so the guard stays on (with no owner at all it is off by design).
+    const other = createContact({ phone: "5511900000009", name: "Other owner", status: "allowed" });
+    addContactTag(other.phone, "permission-owner");
+    removeContactTag(getContactById(ownerId)!.phone, "permission-owner");
+    await slack.handleEnvelope(dmFromTeam("Ev-carry-2", "D0OWNER", ownerUser, "1713000000.000153", "T123"));
+
+    expect(published).toHaveLength(1);
+  });
+
+  it("never carries the owner's identity when the event names another workspace (source_team)", async () => {
+    seedOwnerOnFirstInstance();
+    recordSlackInstanceTeam(["first-slack"], "T123");
+    const published: Array<{ sessionName: string }> = [];
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T123" }));
+    const envelope = dmFromTeam("Ev-source-team", "D0OWNER", ownerUser, "1713000000.000154", "T123");
+    (envelope.payload as { event: Record<string, unknown> }).event.source_team = "T999";
+
+    await service(routerConfig(), published, {
+      authTest,
+      postMessage: mock(async () => ({ ok: true })),
+    }).handleEnvelope(envelope);
+
+    expect(published).toHaveLength(0);
+    expect(
+      resolvePlatformIdentity({ channel: "slack", instanceId: accountId, platformUserId: ownerUser })?.ownerType ??
+        null,
+    ).toBeNull();
+  });
+
+  it("unlinks a carried identity when its instance is reinstalled in another workspace", async () => {
+    seedOwnerOnFirstInstance();
+    recordSlackInstanceTeam(["first-slack"], "T123");
+    const published: Array<{ sessionName: string }> = [];
+    const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T123" }));
+    await service(routerConfig(), published, {
+      authTest,
+      postMessage: mock(async () => ({ ok: true })),
+    }).handleEnvelope(dmFromTeam("Ev-before-move", "D0OWNER", ownerUser, "1713000000.000155", "T123"));
+    expect(published).toHaveLength(1);
+
+    recordSlackInstanceTeam([accountId], "T777");
+
+    expect(
+      resolvePlatformIdentity({ channel: "slack", instanceId: accountId, platformUserId: ownerUser })?.ownerType ??
+        null,
+    ).toBeNull();
+    // The owner's own identity on the first instance is untouched.
+    expect(
+      resolvePlatformIdentity({ channel: "slack", instanceId: "first-slack", platformUserId: ownerUser })?.ownerType,
+    ).toBe("contact");
+  });
+
+  it("tells a held person once per instance, even after the pending entry is removed", async () => {
+    seedContacts({ tagOwner: true });
+    const published: Array<{ sessionName: string }> = [];
+    const postMessage = mock(async () => ({ ok: true }));
+    const slack = service(routerConfig(), published, { postMessage });
+
+    await slack.handleEnvelope(dm("Ev-held-1", "D0PEER", peerUser, "1713000000.000156"));
+    expect(removeAccountPending(accountId, peerUser)).toBe(true);
+    await slack.handleEnvelope(dm("Ev-held-2", "D0PEER", peerUser, "1713000000.000157"));
+
+    expect(published).toHaveLength(0);
+    expect(postMessage).toHaveBeenCalledTimes(1);
   });
 
   it("never carries the owner's identity when the DM does not land in the shared session", async () => {

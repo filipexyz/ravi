@@ -26,9 +26,12 @@
 - The held DM's log line carries `ownerCarry` with the reason the owner was not carried: `identity_taken` means the
   owner's user id already resolves to another contact on this instance (for example one created by contact intake
   before): merge that contact into the owner (`ravi contacts merge`) or link the id by hand as above;
-  `local_team_unknown`/`sender_team_unknown` mean Slack did not give the workspace: retry after the bot connects.
+  `local_team_unknown`/`sender_team_unknown` mean Slack did not give the workspace: retry after the bot connects;
+  `proof_unavailable` means a read failed (see the warning before it). If the new instance has contact intake on and
+  the owner wrote in a channel there first, a discovered contact already holds the owner's id (`identity_taken`):
+  merge it into the owner as above.
 - A person says they got "Recebi sua mensagem. Ela está aguardando a liberação…": their message is held for review
-  (`ravi instances pending list <instance>`); they are told once per pending entry.
+  (`ravi instances pending list <instance>`); they are told once per person on that instance.
 - Nothing is held and colleagues still reach the shared session: no contact is
   tagged `permission-owner`, so the guard is off (fail-open). Tag the owner.
 - The owner's own message was refused a private read: that is not this

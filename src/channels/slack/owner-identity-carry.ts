@@ -23,8 +23,10 @@
 import {
   getContactById,
   linkContactIdentity,
+  listContactIdentityIdsLinkedWithReason,
   listContactPlatformIdentitiesForUser,
   resolvePlatformIdentity,
+  unlinkContactIdentity,
 } from "../../contacts.js";
 import { readOwnerPresence, type OwnerReading } from "../../permissions/source/no-owner.js";
 import { getDb } from "../../router/router-db.js";
@@ -51,19 +53,72 @@ function cleanId(value: string | null | undefined): string | null {
   return trimmed ? trimmed.toUpperCase() : null;
 }
 
-/** Records the workspace (`auth.test` team_id) of a Ravi Slack instance under each of its aliases. */
+/**
+ * Records the workspace (`auth.test` team_id) of a Ravi Slack instance under each of its aliases. When an alias
+ * already had ANOTHER workspace (the app was reinstalled elsewhere), every identity this module carried to that
+ * instance is unlinked first: the proof it rested on was about the old workspace.
+ */
 export function recordSlackInstanceTeam(instanceAliases: readonly string[], teamId: string | null | undefined): void {
   const team = cleanId(teamId);
   if (!team) return;
   const aliases = [...new Set(instanceAliases.map((alias) => alias.trim()).filter(Boolean))];
   if (aliases.length === 0) return;
   ensureSlackInstanceTeamTable();
+  const changed = aliases.some((alias) => {
+    const previous = readSlackInstanceTeam(alias);
+    return previous !== null && previous !== team;
+  });
+  if (changed) dropCarriedIdentities(aliases);
   const now = Date.now();
   const statement = getDb().prepare(
     `INSERT INTO slack_instance_teams (instance_id, team_id, updated_at) VALUES (?, ?, ?)
        ON CONFLICT(instance_id) DO UPDATE SET team_id = excluded.team_id, updated_at = excluded.updated_at`,
   );
   for (const alias of aliases) statement.run(alias, team, now);
+}
+
+/** Unlinks every Slack identity this module linked on the given instance aliases (still owned by the same contact). */
+function dropCarriedIdentities(aliases: readonly string[]): void {
+  const ids = listContactIdentityIdsLinkedWithReason({
+    channel: "slack",
+    instanceIds: aliases,
+    reason: OWNER_SAME_WORKSPACE_LINK_REASON,
+  });
+  for (const id of ids) {
+    unlinkContactIdentity(id, "owner_carry_workspace_changed");
+    log.warn("Slack instance changed workspace: an owner identity carried to it was unlinked", {
+      platformIdentityId: id,
+    });
+  }
+}
+
+function ensureSlackHeldNoticeTable(): void {
+  getDb()
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS slack_held_notices (
+        instance_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        noticed_at INTEGER NOT NULL,
+        PRIMARY KEY (instance_id, user_id)
+      )`,
+    )
+    .run();
+}
+
+/**
+ * Claims the one held-for-review notice of a Slack user on an instance. Returns true exactly once per
+ * (instance, user), atomically (`INSERT OR IGNORE`), independent of the review queue: removing or re-creating a
+ * pending entry never sends it again.
+ */
+export function claimSlackHeldNotice(instanceId: string, userId: string): boolean {
+  const instance = instanceId.trim();
+  const user = cleanId(userId);
+  if (!instance || !user) return false;
+  ensureSlackHeldNoticeTable();
+  const result = getDb()
+    .prepare("INSERT OR IGNORE INTO slack_held_notices (instance_id, user_id, noticed_at) VALUES (?, ?, ?)")
+    .run(instance, user, Date.now());
+  return result.changes === 1;
 }
 
 /** The recorded workspace of a Ravi Slack instance, or null when it never connected. */
@@ -89,6 +144,7 @@ export type OwnerIdentityCarryResult =
         | "no_owner_identity_in_workspace"
         | "ambiguous_owner"
         | "identity_taken"
+        | "proof_unavailable"
         | "link_failed";
     };
 
@@ -101,8 +157,13 @@ export interface OwnerIdentityCarryInput {
   readonly platformUserId: string;
   /** Workspace of the receiving bot (`auth.test`). */
   readonly localTeamId: string | null | undefined;
-  /** Workspace Slack says the sender belongs to. */
+  /** Workspace Slack says the sender belongs to (`user_team`). */
   readonly senderTeamId: string | null | undefined;
+  /**
+   * The other workspaces the event names (`source_team`, `team`): any one present and different from the local
+   * workspace contradicts the proof, and nothing is linked.
+   */
+  readonly eventTeamIds?: readonly (string | null | undefined)[];
 }
 
 export interface OwnerIdentityCarryDeps {
@@ -127,9 +188,31 @@ export function carryOwnerSlackIdentity(
   const senderTeam = cleanId(input.senderTeamId);
   if (!senderTeam) return { linked: false, reason: "sender_team_unknown" };
   if (senderTeam !== localTeam) return { linked: false, reason: "sender_other_workspace" };
+  for (const named of input.eventTeamIds ?? []) {
+    const team = cleanId(named);
+    if (team && team !== localTeam) return { linked: false, reason: "sender_other_workspace" };
+  }
   const userId = input.platformUserId.trim();
   if (!userId) return { linked: false, reason: "sender_team_unknown" };
 
+  try {
+    return carryWithProof(input, deps, localTeam, userId);
+  } catch (error) {
+    // A read that failed proves nothing: the DM stays held, as before.
+    log.warn("Owner Slack identity carry could not read its proof; the DM stays held", {
+      instanceId: input.instanceId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { linked: false, reason: "proof_unavailable" };
+  }
+}
+
+function carryWithProof(
+  input: OwnerIdentityCarryInput,
+  deps: OwnerIdentityCarryDeps,
+  localTeam: string,
+  userId: string,
+): OwnerIdentityCarryResult {
   const presence = (deps.ownerPresence ?? readOwnerPresence)();
   if (presence.kind !== "owner") return { linked: false, reason: "owner_unknown" };
 

@@ -32,7 +32,7 @@ import {
 } from "../../router/index.js";
 import { isExplicitSessionAttach } from "../../router/route-sticky-attach.js";
 import { evaluateOwnerDmGuard, isSharedOwnerSessionKey } from "../owner-dm-guard.js";
-import { carryOwnerSlackIdentity, recordSlackInstanceTeam } from "./owner-identity-carry.js";
+import { carryOwnerSlackIdentity, claimSlackHeldNotice, recordSlackInstanceTeam } from "./owner-identity-carry.js";
 import { pendingReviewEvents } from "../pending-review-event.js";
 import { resolveSubscriptionPrecedence } from "../subscription-precedence.js";
 import {
@@ -2144,9 +2144,16 @@ export class SlackSocketModeService {
       chatId: input.message.channelId,
       isGroup: input.isGroup,
     });
+    // Only the person who wrote, in their own DM (never posted to a shared channel), once per person on this
+    // instance: the claim is atomic and does not depend on the review queue (src/channels/slack/owner-identity-carry.ts).
+    if (
+      !input.isGroup &&
+      input.message.senderKind === "user" &&
+      claimSlackHeldNotice(input.instanceId, input.message.slackUserId ?? input.message.userId)
+    ) {
+      await this.noticeHeldSender(input.message);
+    }
     if (!isNew) return;
-    // Only the person who wrote, in their own DM: never posted to a shared channel.
-    if (!input.isGroup) await this.noticeHeldSender(input.message);
     // Same events the omni path emits for a new pending sender or chat.
     for (const event of pendingReviewEvents({
       channel: "slack",
@@ -2349,21 +2356,6 @@ export class SlackSocketModeService {
     const inboundPolicy = isGroup
       ? (routePolicy ?? instanceConfig?.groupPolicy ?? "open")
       : (routePolicy ?? instanceConfig?.dmPolicy ?? "open");
-    let approvedDmContact = false;
-    if (!isGroup && !explicitRoute && inboundPolicy === "pairing" && matched && message.senderKind !== "bot") {
-      const actor = resolveSlackActorIdentity({
-        chatId: canonicalChat.id,
-        instanceAliases,
-        platformUserId: message.slackUserId ?? message.userId,
-        senderKind: message.senderKind,
-      });
-      const contact = actor.contactId ? getContactById(actor.contactId) : null;
-      approvedDmContact = Boolean(
-        contact?.status === "allowed" &&
-          !contact.opt_out &&
-          (!contact.allowedAgents?.length || contact.allowedAgents.includes(matched.agentId)),
-      );
-    }
     // A DM from anyone but the owner never lands in an agent's shared DM
     // session, whatever the instance policy, routes or attached chats say
     // (spec channels/owner-dm-guard). Another app's bot is not the owner
@@ -2403,6 +2395,8 @@ export class SlackSocketModeService {
           localTeamId: message.localTeamId ?? (await this.resolveLocalBotIdentity())?.teamId,
           // Only Slack's own word on the user's workspace (`user_team`): the event's team says where it arrived.
           senderTeamId: message.userTeamId,
+          // Any other workspace the event names contradicts the proof.
+          eventTeamIds: [message.originTeamId],
         });
         if (carried.linked) {
           senderContactId = resolveSender();
@@ -2424,6 +2418,22 @@ export class SlackSocketModeService {
           ...(carryOutcome ? { ownerCarry: carryOutcome } : {}),
         });
       }
+    }
+    // Read after the owner carry above: the owner's first DM on a new app counts as the approved owner contact.
+    let approvedDmContact = false;
+    if (!isGroup && !explicitRoute && inboundPolicy === "pairing" && matched && message.senderKind !== "bot") {
+      const actor = resolveSlackActorIdentity({
+        chatId: canonicalChat.id,
+        instanceAliases,
+        platformUserId: message.slackUserId ?? message.userId,
+        senderKind: message.senderKind,
+      });
+      const contact = actor.contactId ? getContactById(actor.contactId) : null;
+      approvedDmContact = Boolean(
+        contact?.status === "allowed" &&
+          !contact.opt_out &&
+          (!contact.allowedAgents?.length || contact.allowedAgents.includes(matched.agentId)),
+      );
     }
     const needsReview =
       !matched ||
