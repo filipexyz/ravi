@@ -5,6 +5,7 @@ import { selectRuntimeCredential, type RuntimeCredentialSelectionResult } from "
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import { applyRuntimeCredentialShapeInvalid } from "./credential-store.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
+import { RAVI_CLAUDE_SECRET_KEY_RE, readRaviEnvMap } from "./ravi-env-file.js";
 import { resolveRuntimeCredentialUpstreamProvider } from "./credential-upstream.js";
 import type {
   RuntimeCredentialAttemptBinding,
@@ -390,7 +391,7 @@ function resolveSecretBinding(
   }
 
   const envName = binding.secretRef.slice("env:".length);
-  const value = env[envName]?.trim();
+  const value = env[envName]?.trim() || readConnectedSecretSlot(envName, env);
   if (!value) {
     return {
       ok: false,
@@ -399,6 +400,27 @@ function resolveSecretBinding(
     };
   }
   return { ok: true, value };
+}
+
+/**
+ * A slot written by `ravi connect claude` (`RAVI_CLAUDE_<12 hex>`) is new by
+ * construction: the daemon that read `.env` at boot never had it. Read it from
+ * the managed file so a connected secret is usable on the next turn without a
+ * daemon restart. Only these slots: every other name keeps boot-time semantics,
+ * and the file stays the single source (no copy into process.env).
+ */
+function readConnectedSecretSlot(envName: string, env: Record<string, string | undefined>): string | undefined {
+  if (!RAVI_CLAUDE_SECRET_KEY_RE.test(envName)) return undefined;
+  try {
+    return (
+      readRaviEnvMap(env as NodeJS.ProcessEnv)
+        .get(envName)
+        ?.trim() || undefined
+    );
+  } catch {
+    // no-cause: An unreadable env file resolves like an absent secret; the caller reports missing_secret with the slot name.
+    return undefined;
+  }
 }
 
 function redactSecretRef(secretRef: string): string {

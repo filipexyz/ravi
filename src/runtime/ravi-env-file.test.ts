@@ -53,6 +53,33 @@ describe("ravi-env-file", () => {
     expect(JSON.stringify(got)).not.toContain(token);
   });
 
+  it("accepts exactly the connect slot shape, always as a secret holding an sk-ant- value", () => {
+    const slot = "RAVI_CLAUDE_0123456789AB";
+    const value = "sk-ant-oat01-connect-slot-value";
+    try {
+      const mutation = setRaviEnvKey(slot, value);
+      expect(mutation.redacted).toBe(true);
+      expect(JSON.stringify(getRaviEnvKey(slot))).not.toContain(value);
+      for (const near of [
+        "RAVI_CLAUDE_0123456789ab",
+        "RAVI_CLAUDE_0123456789A",
+        "RAVI_CLAUDE_0123456789ABC",
+        "RAVI_CLAUDE_X",
+      ]) {
+        expect(() => setRaviEnvKey(near, value)).toThrow(RaviEnvFileError);
+      }
+      try {
+        setRaviEnvKey(slot, "ghp_not_a_claude_secret");
+        throw new Error("expected SECRET_SHAPE_MISMATCH");
+      } catch (error) {
+        expect((error as RaviEnvFileError).code).toBe("SECRET_SHAPE_MISMATCH");
+        expect((error as Error).message).not.toContain("ghp_not_a_claude_secret");
+      }
+    } finally {
+      delete process.env[slot];
+    }
+  });
+
   it("reports process-only secrets without treating unset as a file change", () => {
     const inherited = "sk-ant-api03-fake-not-a-real-key";
     process.env.CLAUDE_CODE_OAUTH_TOKEN = inherited;

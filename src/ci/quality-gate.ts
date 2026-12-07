@@ -448,6 +448,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Closed-box provider auth: allowlisted env file + Codex/Grok device login.
     "src/runtime/ravi-env-file.test.ts",
     "src/runtime/provider-device-login.test.ts",
+    // `ravi connect claude`: verify-then-store, connect slots read from the managed env file by the resolver.
+    "src/runtime/provider-connect.test.ts",
     // Provider auth-stub detection on the assistant-message path.
     "src/runtime/provider-login-stub.test.ts",
     // Inactivity windows for long-running tools and their declared timeouts.

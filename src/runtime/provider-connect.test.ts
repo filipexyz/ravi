@@ -1,0 +1,263 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { createRuntimeCredential, listRuntimeCredentials } from "./credential-store.js";
+import { getRaviEnvKey, setRaviEnvKey } from "./ravi-env-file.js";
+import { previewRuntimeCredentialResolution, resolveRuntimeCredentialAttemptBinding } from "./credential-resolver.js";
+import {
+  ANTHROPIC_VERIFY_URL,
+  ConnectClaudeError,
+  connectClaude,
+  planClaudeSecret,
+  verifyClaudeSecret,
+} from "./provider-connect.js";
+
+const OAUTH = "sk-ant-oat01-connect-fixture-oauth-value";
+const API_KEY = "sk-ant-api03-connect-fixture-api-value";
+
+type Call = { url: string; headers: Record<string, string> };
+
+function fakeFetch(status: number, calls: Call[] = []): typeof fetch {
+  return (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+    return new Response("{}", { status });
+  }) as unknown as typeof fetch;
+}
+
+function throwingFetch(error: Error): typeof fetch {
+  return (async () => {
+    throw error;
+  }) as unknown as typeof fetch;
+}
+
+function envFileText(): string {
+  const path = join(process.env.RAVI_STATE_DIR!, ".env");
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
+function claudeCredentials() {
+  return listRuntimeCredentials({ runtimeProvider: "claude", includeDisabled: true, limit: 500 }).items;
+}
+
+describe("planClaudeSecret", () => {
+  it("maps sk-ant-oat to the subscription token and sk-ant-api to the API key", () => {
+    expect(planClaudeSecret(OAUTH)).toMatchObject({
+      kind: "oauth",
+      authMethod: "claude-oauth",
+      targetEnv: "CLAUDE_CODE_OAUTH_TOKEN",
+    });
+    expect(planClaudeSecret(API_KEY)).toMatchObject({
+      kind: "api-key",
+      authMethod: "api-key",
+      targetEnv: "ANTHROPIC_API_KEY",
+    });
+  });
+
+  it("derives one stable slot per secret and different slots for different secrets", () => {
+    const a = planClaudeSecret(OAUTH);
+    expect(a.slot).toMatch(/^RAVI_CLAUDE_[0-9A-F]{12}$/);
+    expect(planClaudeSecret(`  ${OAUTH}\n`).slot).toBe(a.slot);
+    expect(planClaudeSecret(API_KEY).slot).not.toBe(a.slot);
+    expect(a.slot).not.toContain(OAUTH.slice(10));
+  });
+
+  it("refuses anything that is not sk-ant-oat or sk-ant-api, without echoing it", () => {
+    for (const value of ["sk-ant-other-xyz123", "sk-proj-openai-value", "ghp_github_value", "plain words"]) {
+      try {
+        planClaudeSecret(value);
+        throw new Error(`expected refusal for ${value}`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(ConnectClaudeError);
+        expect((error as ConnectClaudeError).code).toBe("SECRET_NOT_CLAUDE");
+        expect((error as Error).message).not.toContain(value);
+      }
+    }
+    expect(() => planClaudeSecret("   ")).toThrow(ConnectClaudeError);
+  });
+});
+
+describe("verifyClaudeSecret", () => {
+  it("sends the OAuth token as a bearer with the OAuth beta header", async () => {
+    const calls: Call[] = [];
+    const result = await verifyClaudeSecret(OAUTH, "oauth", { fetch: fakeFetch(200, calls) });
+    expect(result).toEqual({ status: "accepted", httpStatus: 200 });
+    expect(calls[0].url).toBe(ANTHROPIC_VERIFY_URL);
+    expect(calls[0].headers.authorization).toBe(`Bearer ${OAUTH}`);
+    expect(calls[0].headers["anthropic-beta"]).toBe("oauth-2025-04-20");
+    expect(calls[0].headers["x-api-key"]).toBeUndefined();
+  });
+
+  it("sends the API key as x-api-key", async () => {
+    const calls: Call[] = [];
+    await verifyClaudeSecret(API_KEY, "api-key", { fetch: fakeFetch(200, calls) });
+    expect(calls[0].headers["x-api-key"]).toBe(API_KEY);
+    expect(calls[0].headers.authorization).toBeUndefined();
+  });
+
+  it("reads 401 and 403 as rejected and anything else as unreachable", async () => {
+    expect(await verifyClaudeSecret(API_KEY, "api-key", { fetch: fakeFetch(401) })).toEqual({
+      status: "rejected",
+      httpStatus: 401,
+    });
+    expect(await verifyClaudeSecret(API_KEY, "api-key", { fetch: fakeFetch(403) })).toEqual({
+      status: "rejected",
+      httpStatus: 403,
+    });
+    expect((await verifyClaudeSecret(API_KEY, "api-key", { fetch: fakeFetch(529) })).status).toBe("unreachable");
+  });
+
+  it("never lets a network error message (which may carry headers) out", async () => {
+    const result = await verifyClaudeSecret(API_KEY, "api-key", {
+      fetch: throwingFetch(new TypeError(`connect failed x-api-key: ${API_KEY}`)),
+    });
+    expect(result.status).toBe("unreachable");
+    expect(JSON.stringify(result)).not.toContain(API_KEY);
+  });
+});
+
+describe("connectClaude", () => {
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(async () => {
+    saved = {
+      CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    };
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+    await createIsolatedRaviState("ravi-connect-claude-");
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    for (const key of Object.keys(process.env)) if (/^RAVI_CLAUDE_[0-9A-F]{12}$/.test(key)) delete process.env[key];
+    await cleanupIsolatedRaviState(process.env.RAVI_STATE_DIR);
+  });
+
+  it("writes nothing when Anthropic rejects the code", async () => {
+    const result = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(401) });
+    expect(result.outcome).toBe("rejected");
+    expect(result.credential).toBeNull();
+    expect(envFileText()).not.toContain(planClaudeSecret(OAUTH).slot);
+    expect(claudeCredentials()).toHaveLength(0);
+    expect(JSON.stringify(result)).not.toContain(OAUTH);
+  });
+
+  it("stores the code in its own 0600 slot and binds a pool credential to it", async () => {
+    const plan = planClaudeSecret(OAUTH);
+    const result = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(result.outcome).toBe("connected");
+    expect(result.verification).toEqual({ status: "accepted", httpStatus: 200 });
+    expect(envFileText()).toContain(`${plan.slot}=${OAUTH}`);
+    expect(statSync(join(process.env.RAVI_STATE_DIR!, ".env")).mode & 0o777).toBe(0o600);
+    const [credential] = claudeCredentials();
+    expect(credential.authMethod).toBe("claude-oauth");
+    expect(credential.upstreamProvider).toBe("anthropic");
+    expect(credential.bindings).toHaveLength(1);
+    expect(credential.bindings[0]).toMatchObject({
+      secretRef: `env:${plan.slot}`,
+      targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+      remoteForward: false,
+    });
+    expect(JSON.stringify(result)).not.toContain(OAUTH);
+    expect(result.message).not.toContain(OAUTH);
+  });
+
+  it("never returns the stored code through the env reader (the slot is a secret key)", async () => {
+    const plan = planClaudeSecret(OAUTH);
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    const entry = getRaviEnvKey(plan.slot, { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR } as NodeJS.ProcessEnv);
+    expect(entry.present).toBe(true);
+    expect(entry.redacted).toBe(true);
+    expect(JSON.stringify(entry)).not.toContain(OAUTH);
+  });
+
+  it("binds an API key to ANTHROPIC_API_KEY", async () => {
+    await connectClaude({ secret: API_KEY }, { fetch: fakeFetch(200) });
+    const [credential] = claudeCredentials();
+    expect(credential.authMethod).toBe("api-key");
+    expect(credential.bindings[0].targetName).toBe("ANTHROPIC_API_KEY");
+  });
+
+  it("is idempotent: the same code twice keeps one credential", async () => {
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    const second = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(second.outcome).toBe("already_connected");
+    expect(claudeCredentials()).toHaveLength(1);
+  });
+
+  it("keeps two different codes as two credentials (the pool can rotate)", async () => {
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    await connectClaude({ secret: `${OAUTH}-second` }, { fetch: fakeFetch(200) });
+    expect(claudeCredentials()).toHaveLength(2);
+  });
+
+  it("saves and says so when Anthropic cannot be reached, without claiming it was verified", async () => {
+    const result = await connectClaude({ secret: API_KEY }, { fetch: throwingFetch(new TypeError("offline")) });
+    expect(result.outcome).toBe("connected");
+    expect(result.verification.status).toBe("unreachable");
+    expect(result.message).toContain("Não consegui verificar");
+    expect(claudeCredentials()).toHaveLength(1);
+  });
+
+  it("skips the network entirely with verify:false", async () => {
+    const calls: Call[] = [];
+    const result = await connectClaude({ secret: API_KEY, verify: false }, { fetch: fakeFetch(200, calls) });
+    expect(calls).toHaveLength(0);
+    expect(result.verification).toEqual({ status: "skipped" });
+  });
+
+  it("a daemon that booted before the code existed resolves it from the managed file (no restart)", async () => {
+    const plan = planClaudeSecret(OAUTH);
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    // The daemon's environment was read at boot: it has the state dir but not the new slot.
+    const daemonEnv: NodeJS.ProcessEnv = { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR, HOME: process.env.HOME };
+    expect(daemonEnv[plan.slot]).toBeUndefined();
+
+    const preview = previewRuntimeCredentialResolution({ runtimeProvider: "claude", env: daemonEnv });
+    expect(preview.selected?.bindings[0].secretRef).toBe(`env:${plan.slot}`);
+
+    const resolution = await resolveRuntimeCredentialAttemptBinding({
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      runId: "connect-test",
+      env: daemonEnv,
+    });
+    expect(resolution.attemptBinding?.resolvedEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe(OAUTH);
+  });
+
+  it("does not read arbitrary names from the managed file: only connect slots fall back", async () => {
+    // A hand-made credential bound to the classic name, whose value is only in the file.
+    setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", OAUTH, {
+      RAVI_STATE_DIR: process.env.RAVI_STATE_DIR,
+    } as NodeJS.ProcessEnv);
+    createRuntimeCredential({
+      label: "classic",
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      authMethod: "claude-oauth",
+      sourceKind: "env",
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+          secretRef: "env:CLAUDE_CODE_OAUTH_TOKEN",
+          sourceHint: "CLAUDE_CODE_OAUTH_TOKEN",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const preview = previewRuntimeCredentialResolution({
+      runtimeProvider: "claude",
+      env: { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR },
+    });
+    expect(preview.selected).toBeNull();
+    expect(preview.rejected.map((item) => item.reason).join(" ")).toContain("missing_secret");
+  });
+});

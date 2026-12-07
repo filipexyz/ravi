@@ -183098,6 +183098,10 @@
       "name": "commands"
     },
     {
+      "description": "Connect a model provider credential in one step (operator terminal)",
+      "name": "connect"
+    },
+    {
       "description": "Connect and manage your own accounts (Gmail, Calendar, ...) through Ravi Console",
       "name": "connectors"
     },

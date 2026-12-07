@@ -92,6 +92,38 @@ export async function readConfirmedSecret(
   return secret;
 }
 
+export type HiddenSecretInputOptions = {
+  fromStdin?: boolean;
+  prompt: string;
+};
+
+/**
+ * Read one secret either from redirected stdin or from a hidden TTY prompt
+ * (raw mode, no echo, no confirmation). The value never reaches argv, the
+ * shell history, a log or the error text.
+ */
+export async function readHiddenSecret(
+  options: HiddenSecretInputOptions,
+  deps: ConfirmedSecretInputDeps = {},
+): Promise<string> {
+  const input = deps.input ?? process.stdin;
+  const output = deps.output ?? process.stderr;
+  const maxBytes = deps.maxBytes ?? DEFAULT_MAX_BYTES;
+  if (options.fromStdin) {
+    if (input.isTTY) {
+      throw new CloudAuthError(
+        "PAYLOAD_INVALID",
+        "--stdin requires redirected input. Omit --stdin to use the hidden prompt.",
+      );
+    }
+    return requireSecret((await readBoundedStdin(input, maxBytes)).trim());
+  }
+  if (!input.isTTY || typeof input.setRawMode !== "function") {
+    throw new CloudAuthError("PAYLOAD_INVALID", "Non-interactive secret input requires --stdin.");
+  }
+  return requireSecret((await readHiddenLine(input, output, options.prompt, maxBytes)).trim());
+}
+
 async function readBoundedStdin(input: Readable, maxBytes: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;

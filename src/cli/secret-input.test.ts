@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
 
 import { CloudAuthError } from "../cloud-auth/errors.js";
-import { readConfirmedSecret, readNonInteractiveSecret } from "./secret-input.js";
+import { readConfirmedSecret, readHiddenSecret, readNonInteractiveSecret } from "./secret-input.js";
 
 describe("confirmed secret input", () => {
   test("reads one redirected value without trimming meaningful whitespace", async () => {
@@ -78,5 +78,59 @@ describe("confirmed secret input", () => {
       expect(error).toBeInstanceOf(CloudAuthError);
       expect((error as Error).message).not.toContain(secret);
     }
+  });
+});
+
+describe("hidden secret input (ravi connect)", () => {
+  function fakeTty() {
+    const input = new PassThrough() as PassThrough & {
+      isRaw: boolean;
+      isTTY: boolean;
+      setRawMode(mode: boolean): void;
+    };
+    input.isRaw = false;
+    input.isTTY = true;
+    input.setRawMode = (mode) => {
+      input.isRaw = mode;
+    };
+    return input;
+  }
+
+  test("reads one TTY value without echoing it and without asking for confirmation", async () => {
+    const input = fakeTty();
+    let output = "";
+    const pending = readHiddenSecret(
+      { prompt: "Code: " },
+      {
+        input,
+        output: {
+          write: (value) => {
+            output += String(value);
+            return true;
+          },
+        },
+      },
+    );
+    input.write("sk-ant-oat01-hidden-value \n");
+    await expect(pending).resolves.toBe("sk-ant-oat01-hidden-value");
+    expect(output).toBe("Code: \n");
+    expect(output).not.toContain("hidden-value");
+    expect(input.isRaw).toBe(false);
+  });
+
+  test("reads redirected stdin when --stdin is explicit, trimming the pasted line ending", async () => {
+    const input = new PassThrough();
+    input.end("sk-ant-api03-from-file\n");
+    await expect(readHiddenSecret({ fromStdin: true, prompt: "Code: " }, { input: input as never })).resolves.toBe(
+      "sk-ant-api03-from-file",
+    );
+  });
+
+  test("refuses a non-interactive stream without --stdin", async () => {
+    const input = new PassThrough();
+    input.end("sk-ant-api03-x\n");
+    await expect(readHiddenSecret({ prompt: "Code: " }, { input: input as never })).rejects.toBeInstanceOf(
+      CloudAuthError,
+    );
   });
 });

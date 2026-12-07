@@ -2202,6 +2202,22 @@ export const runtimeProviderConfigureReturnSchema = z
   })
   .strict();
 
+export const connectClaudeReturnSchema = z
+  .object({
+    outcome: z.enum(["connected", "already_connected", "rejected"]),
+    kind: z.enum(["oauth", "api-key"]),
+    slot: z.string(),
+    verification: z.discriminatedUnion("status", [
+      z.object({ status: z.literal("accepted"), httpStatus: z.number() }).strict(),
+      z.object({ status: z.literal("rejected"), httpStatus: z.number() }).strict(),
+      z.object({ status: z.literal("skipped") }).strict(),
+      z.object({ status: z.literal("unreachable"), reason: z.string() }).strict(),
+    ]),
+    credential: runtimeProviderCredentialSchema.nullable(),
+    message: z.string(),
+  })
+  .strict();
+
 export const runtimeProviderLoginCompleteReturnSchema = z
   .object({
     login: runtimeProviderLoginObjectSchema,

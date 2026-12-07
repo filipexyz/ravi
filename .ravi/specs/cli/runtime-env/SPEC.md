@@ -35,7 +35,8 @@ gateway. This is not `ravi setup` and not `ravi login`.
 2. Values MUST NOT contain newlines or NUL. Writes are atomic (temp + rename)
    and the file mode MUST be `0600`.
 3. `get` MUST redact secret values (`CLAUDE_CODE_OAUTH_TOKEN`,
-   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`) as `[REDACTED]`.
+   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and every `RAVI_CLAUDE_<12 hex>`
+   connect slot) as `[REDACTED]`.
 4. `--value` / gateway body `value` MUST be declared in `@CommandAccess.redactions`.
    Tokens, rctx keys, and secret values MUST NEVER appear in envelopes, audit,
    or `--json` output.
@@ -56,6 +57,12 @@ gateway. This is not `ravi setup` and not `ravi login`.
 - `CODEX_HOME` — Codex isolated profile home
 - `GROK_HOME` — Grok isolated profile home
 - `GROK_DISABLE_AUTOUPDATER` — disable grok CLI self-update on closed boxes
+- `RAVI_CLAUDE_<12 hex>` — one slot per secret connected by `ravi connect claude`
+  (suffix = first 12 hex of the secret's SHA-256, uppercase). Always secret; the
+  value MUST start with `sk-ant-` (`SECRET_SHAPE_MISMATCH` otherwise). Consumer:
+  `src/runtime/provider-connect.ts`; the credential resolver reads these slots
+  from the file when the resolving process lacks them (see
+  `runtime/providers/credential-fallback`).
 
 Extend only in `src/runtime/ravi-env-file.ts` with a comment naming the consumer.
 

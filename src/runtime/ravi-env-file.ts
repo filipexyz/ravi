@@ -23,7 +23,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
-import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
+import { classifyAnthropicSecretShape, describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { clearRaviEnvFileSourced, isRaviEnvFileSourced, markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
 
 const ENV_DIR_MODE = 0o700;
@@ -99,12 +99,19 @@ export function getRaviEnvFilePath(env: NodeJS.ProcessEnv = process.env): string
   return join(getRaviStateDir(env), ".env");
 }
 
+/**
+ * One managed slot per connected Claude secret (`ravi connect claude`): the
+ * suffix is the first 12 hex digits of the secret's SHA-256, so the same secret
+ * always lands in the same slot and two secrets never share one. Always secret.
+ */
+export const RAVI_CLAUDE_SECRET_KEY_RE = /^RAVI_CLAUDE_[0-9A-F]{12}$/;
+
 export function isRaviEnvAllowlisted(key: string): boolean {
-  return ALLOWLIST.has(key);
+  return ALLOWLIST.has(key) || RAVI_CLAUDE_SECRET_KEY_RE.test(key);
 }
 
 export function isRaviEnvSecretKey(key: string): boolean {
-  return RAVI_ENV_SECRET_KEYS.has(key);
+  return RAVI_ENV_SECRET_KEYS.has(key) || RAVI_CLAUDE_SECRET_KEY_RE.test(key);
 }
 
 export function assertRaviEnvKey(key: string): string {
@@ -115,7 +122,7 @@ export function assertRaviEnvKey(key: string): string {
   if (!isRaviEnvAllowlisted(normalized)) {
     throw new RaviEnvFileError(
       "ENV_KEY_NOT_ALLOWED",
-      `Env key '${normalized}' is not in the v1 allowlist. Allowed: ${RAVI_ENV_ALLOWLIST.join(", ")}.`,
+      `Env key '${normalized}' is not in the v1 allowlist. Allowed: ${RAVI_ENV_ALLOWLIST.join(", ")}, RAVI_CLAUDE_<12 hex> (written by ravi connect claude).`,
     );
   }
   return normalized;
@@ -129,6 +136,12 @@ function envOrigin(filePresent: boolean, processPresent: boolean): RaviEnvOrigin
 }
 
 function assertRaviEnvSecretShape(key: string, value: string): void {
+  if (RAVI_CLAUDE_SECRET_KEY_RE.test(key) && classifyAnthropicSecretShape(value) === "unknown") {
+    throw new RaviEnvFileError(
+      "SECRET_SHAPE_MISMATCH",
+      `${key} must hold a Claude credential (sk-ant-oat or sk-ant-api).`,
+    );
+  }
   const mismatch = describeResolvedSecretShapeMismatch({
     label: "Ravi env file",
     authMethod:

@@ -37,6 +37,7 @@ export * from "./cloud-triggers.js";
 export * from "./cloud-webhook.js";
 export * from "./cloud-worker.js";
 export * from "./commands.js";
+export * from "./connect.js";
 export * from "./connectors.js";
 export * from "./contacts.js";
 export * from "./context.js";
