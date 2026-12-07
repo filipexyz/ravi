@@ -187,6 +187,8 @@ export function ensureAgentRuntimeCapability(
      * inventory, instead of reporting "already includes" with nothing written (the `permissions allow --to agent` path).
      */
     explicitOverBreakGlass?: boolean;
+    /** Answer what an ensure would do without writing (the `allow` preview). */
+    dryRun?: boolean;
   } = {},
 ): {
   changed: boolean;
@@ -225,10 +227,13 @@ export function ensureAgentRuntimeCapability(
       normalizedCapability.objectType,
       normalizedCapability.objectId,
     );
-  if (covers(coveringCapabilities)) {
-    return { changed: false, agent, runtimePermissions: current };
+  const alreadyCovered = covers(coveringCapabilities);
+  const coveredByBreakGlass =
+    !alreadyCovered && coveringCapabilities !== existingCapabilities && covers(existingCapabilities);
+  // Covered: nothing to write. A preview answers what the write would be and stops here too.
+  if (alreadyCovered || options.dryRun) {
+    return { changed: !alreadyCovered, agent, runtimePermissions: current, coveredByBreakGlass };
   }
-  const coveredByBreakGlass = coveringCapabilities !== existingCapabilities && covers(existingCapabilities);
 
   const nextConfig: AgentRuntimePermissionsConfig = {
     ...(current ?? {}),

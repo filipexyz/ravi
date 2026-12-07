@@ -109,6 +109,9 @@
   turns of people with no chat grant, and in such a turn it MUST pass while any
   other command and `admin:system:*` stay held (`agent-ceiling-explicit.test.ts`).
 - The executor ceiling that comes with a contact grant (`allow --to contact
-  --agent`, `resolve`, an approved card) MUST stay unchanged when a break-glass
-  entry covers the capability; only `allow --to agent:<id>` writes it
+  --agent`, `resolve`, an approved card through `applyPermissionGrant`) MUST
+  stay unchanged when a break-glass entry covers the capability, and a person
+  with no grant in another chat MUST still be held from that executable; only
+  `allow --to agent:<id>` writes it (`agent-ceiling-explicit.test.ts`).
+- The `allow` preview MUST carry the same warning as the apply, writing nothing
   (`agent-ceiling-explicit.test.ts`).

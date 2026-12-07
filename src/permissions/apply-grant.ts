@@ -289,6 +289,8 @@ export interface EnsureAgentCeilingInput {
    * person with no chat grant, in any chat, run it, while the grant was meant for one person in one chat.
    */
   readonly explicitOverBreakGlass?: boolean;
+  /** Preview only: report what the ensure would do and the same message, writing nothing. */
+  readonly dryRun?: boolean;
 }
 
 export interface EnsureAgentCeilingResult {
@@ -307,6 +309,7 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
   const capability = normalizeGrantCapability(input.capability);
   const result = ensureAgentRuntimeCapability(input.agentId, capability, {
     explicitOverBreakGlass: input.explicitOverBreakGlass === true,
+    dryRun: input.dryRun === true,
   });
   if (!result.agent) {
     throw new Error(`Agent not found: ${input.agentId}`);
@@ -319,7 +322,7 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
     message: !result.changed
       ? "Agent runtime ceiling already includes this capability."
       : result.coveredByBreakGlass && namesUnderBreakGlass(capability)
-        ? `Gravei ${formatCanonicalCapability(capability)} explícito no teto do agente ${input.agentId}. Antes ele só vinha do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat; a partir de agora qualquer pessoa sem grant de chat que fale com este agente pode fazê-lo rodar isso. Para retirar: veja o teto com ravi agents permissions ${input.agentId} e regrave as capacidades sem essa entrada.`
+        ? `${input.dryRun ? "Vou gravar" : "Gravei"} ${formatCanonicalCapability(capability)} explícito no teto do agente ${input.agentId}. Antes ele só vinha do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat; a partir daí qualquer pessoa sem grant de chat que fale com este agente pode fazê-lo rodar isso. Para retirar: veja o teto com ravi agents permissions ${input.agentId} e regrave as capacidades sem essa entrada.`
         : result.coveredByBreakGlass
           ? "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it."
           : "Added capability to agent runtime ceiling.",

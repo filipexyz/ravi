@@ -9,9 +9,11 @@ import { dbCreateAgent, dbGetAgent, dbUpsertChat, type ContextCapability } from 
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   ensureAgentRuntimeCapability,
+  namesUnderBreakGlass,
   getAgentRuntimePermissionsConfigFromDefaults,
 } from "./agent-default-capabilities-provider.js";
-import { ensureAgentCeilingCapability } from "./apply-grant.js";
+import { applyPermissionGrant, ensureAgentCeilingCapability } from "./apply-grant.js";
+import { deriveTurnPower } from "./source/turn-power.js";
 import { runApprovedBreakGlassGrant } from "./break-glass.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
 
@@ -178,6 +180,105 @@ describe("the executor ceiling that comes with a contact grant keeps the old rul
       true,
     );
     expect(ceilingKeys()).toContain("execute:executable:bash");
+  });
+});
+
+describe("an approved grant card for one person keeps the executor ceiling as it was", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-ceiling-explicit-card-");
+    dbCreateAgent({ id: AGENT, cwd: "/tmp/ceiling-explicit-agent" });
+    runApprovedBreakGlassGrant("test fixture", () =>
+      ensureAgentRuntimeCapability(AGENT, cap("execute", "executable", "*")),
+    );
+  });
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("does not write bash on the ceiling, and a person in another chat with no grant still cannot run it", () => {
+    const personA = createContact({ phone: "+15550001401", name: "Person A", status: "allowed" });
+    const personB = createContact({ phone: "+15550001402", name: "Person B", status: "allowed" });
+    const chatA = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "120363400000014010@g.us",
+      chatType: "group",
+    });
+    const chatB = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "120363400000014020@g.us",
+      chatType: "group",
+    });
+
+    const result = applyPermissionGrant({
+      intent: "exact",
+      scope: { type: "chat", chatId: chatA.id },
+      capability: cap("execute", "executable", "bash"),
+      contactId: personA.id,
+      agentId: AGENT,
+      requestId: "test-card",
+    });
+    const ceilingOperation = result.operations.find((operation) => operation.kind === "agent-ceiling");
+    expect(ceilingOperation?.status).toBe("unchanged");
+    expect(ceilingKeys()).not.toContain("execute:executable:bash");
+
+    const ceiling = (
+      getAgentRuntimePermissionsConfigFromDefaults(dbGetAgent(AGENT)?.defaults)?.capabilities ?? []
+    ).filter((c): c is ContextCapability => typeof c !== "string");
+    const turn = deriveTurnPower({
+      agentId: AGENT,
+      capabilities: ceiling,
+      observationCapabilities: [],
+      compartment: { type: "chat", id: chatB.id },
+      actorPrincipal: { subjectType: "contact", subjectId: personB.id },
+      actorResolution: "resolved",
+      surfacePrincipal: { subjectType: "chat", subjectId: chatB.id },
+      relayCaller: () => ({}),
+    });
+    expect(canWithCapabilities(turn.capabilities, "execute", "executable", "bash")).toBe(false);
+  });
+});
+
+describe("which entries are named under a break-glass wildcard", () => {
+  it("names a single executable, never a wildcard or a break-glass entry", () => {
+    expect(namesUnderBreakGlass(cap("execute", "executable", "ssh"))).toBe(true);
+    expect(namesUnderBreakGlass(cap("execute", "executable", "*"))).toBe(false);
+    expect(namesUnderBreakGlass(cap("admin", "system", "*"))).toBe(false);
+    expect(namesUnderBreakGlass(cap("admin", "system", "users"))).toBe(false);
+    expect(namesUnderBreakGlass(cap("mutate", "apps", "run"))).toBe(false);
+  });
+});
+
+describe("the allow preview warns as the apply will", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-ceiling-explicit-preview-");
+    dbCreateAgent({ id: AGENT, cwd: "/tmp/ceiling-explicit-agent" });
+    runApprovedBreakGlassGrant("test fixture", () =>
+      ensureAgentRuntimeCapability(AGENT, cap("execute", "executable", "*")),
+    );
+  });
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("says the named executable will run in turns of people with no chat grant, and writes nothing", () => {
+    const payload = new PermissionsCommands().allow(
+      "ssh-agent",
+      `agent:${AGENT}`,
+      undefined,
+      "execute:executable:ssh",
+      undefined,
+      undefined,
+      false,
+      true,
+    );
+    const operation = payload.operations.find((op) => op.kind === "agent-profile");
+    expect(operation?.status).toBe("planned");
+    expect(operation?.message).toContain("sem grant de chat");
+    expect(ceilingKeys()).not.toContain("execute:executable:ssh");
   });
 });
 

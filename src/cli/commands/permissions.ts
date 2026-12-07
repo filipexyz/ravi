@@ -2955,12 +2955,28 @@ function planAgentCapabilityOperation(input: {
     });
     return;
   }
+  // The preview asks the same ensure without writing, so it warns exactly as the apply will.
+  let preview: { status: string; message: string } | null = null;
+  try {
+    preview = ensureAgentCeilingCapability({
+      agentId: input.agentId,
+      capability: input.capability,
+      explicitOverBreakGlass: input.kind === undefined,
+      dryRun: true,
+    });
+  } catch {
+    // no-cause: a preview for an agent that does not exist keeps the generic line; the apply reports the missing agent.
+    preview = null;
+  }
   input.operations.push({
     kind: input.kind ?? "agent-profile",
     status: "planned",
     target: `agent:${input.agentId}`,
     capability,
-    message: "Would ensure agent runtime ceiling includes this capability.",
+    message:
+      preview?.status === "applied" && preview.message !== "Added capability to agent runtime ceiling."
+        ? `Would ensure agent runtime ceiling includes this capability. ${preview?.message}`
+        : "Would ensure agent runtime ceiling includes this capability.",
   });
 }
 
