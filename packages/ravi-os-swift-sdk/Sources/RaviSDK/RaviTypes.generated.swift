@@ -31637,6 +31637,7 @@ public struct SessionsPruneOptions: Codable, Sendable {
 public typealias SessionsPruneReturn = [String: RaviJSON]
 
 public struct SessionsQueueReturn: Codable, Sendable {
+  public var coverage: RaviJSON
   public var focus: RaviJSON
   public var hiddenSessions: Double
   public var live: RaviJSON
@@ -31645,7 +31646,8 @@ public struct SessionsQueueReturn: Codable, Sendable {
   public var retained: RaviJSON
   public var sessions: [RaviJSON]
 
-  public init(focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, observedAt: RaviJSON, readAt: Double, retained: RaviJSON, sessions: [RaviJSON]) {
+  public init(coverage: RaviJSON, focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, observedAt: RaviJSON, readAt: Double, retained: RaviJSON, sessions: [RaviJSON]) {
+    self.coverage = coverage
     self.focus = focus
     self.hiddenSessions = hiddenSessions
     self.live = live
@@ -31656,6 +31658,7 @@ public struct SessionsQueueReturn: Codable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
+    case coverage = "coverage"
     case focus = "focus"
     case hiddenSessions = "hiddenSessions"
     case live = "live"

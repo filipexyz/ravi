@@ -22649,6 +22649,20 @@ export type SessionsQueueInput = {
 
 /** Return shape for `sessions.queue`. */
 export type SessionsQueueReturn = {
+  coverage: {
+    live: {
+      error: string | null;
+      status: "ok" | "unavailable";
+    };
+    retained: {
+      error: string | null;
+      status: "ok" | "unavailable";
+    };
+    waits: {
+      error: string | null;
+      status: "ok" | "unavailable";
+    };
+  };
   focus: ({
     activity: "running" | "idle" | "unknown";
     activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
@@ -22675,6 +22689,7 @@ export type SessionsQueueReturn = {
         closing: number;
         count: number;
         eligible: number;
+        eligibleSince: number | null;
         lane: ("interactive" | "background") | null;
         oldestSince: number;
         position: number | null;
@@ -22740,6 +22755,7 @@ export type SessionsQueueReturn = {
         closing: number;
         count: number;
         eligible: number;
+        eligibleSince: number | null;
         lane: ("interactive" | "background") | null;
         oldestSince: number;
         position: number | null;
@@ -23581,6 +23597,7 @@ export type SessionsThreadConfigureReturn = {
           closing: number;
           count: number;
           eligible: number;
+          eligibleSince: number | null;
           lane: ("interactive" | "background") | null;
           oldestSince: number;
           position: number | null;
@@ -23715,6 +23732,7 @@ export type SessionsThreadSendReturn = {
           closing: number;
           count: number;
           eligible: number;
+          eligibleSince: number | null;
           lane: ("interactive" | "background") | null;
           oldestSince: number;
           position: number | null;
@@ -23826,6 +23844,7 @@ export type SessionsThreadsReturn = {
           closing: number;
           count: number;
           eligible: number;
+          eligibleSince: number | null;
           lane: ("interactive" | "background") | null;
           oldestSince: number;
           position: number | null;

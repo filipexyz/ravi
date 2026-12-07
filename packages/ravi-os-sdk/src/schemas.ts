@@ -116596,6 +116596,98 @@ export const SessionsQueueInputSchema = {
 export const SessionsQueueReturnSchema = {
   "additionalProperties": false,
   "properties": {
+    "coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "live": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "unavailable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        },
+        "retained": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "unavailable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        },
+        "waits": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "unavailable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "live",
+        "retained",
+        "waits"
+      ],
+      "type": "object"
+    },
     "focus": {
       "anyOf": [
         {
@@ -116800,6 +116892,16 @@ export const SessionsQueueReturnSchema = {
                         "eligible": {
                           "type": "number"
                         },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "lane": {
                           "anyOf": [
                             {
@@ -116835,6 +116937,7 @@ export const SessionsQueueReturnSchema = {
                         "closing",
                         "lane",
                         "oldestSince",
+                        "eligibleSince",
                         "position",
                         "ahead"
                       ],
@@ -117281,6 +117384,16 @@ export const SessionsQueueReturnSchema = {
                       "eligible": {
                         "type": "number"
                       },
+                      "eligibleSince": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "lane": {
                         "anyOf": [
                           {
@@ -117316,6 +117429,7 @@ export const SessionsQueueReturnSchema = {
                       "closing",
                       "lane",
                       "oldestSince",
+                      "eligibleSince",
                       "position",
                       "ahead"
                     ],
@@ -117450,6 +117564,7 @@ export const SessionsQueueReturnSchema = {
     "readAt",
     "observedAt",
     "live",
+    "coverage",
     "retained",
     "focus",
     "sessions",
@@ -121661,6 +121776,16 @@ export const SessionsThreadConfigureReturnSchema = {
                         "eligible": {
                           "type": "number"
                         },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "lane": {
                           "anyOf": [
                             {
@@ -121696,6 +121821,7 @@ export const SessionsThreadConfigureReturnSchema = {
                         "closing",
                         "lane",
                         "oldestSince",
+                        "eligibleSince",
                         "position",
                         "ahead"
                       ],
@@ -122590,6 +122716,16 @@ export const SessionsThreadSendReturnSchema = {
                         "eligible": {
                           "type": "number"
                         },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "lane": {
                           "anyOf": [
                             {
@@ -122625,6 +122761,7 @@ export const SessionsThreadSendReturnSchema = {
                         "closing",
                         "lane",
                         "oldestSince",
+                        "eligibleSince",
                         "position",
                         "ahead"
                       ],
@@ -123395,6 +123532,16 @@ export const SessionsThreadsReturnSchema = {
                           "eligible": {
                             "type": "number"
                           },
+                          "eligibleSince": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "lane": {
                             "anyOf": [
                               {
@@ -123430,6 +123577,7 @@ export const SessionsThreadsReturnSchema = {
                           "closing",
                           "lane",
                           "oldestSince",
+                          "eligibleSince",
                           "position",
                           "ahead"
                         ],

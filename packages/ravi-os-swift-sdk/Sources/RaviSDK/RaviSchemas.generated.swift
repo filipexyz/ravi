@@ -117970,6 +117970,98 @@ public enum RaviSchemas {
   {
     "additionalProperties": false,
     "properties": {
+      "coverage": {
+        "additionalProperties": false,
+        "properties": {
+          "live": {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "error"
+            ],
+            "type": "object"
+          },
+          "retained": {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "error"
+            ],
+            "type": "object"
+          },
+          "waits": {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "enum": [
+                  "ok",
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "error"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "live",
+          "retained",
+          "waits"
+        ],
+        "type": "object"
+      },
       "focus": {
         "anyOf": [
           {
@@ -118174,6 +118266,16 @@ public enum RaviSchemas {
                           "eligible": {
                             "type": "number"
                           },
+                          "eligibleSince": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "lane": {
                             "anyOf": [
                               {
@@ -118209,6 +118311,7 @@ public enum RaviSchemas {
                           "closing",
                           "lane",
                           "oldestSince",
+                          "eligibleSince",
                           "position",
                           "ahead"
                         ],
@@ -118655,6 +118758,16 @@ public enum RaviSchemas {
                         "eligible": {
                           "type": "number"
                         },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "lane": {
                           "anyOf": [
                             {
@@ -118690,6 +118803,7 @@ public enum RaviSchemas {
                         "closing",
                         "lane",
                         "oldestSince",
+                        "eligibleSince",
                         "position",
                         "ahead"
                       ],
@@ -118824,6 +118938,7 @@ public enum RaviSchemas {
       "readAt",
       "observedAt",
       "live",
+      "coverage",
       "retained",
       "focus",
       "sessions",
@@ -123081,6 +123196,16 @@ public enum RaviSchemas {
                           "eligible": {
                             "type": "number"
                           },
+                          "eligibleSince": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "lane": {
                             "anyOf": [
                               {
@@ -123116,6 +123241,7 @@ public enum RaviSchemas {
                           "closing",
                           "lane",
                           "oldestSince",
+                          "eligibleSince",
                           "position",
                           "ahead"
                         ],
@@ -124012,6 +124138,16 @@ public enum RaviSchemas {
                           "eligible": {
                             "type": "number"
                           },
+                          "eligibleSince": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "lane": {
                             "anyOf": [
                               {
@@ -124047,6 +124183,7 @@ public enum RaviSchemas {
                           "closing",
                           "lane",
                           "oldestSince",
+                          "eligibleSince",
                           "position",
                           "ahead"
                         ],
@@ -124819,6 +124956,16 @@ public enum RaviSchemas {
                             "eligible": {
                               "type": "number"
                             },
+                            "eligibleSince": {
+                              "anyOf": [
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "lane": {
                               "anyOf": [
                                 {
@@ -124854,6 +125001,7 @@ public enum RaviSchemas {
                             "closing",
                             "lane",
                             "oldestSince",
+                            "eligibleSince",
                             "position",
                             "ahead"
                           ],

@@ -27008,8 +27008,9 @@ typedef SessionsPruneReturn = Map<String, RaviJson>;
 SessionsPruneReturn sessionsPruneReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
 class SessionsQueueReturn {
-  const SessionsQueueReturn({required this.focus, required this.hiddenSessions, required this.live, required this.observedAt, required this.readAt, required this.retained, required this.sessions});
+  const SessionsQueueReturn({required this.coverage, required this.focus, required this.hiddenSessions, required this.live, required this.observedAt, required this.readAt, required this.retained, required this.sessions});
 
+  final RaviJson coverage;
   final RaviJson focus;
   final double hiddenSessions;
   final RaviJson live;
@@ -27020,6 +27021,7 @@ class SessionsQueueReturn {
 
   factory SessionsQueueReturn.fromJson(Map<String, Object?> json) {
     return SessionsQueueReturn(
+      coverage: RaviJson.from(json["coverage"]),
       focus: RaviJson.from(json["focus"]),
       hiddenSessions: raviJsonAsDouble(json["hiddenSessions"]),
       live: RaviJson.from(json["live"]),

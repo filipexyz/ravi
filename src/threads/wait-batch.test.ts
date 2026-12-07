@@ -24,12 +24,16 @@ describe("batched thread waits", () => {
     triggerQueries = 0;
     const waits = readThreadWaitsBatch(Date.now(), (reply) => reply);
     expect(triggerQueries).toBe(1);
-    expect(waits.size).toBe(FOLLOWERS);
+    // The shard's shared state may hold other waits (handoffs, decisions, tasks); count only the follows here.
+    const follows = [...waits.entries()].filter(
+      ([key, wait]) => key.startsWith("agent:main:follow:") && wait.kind === "ci",
+    );
+    expect(follows).toHaveLength(FOLLOWERS);
     expect(waits.get("agent:main:follow:7")).toEqual({ kind: "ci", ref: "filipexyz/ravi#8", since: 1_007 });
   });
 
   it("a follow whose reply session resolves to no key is skipped, never attributed elsewhere", () => {
     const waits = readThreadWaitsBatch(Date.now(), () => null);
-    expect(waits.size).toBe(0);
+    expect([...waits.values()].filter((wait) => wait.kind === "ci")).toEqual([]);
   });
 });

@@ -133598,6 +133598,98 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "coverage": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "live": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "error": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "status": {
+                              "enum": [
+                                "ok",
+                                "unavailable"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "error"
+                          ],
+                          "type": "object"
+                        },
+                        "retained": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "error": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "status": {
+                              "enum": [
+                                "ok",
+                                "unavailable"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "error"
+                          ],
+                          "type": "object"
+                        },
+                        "waits": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "error": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "status": {
+                              "enum": [
+                                "ok",
+                                "unavailable"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "error"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "live",
+                        "retained",
+                        "waits"
+                      ],
+                      "type": "object"
+                    },
                     "focus": {
                       "anyOf": [
                         {
@@ -133802,6 +133894,16 @@
                                         "eligible": {
                                           "type": "number"
                                         },
+                                        "eligibleSince": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
                                         "lane": {
                                           "anyOf": [
                                             {
@@ -133837,6 +133939,7 @@
                                         "closing",
                                         "lane",
                                         "oldestSince",
+                                        "eligibleSince",
                                         "position",
                                         "ahead"
                                       ],
@@ -134283,6 +134386,16 @@
                                       "eligible": {
                                         "type": "number"
                                       },
+                                      "eligibleSince": {
+                                        "anyOf": [
+                                          {
+                                            "type": "number"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
                                       "lane": {
                                         "anyOf": [
                                           {
@@ -134318,6 +134431,7 @@
                                       "closing",
                                       "lane",
                                       "oldestSince",
+                                      "eligibleSince",
                                       "position",
                                       "ahead"
                                     ],
@@ -134452,6 +134566,7 @@
                     "readAt",
                     "observedAt",
                     "live",
+                    "coverage",
                     "retained",
                     "focus",
                     "sessions",
@@ -139421,6 +139536,16 @@
                                         "eligible": {
                                           "type": "number"
                                         },
+                                        "eligibleSince": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
                                         "lane": {
                                           "anyOf": [
                                             {
@@ -139456,6 +139581,7 @@
                                         "closing",
                                         "lane",
                                         "oldestSince",
+                                        "eligibleSince",
                                         "position",
                                         "ahead"
                                       ],
@@ -140378,6 +140504,16 @@
                                         "eligible": {
                                           "type": "number"
                                         },
+                                        "eligibleSince": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
                                         "lane": {
                                           "anyOf": [
                                             {
@@ -140413,6 +140549,7 @@
                                         "closing",
                                         "lane",
                                         "oldestSince",
+                                        "eligibleSince",
                                         "position",
                                         "ahead"
                                       ],
@@ -141211,6 +141348,16 @@
                                           "eligible": {
                                             "type": "number"
                                           },
+                                          "eligibleSince": {
+                                            "anyOf": [
+                                              {
+                                                "type": "number"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
                                           "lane": {
                                             "anyOf": [
                                               {
@@ -141246,6 +141393,7 @@
                                           "closing",
                                           "lane",
                                           "oldestSince",
+                                          "eligibleSince",
                                           "position",
                                           "ahead"
                                         ],
