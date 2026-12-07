@@ -17,7 +17,7 @@ normative: false
    ravi doctor --json
    ```
 
-   If `permissions.knowledge_exposure` fails, make the listed agents chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes.
+   `permissions.outside_reachable_exec` is a warning, not a Knowledge blocker: it lists agents outsiders can reach that can read files or run code. Make them chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes if outsiders should not be able to drive them.
 
 2. Grant the agent Knowledge:
 
@@ -31,7 +31,6 @@ normative: false
 
 | Code | Action |
 |---|---|
-| `KNOWLEDGE_EXPOSURE_UNSAFE` | Read `issues` (up to 5 offending agents) and fix them as above |
 | `KNOWLEDGE_TURN_NOT_OPERATOR` | Expected outside operator turns; ask from the terminal or the owner's DM |
 | `KNOWLEDGE_DISABLED` | An org owner or admin enables Knowledge for the organization in the Console |
 

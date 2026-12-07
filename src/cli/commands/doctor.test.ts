@@ -1294,7 +1294,7 @@ describe("runDoctor", () => {
   describe("knowledge checks", () => {
     function knowledgeChecks(report: ReturnType<typeof inspectDoctor>) {
       return {
-        exposure: report.checks.find((check) => check.id === "permissions.knowledge_exposure"),
+        exposure: report.checks.find((check) => check.id === "permissions.outside_reachable_exec"),
         f2: report.checks.find((check) => check.id === "knowledge.f2_setup"),
         f2Finding: report.findings.find((finding) => finding.id === "knowledge.f2_setup"),
       };
@@ -1317,7 +1317,7 @@ describe("runDoctor", () => {
       expect(f2?.status).toBe("pass");
     });
 
-    it("fails the exposure check with an offender", () => {
+    it("warns (never fails) about an outside-reachable agent that runs code", () => {
       const report = inspectDoctor({
         ...makeHealthyDeps(),
         inspectKnowledgeExposure: () => ({
@@ -1329,12 +1329,15 @@ describe("runDoctor", () => {
         }),
       } as any);
       const { exposure } = knowledgeChecks(report);
+      // A legacy "warn" check reports as fail with warn severity.
       expect(exposure?.status).toBe("fail");
-      expect(exposure?.severity).toBe("error");
-      const finding = report.findings.find((item) => item.id === "permissions.knowledge_exposure");
+      expect(exposure?.severity).toBe("warn");
+      expect(JSON.stringify(exposure)).not.toContain("Knowledge");
+      const finding = report.findings.find((item) => item.id === "permissions.outside_reachable_exec");
       expect(finding?.fixHint).toContain("chat-only");
       expect(JSON.stringify(finding?.evidence)).toContain("agent:main");
-      expect(report.ok).toBe(false);
+      expect(report.checks.some((check) => check.id === "permissions.knowledge_exposure")).toBe(false);
+      expect(report.summary.errors).toBe(0);
     });
 
     it("warns when a shell automation runs code from an agent workspace", () => {

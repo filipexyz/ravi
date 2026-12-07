@@ -1,12 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 
 import { runWithContext } from "../../cli/context.js";
 import { ContractError } from "../../cli/agent-contract.js";
-import type { KnowledgeExposureReport } from "./exposure.js";
+import * as exposure from "./exposure.js";
 import { assertKnowledgeAllowed } from "./guard.js";
 import type { KnowledgeTurnVerdict } from "./turn.js";
 
-const SAFE: KnowledgeExposureReport = { ok: true, offenders: [], checkedAgents: 1 };
 const OPERATOR: KnowledgeTurnVerdict = {
   ok: true,
   turn: {
@@ -14,6 +13,17 @@ const OPERATOR: KnowledgeTurnVerdict = {
     turnKey: null,
     sessionName: null,
     agentId: null,
+    execContext: { v: 1, speaker: { kind: "terminal" }, conversation: "terminal" },
+  },
+};
+
+const OPERATOR_IN_AGENT: KnowledgeTurnVerdict = {
+  ok: true,
+  turn: {
+    audience: "operator",
+    turnKey: "turn-1",
+    sessionName: "main",
+    agentId: "main",
     execContext: { v: 1, speaker: { kind: "terminal" }, conversation: "terminal" },
   },
 };
@@ -33,57 +43,53 @@ function thrown(run: () => unknown): ContractError {
 }
 
 describe("assertKnowledgeAllowed", () => {
-  it("returns the operator turn when exposure is safe", () => {
-    expect(
-      quietly(() =>
-        assertKnowledgeAllowed("knowledge.search", true, { exposure: () => SAFE, classify: () => OPERATOR }),
-      ),
-    ).toEqual({ turn: OPERATOR.ok ? OPERATOR.turn : (null as never) });
+  const spies: Array<{ mockRestore(): void }> = [];
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
   });
 
-  it("refuses unsafe exposure first, even on the terminal, listing up to 5 offenders", () => {
-    let classified = false;
-    const offenders = Array.from({ length: 7 }, (_, index) => ({
-      agentId: `agent-${index}`,
-      profile: "bootstrap",
-      reasons: ["instance wa-main admits open DMs"],
-    }));
-
-    const error = thrown(() =>
-      assertKnowledgeAllowed("knowledge.search", true, {
-        exposure: () => ({ ok: false, offenders, checkedAgents: 7 }),
-        classify: () => {
-          classified = true;
-          return OPERATOR;
-        },
-      }),
-    );
-
-    expect(classified).toBe(false);
-    expect(error.code).toBe("KNOWLEDGE_EXPOSURE_UNSAFE");
-    expect(error.exitCode).toBe(3);
-    const issues = error.details.issues as string[];
-    expect(issues.filter((issue) => issue.startsWith("agent-"))).toHaveLength(5);
-    expect(issues).toContain("and 2 more agent(s)");
+  it("returns the operator turn", () => {
+    expect(quietly(() => assertKnowledgeAllowed("knowledge.search", true, { classify: () => OPERATOR }))).toEqual({
+      turn: OPERATOR.ok ? OPERATOR.turn : (null as never),
+    });
   });
 
-  it("treats exposure that cannot be read as unsafe", () => {
-    const error = thrown(() =>
-      assertKnowledgeAllowed("knowledge.search", true, {
-        exposure: () => {
-          throw new Error("db locked");
-        },
-        classify: () => OPERATOR,
-      }),
+  it("never blocks the operator's turn because some agent is reachable from outside", () => {
+    // Any read of the installation-wide exposure report would be an
+    // installation-wide gate: the operator must not depend on other agents.
+    let read = 0;
+    const spy = spyOn(exposure, "inspectKnowledgeExposure").mockImplementation(() => {
+      read += 1;
+      return {
+        ok: false,
+        offenders: [{ agentId: "nba", profile: "full-access", reasons: ["instance wa-nba admits open DMs"] }],
+        checkedAgents: 2,
+      };
+    });
+    spies.push(spy);
+
+    const allowed = quietly(() =>
+      assertKnowledgeAllowed("knowledge.search", true, { classify: () => OPERATOR_IN_AGENT }),
     );
 
-    expect(error.code).toBe("KNOWLEDGE_EXPOSURE_UNSAFE");
+    expect(allowed.turn.agentId).toBe("main");
+    expect(read).toBe(0);
+  });
+
+  it("does not need the exposure report to be readable", () => {
+    const spy = spyOn(exposure, "inspectKnowledgeExposure").mockImplementation(() => {
+      throw new Error("db locked");
+    });
+    spies.push(spy);
+
+    expect(quietly(() => assertKnowledgeAllowed("knowledge.read", true, { classify: () => OPERATOR })).turn).toEqual(
+      OPERATOR.ok ? OPERATOR.turn : (null as never),
+    );
   });
 
   it("refuses a turn that is not the operator's with exit 3", () => {
     const error = thrown(() =>
       assertKnowledgeAllowed("knowledge.read", false, {
-        exposure: () => SAFE,
         classify: () => ({
           ok: false,
           code: "KNOWLEDGE_TURN_NOT_OPERATOR",
@@ -99,5 +105,20 @@ describe("assertKnowledgeAllowed", () => {
     expect(error.details.issues).toEqual([
       "Knowledge only answers the operator in their own direct chat or terminal. Tell the person to ask in private.",
     ]);
+  });
+
+  it("refuses an outsider's turn even when no agent is exposed", () => {
+    const error = thrown(() =>
+      assertKnowledgeAllowed("knowledge.search", true, {
+        classify: () => ({
+          ok: false,
+          code: "KNOWLEDGE_TURN_NOT_OPERATOR",
+          reason: "contact",
+          actorPrincipal: "contact:outsider",
+        }),
+      }),
+    );
+    expect(error.code).toBe("KNOWLEDGE_TURN_NOT_OPERATOR");
+    expect(error.details.refusal).toBe("contact");
   });
 });

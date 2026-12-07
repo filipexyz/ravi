@@ -1,8 +1,10 @@
-// The Knowledge exposure gate (contract §11.3). Knowledge reads what the org
-// said and published, so no agent that people outside the org can reach may
-// be able to read local files or run code: such an agent could be talked into
-// leaking what an operator turn left behind. An agent is an offender when it
-// is reachable by outsiders and its profile is not on the allowlist.
+// Outside-reachable agents that can read files or run code (`ravi doctor`
+// warning `permissions.outside_reachable_exec`). It no longer gates
+// `ravi knowledge` (spec knowledge, owner decision 07/12/2026): the
+// operator's own turn never depends on other agents. Such an agent can still
+// be talked into reading what other sessions left on disk, so doctor lists
+// it. An agent is an offender when it is reachable by outsiders and its
+// profile is not on the allowlist.
 
 import { readCachedActorBinding } from "../../cloud-auth/actor-bindings.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
