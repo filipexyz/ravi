@@ -53,7 +53,9 @@ export async function requestReply<T = Record<string, unknown>>(
     await Promise.race([nats.emit(topic, { ...data, replyTopic }), deadline]);
     const next = await Promise.race([firstEvent, deadline]);
     if (next.done) {
-      throw new Error(`Reply subscription on ${topic} closed before an answer`);
+      // A subscription that ends without an answer is no answer: callers tell a timeout apart from a
+      // failed reply (and retry on it), so this waits out the same deadline instead of failing early.
+      await deadline;
     }
     const result = next.value.data as Record<string, unknown>;
     if (result.error) {

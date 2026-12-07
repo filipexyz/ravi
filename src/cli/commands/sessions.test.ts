@@ -10,6 +10,8 @@ afterAll(() => mock.restore());
 
 const actualRouterIndexModule = await import("../../router/index.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
+// Captured before mock.module rebinds the namespace: calling it through the namespace would call the mock.
+const actualGetSession = actualRouterSessionsModule.getSession;
 // Captured before the module is mocked below: the mock replaces the namespace in place.
 const realGetOrCreateSession = actualRouterSessionsModule.getOrCreateSession;
 const actualRouterDbModule = await import("../../router/router-db.js");
@@ -462,8 +464,7 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
 mock.module("../../router/sessions.js", () => ({
   ...actualRouterSessionsModule,
   // A key mapped in resolvedSessionsByRef resolves to that row; anything else reads the real store as before.
-  getSession: (sessionKey: string) =>
-    resolvedSessionsByRef?.[sessionKey] ?? actualRouterSessionsModule.getSession(sessionKey),
+  getSession: (sessionKey: string) => resolvedSessionsByRef?.[sessionKey] ?? actualGetSession(sessionKey),
   listSessions: () => listedSessions,
   getSessionsByAgent: (agentId: string) => listedSessions.filter((session) => session.agentId === agentId),
   // The real helper opens a database transaction; the fake session store has none, so run the write directly.
