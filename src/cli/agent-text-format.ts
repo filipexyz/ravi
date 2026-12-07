@@ -144,7 +144,19 @@ export function q(value: unknown, max = 240): string {
  */
 export function free(value: unknown, max = 240): string {
   const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
-  return cut(redactSecretsInText(flatten(raw)), max);
+  // Redacted while its lines are still lines, then flattened: an `Authorization` field ends at its line break, so an
+  // empty header never takes the next line as its value (Codex review of d02e65e, B13).
+  return cut(flatten(redactSecretsInText(normalizeLines(raw))), max);
+}
+
+/**
+ * Terminal control sequences and C0 controls dropped, every line break (CR, VT, FF, NEL, U+2028, U+2029) turned into
+ * a newline: what the redactor reads, for quoted content and one-line previews alike.
+ */
+function normalizeLines(value: string): string {
+  return stripControlSequences(value.replace(/\u0085/g, "\n"))
+    .replace(/\r\n?|[\u000b\u000c\u2028\u2029]/g, "\n")
+    .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "");
 }
 /** A present string field, already flattened to one bounded line (ids, names, urls, shas). */
 export function str(value: unknown): string | null {
@@ -170,13 +182,7 @@ export const QUOTE_MARK = "│ ";
  */
 export function quoted(value: string, empty = "(vazio)"): string {
   // Controls go before the redactor runs, so `rctx_AB\x1b[0mCD` is one token when it is redacted (review N2).
-  const text = trimTrailingNewlines(
-    redactSecretsInText(
-      stripControlSequences(value.replace(/\u0085/g, "\n"))
-        .replace(/\r\n?|[\u000b\u000c\u2028\u2029]/g, "\n")
-        .replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, ""),
-    ),
-  );
+  const text = trimTrailingNewlines(redactSecretsInText(normalizeLines(value)));
   return (text.length > 0 ? text : empty)
     .split("\n")
     .map((line) => `${QUOTE_MARK}${line}`)

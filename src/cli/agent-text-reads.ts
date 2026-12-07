@@ -612,7 +612,7 @@ const renderCronShow: Renderer = (p) => {
   if (problem) lines.push(`NÃO RODA OU NÃO ENTREGA: ${problem}`);
   if (shell)
     lines.push(
-      `comando, ação de erro${str(job.shellTimeoutDescription) ? ` e timeout (${one(job.shellTimeoutDescription, 40)})` : " e timeout"}: ravi cron show ${one(job.id, 40)} --json`,
+      `${cronDerivedKey(job) && !problem ? "aviso de erro por chave derivada (a sessão não resolve) · " : ""}comando, ação de erro${str(job.shellTimeoutDescription) ? ` e timeout (${one(job.shellTimeoutDescription, 40)})` : " e timeout"}: ravi cron show ${one(job.id, 40)} --json`,
     );
   const next = cronNextRun(job);
   if (next) lines.push(next);

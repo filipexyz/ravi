@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { gc } from "bun";
 import { hasAgentTextRenderer, renderAgentSuccessText } from "./agent-text.js";
 import { isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
 import { free, one, QUOTE_MARK, quoted } from "./agent-text-format.js";
@@ -1073,62 +1074,113 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
 });
 
 describe("fatia 2: reviews of 4da0a75", () => {
-  const N = 65_536;
   // Built at run time: no token-shaped literal in the repository (GitGuardian, 05/12).
   const BASIC = ["Ba", "sic"].join("");
   const SECRET = ["zq9", "Xw2", "Lm7"].join("");
 
-  const adversarial: Array<[string, string]> = [
-    ...Array.from({ length: 0x20 }, (_, k): [string, string] => {
+  // Each input grows with n. The proof is the GROWTH of the time from n to 8n, not an absolute
+  // limit, so a loaded machine slows both sides alike and the test does not flake.
+  const adversarial: Array<[string, (n: number) => string]> = [
+    ...Array.from({ length: 0x20 }, (_, k): [string, (n: number) => string] => {
       const ch = String.fromCharCode(0x80 + k);
-      return [`U+${(0x80 + k).toString(16).toUpperCase().padStart(4, "0")} × ${N}`, ch.repeat(N)];
+      return [`U+${(0x80 + k).toString(16).toUpperCase().padStart(4, "0")} repeated`, (n) => ch.repeat(n)];
     }),
-    ["ESC without a terminator", "\u001b".repeat(N)],
-    ["ESC [ without a final", "\u001b[".repeat(N / 2)],
-    ["ESC ] without a terminator", "\u001b]".repeat(N / 2)],
-    ["ESC ( without a final", "\u001b(".repeat(N / 2)],
-    ["long CSI without a final", `\u001b[${"0".repeat(N)}`],
-    ["long 8-bit CSI without a final", `\u009b${"0;".repeat(N / 2)}`],
-    ["long OSC without a terminator", `\u001b]${"a".repeat(N)}`],
-    ["long 8-bit OSC without a terminator", `\u009d${"a".repeat(N)}`],
-    ["8-bit OSC introducers and stray ESC", "\u009d\u001b".repeat(N / 2)],
-    ["line breaks before text", `${"\n".repeat(N)}x`],
-    ["text then line breaks", `x${"\n".repeat(N)}`],
-    ["runs of line breaks", "\n\n\nx".repeat(N / 4)],
-    ["spaces", ` ${" ".repeat(N)}x`],
-    ["repeated Bearer", `${BEARER} `.repeat(N / 7)],
-    ["Bearer then a long run without a digit", `${BEARER} ${"a".repeat(N)}`],
-    ["repeated Authorization", "Authorization: ".repeat(N / 15)],
-    ["Authorization then a long value", `Authorization: ${"a".repeat(N)}`],
-    ["Authorization then spaces", `Authorization: ${BEARER}${" ".repeat(N)}`],
-    ["repeated ctx_", "ctx_".repeat(N / 4)],
-    ["repeated rctx_", "rctx_ ".repeat(N / 6)],
-    ["repeated sk-", "sk-".repeat(N / 3)],
-    ["sk- then dashes", `sk-${"-".repeat(N)}`],
+    ["ESC without a terminator", (n) => "\u001b".repeat(n)],
+    ["ESC [ without a final", (n) => "\u001b[".repeat(n / 2)],
+    ["ESC ] without a terminator", (n) => "\u001b]".repeat(n / 2)],
+    ["ESC ( without a final", (n) => "\u001b(".repeat(n / 2)],
+    ["long CSI without a final", (n) => `\u001b[${"0".repeat(n)}`],
+    ["long 8-bit CSI without a final", (n) => `\u009b${"0;".repeat(n / 2)}`],
+    ["long OSC without a terminator", (n) => `\u001b]${"a".repeat(n)}`],
+    ["long 8-bit OSC without a terminator", (n) => `\u009d${"a".repeat(n)}`],
+    ["8-bit OSC introducers and stray ESC", (n) => "\u009d\u001b".repeat(n / 2)],
+    ["line breaks before text", (n) => `${"\n".repeat(n)}x`],
+    ["text then line breaks", (n) => `x${"\n".repeat(n)}`],
+    ["runs of line breaks", (n) => "\n\n\nx".repeat(n / 4)],
+    ["spaces", (n) => ` ${" ".repeat(n)}x`],
+    ["repeated Bearer", (n) => `${BEARER} `.repeat(Math.floor(n / 7))],
+    ["Bearer then a long run without a digit", (n) => `${BEARER} ${"a".repeat(n)}`],
+    ["repeated Authorization", (n) => "Authorization: ".repeat(Math.floor(n / 15))],
+    ["Authorization then a long value", (n) => `Authorization: ${"a".repeat(n)}`],
+    ["Authorization then spaces", (n) => `Authorization: ${BEARER}${" ".repeat(n)}`],
+    ["Authorization, quoted value of escapes", (n) => `{"Authorization": "${"\\".repeat(n)}`],
+    ["Authorization, = then a long token", (n) => `authorization=Bearer ${"a".repeat(n)}`],
+    ["Authorization keys then spaces", (n) => `Authorization${" ".repeat(32)}`.repeat(Math.floor(n / 45))],
+    ["repeated ctx_", (n) => "ctx_".repeat(n / 4)],
+    ["repeated rctx_", (n) => "rctx_ ".repeat(Math.floor(n / 6))],
+    ["repeated sk-", (n) => "sk-".repeat(Math.floor(n / 3))],
+    ["sk- then dashes", (n) => `sk-${"-".repeat(n)}`],
   ];
 
-  it("B1 (security): cleaning and redaction take milliseconds on 65 thousand adversarial characters", () => {
-    for (const [label, value] of adversarial) {
-      const started = performance.now();
-      one(value);
-      free(value);
-      quoted(value);
-      const elapsed = performance.now() - started;
-      // The 8-bit OSC regex took seconds here (3.2 s for 40 thousand U+009D); a linear pass takes a few ms.
-      if (elapsed > 250) throw new Error(`${label}: ${Math.round(elapsed)} ms`);
-    }
-  });
+  const N = 2_048;
+  const FACTOR = 16;
+  // Linear work grows 16x from n to 16n; quadratic grows 256x. 64 sits 4x above linear, which
+  // absorbs load, GC and cache effects on the larger strings, and 4x below quadratic.
+  const MAX_GROWTH = 64;
+  // Below this, a timing is mostly clock and scheduler noise: the small side counts as at least
+  // this much. The old 8-bit OSC and trailing line-break regexes took 5 to 8 ms at n = 2048 here.
+  const FLOOR_MS = 2;
+  const REPS = 5;
 
-  it("B1 (security): a read of twenty such messages answers in well under a second", () => {
-    const messages = Array.from({ length: 20 }, (_, k) => ({
-      id: k,
-      role: "user",
-      text: "\u009d".repeat(40_000),
-    }));
+  function time(work: () => void): number {
+    // A full collection first, so a pause owed by earlier garbage is not charged to this run.
+    gc(true);
     const started = performance.now();
-    render("sessions read", { ...read, messages });
-    expect(performance.now() - started).toBeLessThan(1_000);
-  });
+    work();
+    return performance.now() - started;
+  }
+
+  // Load, preemption and GC only ever ADD time, so the fastest of several runs is the closest to
+  // the real cost of each side; small and large runs interleave so a burst of load hits both.
+  // A clearly linear or clearly superlinear result stops early.
+  function growth(work: (n: number) => () => void): { small: number; large: number; ratio: number } {
+    const smallWork = work(N);
+    const largeWork = work(N * FACTOR);
+    let small = Number.POSITIVE_INFINITY;
+    let large = Number.POSITIVE_INFINITY;
+    for (let rep = 0; rep < REPS; rep++) {
+      small = Math.min(small, time(smallWork));
+      large = Math.min(large, time(largeWork));
+      if (rep >= 1 && large / Math.max(small, FLOOR_MS) < MAX_GROWTH / 4) break;
+      // Two large runs past half a second each are not noise around a millisecond: stop repeating them.
+      if (rep >= 1 && large >= 4 * MAX_GROWTH * FLOOR_MS) break;
+    }
+    return { small, large, ratio: large / Math.max(small, FLOOR_MS) };
+  }
+
+  it("B1 (security): cleaning and redaction grow linearly on adversarial input", () => {
+    const failures: string[] = [];
+    for (const [label, build] of adversarial) {
+      const { small, large, ratio } = growth((n) => {
+        const value = build(n);
+        return () => {
+          one(value);
+          free(value);
+          quoted(value);
+        };
+      });
+      // The 8-bit OSC regex grew quadratically (3.2 s for 40 thousand U+009D); a linear pass grows 16x.
+      if (ratio >= MAX_GROWTH)
+        failures.push(
+          `${label}: ${small.toFixed(2)} ms at ${N}, ${large.toFixed(2)} ms at ${N * FACTOR} (${ratio.toFixed(1)}x)`,
+        );
+    }
+    expect(failures).toEqual([]);
+  }, 120_000);
+
+  it("B1 (security): a read of twenty such messages grows linearly with their length", () => {
+    const { small, large, ratio } = growth((n) => {
+      const payload = {
+        ...read,
+        messages: Array.from({ length: 20 }, (_, k) => ({ id: k, role: "user", text: "\u009d".repeat(n) })),
+      };
+      return () => {
+        render("sessions read", payload);
+      };
+    });
+    if (ratio >= MAX_GROWTH)
+      throw new Error(`${small.toFixed(2)} ms at ${N}, ${large.toFixed(2)} ms at ${N * FACTOR} (${ratio.toFixed(1)}x)`);
+  }, 120_000);
 
   it("B1 (security): sequences still go whole and lone controls alone after the rewrite", () => {
     expect(one("a\u009b31mb\u009b0m")).toBe("ab");
@@ -1251,5 +1303,69 @@ describe("fatia 2: reviews of 4da0a75", () => {
     expect(first).toContain('tag "x"');
     expect(first).toContain("visibilidade parcial");
     expect(render("cron list", cronList).split("\n")[0]).not.toContain("visibilidade parcial");
+  });
+});
+
+describe("fatia 2: Codex re-read of d02e65e", () => {
+  // Built at run time: no token-shaped literal in the repository (GitGuardian, 05/12).
+  const SECRET = ["zq9", "Xw2", "Lm7"].join("");
+  const SECOND = ["pk4", "Rt8", "Vn1"].join("");
+
+  it("B13: an empty Authorization header leaves the next line whole, quoted and on one line", () => {
+    for (const line of ["Authorization:\nHTTP/1.1 204 No Content", "Authorization: \r\nHTTP/1.1 204 No Content"]) {
+      const logs = render("daemon logs", { ...daemonLogs, records: [{ stream: "stdout", line }] });
+      expect(logs).toContain("│ HTTP/1.1 204 No Content");
+      expect(logs).not.toContain("[REDACTED]");
+      expect(free(line)).toBe("Authorization: HTTP/1.1 204 No Content");
+    }
+    for (const line of ['"Authorization": ""\nHTTP/1.1 204', "authorization=\nHTTP/1.1 204"]) {
+      expect(quoted(line)).toContain("│ HTTP/1.1 204");
+      expect(free(line)).toContain("HTTP/1.1 204");
+    }
+    // A value on its own line is still redacted, and the line after it stays.
+    const both = `Authorization: ${BEARER} ${SECRET}\nHTTP/1.1 204 No Content`;
+    expect(quoted(both)).toBe(`│ Authorization: ${BEARER} [REDACTED]\n│ HTTP/1.1 204 No Content`);
+    expect(free(both)).toBe(`Authorization: ${BEARER} [REDACTED] HTTP/1.1 204 No Content`);
+  });
+
+  it("N9: an Authorization value is redacted whole, whatever its scheme", () => {
+    const cases: Array<[string, string]> = [
+      [`Authorization: Negotiate ${SECRET} ${SECOND}`, "Authorization: Negotiate [REDACTED]"],
+      [`Authorization: NTLM ${SECRET}`, "Authorization: NTLM [REDACTED]"],
+      [`Authorization: Digest username="u", realm="r", response="${SECRET}"`, "Authorization: Digest [REDACTED]"],
+      [
+        `Authorization: AWS4-HMAC-SHA256 Credential=${SECRET}/x, Signature=${SECOND}`,
+        "Authorization: AWS4-HMAC-SHA256 [REDACTED]",
+      ],
+      [`Authorization: Custom ${SECRET} ${SECOND}`, "Authorization: [REDACTED]"],
+      [`Proxy-Authorization: Negotiate ${SECRET}`, "Proxy-Authorization: Negotiate [REDACTED]"],
+      [`{"authorization": "Digest response=\\"${SECRET}\\", nc=${SECOND}"}`, '{"authorization": "Digest [REDACTED]"}'],
+      [`{"authorization": ["Negotiate ${SECRET}"]}`, '{"authorization": ["Negotiate [REDACTED]"]}'],
+      [`{"authorization":"${SECRET}","status":200}`, '{"authorization":"[REDACTED]","status":200}'],
+      [`{"authorization":${SECRET},"status":200}`, '{"authorization":[REDACTED],"status":200}'],
+      [`authorization=Negotiate ${SECRET}&next=1`, "authorization=Negotiate [REDACTED]&next=1"],
+      [`authorization=${SECRET} status=200`, "authorization=[REDACTED] status=200"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(free(input)).toBe(expected);
+      expect(quoted(input)).toBe(`│ ${expected}`);
+    }
+    expect(free("Authorization header missing")).toBe("Authorization header missing");
+  });
+
+  it("N10: cron show says a shell job's error notice goes by derived key", () => {
+    const shell = {
+      ...cronJob,
+      executionType: "shell",
+      shellCommand: "echo x",
+      onError: "notify",
+      runsAsOperator: true,
+      targetResolution: { state: "derived_key", detail: "uses derived-key routing" },
+    };
+    const text = render("cron show", { job: shell });
+    expect(text).toContain("aviso de erro por chave derivada");
+    expect(text).not.toContain("NÃO RODA");
+    const ok = render("cron show", { job: { ...shell, targetResolution: { state: "ok" } } });
+    expect(ok).not.toContain("chave derivada");
   });
 });
