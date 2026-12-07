@@ -41,6 +41,8 @@ beforeAll(() => {
   mkdirSync(outsideDir);
   writeFileSync(join(workspace, "notes.txt"), "ok\n");
   writeFileSync(join(outsideDir, "secret.json"), "{}\n");
+  writeFileSync(join(outsideDir, ".env"), "X=1\n");
+  writeFileSync(join(outsideDir, "credentials.json"), "{}\n");
   symlinkSync(join(outsideDir, "secret.json"), join(workspace, "link.json"));
 });
 
@@ -75,10 +77,10 @@ describe("person turn below the agent: arbitrary-code interpreters", () => {
 describe("person turn below the agent: reads stay in the session workspace", () => {
   const refused = [
     "cat OUTSIDE/secret.json",
-    "cat ~/.ravi/.env",
-    "sed -n 1,5p ~/.ravi/credentials.json",
-    "find ~/.ravi -name '*.json'",
-    "head -c 100 < ~/.ravi/.env",
+    "cat OUTSIDE/.env",
+    "sed -n 1,5p OUTSIDE/credentials.json",
+    "find OUTSIDE -name '*.json'",
+    "head -c 100 < OUTSIDE/.env",
     "cat $HOME/.ravi/.env",
     "cat ~/.r*/.env",
     "cd ~ && cat .ravi/.env",
@@ -188,7 +190,7 @@ describe("a person narrowed to chat grants reads like a held person", () => {
       metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
       cwd: workspace,
     } as never;
-    expect(evaluateBashPermission("cat ~/.ravi/.env", ctx).allowed).toBe(false);
+    expect(evaluateBashPermission(`cat ${join(outsideDir, ".env")}`, ctx).allowed).toBe(false);
     expect(evaluateBashPermission("cat notes.txt", ctx).allowed).toBe(true);
   });
 });
@@ -213,10 +215,10 @@ describe("file-reading tools of a held person", () => {
 
   test("outside the workspace is refused, inside allowed", () => {
     expect(deny("Read", { file_path: join(outsideDir, "secret.json") })).toBeString();
-    expect(deny("Read", { file_path: "~/.ravi/.env" })).toBeString();
+    expect(deny("Read", { file_path: join(outsideDir, ".env") })).toBeString();
     expect(deny("Read", { file_path: join(workspace, "link.json") })).toBeString();
     expect(deny("Grep", { pattern: "token", path: "~" })).toBeString();
-    expect(deny("Glob", { pattern: "~/.ravi/**/*.json" })).toBeString();
+    expect(deny("Glob", { pattern: `${outsideDir}/**/*.json` })).toBeString();
     expect(deny("Glob", { pattern: "/**/credentials.json" })).toBeString();
     expect(deny("Read", { file_path: join(workspace, "notes.txt") })).toBeUndefined();
     expect(deny("Grep", { pattern: "ok" })).toBeUndefined();
