@@ -283,8 +283,8 @@ export const CLAUDE_MANAGED_SETTINGS = {
 /**
  * Whether Claude Code, reading the workspace on its own (setting source `project`), loads the very file Ravi would
  * carry as `Workspace Instructions`, so Ravi can leave its copy out and the model gets one. Claude Code then also
- * expands the file's `@` imports, applies the project's excludes, re-reads the files on every query and hands them
- * to its subagents, exactly as before. Only the shape Ravi writes counts: AGENTS.md holds the instructions and
+ * expands the file's `@` imports, applies the project's excludes, reads the files when it starts the session (a later
+ * turn of the same live process keeps what it read, as it keeps Ravi's append) and hands them to its subagents. Only the shape Ravi writes counts: AGENTS.md holds the instructions and
  * CLAUDE.md is the bridge that imports it, both regular files (no symlink) within Claude Code's size limit, and no
  * settings file Claude Code reads names `claudeMdExcludes` (it could leave AGENTS.md out). In any other case Ravi
  * keeps its copy: the instructions may arrive twice, never zero times.
