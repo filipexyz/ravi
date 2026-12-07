@@ -1377,17 +1377,27 @@ export class SlackSocketModeService {
   private queueAppHomePublish(opened: SlackAppHomeOpened): Promise<void> {
     const pending = this.homePublishPending.get(opened.userId);
     if (pending) return pending;
+    // The in-flight marker never rejects: a failed publish reaches its own caller through `next`,
+    // and the marker only orders the next publish for the same user after it.
     const previous = this.homePublishInFlight.get(opened.userId) ?? Promise.resolve();
-    const next = previous
-      .catch(() => {})
-      .then(() => {
-        this.homePublishPending.delete(opened.userId);
-        return this.publishDefaultAppHome(opened);
-      });
-    this.homePublishPending.set(opened.userId, next);
-    const tracked = next.finally(() => {
-      if (this.homePublishInFlight.get(opened.userId) === tracked) this.homePublishInFlight.delete(opened.userId);
+    const next = previous.then(() => {
+      this.homePublishPending.delete(opened.userId);
+      return this.publishDefaultAppHome(opened);
     });
+    this.homePublishPending.set(opened.userId, next);
+    const tracked: Promise<void> = next.then(
+      () => {
+        if (this.homePublishInFlight.get(opened.userId) === tracked) this.homePublishInFlight.delete(opened.userId);
+      },
+      (error: unknown) => {
+        if (this.homePublishInFlight.get(opened.userId) === tracked) this.homePublishInFlight.delete(opened.userId);
+        log.debug("Slack App Home publish failed; the error went to its caller", {
+          accountId: this.options.accountId,
+          userId: opened.userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
     this.homePublishInFlight.set(opened.userId, tracked);
     return next;
   }

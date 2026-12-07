@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { readClaudeRateLimitRejection } from "./claude-provider.js";
 import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
-import { selectRuntimeCredential } from "./credential-pool.js";
+import { INELIGIBLE_STATUSES, selectRuntimeCredential } from "./credential-pool.js";
 import { refreshRuntimeCredentialPool } from "./credential-refresh.js";
 import { normalizeProviderResetEpochMs, parseProviderResetTextEpochMs } from "./credential-reset-time.js";
 import {
@@ -11,7 +11,7 @@ import {
   getRuntimeCredentialHealth,
   recordRuntimeCredentialFailure,
 } from "./credential-store.js";
-import type { RuntimeCredentialInput } from "./credential-types.js";
+import type { RuntimeCredentialInput, RuntimeCredentialStatus } from "./credential-types.js";
 
 // 27/11/2026 11:25:46 in America/Sao_Paulo (UTC-03, no DST) = 14:25:46Z.
 const INCIDENT_AT = Date.parse("2026-11-27T14:25:46.904Z");
@@ -208,5 +208,40 @@ describe("exhausted Claude credential recovers at the real reset", () => {
     });
     recordRuntimeCredentialFailure("rcred_claude", signal, INCIDENT_AT);
     expect(getRuntimeCredentialHealth("rcred_claude")?.cooldownUntil).toBe(INCIDENT_AT + 24 * HOUR);
+  });
+});
+
+describe("the exported INELIGIBLE_STATUSES is the set the selector refuses", () => {
+  const ALL_STATUSES: RuntimeCredentialStatus[] = [
+    "healthy",
+    "cooldown",
+    "exhausted",
+    "invalid",
+    "needs_reauth",
+    "disabled",
+    "unknown",
+  ];
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-credential-ineligible-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it.each(ALL_STATUSES)("a %s credential is picked exactly when the set does not hold it", (status) => {
+    createRuntimeCredential({ ...claudeCredential(`rcred_${status}`), status });
+    const result = selectRuntimeCredential({
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      now: INCIDENT_AT,
+    });
+    expect(result.credential?.id ?? null).toBe(INELIGIBLE_STATUSES.has(status) ? null : `rcred_${status}`);
+    if (INELIGIBLE_STATUSES.has(status)) {
+      expect(result.rejected.map((entry) => entry.reason)).toEqual([`status:${status}`]);
+    }
   });
 });

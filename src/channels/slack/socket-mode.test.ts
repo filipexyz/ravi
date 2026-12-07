@@ -7530,6 +7530,31 @@ describe("Slack App Home", () => {
     expect(service.drainStatus().pending).toBe(0);
   });
 
+  it("runs the queued Home of a user after their in-flight publish rejected, and hands the rejection to its caller", async () => {
+    const service = homeService(
+      homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),
+      async () => ({ ok: true }),
+    );
+    const runs: string[] = [];
+    const internals = service as unknown as {
+      publishDefaultAppHome(opened: { userId: string; tab: string; source?: string }): Promise<void>;
+      queueAppHomePublish(opened: { userId: string; tab: string; source?: string }): Promise<void>;
+    };
+    internals.publishDefaultAppHome = async (opened) => {
+      runs.push(opened.source ?? "event");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (runs.length === 1) throw new Error("home build failed");
+    };
+
+    const first = internals.queueAppHomePublish({ userId: "U123", tab: "home" });
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    const second = internals.queueAppHomePublish({ userId: "U123", tab: "home", source: "timer" });
+
+    await expect(first).rejects.toThrow("home build failed");
+    await expect(second).resolves.toBeUndefined();
+    expect(runs).toEqual(["event", "timer"]);
+  });
+
   it("publishes the unbound Home when the app has no agent", async () => {
     const published: PublishedHome[] = [];
     const service = homeService(homeRouterConfig({ agents: {} }), async (input) => {
