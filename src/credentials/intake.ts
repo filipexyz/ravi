@@ -7,6 +7,7 @@ import {
   assertRaviEnvKey,
   getRaviEnvKey,
   isRaviEnvSecretKey,
+  RAVI_CLAUDE_SECRET_KEY_RE,
   RaviEnvFileError,
 } from "../runtime/ravi-env-file.js";
 import { deleteSecret, writeSecret } from "./backends.js";
@@ -113,7 +114,10 @@ export function normalizeIntakeTarget(value: string): IntakeTarget {
     }
     if (parts.length === 2 && parts[0] === "env") {
       const key = assertRaviEnvKey(parts[1]!);
-      if (!isRaviEnvSecretKey(key) || key === "CLAUDE_CODE_OAUTH_TOKEN") throw new IntakeError("INTAKE_TARGET_INVALID");
+      // Connect slots have one writer, `ravi connect claude` in the operator terminal: never a chat intake.
+      if (!isRaviEnvSecretKey(key) || key === "CLAUDE_CODE_OAUTH_TOKEN" || RAVI_CLAUDE_SECRET_KEY_RE.test(key)) {
+        throw new IntakeError("INTAKE_TARGET_INVALID");
+      }
       return { kind: "env", target: `env:${key}`, key, scope: "host" };
     }
     if (parts.length === 3 && parts[0] === "connection") {

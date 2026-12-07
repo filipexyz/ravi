@@ -116,6 +116,8 @@ describe("credential intake boundary", () => {
       "GROK_HOME",
       "GROK_DISABLE_AUTOUPDATER",
       "CLAUDE_CODE_OAUTH_TOKEN",
+      // `ravi connect claude` is the only writer of connect slots: no chat intake path.
+      "RAVI_CLAUDE_0123456789AB",
     ]) {
       expect(() => createIntakeRequest({ ...metadata, target: `env:${key}` })).toThrow("INTAKE_TARGET_INVALID");
     }

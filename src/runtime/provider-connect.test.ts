@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { createRuntimeCredential, listRuntimeCredentials } from "./credential-store.js";
+import { createRuntimeCredential, listRuntimeCredentials, setRuntimeCredentialEnabled } from "./credential-store.js";
 import { getRaviEnvKey, setRaviEnvKey } from "./ravi-env-file.js";
 import { previewRuntimeCredentialResolution, resolveRuntimeCredentialAttemptBinding } from "./credential-resolver.js";
 import {
@@ -190,6 +190,64 @@ describe("connectClaude", () => {
     expect(claudeCredentials()).toHaveLength(1);
   });
 
+  it("reconnecting the code of a disabled credential says it is disabled and how to enable it", async () => {
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    const [credential] = claudeCredentials();
+    setRuntimeCredentialEnabled(credential.id, false);
+    const again = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(again.outcome).toBe("already_connected");
+    expect(again.usable).toBe(false);
+    expect(again.message).toContain("desativada");
+    expect(again.message).toContain(`ravi runtime credentials enable ${credential.id}`);
+    expect(again.message).not.toContain("vale a partir da próxima conversa");
+  });
+
+  it("joins a subscription at the default priority and an API key behind it", async () => {
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    const api = await connectClaude({ secret: API_KEY }, { fetch: fakeFetch(200) });
+    const byAuth = Object.fromEntries(claudeCredentials().map((c) => [c.authMethod, c.priority]));
+    expect(byAuth["claude-oauth"]).toBe(0);
+    expect(byAuth["api-key"]).toBeLessThan(0);
+    expect(api.message).toContain("cobrada por uso");
+    const preview = previewRuntimeCredentialResolution({
+      runtimeProvider: "claude",
+      env: { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR },
+    });
+    expect(preview.selected?.authMethod).toBe("claude-oauth");
+  });
+
+  it("tells where the code lives and how to undo, including the restart, without the code", async () => {
+    const plan = planClaudeSecret(OAUTH);
+    const result = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(result.usable).toBe(true);
+    expect(result.message).toContain(plan.slot);
+    expect(result.message).toContain(`ravi runtime env unset ${plan.slot}`);
+    expect(result.message).toContain("ravi daemon restart");
+    expect(result.message).not.toContain(OAUTH);
+  });
+
+  it("rewrites a lost .env line when the credential already exists", async () => {
+    const plan = planClaudeSecret(OAUTH);
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    rmSync(join(process.env.RAVI_STATE_DIR!, ".env"));
+    const again = await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    expect(again.outcome).toBe("already_connected");
+    expect(envFileText()).toContain(`${plan.slot}=${OAUTH}`);
+  });
+
+  it("an unreadable env file resolves like an absent slot (missing_secret), not a crash", async () => {
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    const envPath = join(process.env.RAVI_STATE_DIR!, ".env");
+    chmodSync(envPath, 0o644);
+    const preview = previewRuntimeCredentialResolution({
+      runtimeProvider: "claude",
+      env: { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR },
+    });
+    chmodSync(envPath, 0o600);
+    expect(preview.selected).toBeNull();
+    expect(preview.rejected.map((item) => item.reason).join(" ")).toContain("missing_secret");
+  });
+
   it("keeps two different codes as two credentials (the pool can rotate)", async () => {
     await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
     await connectClaude({ secret: `${OAUTH}-second` }, { fetch: fakeFetch(200) });
@@ -228,6 +286,20 @@ describe("connectClaude", () => {
       env: daemonEnv,
     });
     expect(resolution.attemptBinding?.resolvedEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe(OAUTH);
+  });
+
+  it("a value already in the resolving process wins over the managed file (the file only fills a missing slot)", async () => {
+    const plan = planClaudeSecret(OAUTH);
+    await connectClaude({ secret: OAUTH }, { fetch: fakeFetch(200) });
+    const processValue = "sk-ant-oat01-value-the-daemon-booted-with";
+    const daemonEnv: NodeJS.ProcessEnv = { RAVI_STATE_DIR: process.env.RAVI_STATE_DIR, [plan.slot]: processValue };
+    const resolution = await resolveRuntimeCredentialAttemptBinding({
+      runtimeProvider: "claude",
+      upstreamProvider: "anthropic",
+      runId: "connect-precedence",
+      env: daemonEnv,
+    });
+    expect(resolution.attemptBinding?.resolvedEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe(processValue);
   });
 
   it("does not read arbitrary names from the managed file: only connect slots fall back", async () => {

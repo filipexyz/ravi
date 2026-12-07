@@ -21,14 +21,21 @@ from the Anthropic console) at the hidden prompt and press Enter. No restart.
 
 ## Inspect / undo
 
+- The connect output prints the credential id and the slot name
+  (`RAVI_CLAUDE_<12 hex>`; a hash prefix, not the code). `credentials list`
+  redacts the slot name, so keep the connect output or run `--json` (`slot`).
 - See it in the pool: `ravi runtime credentials list --provider claude`
   (label `claude-assinatura-<id>` or `claude-api-<id>`).
-- Stop using it: `ravi runtime credentials disable <id>`.
-- Remove the stored code: `ravi runtime env unset RAVI_CLAUDE_<12 hex>` (the slot
-  name is the credential's binding source; the value is never shown).
+- Stop using it: `ravi runtime credentials disable <id>` (takes effect at once).
+- Remove the stored code: `ravi runtime env unset RAVI_CLAUDE_<12 hex>`, then
+  `ravi daemon restart`: a daemon that booted with the slot keeps the code in
+  its process environment until it restarts.
+- Reconnecting a disabled credential's code reports it as disabled; enable it
+  with `ravi runtime credentials enable <id>`.
 
 ## From chat
 
-Ravi never receives the code in Slack or WhatsApp. If someone pastes one in a
+Ravi never receives the code in Slack or WhatsApp; the Slack credential intake
+refuses a connect slot as a target. If someone pastes one in a
 chat, treat it as exposed: revoke it at Anthropic and connect a new one from the
 terminal.

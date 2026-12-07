@@ -46,9 +46,18 @@ export interface ConnectClaudeResult {
   slot: string;
   verification: ConnectVerification;
   credential: ReturnType<typeof serializeRuntimeCredential> | null;
+  /** Whether the pool can pick this credential now (enabled and not invalid). False when rejected. */
+  usable: boolean;
   /** Plain Portuguese summary for the person at the terminal. Never contains the secret. */
   message: string;
 }
+
+/**
+ * A subscription token joins at the default priority. An API key is billed per
+ * token, so it joins below every default-priority credential and is picked only
+ * when no subscription can serve; `ravi runtime credentials` changes that.
+ */
+export const CONNECT_PRIORITY: Record<ClaudeSecretKind, number> = { oauth: 0, "api-key": -10 };
 
 export class ConnectClaudeError extends Error {
   readonly code: "SECRET_NOT_CLAUDE" | "SECRET_EMPTY";
@@ -148,6 +157,7 @@ export async function connectClaude(
       slot: plan.slot,
       verification,
       credential: null,
+      usable: false,
       message: `A Anthropic recusou esse código (HTTP ${verification.httpStatus}). Nada foi gravado. Confira se copiou o código inteiro e se ele não foi revogado.`,
     };
   }
@@ -164,6 +174,7 @@ export async function connectClaude(
       upstreamProvider: "anthropic",
       authMethod: plan.authMethod,
       sourceKind: "env",
+      priority: CONNECT_PRIORITY[plan.kind],
       notes: "connected by ravi connect claude",
       bindings: [
         {
@@ -185,15 +196,27 @@ export async function connectClaude(
       : verification.status === "skipped"
         ? "Não verifiquei o código com a Anthropic (--skip-verify)."
         : `Não consegui verificar com a Anthropic agora (${verification.reason}); o código foi gravado e será testado no primeiro uso.`;
+  const blocked =
+    credential.status === "invalid" || credential.status === "needs_reauth" || credential.status === "disabled";
+  const usable = credential.enabled && !blocked;
   const head = existing
     ? `Esse código já estava conectado (${credential.label}).`
     : `Conectado: ${kindText} (${credential.label}).`;
+  const state = !credential.enabled
+    ? `Atenção: essa credencial está desativada e o Ravi não a usa. Para voltar a usar: ravi runtime credentials enable ${credential.id}`
+    : blocked
+      ? `Atenção: essa credencial está marcada como ${credential.status} e o Ravi não a usa. Veja o motivo em: ravi runtime credentials status ${credential.id}`
+      : credential.status === "exhausted" || credential.status === "cooldown"
+        ? `Ela está no pool do Claude, mas agora em ${credential.status === "exhausted" ? "limite de uso esgotado" : "pausa"}; volta a ser usada quando o limite liberar.`
+        : `Ela já está no pool do Claude e vale a partir da próxima conversa, sem reiniciar o Ravi; uma conversa já aberta passa a poder usá-la quando for reaberta.${plan.kind === "api-key" ? " Por ser cobrada por uso, a chave de API fica atrás das assinaturas: o Ravi só a usa quando nenhuma assinatura puder atender." : ""}`;
+  const undo = `Guardado em ${plan.slot}. Para desfazer: ravi runtime credentials disable ${credential.id} e ravi runtime env unset ${plan.slot}; o Ravi só esquece o código depois de ravi daemon restart.`;
   return {
     outcome: existing ? "already_connected" : "connected",
     kind: plan.kind,
     slot: plan.slot,
     verification,
     credential: serializeRuntimeCredential(credential, { includeBindings: true }),
-    message: `${head} ${verifiedText} Ela já está no pool do Claude e vale a partir da próxima conversa, sem reiniciar o Ravi; uma conversa já aberta passa a poder usá-la quando for reaberta.`,
+    usable,
+    message: `${head} ${verifiedText} ${state}\n${undo}`,
   };
 }

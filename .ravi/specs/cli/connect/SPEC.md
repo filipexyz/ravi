@@ -53,8 +53,13 @@ device-code login under `runtime providers <p> login`).
 5. The code MUST be stored in its own managed `.env` slot
    (`RAVI_CLAUDE_<first 12 hex of SHA-256>`, mode `0600`) and the pool credential
    MUST bind `env:<slot>` → the provider-facing variable. The same code twice is
-   idempotent (`already_connected`, one credential); two codes are two
-   credentials.
+   idempotent (`already_connected`, one credential, the slot line rewritten if it
+   was lost); two codes are two credentials. The slot name is derived by this
+   command; the Slack credential intake MUST refuse a connect slot as a target
+   (`INTAKE_TARGET_INVALID`), so `connect` is the only chat-free writer. An admin
+   can still write a slot with `ravi runtime env set` (gateway, value redacted);
+   the resolver accepts any `sk-ant-` value there, so the name is a convention of
+   `connect`, not a proof that the value hashes to it.
 6. The connected credential MUST be usable from the next resolution without a
    daemon restart: the resolver reads a connect slot from the managed file when
    the resolving process does not have it (only connect slots; see
@@ -65,6 +70,19 @@ device-code login under `runtime providers <p> login`).
 8. Output is plain Portuguese for the person at the terminal: what was done,
    whether Anthropic accepted it, and that open conversations use it after they
    are reopened. Errors say what to do next.
+9. Priority is explicit: a subscription token (`oauth`) joins at priority 0; an
+   API key (billed per token) joins at -10, behind every default-priority
+   credential, and the output says so. `ravi runtime credentials` changes it.
+10. Reconnecting the code of an existing credential MUST report its real state:
+    disabled → says so and prints `ravi runtime credentials enable <id>`;
+    `invalid`/`needs_reauth`/`disabled` status → says the Ravi does not use it
+    and where to see why; `exhausted`/`cooldown` → in the pool, back when the
+    limit frees. `usable` in the JSON is true only when enabled and not blocked.
+    Connect never re-enables a credential on its own.
+11. The output MUST name the slot and the undo: `ravi runtime credentials
+    disable <id>` and `ravi runtime env unset <slot>`, and that a running daemon
+    forgets the code only after `ravi daemon restart` (a daemon that booted with
+    the slot keeps it in its process env).
 
 ## Not in scope
 
