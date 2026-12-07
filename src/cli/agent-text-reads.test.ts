@@ -1239,6 +1239,22 @@ describe("fatia 2: reviews of 4da0a75", () => {
     expect(render("daemon status", daemonStatus)).not.toContain("PM2 indisponível");
   });
 
+  it("CodeRabbit (#1383): daemon status without PM2 prints no PM2-derived default as a reading", () => {
+    const offline = {
+      ...daemonStatus,
+      pm2Available: false,
+      runtime: { ...daemonStatus.runtime, alignment: "not_running" },
+      infrastructure: { omniNats: { status: "not_managed_by_pm2", pid: null } },
+    };
+    const text = render("daemon status", offline);
+    expect(text).not.toContain("not_running");
+    expect(text).not.toContain("not_managed_by_pm2");
+    expect(text).toContain("CLI: versão 3.261205.15");
+    const online = render("daemon status", daemonStatus);
+    expect(online).toContain("alinhamento daemon/canais/CLI: aligned");
+    expect(online).toContain("omniNats: not_managed_by_pm2");
+  });
+
   it("N4: daemon logs warns when PM2 exited with an error", () => {
     expect(render("daemon logs", { ...daemonLogs, pm2Status: 1 })).toContain("AVISO: o PM2 saiu com 1");
     expect(render("daemon logs", daemonLogs)).not.toContain("o PM2 saiu");
@@ -1420,6 +1436,25 @@ describe("fatia 2: CodeRabbit on 980298c", () => {
     expect(free(`Authorization: ["${SECRET}", "${SECOND}"]`)).toBe('Authorization: ["[REDACTED]", "[REDACTED]"]');
     // A list never reaches the next line.
     expect(quoted(`{"authorization":["${SECRET}",\n"plain"]}`)).toBe('│ {"authorization":["[REDACTED]",\n│ "plain"]}');
+  });
+
+  it("CodeRabbit (#1383): an Authorization value holding a context key or id is redacted whole", () => {
+    // The context-key pass used to run first and put a `]` inside the value, which ended the token early.
+    for (const input of [
+      `authorization=rctx_DEMO${SECRET}.opaque`,
+      `{"authorization":"ctx_DEMO${SECRET}.opaque","next":1}`,
+      `Authorization: rctx_DEMO${SECRET}.opaque tail`,
+    ]) {
+      const out = free(input);
+      expect(out).not.toContain("opaque");
+      expect(out).not.toContain(SECRET);
+      expect(out).toContain("[REDACTED]");
+    }
+    expect(free(`{"authorization":"rctx_DEMO${SECRET}.opaque","next":1}`)).toBe(
+      '{"authorization":"[REDACTED]","next":1}',
+    );
+    // Outside an Authorization field the standalone masks still apply.
+    expect(free(`key rctx_DEMO${SECRET} id ctx_DEMO${SECRET}`)).toBe("key [REDACTED:rctx] id [REDACTED:ctx]");
   });
 
   it("a long Authorization list is redacted in linear time", () => {

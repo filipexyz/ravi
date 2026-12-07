@@ -342,8 +342,9 @@ test identity and platform evidence, not only totals.
   skill with `--file` (real CLI), `--file SKILL.md` not labelled auxiliary, the context id redacted in free text, a
   third party's one-line value between JSON quotes with NEL dropped, controls removed before redaction, the error
   fields redacted, prose naming a bearer token kept, and the trace flags that keep the JSON. After the reviews of
-  `4da0a75`: control-sequence cleaning and redaction take milliseconds on 65 thousand adversarial characters (each C1
-  control, ESC without a terminator, long CSI, long OSC, trailing line breaks, repeated secret prefixes), the
+  `4da0a75`: control-sequence cleaning and redaction grow linearly on adversarial input (each C1 control, ESC without
+  a terminator, long CSI, long OSC, trailing line breaks, repeated secret prefixes): the check times about 2,048 and
+  32,768 characters and fails when the larger takes 64 times the smaller or more, not on an absolute time; the
   `Authorization` value redacted in its JSON, `=` and `Basic` forms, `apps run` rendered only when completed, the
   trace footer naming the flags that load prompts and blobs, `sessions read` naming a chat or metadata fallback, the
   daemon state not claimed without PM2, the PM2 exit warning of `daemon logs`, the inventory warnings, the

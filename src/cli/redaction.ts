@@ -225,9 +225,10 @@ function isStandalonePath(value: string): boolean {
  * "the bearer token expired" stays as written (review of #1383).
  */
 export function redactSecretsInText(value: string): string {
-  return redactAuthorizationValues(
-    value.replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]").replace(TEXT_CONTEXT_ID_PATTERN, "[REDACTED:ctx]"),
-  )
+  // The Authorization pass runs first: a marker inserted earlier would put a `]` inside the value and end it early.
+  return redactAuthorizationValues(value)
+    .replace(RCTX_TOKEN_PATTERN, "[REDACTED:rctx]")
+    .replace(TEXT_CONTEXT_ID_PATTERN, "[REDACTED:ctx]")
     .replace(TEXT_BEARER_TOKEN_PATTERN, "Bearer [REDACTED]")
     .replace(API_TOKEN_PATTERN, "[REDACTED:token]");
 }

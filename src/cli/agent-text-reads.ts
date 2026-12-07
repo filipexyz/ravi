@@ -350,9 +350,10 @@ const renderDaemonStatus: Renderer = (p) => {
   const pm2Read = p.pm2Available !== false;
   const lines = [processLine("daemon ravi", p.ravi, pm2Read)];
   if (isRec(runtime.channels)) lines.push(processLine("canais ravi-channels", runtime.channels, pm2Read));
-  if (str(runtime.alignment)) lines.push(`alinhamento daemon/canais/CLI: ${one(runtime.alignment, 40)}`);
+  // Without PM2 the alignment and the infrastructure states are defaults of an empty process list, not readings.
+  if (pm2Read && str(runtime.alignment)) lines.push(`alinhamento daemon/canais/CLI: ${one(runtime.alignment, 40)}`);
   if (isRec(runtime.cli) && str(runtime.cli.version)) lines.push(`CLI: versão ${one(runtime.cli.version, 40)}`);
-  if (isRec(p.infrastructure))
+  if (pm2Read && isRec(p.infrastructure))
     for (const [name, infra] of Object.entries(p.infrastructure))
       if (isRec(infra))
         lines.push(
