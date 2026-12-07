@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { preserveRejectedRuntimeStart } from "../runtime/start-admission-inbox.js";
+import { claimRetainedStart } from "../runtime/start-admission-resume.js";
 import type { RuntimeStartCapacitySnapshot } from "../runtime/start-admission.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -52,5 +53,19 @@ describe("ops queue health over the real saved refusals", () => {
     expect(mixed.total).toBe(1);
     expect(mixed.waiting.map((item) => item.sessionName)).toEqual(["main-t-2"]);
     expect(JSON.stringify(mixed)).not.toContain(uuid);
+  });
+
+  it("does not count a claimed request (running, or stuck after a crash mid-resume) as waiting, nor in the age alert", () => {
+    const claimed = save("main-t-running");
+    expect(claimRetainedStart(claimed.id, ["open", "seen"], "resume_claimed")).toBe(true);
+    const onlyClaimed = readQueueHealth();
+    expect(onlyClaimed.total).toBe(0);
+    expect(onlyClaimed.waiting).toEqual([]);
+    expect(onlyClaimed.lastCapacity).toBeNull();
+
+    save("main-t-waiting");
+    const mixed = readQueueHealth();
+    expect(mixed.total).toBe(1);
+    expect(mixed.waiting.map((item) => item.sessionName)).toEqual(["main-t-waiting"]);
   });
 });

@@ -1,6 +1,16 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import type { OpsHealthSnapshot } from "../../ops/health-snapshot.js";
-import { buildSlackOpsHomeView, opsHomeThreadsFromSummaries, slackOpsHomeRefreshFromEnvelope } from "./ops-home.js";
+import {
+  addOpsHomeRecipient,
+  buildSlackOpsHomeView,
+  opsHomeRecipientsFile,
+  opsHomeThreadsFromSummaries,
+  readOpsHomeRecipients,
+  slackOpsHomeRefreshFromEnvelope,
+} from "./ops-home.js";
 
 const snapshot = (overrides: Partial<OpsHealthSnapshot> = {}): OpsHealthSnapshot => ({
   takenAt: Date.UTC(2026, 11, 5, 13, 0, 0),
@@ -116,5 +126,28 @@ describe("owner operations Home", () => {
     expect(rows).toEqual([
       { title: "correção", state: "waiting", waitKind: "ci filipexyz/ravi#1390", since: 9, link: null },
     ]);
+  });
+});
+
+describe("owner Home recipients file", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-ops-home-recipients-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("reads a corrupt file as nobody instead of throwing, and the next add rewrites it", () => {
+    const file = opsHomeRecipientsFile("slack-main");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "{not json");
+
+    expect(readOpsHomeRecipients("slack-main")).toEqual([]);
+    addOpsHomeRecipient("slack-main", "U123");
+    expect(readOpsHomeRecipients("slack-main")).toEqual(["U123"]);
   });
 });

@@ -150,7 +150,10 @@ export function opsHealthAlerts(input: {
   return alerts;
 }
 
-/** The same rule the credential selector uses: usable unless the status is one it never picks. */
+/**
+ * The selector's status rule (`INELIGIBLE_STATUSES`): usable unless the status is one it never picks. The selector's
+ * other refusals (model-broker lease, a health cooldown, per-request allowlists) are not part of this count.
+ */
 export function credentialIsUsable(status: string): boolean {
   return !(INELIGIBLE_STATUSES as ReadonlySet<string>).has(status);
 }
@@ -191,7 +194,9 @@ export function readQueueHealth(listLimit = 10): OpsQueueHealth {
     require("../runtime/start-admission-resume.js") as typeof import("../runtime/start-admission-resume.js");
   // The human bridge namespace (`console-<uuid>`) is reserved: generic listings never show it, not even to the owner
   // (spec bridge/human-bridge). Excluded from the list and the count alike.
-  const items = listRetainedStarts().filter((item) => !isBridgeQueueItem(item.metadata));
+  // Only what is still waiting: a claimed (`assigned`) request is running or was handed to a provider and is never run
+  // again, so it is neither "waiting for a slot" nor the age of the queue (the same split as `ravi sessions retained`).
+  const items = listRetainedStarts({ resumableOnly: true }).filter((item) => !isBridgeQueueItem(item.metadata));
   const waiting: OpsQueuedStart[] = [];
   let lastCapacity: OpsQueueHealth["lastCapacity"] = null;
   for (const item of items) {

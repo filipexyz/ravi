@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { getRaviStateDir } from "../../utils/paths.js";
+import { logger } from "../../utils/logger.js";
 import { credentialIsUsable, formatAge, formatBytes, type OpsHealthSnapshot } from "../../ops/health-snapshot.js";
 import { SLACK_HOME_VIEW_MAX_BLOCKS, type SlackHomeView } from "./app-home.js";
 import type { SlackSocketEnvelope } from "./types.js";
@@ -67,7 +68,7 @@ export function buildSlackOpsHomeView(input: SlackOpsHomeInput): SlackHomeView {
     elements: [
       {
         type: "mrkdwn",
-        text: `Atualizado às ${clock(snapshot.takenAt, timeZone)}. Só você vê este painel; abrir a aba ou tocar em *Atualizar* mede de novo.`,
+        text: `Atualizado às ${clock(snapshot.takenAt, timeZone)}. Só você vê este painel; abrir a aba ou tocar em *Atualizar* mede de novo (leituras com menos de 5 s são reaproveitadas).`,
       },
     ],
   });
@@ -329,15 +330,30 @@ export function opsHomeThreadsFromSummaries(summaries: readonly OpsHomeThreadSum
  * longer the owner (revocation survives a restart). A small file in the state dir, written atomically; it holds Slack
  * user ids only.
  */
-function opsHomeRecipientsFile(accountId: string): string {
+export function opsHomeRecipientsFile(accountId: string): string {
   const safe = accountId.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
   return path.join(getRaviStateDir(), "slack-ops-home", `${safe}.json`);
 }
 
+const log = logger.child("channels:slack:ops-home");
+
+/**
+ * Who holds the panel. An unreadable file counts as nobody (with a warning) so one bad file never stops every tick;
+ * the next publish rewrites it.
+ */
 export function readOpsHomeRecipients(accountId: string): string[] {
   const file = opsHomeRecipientsFile(accountId);
   if (!existsSync(file)) return [];
-  const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    log.warn("Slack owner Home recipients file unreadable; treated as empty until the next publish rewrites it", {
+      accountId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
   return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
 }
 

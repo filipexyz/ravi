@@ -208,7 +208,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
 - o painel MUST mostrar, de uma leitura `readOpsHealthSnapshot` do core (sem
   canal): alertas, maquina (carga 1/5/15 em N nucleos, memoria, disco do state
   dir, tempo ligada), pedidos salvos esperando vaga de runtime (sessao e idade,
-  ocupacao do pool na ultima recusa), as threads abertas da sessao de DM do dono
+  ocupacao do pool na ultima recusa; so os retomaveis: um pedido ja reivindicado,
+  `assigned`, rodando ou travado apos queda, nao conta nem na fila nem no alerta
+  de idade), as threads abertas da sessao de DM do dono
   (estado, o que esperam, desde quando; no maximo 15, o resto contado) e as
   credenciais habilitadas por provider (quantas disponiveis, quando a esgotada
   volta) so por rotulo;

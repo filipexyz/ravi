@@ -50,6 +50,9 @@
 - A user who held the panel and is no longer the owner MUST get the default
   Home on the next refresh tick; a burst from one user MUST cost at most two
   publishes.
+- The panel's queue MUST count only resumable saved refusals: a claimed
+  (`assigned`) request is neither waiting nor part of the queue age alert
+  (`src/ops/health-snapshot-queue.test.ts`).
 - The panel's queue and threads MUST leave out the reserved human bridge
   namespace, and its threads MUST be those of this account and instance only.
 - A failed reading MUST show a fixed reason, never a path or a raw message.
