@@ -298,7 +298,7 @@ export interface EnsureAgentCeilingResult {
  */
 export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): EnsureAgentCeilingResult {
   const capability = normalizeGrantCapability(input.capability);
-  const result = ensureAgentRuntimeCapability(input.agentId, capability);
+  const result = ensureAgentRuntimeCapability(input.agentId, capability, { explicitOverBreakGlass: true });
   if (!result.agent) {
     throw new Error(`Agent not found: ${input.agentId}`);
   }

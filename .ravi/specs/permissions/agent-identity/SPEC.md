@@ -235,6 +235,13 @@ For denials recorded with `authorityMode=agent-identity`, `resolve` MUST infer
 `actorAuthorizationMode=user-overlay`, `resolve` MUST plan a chat-scoped grant
 for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
 
+`allow --to agent:<id>` MUST leave the asked capability on the agent's ceiling
+as an explicit entry. Coverage by a break-glass wildcard the agent holds
+(`admin:system:*`, `execute:executable:*`) does not count as "already
+includes": the grant is written, so it outlives the break-glass and the
+inventory names its source. Only an ordinary capability that already covers it,
+or the same break-glass entry, leaves the ceiling unchanged.
+
 Contact grants are chat-scoped (`--chat`, `--chat-tag`) or explicitly global
 (`--force`). They only narrow what the agent does for that contact; they are
 not a way to raise the agent ceiling.

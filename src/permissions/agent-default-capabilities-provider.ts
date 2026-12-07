@@ -2,6 +2,7 @@ import type { ContextCapability } from "../router/router-db.js";
 import { dbGetAgent } from "../router/router-db.js";
 import * as routerDb from "../router/router-db.js";
 import type { AgentConfig } from "../router/types.js";
+import { BREAK_GLASS_CAPABILITIES } from "./break-glass.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import type { PermissionProvider, PermissionProviderDecision, PermissionProviderRequest } from "./provider-types.js";
@@ -179,6 +180,14 @@ export const materializeAgentRuntimePermissionCapabilities = materializeAgentDef
 export function ensureAgentRuntimeCapability(
   agentId: string,
   capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
+  options: {
+    /**
+     * Coverage by a break-glass wildcard (admin:system:*, execute:executable:*) does not count: the capability is written
+     * explicitly unless it is itself that break-glass entry. A grant then outlives the break-glass and shows in the
+     * inventory, instead of reporting "already includes" with nothing written (the `permissions allow --to agent` path).
+     */
+    explicitOverBreakGlass?: boolean;
+  } = {},
 ): { changed: boolean; agent: AgentConfig | null; runtimePermissions: AgentRuntimePermissionsConfig | null } {
   const agent = dbGetAgent(agentId);
   if (!agent) {
@@ -196,9 +205,13 @@ export function ensureAgentRuntimeCapability(
 
   const current = getAgentRuntimePermissionsConfigFromDefaults(agent.defaults);
   const existingCapabilities = explicitCapabilities(current?.capabilities, "existing").map(stripCapabilitySource);
+  const coveringCapabilities =
+    options.explicitOverBreakGlass && !isBreakGlassEntry(normalizedCapability)
+      ? existingCapabilities.filter((existing) => !isBreakGlassEntry(existing))
+      : existingCapabilities;
   if (
     canWithCapabilities(
-      existingCapabilities,
+      coveringCapabilities,
       normalizedCapability.permission,
       normalizedCapability.objectType,
       normalizedCapability.objectId,
@@ -385,4 +398,8 @@ function notApplicableDecision(request: PermissionProviderRequest): PermissionPr
     objectId: request.objectId,
     ...(request.subject ? { subject: request.subject } : {}),
   };
+}
+
+function isBreakGlassEntry(capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">): boolean {
+  return BREAK_GLASS_CAPABILITIES.includes(`${capability.permission}:${capability.objectType}:${capability.objectId}`);
 }

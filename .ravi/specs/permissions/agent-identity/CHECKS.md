@@ -100,3 +100,7 @@
   writable (`caller-cwd.test.ts`). A leading `~` in a CLI path MUST be read as
   the home directory before the check, so the path handed to a worker is the
   one checked.
+- `allow --to agent:<id>` of a capability the agent reaches only through a
+  break-glass wildcard MUST write it explicitly; an ordinary covering capability
+  or the same break-glass entry leaves it unchanged
+  (`agent-ceiling-explicit.test.ts`).
