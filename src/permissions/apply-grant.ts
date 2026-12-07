@@ -19,7 +19,7 @@ import { getDb } from "../router/router-db.js";
 import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/context-registry.js";
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
 import { ensureAgentRuntimeCapability } from "./agent-default-capabilities-provider.js";
-import { runApprovedBreakGlassGrant } from "./break-glass.js";
+import { isBreakGlassCapability, runApprovedBreakGlassGrant } from "./break-glass.js";
 import {
   formatCanonicalCapability,
   normalizeAuthorizationCapabilityInput,
@@ -315,7 +315,11 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
     target: `agent:${input.agentId}`,
     capability: formatCanonicalCapability(capability),
     message: result.keptBehindBreakGlass
-      ? `Não gravei ${formatCanonicalCapability(capability)} no teto do agente ${input.agentId}: hoje ela só vem do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat. Gravá-la explícita liberaria o comando para qualquer pessoa sem grant de chat que fale com este agente. Ele segue rodando nos turnos que não são de pessoa (operador, cron, o próprio agente). Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)}.`
+      ? `Não gravei ${formatCanonicalCapability(capability)} no teto do agente ${input.agentId}: hoje ela só vem do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat. Gravá-la explícita liberaria isso para qualquer pessoa sem grant de chat que fale com este agente. Segue valendo nos turnos que não são de pessoa (operador, cron, o próprio agente). ${
+          isBreakGlassCapability(capability)
+            ? `Para uma pessoa num chat, peça acesso total com aprovação do dono: ravi permissions request full-access --to contact:<id> --chat <chat> --agent ${input.agentId}.`
+            : `Para liberar a uma pessoa, conceda no chat dela: ravi permissions allow <perfil> --to contact:<id> --chat <chat> --agent ${input.agentId} --capabilities ${formatCanonicalCapability(capability)}.`
+        }`
       : !result.changed
         ? "Agent runtime ceiling already includes this capability."
         : result.coveredByBreakGlass

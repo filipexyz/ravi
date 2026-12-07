@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { PermissionsCommands } from "../cli/commands/permissions.js";
 import { createContact } from "../contacts.js";
-import { dbCreateAgent, dbGetAgent, dbUpsertChat, type ContextCapability } from "../router/router-db.js";
+import { dbCreateAgent, dbGetAgent, dbUpdateAgent, dbUpsertChat, type ContextCapability } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   ensureAgentRuntimeCapability,
@@ -232,6 +232,40 @@ describe("a named entry under break-glass is never written, by any caller", () =
     expect(strangerCan("execute", "executable", "bash")).toBe(false);
   });
 
+  it("an agent full-access through its profile: a card for one person does not write ssh, a stranger stays held", () => {
+    runApprovedBreakGlassGrant("test fixture", () =>
+      dbUpdateAgent(AGENT, { defaults: { runtimePermissions: { profile: "full-access" } } }),
+    );
+    const personA = person("Person A");
+    const chatA = chat();
+    const result = applyPermissionGrant({
+      intent: "exact",
+      scope: { type: "chat", chatId: chatA.id },
+      capability: cap("execute", "executable", "ssh"),
+      contactId: personA.id,
+      agentId: AGENT,
+      requestId: "test-card-profile",
+    });
+    expect(result.operations.find((op) => op.kind === "agent-ceiling")?.status).toBe("unchanged");
+    expect(ceilingKeys()).not.toContain("execute:executable:ssh");
+  });
+
+  it("an approved card writes a different break-glass entry that only another one covered", () => {
+    withBreakGlass(cap("admin", "system", "*"));
+    const personA = person("Person A");
+    const chatA = chat();
+    const result = applyPermissionGrant({
+      intent: "exact",
+      scope: { type: "chat", chatId: chatA.id },
+      capability: cap("execute", "executable", "*"),
+      contactId: personA.id,
+      agentId: AGENT,
+      requestId: "test-card-cross",
+    });
+    expect(result.operations.find((op) => op.kind === "agent-ceiling")?.status).toBe("applied");
+    expect(ceilingKeys()).toEqual(expect.arrayContaining(["admin:system:*", "execute:executable:*"]));
+  });
+
   it("admin:system:<name> on an admin agent is not written either", () => {
     withBreakGlass(cap("admin", "system", "*"));
     const result = runApprovedBreakGlassGrant("test fixture", () =>
@@ -239,6 +273,9 @@ describe("a named entry under break-glass is never written, by any caller", () =
     );
     expect(result.status).toBe("unchanged");
     expect(ceilingKeys()).not.toContain("admin:system:users");
+    // A named admin entry is break-glass: the way for one person is the owner-approved request, not allow.
+    expect(result.message).toContain("ravi permissions request full-access");
+    expect(result.message).not.toContain("permissions allow");
   });
 });
 

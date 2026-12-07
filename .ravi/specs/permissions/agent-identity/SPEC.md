@@ -237,22 +237,27 @@ For denials recorded with `authorityMode=agent-identity`, `resolve` MUST infer
 for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
 
 When the agent already reaches the asked capability only through a
-break-glass wildcard it holds (`admin:system:*`, `execute:executable:*`), every
+break-glass wildcard it holds (`admin:system:*`, `execute:executable:*`,
+explicitly or through its `full-access` profile), every
 path that ensures the agent ceiling (`allow --to agent:<id>`, the executor
 ceiling of `allow --to contact:<id> --agent`, `resolve`, an approved grant card)
 follows one rule:
 
 - An ordinary capability (`mutate:apps:run`, `use:app:<id>`) MUST be written as
   an explicit entry: it outlives the break-glass and the inventory names its
-  source. Nothing a turn may do changes, because the admin shortcut already
-  reached it in every turn.
+  source. While the break-glass is held, a turn reaches nothing new: the admin
+  shortcut already reached it. The one exception predates this rule: where the
+  agent's own `deny_*` withheld the capability, an explicit entry for the exact
+  object overrides that deny, as any explicit grant did before.
 - A named entry under a break-glass wildcard (`execute:executable:ssh`,
   `admin:system:users`) MUST NOT be written. A person's turn holds the wildcard
   back (`deny_*`) but lets an explicit, named entry through (see "Break-glass
   never reaches a person"), so writing it would open that power to every person
   with no chat grant who talks to the agent, whoever asked. The ceiling stays
-  unchanged and the operator is told why, in Portuguese, with the per-chat
-  contact grant as the way to give it to one person; the preview says the same.
+  unchanged and the operator is told why, in Portuguese, with the way to give
+  it to one person (the per-chat contact grant for a named executable; the
+  owner-approved `permissions request full-access` for a named admin entry);
+  the preview says the same.
 - A break-glass entry covers only itself when deciding "already includes"; the
   identical entry still counts, so it is never written twice.
 
