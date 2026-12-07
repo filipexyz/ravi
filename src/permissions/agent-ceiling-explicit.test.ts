@@ -3,7 +3,9 @@
 // nothing was written, and the grant lasted only as long as the break-glass did (revoking the admin dropped it, and the
 // inventory showed no source for it). The ceiling now carries the explicit capability.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { dbCreateAgent, dbGetAgent, type ContextCapability } from "../router/router-db.js";
+import { PermissionsCommands } from "../cli/commands/permissions.js";
+import { createContact } from "../contacts.js";
+import { dbCreateAgent, dbGetAgent, dbUpsertChat, type ContextCapability } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   ensureAgentRuntimeCapability,
@@ -37,23 +39,35 @@ describe("an agent grant is written even when a break-glass wildcard already cov
 
   it("writes the capability on an agent that holds admin:system:*", () => {
     runApprovedBreakGlassGrant("test fixture", () => ensureAgentRuntimeCapability(AGENT, cap("admin", "system", "*")));
-    const result = ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("mutate", "apps", "run") });
+    const result = ensureAgentCeilingCapability({
+      agentId: AGENT,
+      explicitOverBreakGlass: true,
+      capability: cap("mutate", "apps", "run"),
+    });
     expect(result.status).toBe("applied");
     expect(ceilingKeys()).toContain("mutate:apps:run");
     // The break-glass entry the agent already held stays on the ceiling.
     expect(ceilingKeys()).toContain("admin:system:*");
     expect(result.message).toContain("break-glass");
     // A second run finds the explicit entry and writes nothing.
-    expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("mutate", "apps", "run") }).status).toBe(
-      "unchanged",
-    );
+    expect(
+      ensureAgentCeilingCapability({
+        agentId: AGENT,
+        explicitOverBreakGlass: true,
+        capability: cap("mutate", "apps", "run"),
+      }).status,
+    ).toBe("unchanged");
   });
 
   it("writes an executable on an agent that holds execute:executable:*", () => {
     runApprovedBreakGlassGrant("test fixture", () =>
       ensureAgentRuntimeCapability(AGENT, cap("execute", "executable", "*")),
     );
-    const result = ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "ssh") });
+    const result = ensureAgentCeilingCapability({
+      agentId: AGENT,
+      explicitOverBreakGlass: true,
+      capability: cap("execute", "executable", "ssh"),
+    });
     expect(result.status).toBe("applied");
     expect(ceilingKeys()).toContain("execute:executable:ssh");
     expect(ceilingKeys()).toContain("execute:executable:*");
@@ -62,20 +76,36 @@ describe("an agent grant is written even when a break-glass wildcard already cov
   });
 
   it("stays unchanged when an ordinary capability already covers it, and on a second run", () => {
-    ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "group", "apps") });
-    expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "group", "apps") }).status).toBe(
-      "unchanged",
-    );
-    ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("use", "app", "*") });
-    expect(ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("use", "app", "omie") }).status).toBe(
-      "unchanged",
-    );
+    ensureAgentCeilingCapability({
+      agentId: AGENT,
+      explicitOverBreakGlass: true,
+      capability: cap("execute", "group", "apps"),
+    });
+    expect(
+      ensureAgentCeilingCapability({
+        agentId: AGENT,
+        explicitOverBreakGlass: true,
+        capability: cap("execute", "group", "apps"),
+      }).status,
+    ).toBe("unchanged");
+    ensureAgentCeilingCapability({ agentId: AGENT, explicitOverBreakGlass: true, capability: cap("use", "app", "*") });
+    expect(
+      ensureAgentCeilingCapability({
+        agentId: AGENT,
+        explicitOverBreakGlass: true,
+        capability: cap("use", "app", "omie"),
+      }).status,
+    ).toBe("unchanged");
   });
 
   it("does not duplicate a break-glass capability the agent already holds exactly", () => {
     runApprovedBreakGlassGrant("test fixture", () => ensureAgentRuntimeCapability(AGENT, cap("admin", "system", "*")));
     const again = runApprovedBreakGlassGrant("test fixture", () =>
-      ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("admin", "system", "*") }),
+      ensureAgentCeilingCapability({
+        agentId: AGENT,
+        explicitOverBreakGlass: true,
+        capability: cap("admin", "system", "*"),
+      }),
     );
     expect(again.status).toBe("unchanged");
     expect(ceilingKeys().filter((key) => key === "admin:system:*")).toHaveLength(1);
@@ -84,10 +114,70 @@ describe("an agent grant is written even when a break-glass wildcard already cov
   it("writes a different break-glass entry that only another break-glass wildcard covered", () => {
     runApprovedBreakGlassGrant("test fixture", () => ensureAgentRuntimeCapability(AGENT, cap("admin", "system", "*")));
     const result = runApprovedBreakGlassGrant("test fixture", () =>
-      ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "*") }),
+      ensureAgentCeilingCapability({
+        agentId: AGENT,
+        explicitOverBreakGlass: true,
+        capability: cap("execute", "executable", "*"),
+      }),
     );
     expect(result.status).toBe("applied");
     expect(ceilingKeys()).toEqual(expect.arrayContaining(["admin:system:*", "execute:executable:*"]));
+  });
+});
+
+// A contact grant brings the executor ceiling along (`permissions resolve`, `allow --agent`, an approved card). That
+// ceiling keeps the old rule: a capability a break-glass wildcard covers is not written, because a written named
+// executable would let every person with no chat grant, in any chat, run it, while the grant was for one person in one
+// chat (security review of #1398).
+describe("the executor ceiling that comes with a contact grant keeps the old rule", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-ceiling-explicit-contact-");
+    dbCreateAgent({ id: AGENT, cwd: "/tmp/ceiling-explicit-agent" });
+    runApprovedBreakGlassGrant("test fixture", () =>
+      ensureAgentRuntimeCapability(AGENT, cap("execute", "executable", "*")),
+    );
+  });
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("does not write the executable for allow --to contact --agent, and does for allow --to agent", () => {
+    const contact = createContact({ phone: "+15550001398", name: "Person A", status: "allowed" });
+    const chat = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "main",
+      platformChatId: "120363400000013980@g.us",
+      chatType: "group",
+    });
+    const commands = new PermissionsCommands();
+    commands.allow(
+      "bash-here",
+      `contact:${contact.id}`,
+      AGENT,
+      "execute:executable:bash",
+      undefined,
+      undefined,
+      true,
+      true,
+      chat.id,
+    );
+    expect(ceilingKeys()).not.toContain("execute:executable:bash");
+    expect(
+      ensureAgentCeilingCapability({ agentId: AGENT, capability: cap("execute", "executable", "bash") }).status,
+    ).toBe("unchanged");
+
+    commands.allow(
+      "bash-agent",
+      `agent:${AGENT}`,
+      undefined,
+      "execute:executable:bash",
+      undefined,
+      undefined,
+      true,
+      true,
+    );
+    expect(ceilingKeys()).toContain("execute:executable:bash");
   });
 });
 

@@ -2,7 +2,7 @@ import type { ContextCapability } from "../router/router-db.js";
 import { dbGetAgent } from "../router/router-db.js";
 import * as routerDb from "../router/router-db.js";
 import type { AgentConfig } from "../router/types.js";
-import { BREAK_GLASS_CAPABILITIES } from "./break-glass.js";
+import { BREAK_GLASS_CAPABILITIES, isBreakGlassCapability } from "./break-glass.js";
 import { canWithCapabilities } from "./capability-snapshot.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import type { PermissionProvider, PermissionProviderDecision, PermissionProviderRequest } from "./provider-types.js";
@@ -215,7 +215,7 @@ export function ensureAgentRuntimeCapability(
   // set aside, and the identical entry still counts, so it is not written twice.
   const coveringCapabilities = options.explicitOverBreakGlass
     ? existingCapabilities.filter(
-        (existing) => !isBreakGlassEntry(existing) || sameCapability(existing, normalizedCapability),
+        (existing) => !isBreakGlassCapability(existing) || sameCapability(existing, normalizedCapability),
       )
     : existingCapabilities;
   if (
@@ -415,10 +415,6 @@ function notApplicableDecision(request: PermissionProviderRequest): PermissionPr
   };
 }
 
-function isBreakGlassEntry(capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">): boolean {
-  return BREAK_GLASS_CAPABILITIES.includes(`${capability.permission}:${capability.objectType}:${capability.objectId}`);
-}
-
 function sameCapability(
   left: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
   right: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
@@ -436,7 +432,7 @@ function sameCapability(
 export function namesUnderBreakGlass(
   capability: Pick<ContextCapability, "permission" | "objectType" | "objectId">,
 ): boolean {
-  if (capability.objectId === "*") return false;
+  if (capability.objectId === "*" || isBreakGlassCapability(capability)) return false;
   return BREAK_GLASS_CAPABILITIES.some((entry) => {
     const [permission, objectType, objectId] = entry.split(":");
     return objectId === "*" && permission === capability.permission && objectType === capability.objectType;

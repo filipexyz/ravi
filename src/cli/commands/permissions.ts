@@ -2943,6 +2943,8 @@ function planAgentCapabilityOperation(input: {
     const result = ensureAgentCeilingCapability({
       agentId: input.agentId,
       capability: input.capability,
+      // Only the agent itself as the target; the executor ceiling of a contact grant keeps the rule it had.
+      explicitOverBreakGlass: input.kind === undefined,
     });
     input.operations.push({
       kind: input.kind ?? "agent-profile",

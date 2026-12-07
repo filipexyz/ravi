@@ -282,6 +282,13 @@ export function grantContactProfile(input: GrantContactProfileInput): GrantConta
 export interface EnsureAgentCeilingInput {
   readonly agentId: string;
   readonly capability: PermissionCapability;
+  /**
+   * Only for a grant to the agent itself (`permissions allow --to agent:<id>`): write the capability even when a
+   * break-glass wildcard already covers it. Never for the executor ceiling that comes with a contact grant
+   * (`permissions resolve`, `allow --agent`, an approved card): there a written named executable would let every
+   * person with no chat grant, in any chat, run it, while the grant was meant for one person in one chat.
+   */
+  readonly explicitOverBreakGlass?: boolean;
 }
 
 export interface EnsureAgentCeilingResult {
@@ -298,7 +305,9 @@ export interface EnsureAgentCeilingResult {
  */
 export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): EnsureAgentCeilingResult {
   const capability = normalizeGrantCapability(input.capability);
-  const result = ensureAgentRuntimeCapability(input.agentId, capability, { explicitOverBreakGlass: true });
+  const result = ensureAgentRuntimeCapability(input.agentId, capability, {
+    explicitOverBreakGlass: input.explicitOverBreakGlass === true,
+  });
   if (!result.agent) {
     throw new Error(`Agent not found: ${input.agentId}`);
   }
@@ -310,7 +319,7 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
     message: !result.changed
       ? "Agent runtime ceiling already includes this capability."
       : result.coveredByBreakGlass && namesUnderBreakGlass(capability)
-        ? `Gravei ${formatCanonicalCapability(capability)} explícito no teto do agente ${input.agentId}. Antes ele só vinha do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat; a partir de agora qualquer pessoa sem grant de chat que fale com este agente pode fazê-lo rodar isso.`
+        ? `Gravei ${formatCanonicalCapability(capability)} explícito no teto do agente ${input.agentId}. Antes ele só vinha do curinga de break-glass, que fica retido no turno de pessoas sem grant de chat; a partir de agora qualquer pessoa sem grant de chat que fale com este agente pode fazê-lo rodar isso. Para retirar: veja o teto com ravi agents permissions ${input.agentId} e regrave as capacidades sem essa entrada.`
         : result.coveredByBreakGlass
           ? "Added capability to agent runtime ceiling explicitly; before, only a break-glass wildcard covered it."
           : "Added capability to agent runtime ceiling.",

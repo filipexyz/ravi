@@ -236,10 +236,10 @@ For denials recorded with `authorityMode=agent-identity`, `resolve` MUST infer
 `actorAuthorizationMode=user-overlay`, `resolve` MUST plan a chat-scoped grant
 for `contact:<actorId>` in the denied chat plus the executor agent ceiling.
 
-`allow --to agent:<id>` MUST leave the asked capability on the agent's ceiling
-as an explicit entry. Coverage by a break-glass wildcard the agent holds
-(`admin:system:*`, `execute:executable:*`) does not count as "already
-includes": the grant is written, so it outlives the break-glass and the
+`allow --to agent:<id>` (the agent itself as the target) MUST leave the asked
+capability on the agent's ceiling as an explicit entry. Coverage by a
+break-glass capability the agent holds (any `admin:system:*`-class entry,
+`execute:executable:*`) does not count as "already includes": the grant is written, so it outlives the break-glass and the
 inventory names its source. A break-glass entry covers only itself: a request
 for `execute:executable:*` on an agent that holds only `admin:system:*` is
 written too. Only an ordinary capability that already covers it, or the same
@@ -251,7 +251,14 @@ under `execute:executable:*`) widens what a person's turn may do: the turn's
 executable through (see "Break-glass never reaches a person"). So, once written,
 any person with no chat grant who talks to that agent can make it run that one
 command; any other command stays held. `allow` MUST say so to the operator in
-that case, in Portuguese, when it applies the grant.
+that case, in Portuguese, when it applies the grant, and how to take it back
+(`ravi agents permissions <agent>`).
+
+The executor ceiling that comes with a contact grant (`permissions resolve`,
+`allow --to contact:<id> --agent <agent>`, an approved grant card) MUST keep the
+old rule: a capability a break-glass entry already covers is not written. That
+grant is meant for one person in one chat; writing a named executable on the
+agent's ceiling would let every person with no chat grant, in any chat, run it.
 
 Contact grants are chat-scoped (`--chat`, `--chat-tag`) or explicitly global
 (`--force`). They only narrow what the agent does for that contact; they are

@@ -108,3 +108,7 @@
 - A named executable written that way MUST be told to the operator as running in
   turns of people with no chat grant, and in such a turn it MUST pass while any
   other command and `admin:system:*` stay held (`agent-ceiling-explicit.test.ts`).
+- The executor ceiling that comes with a contact grant (`allow --to contact
+  --agent`, `resolve`, an approved card) MUST stay unchanged when a break-glass
+  entry covers the capability; only `allow --to agent:<id>` writes it
+  (`agent-ceiling-explicit.test.ts`).
