@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -82,6 +83,12 @@ function envFor(state: string, extra: Record<string, string> = {}): Record<strin
   };
 }
 
+/** The record is written right after the TERM is delivered: wait for its line, not only for the death. */
+function recorded(state: string, reason: string): boolean {
+  const log = join(state, "jobs", "reaped.log");
+  return existsSync(log) && readFileSync(log, "utf8").includes(`reason=${reason} `);
+}
+
 /** Runs a call that backgrounds `sleep 120` and prints its pid; returns that pid. */
 function runLeavingSleep(script: string, env: Record<string, string>, pidFile: string): number {
   const result = spawnSync(script, ["--", `(sleep 120) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`], {
@@ -120,7 +127,7 @@ describe("tool call leftovers", () => {
       join(state, "pid"),
     );
     expect(alive(pid)).toBe(true);
-    expect(await waitUntil(() => !alive(pid), 12_000)).toBe(true);
+    expect(await waitUntil(() => !alive(pid) && recorded(state, "leftover_deadline"), 12_000)).toBe(true);
     const reaped = readFileSync(join(state, "jobs", "reaped.log"), "utf8");
     expect(reaped).toContain("reason=leftover_deadline");
     expect(reaped).toContain("session=leftover-test");
@@ -140,8 +147,7 @@ describe("tool call leftovers", () => {
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     expect(alive(pid)).toBe(true);
     rmSync(mark);
-    expect(await waitUntil(() => !alive(pid), 10_000)).toBe(true);
-    expect(readFileSync(join(state, "jobs", "reaped.log"), "utf8")).toContain(`reason=leftover_runtime_ended`);
+    expect(await waitUntil(() => !alive(pid) && recorded(state, "leftover_runtime_ended"), 10_000)).toBe(true);
   }, 30_000);
 
   it("a call still running in the foreground when its runtime ends is ended with 143", async () => {
@@ -207,12 +213,12 @@ describe("tool call leftovers", () => {
   }, 30_000);
 
   // Each signal needs the holder proved at that instant, not only at the last 2 s slice. A `ps` shim
-  // hides the holder from the Nth holder query: 1 = the slice check, 2 = before the record, 3 =
-  // before TERM, 4 = before KILL. The leftover ignores TERM, so it is still there for the KILL step.
+  // hides the holder from the Nth holder query: 1 = the slice check, 2 = before TERM, 3 = before
+  // KILL. The leftover ignores TERM but writes down that it got one, so a TERM that should not
+  // have gone out is seen; it is still there for the KILL step.
   for (const [hideFrom, step] of [
-    [2, "record"],
-    [3, "TERM"],
-    [4, "KILL"],
+    [2, "TERM"],
+    [3, "KILL"],
   ] as const) {
     it(`a holder no longer proved right before the ${step} stops the watchdog there`, async () => {
       const state = newState();
@@ -226,9 +232,13 @@ describe("tool call leftovers", () => {
         { mode: 0o755 },
       );
       const pidFile = join(state, "stubborn");
+      const gotTerm = join(state, "got-term");
       const result = spawnSync(
         script,
-        ["--", `(trap "" TERM; while :; do sleep 1; done) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`],
+        [
+          "--",
+          `(trap "echo got >> '${gotTerm}'" TERM; while :; do sleep 1; done) >/dev/null 2>&1 & echo $! > '${pidFile}'; echo started`,
+        ],
         {
           encoding: "utf8",
           timeout: 15_000,
@@ -250,7 +260,15 @@ describe("tool call leftovers", () => {
         expect(Number(readFileSync(counter, "utf8").trim())).toBeGreaterThanOrEqual(hideFrom);
         expect(alive(pid)).toBe(true);
         const log = join(state, "jobs", "reaped.log");
-        if (hideFrom === 2) expect(existsSync(log)).toBe(false);
+        if (hideFrom === 2) {
+          // Stopped before TERM: no TERM reached the group and nothing was recorded.
+          expect(existsSync(gotTerm)).toBe(false);
+          expect(existsSync(log)).toBe(false);
+        } else {
+          // TERM went out (from the holder, inside the group) and was recorded; the KILL did not.
+          expect(existsSync(gotTerm)).toBe(true);
+          expect(readFileSync(log, "utf8")).toContain("reason=leftover_deadline");
+        }
       } finally {
         if (group > 0) {
           try {
@@ -291,9 +309,8 @@ describe("tool call leftovers", () => {
     );
     const pid = Number(readFileSync(pidFile, "utf8").trim());
     pidsToClean.push(pid);
-    expect(await waitUntil(() => !alive(pid), 25_000)).toBe(true);
+    expect(await waitUntil(() => !alive(pid) && recorded(state, "leftover_deadline"), 25_000)).toBe(true);
     expect(Number(readFileSync(counter, "utf8").trim())).toBeGreaterThanOrEqual(2);
-    expect(readFileSync(join(state, "jobs", "reaped.log"), "utf8")).toContain("reason=leftover_deadline");
   }, 40_000);
 
   it("a runtime end seen while ps fails does not drop the call: the watchdog retries and ends it with 143", async () => {
@@ -334,6 +351,11 @@ describe("tool call leftovers", () => {
     // A fixture secret assembled at run time; it is in the call's command text only.
     const secret = ["sk", "live", "f1xture", String(Date.now())].join("-");
     const pidFile = join(state, "pid");
+    // A record that already exists with a looser mode (an older version, a hand edit) is made 0600
+    // too, on the open descriptor, and keeps its lines.
+    mkdirSync(join(state, "jobs"), { recursive: true });
+    writeFileSync(join(state, "jobs", "reaped.log"), "older line\n", { mode: 0o644 });
+    chmodSync(join(state, "jobs", "reaped.log"), 0o644);
     const result = spawnSync(
       script,
       // The leftover also rewrites its own argv[0] with the secret (`comm` on macOS would show it).
@@ -348,8 +370,9 @@ describe("tool call leftovers", () => {
     const pid = Number(readFileSync(pidFile, "utf8").trim());
     pidsToClean.push(pid);
     const log = join(state, "jobs", "reaped.log");
-    expect(await waitUntil(() => existsSync(log) && !alive(pid), 12_000)).toBe(true);
+    expect(await waitUntil(() => readFileSync(log, "utf8").includes("reason=") && !alive(pid), 12_000)).toBe(true);
     const text = readFileSync(log, "utf8");
+    expect(text.startsWith("older line\n")).toBe(true);
     expect(text).toContain("reason=leftover_deadline");
     expect(text).toMatch(/members=.*:perl/);
     expect(text).not.toContain(secret);
@@ -427,9 +450,78 @@ describe("tool call leftovers", () => {
     expect(result.stdout).toBe("ok");
     const watchdogs = await waitUntil(() => {
       const ps = spawnSync("ps", ["-A", "-ww", "-o", "command="], { encoding: "utf8" }).stdout;
-      return !ps.split("\n").some((line) => line.includes("--__watchdog") && line.includes(state));
+      return !ps
+        .split("\n")
+        .some((line) => (line.includes("--__watchdog") || line.includes("--__signaler")) && line.includes(state));
     }, 1_000);
     expect(watchdogs).toBe(true);
     expect(existsSync(join(state, "jobs", "reaped.log"))).toBe(false);
   }, 30_000);
+
+  // The watchdog never signals a group by its number: between its proof and the delivery the group
+  // could end and the number go to another group. A live member of the run delivers instead (`kill 0`
+  // from inside the group). Here the proofs are forged for a control group of our own whose leader
+  // takes the runner's place, and no member of the run exists: nothing may reach the control group.
+  for (const path of ["leftover (holder proof)", "deadline (runner proof)"] as const) {
+    it(`a ${path} that holds for a group with no member of the run signals nothing`, async () => {
+      const state = newState();
+      const script = scriptFor(state);
+      const run = join(state, "jobs", "runs", "forged");
+      mkdirSync(run, { recursive: true });
+      const exitFile = join(run, "exit");
+      const got = join(state, "control-got");
+      const cmdPidFile = join(state, "control-cmd");
+      const control = spawn(
+        "sh",
+        ["-c", `trap "echo got >> '${got}'" TERM; sleep 600 & echo $! > '${cmdPidFile}'; while :; do wait; done`],
+        { detached: true, stdio: "ignore" },
+      );
+      const leader = control.pid ?? 0;
+      expect(leader).toBeGreaterThan(0);
+      try {
+        expect(
+          await waitUntil(() => existsSync(cmdPidFile) && readFileSync(cmdPidFile, "utf8").trim() !== "", 3_000),
+        ).toBe(true);
+        const cmdPid = readFileSync(cmdPidFile, "utf8").trim();
+        const holderPath = path.startsWith("leftover");
+        if (holderPath) writeFileSync(exitFile, "0\n");
+        else writeFileSync(`${exitFile}.cmdpid`, `${cmdPid}\n`);
+        const shims = join(state, "shims");
+        mkdirSync(shims);
+        const forgeRunner = holderPath
+          ? ""
+          : `"-ww -o command= -p ${leader}") echo "sh x --__runner c /l ${exitFile} d j p"; exit 0 ;;\n`;
+        const forgeHolder = holderPath
+          ? `"-A -ww -o pgid= -o stat= -o command=") /bin/ps "$@"; echo "${leader} S sh x --__holder ${exitFile}"; exit 0 ;;\n`
+          : "";
+        writeFileSync(
+          join(shims, "ps"),
+          `#!/bin/sh\ncase "$*" in\n${forgeRunner}${forgeHolder}esac\nexec /bin/ps "$@"\n`,
+          {
+            mode: 0o755,
+          },
+        );
+        const result = spawnSync(
+          script,
+          ["--__watchdog", String(leader), exitFile, join(run, "detach"), join(run, "job"), "500", "500"],
+          { encoding: "utf8", timeout: 20_000, env: envFor(state, { PATH: `${shims}:${process.env.PATH}` }) },
+        );
+        expect(result.status).toBe(0);
+        expect(existsSync(got)).toBe(false);
+        expect(alive(leader)).toBe(true);
+        expect(alive(Number(cmdPid))).toBe(true);
+        // The request was withdrawn, no outcome was published, nothing was recorded.
+        expect(existsSync(`${run}.sig`)).toBe(false);
+        expect(existsSync(`${exitFile}.deadline`)).toBe(false);
+        expect(existsSync(`${exitFile}.claim`)).toBe(false);
+        expect(existsSync(join(state, "jobs", "reaped.log"))).toBe(false);
+      } finally {
+        try {
+          process.kill(-leader, "SIGKILL");
+        } catch {
+          // no-cause: the control group may already be gone.
+        }
+      }
+    }, 30_000);
+  }
 });

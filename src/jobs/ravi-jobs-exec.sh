@@ -21,6 +21,8 @@
 #   ravi-jobs-exec [--session S] [--agent A] -- <comando>
 #   ravi-jobs-exec --__runner <comando> <log> <exit> <detach> <job_file>   (interno)
 #   ravi-jobs-exec --__watchdog <runner_pid> <exit> <detach> <job_file> <prazo_ms> <espera_ms>   (interno: prazo)
+#   ravi-jobs-exec --__signaler <runner_pid> <exit>   (interno: entrega os sinais do prazo por dentro do grupo)
+#   ravi-jobs-exec --__holder <exit>                  (interno: reserva o grupo das sobras e entrega os sinais)
 ###
 
 set -u
@@ -44,6 +46,28 @@ run_cli() {
   else
     "$RAVI_CLI_BIN" "$@"
   fi
+}
+
+# Entrega de sinal ao grupo de uma run, feita POR DENTRO do grupo. O watchdog nunca sinaliza um
+# grupo pelo número (`kill -- -<pgid>`): entre a prova de identidade e a entrega, o grupo poderia
+# acabar e o número voltar a ser de outro grupo. Ele grava o pedido em `<diretório da run>.sig` (TERM
+# ou KILL; ao lado do diretório, que o wrapper apaga quando a chamada volta sem destacar),
+# e um membro vivo da run (o sinalizador, enquanto o runner vive; o holder, depois) toma o pedido
+# (`mv`, atômico: o watchdog também pode retirá-lo) e entrega com `kill 0`, que o kernel resolve
+# para o grupo do próprio membro. Membro vivo = grupo ainda reservado: não há janela de reuso.
+# O membro ignora TERM e continua para servir o KILL; o KILL o leva junto.
+serve_signal_request() {
+  mv "$1" "$1.taken" 2>/dev/null || return 0
+  sv_sig=$(cat "$1.taken" 2>/dev/null)
+  rm -f "$1.taken" 2>/dev/null
+  case "$sv_sig" in
+    TERM)
+      kill -s TERM 0 2>/dev/null
+      : >"$1.done" 2>/dev/null
+      ;;
+    KILL) kill -s KILL 0 2>/dev/null ;;
+  esac
+  return 0
 }
 
 # ------------------------------------------------------------------ watchdog (interno)
@@ -75,11 +99,19 @@ if [ "${1:-}" = "--__watchdog" ]; then
     return 1
   }
 
+  # Membros do comando vivos no grupo (não zumbis): fora o runner (pid == pgid, ele espera o fim do
+  # watchdog), os ajudantes desta run (holder e sinalizador, reconhecidos pela linha de comando com o
+  # exit DESTA run no mesmo pgid) e os filhos e netos deles (a instrumentação: `sleep`, `ps`, `awk`).
+  wd_members_awk='
+      { pid[NR] = $1; pp[NR] = $2; pg[NR] = $3; st[NR] = $4
+        if ($3 == g) for (k = 1; k <= 2; k++) { w = (k == 1) ? hw : sw; n = length(w)
+          if (length($0) >= n && substr($0, length($0) - n + 1) == w) h[$1] = 1 } }
+      END { for (i = 1; i <= NR; i++) if (pp[i] in h) hk[pid[i]] = 1
+            for (i = 1; i <= NR; i++) if (pg[i] == g && st[i] !~ /^Z/ && pid[i] != g && !(pid[i] in h) && !(pp[i] in h) && !(pp[i] in hk)) f = 1; exit !f }'
   wd_group_alive() {
     # Falha de `ps` não é "grupo vazio": na dúvida o grupo conta como vivo.
-    # O runner (pid == pgid) não conta: ele espera o fim do watchdog; contam os membros do comando.
-    wd_scan=$(ps -A -o pid= -o pgid= -o stat= 2>/dev/null) || return 0
-    printf '%s\n' "$wd_scan" | awk -v g="$wd_runner_pid" '$2 == g && $1 != g && $3 !~ /^Z/ { f = 1 } END { exit !f }'
+    wd_scan=$(ps -A -ww -o pid= -o ppid= -o pgid= -o stat= -o command= 2>/dev/null) || return 0
+    printf '%s\n' "$wd_scan" | awk -v g="$wd_runner_pid" -v hw=" --__holder $wd_exit" -v sw=" --__signaler $wd_runner_pid $wd_exit" "$wd_members_awk"
   }
 
   # Holder: quando o comando principal volta e sobra processo no grupo (`cmd &`, `( ... ) &`), o
@@ -93,16 +125,40 @@ if [ "${1:-}" = "--__watchdog" ]; then
       $1 == g && $2 !~ /^Z/ { n = length(want); if (length($0) >= n && substr($0, length($0) - n + 1) == want) f = 1 }
       END { exit !f }'
   }
-  # Sobras vivas do grupo fora o runner, o holder e os filhos diretos do holder (a instrumentação
-  # dele). Falha de `ps` conta como "vivas": só prolonga a espera, a decisão de sinalizar exige
-  # o holder provado.
+  # Sobras vivas do grupo (os mesmos membros de `wd_group_alive`). Falha de `ps` conta como
+  # "vivas": só prolonga a espera, a decisão de sinalizar exige o holder provado.
   wd_others_alive() {
-    wd_oscan=$(ps -A -ww -o pid= -o ppid= -o pgid= -o stat= -o command= 2>/dev/null) || return 0
-    printf '%s\n' "$wd_oscan" | awk -v g="$wd_runner_pid" -v want=" --__holder $wd_exit" '
-      { pid[NR] = $1; pp[NR] = $2; pg[NR] = $3; st[NR] = $4; n = length(want)
-        if ($3 == g && length($0) >= n && substr($0, length($0) - n + 1) == want) h = $1 }
-      END { for (i = 1; i <= NR; i++) if (pp[i] == h) hk[pid[i]] = 1
-            for (i = 1; i <= NR; i++) if (pg[i] == g && st[i] !~ /^Z/ && pid[i] != g && pid[i] != h && pp[i] != h && !(pp[i] in hk)) f = 1; exit !f }'
+    wd_group_alive
+  }
+
+  # Pede ao membro vivo da run que entregue o sinal ao próprio grupo (ver `serve_signal_request`).
+  # Sucesso = o pedido foi tomado por um membro: a entrega acontece por dentro do grupo, que ainda
+  # está reservado. Ninguém tomou em 3 s (o membro já saiu, o grupo acabou): o watchdog retira o
+  # pedido (o `mv` decide entre ele e um membro atrasado) e NADA é sinalizado.
+  wd_chan=${wd_exit%/*}.sig
+  wd_signal() {
+    rm -f "$wd_chan.done" 2>/dev/null
+    printf '%s\n' "$1" >"$wd_chan.part" 2>/dev/null &&
+      mv "$wd_chan.part" "$wd_chan" 2>/dev/null || return 1
+    i=0
+    while [ -e "$wd_chan" ] && [ "$i" -lt 15 ]; do
+      sleep 0.2
+      i=$((i + 1))
+    done
+    if mv "$wd_chan" "$wd_chan.withdrawn" 2>/dev/null; then
+      rm -f "$wd_chan.withdrawn" 2>/dev/null
+      return 1
+    fi
+    # Tomado: o TERM sai logo depois do `mv` do membro; espera a confirmação um instante.
+    if [ "$1" = TERM ]; then
+      i=0
+      while [ ! -e "$wd_chan.done" ] && [ "$i" -lt 10 ]; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+      rm -f "$wd_chan.done" 2>/dev/null
+    fi
+    return 0
   }
 
   # O runtime (Claude, pi) que pediu esta chamada ainda vive? O daemon mantém
@@ -145,8 +201,10 @@ if [ "${1:-}" = "--__watchdog" ]; then
   # no Linux; `comm` é o nome que o processo pode reescrever). Nunca argv nem texto do comando: ali pode
   # haver segredo.
   wd_reaped_log=$wd_state/jobs/reaped.log
-  wd_record_reap() {
-    case "$wd_state" in /*) ;; *) return 0 ;; esac
+  # Os membros são lidos ANTES do TERM (depois dele já não estão lá) e a linha só é gravada depois
+  # de o TERM ter sido entregue.
+  wd_members=''
+  wd_scan_members() {
     if [ -e /proc/self/exe ]; then
       # Linux: `comm`/`ucomm` é o nome que o processo pode trocar; o executável real é /proc/<pid>/exe.
       wd_members=$(ps -A -o pgid= -o pid= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { print $2 }' | while read -r wd_mpid; do
@@ -156,26 +214,40 @@ if [ "${1:-}" = "--__watchdog" ]; then
     else
       wd_members=$(ps -A -o pgid= -o pid= -o ucomm= 2>/dev/null | awk -v g="$wd_runner_pid" '$1 == g { n = split($3, p, "/"); printf "%s:%s ", $2, p[n] }')
     fi
+  }
+  wd_record_reap() {
+    case "$wd_state" in /*) ;; *) return 0 ;; esac
+    # O nome da sessão vem do daemon; mesmo assim, espaço e quebra de linha não entram numa linha do registro.
+    wd_sess=$(printf '%s' "${RAVI_SESSION_NAME:-}" | tr -c 'A-Za-z0-9._:@-' '_')
+    wd_line=$(printf '%s reason=%s pgid=%s run=%s session=%s members=%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$wd_runner_pid" "${wd_rundir##*/}" "$wd_sess" "$wd_members")
     (
       umask 077
       mkdir -p "${wd_reaped_log%/*}" 2>/dev/null
-      printf '%s reason=%s pgid=%s run=%s session=%s members=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$wd_runner_pid" "${wd_rundir##*/}" "${RAVI_SESSION_NAME:-}" "$wd_members" >>"$wd_reaped_log"
+      # 0600 aplicado ao DESCRITOR aberto (fchmod), também num registro que já existia com outro
+      # modo, e sem seguir symlink. Sem perl: o mesmo por caminho (não segue um symlink já posto).
+      if command -v perl >/dev/null 2>&1; then
+        perl -MFcntl -e 'sysopen(my $f, $ARGV[0], O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600) or exit 1; chmod(0600, $f) or exit 1; syswrite($f, "$ARGV[1]\n") or exit 1' "$wd_reaped_log" "$wd_line"
+      elif [ ! -L "$wd_reaped_log" ]; then
+        : >>"$wd_reaped_log" && chmod 600 "$wd_reaped_log" && printf '%s\n' "$wd_line" >>"$wd_reaped_log"
+      fi
     ) 2>/dev/null
   }
 
   # Encerra as sobras de uma chamada cujo comando principal já voltou. Cada sinal exige o holder
-  # provado no instante: TERM ao grupo, até 5 s, KILL se ainda sobrou alguém.
+  # provado no instante e é entregue por ele, de dentro do grupo: TERM, até 5 s, KILL se ainda
+  # sobrou alguém.
   wd_end_held() {
     wd_holder_ok || exit 0
+    wd_scan_members
+    wd_signal TERM || exit 0
+    # Registrado só depois de entregue: uma ação dispensada não vira linha no registro.
     wd_record_reap "leftover_$wd_reason"
-    wd_holder_ok || exit 0
-    kill -s TERM -- "-$wd_runner_pid" 2>/dev/null || exit 0
     wd_start=$(date +%s)
     while wd_others_alive && [ $(($(date +%s) - wd_start)) -lt 5 ]; do
       sleep 0.2
     done
     if wd_others_alive && wd_holder_ok; then
-      kill -s KILL -- "-$wd_runner_pid" 2>/dev/null
+      wd_signal KILL
     fi
     exit 0
   }
@@ -262,7 +334,8 @@ if [ "${1:-}" = "--__watchdog" ]; then
   # O marcador (que o runner lê como "o prazo venceu") só é publicado DEPOIS de o TERM ter sido
   # entregue ao grupo: se a identidade do runner não se confirma ou o sinal falha, nada é
   # publicado, o claim volta e o exit natural do comando vale (como no dev).
-  if ! wd_runner_ok || ! kill -s TERM -- "-$wd_runner_pid" 2>/dev/null; then
+  wd_scan_members
+  if ! wd_runner_ok || ! wd_signal TERM; then
     rm -f "$wd_exit.cpu" 2>/dev/null
     rmdir "$wd_exit.claim" 2>/dev/null
     wd_retry_or_exit
@@ -283,7 +356,7 @@ if [ "${1:-}" = "--__watchdog" ]; then
   # O KILL só vai se o runner ainda é o desta run (o grupo é o nosso); sem ele, o grupo pode ter
   # sido reusado por outro processo.
   if wd_group_alive && { wd_runner_ok || wd_holder_ok; }; then
-    kill -s KILL -- "-$wd_runner_pid" 2>/dev/null
+    wd_signal KILL
     wd_start=$(date +%s)
     while wd_group_alive && [ $(($(date +%s) - wd_start)) -lt 3 ]; do
       sleep 0.2
@@ -314,15 +387,41 @@ fi
 
 if [ "${1:-}" = "--__holder" ]; then
   trap '' TERM HUP INT
+  holder_exit=${2:-/dev/null}
   holder_group=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
   case "$holder_group" in '' | *[!0-9]*) exit 0 ;; esac
   while :; do
+    # Membro vivo do grupo: entrega os sinais que o watchdog pedir (ver `serve_signal_request`).
+    serve_signal_request "${holder_exit%/*}.sig"
     if holder_scan=$(ps -A -o pid= -o ppid= -o pgid= -o stat= 2>/dev/null); then
       printf '%s\n' "$holder_scan" | awk -v g="$holder_group" -v me="$$" '{ pid[NR] = $1; pp[NR] = $2; pg[NR] = $3; st[NR] = $4; if ($2 == me) mine[$1] = 1 }
         END { for (i = 1; i <= NR; i++) if (pg[i] == g && st[i] !~ /^Z/ && pid[i] != g && pid[i] != me && pp[i] != me && !(pp[i] in mine)) f = 1; exit !f }' || exit 0
     fi
     sleep 1
   done
+fi
+
+# ------------------------------------------------------------------ sinalizador (interno)
+#
+# Filho do runner, no grupo dele, enquanto o runner vive: é quem entrega ao grupo o TERM e o KILL
+# que o watchdog pede no prazo ou no fim do runtime (ver `serve_signal_request`). Enquanto ele vive
+# no grupo, o número do runner (== pgid) não pode ser de outro processo, então `kill -0` no runner
+# é uma resposta verdadeira. Ignora TERM (para servir o KILL depois); o runner o encerra com USR1
+# antes de sair.
+
+if [ "${1:-}" = "--__signaler" ]; then
+  trap '' TERM HUP INT
+  sg_runner=${2:-0}
+  sg_exit=${3:-/dev/null}
+  sg_sleep=''
+  trap 'kill "$sg_sleep" 2>/dev/null; exit 0' USR1
+  while kill -s 0 "$sg_runner" 2>/dev/null; do
+    serve_signal_request "${sg_exit%/*}.sig"
+    sleep 1 &
+    sg_sleep=$!
+    wait "$sg_sleep" 2>/dev/null
+  done
+  exit 0
 fi
 
 # ------------------------------------------------------------------ runner (interno)
@@ -388,7 +487,7 @@ if [ "${1:-}" = "--__runner" ]; then
   case "$detach_elapsed_ms" in
     '' | *[!0-9]*) detach_elapsed_ms=0 ;;
   esac
-  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.runtime_ended" "$runner_exit.survivors" "$runner_exit.cpu" "$runner_exit.cmdpid" 2>/dev/null
+  rm -rf "$runner_exit.claim" "$runner_exit.deadline" "$runner_exit.runtime_ended" "$runner_exit.survivors" "$runner_exit.cpu" "$runner_exit.cmdpid" "${runner_exit%/*}.sig" "${runner_exit%/*}.sig.part" "${runner_exit%/*}.sig.taken" "${runner_exit%/*}.sig.done" 2>/dev/null
 
   # Membros vivos do grupo do runner além dele mesmo (não zumbis). Falha de `ps` conta como
   # "sobrou": o watchdog fica e decide com a prova dele.
@@ -437,8 +536,12 @@ if [ "${1:-}" = "--__runner" ]; then
   printf '%s\n' "$runner_cmd" >"$runner_exit.cmdpid.part" 2>/dev/null &&
     mv "$runner_exit.cmdpid.part" "$runner_exit.cmdpid" 2>/dev/null
 
+  sg_pid=''
   if [ "$deadline_ms" -gt 0 ] 2>/dev/null; then
     total_ms=$((deadline_ms + detach_elapsed_ms))
+    # O sinalizador nasce antes do watchdog: todo sinal que o watchdog pedir tem quem o entregue.
+    "$0" --__signaler "$$" "$runner_exit" </dev/null >/dev/null 2>&1 &
+    sg_pid=$!
     if command -v setsid >/dev/null 2>&1; then
       setsid "$0" --__watchdog "$$" "$runner_exit" "$runner_detach" "$runner_job_file" "$deadline_ms" "$total_ms" </dev/null >/dev/null 2>&1 &
     else
@@ -495,6 +598,12 @@ if [ "${1:-}" = "--__runner" ]; then
   # Sobrou processo no grupo: o holder fica nele até as sobras acabarem (ou o watchdog encerrar o
   # grupo). Ele reserva o id do grupo e prova ao watchdog que o grupo ainda é desta run; o runner
   # pode sair e devolver o desfecho do comando principal sem esperar as sobras.
+  # O sinalizador sai antes: daqui em diante quem entrega os sinais é o holder (se houver sobras).
+  # Filho ainda não colhido: o pid dele não pode ser de outro processo.
+  if [ -n "$sg_pid" ]; then
+    kill -s USR1 "$sg_pid" 2>/dev/null
+    wait "$sg_pid" 2>/dev/null
+  fi
   if [ "$runner_hold" = 1 ]; then
     "$0" --__holder "$runner_exit" </dev/null >/dev/null 2>&1 &
   fi
