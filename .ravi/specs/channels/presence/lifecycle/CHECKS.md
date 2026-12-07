@@ -22,8 +22,10 @@
 - `src/gateway-presence-differential.test.ts` MUST pass. Each row is one event
   sequence through the gateway, the presence consumer step, the Slack status adapter
   and the Slack Web API client, with the exact `setStatus` requests expected.
-- Rows marked `changed` are the only ones that differ from `dev` 69e74cbbf; record two
-  trees with `PRESENCE_DIFF_OUT=<file>` and compare.
+- Rows without `changed` record the behavior that predates the notice rule; to see what a
+  change alters, record two trees with `PRESENCE_DIFF_OUT=<file>` and compare. The opt-in
+  generated matrix (`PRESENCE_MATRIX_OUT=<file>`) records every combination of persons,
+  anchors, notices, notice placement and ends, and turn orders for the same comparison.
 - The table covers: quiet turn; two messages in the same DM; two chats in one session;
   notices before, during and after the turn; a notice between two messages; the earlier
   turn's tool during the next turn; merged batches; interruptions; a refused

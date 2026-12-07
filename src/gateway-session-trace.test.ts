@@ -1306,6 +1306,27 @@ describe("Gateway session trace instrumentation", () => {
     });
   });
 
+  it("forgets a notice's session state once the notice ends with nobody else on", async () => {
+    // Review of 0b213ef (Codex N7): a session that only runs notices kept its key forever.
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const noticeTarget = { ...target, suppressPresence: true };
+    delete (noticeTarget as { sourceMessageId?: string }).sourceMessageId;
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+    const state = gateway as unknown as { noticeBehindPersonTurn: Set<string>; noticeKeptSilenceStop: Set<string> };
+    expect(state.noticeBehindPersonTurn.has(sessionName)).toBe(false);
+    expect(state.noticeKeptSilenceStop.has(sessionName)).toBe(false);
+  });
+
   describe("a background notice never moves or stretches the person's indicator", () => {
     function setup() {
       const { sessionName } = seedSession();
@@ -1355,6 +1376,49 @@ describe("Gateway session trace instrumentation", () => {
       }
       // 400 ms of person silence, well past the 150 ms deadline: it stopped while notices kept ending.
       expect(calls("DA", false)).toBeGreaterThan(0);
+    });
+
+    it("arms the kept deadline once: a later notice end keeps the same timer", async () => {
+      // Review of 0b213ef (Sonnet N2): the "armed once" property, proved without wall-clock timing.
+      const { sessionName, noticeTarget, personA, gateway } = setup();
+      const state = gateway as unknown as { runningTurnSilenceStops: Map<string, unknown> };
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      const first = state.runningTurnSilenceStops.get(sessionName);
+      expect(first).toBeDefined();
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.interrupted", _source: noticeTarget });
+      expect(state.runningTurnSilenceStops.get(sessionName)).toBe(first);
+    });
+
+    it("gives up a silent kept turn but keeps a queued person's indicator, bounded by the queue deadline", async () => {
+      // Matrix (orphan person turn with a person queued): the kept deadline used to clear the queued person too.
+      const { sessionName, noticeTarget, personA, personB, gateway } = setup();
+      const internals = gateway as unknown as {
+        runningTurnSilenceMs: number;
+        queuedPromptGraceMs: number;
+        queuedPromptMessages: Map<string, Set<string>>;
+        runningPromptTurns: Map<string, string | null>;
+      };
+      internals.runningTurnSilenceMs = 40;
+      internals.queuedPromptGraceMs = 5_000;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personB });
+      await wait(300);
+      expect(calls("DA", false)).toBe(0);
+      expect(internals.runningPromptTurns.has(sessionName)).toBe(false);
+      expect(internals.queuedPromptMessages.get(sessionName)?.has("100.002")).toBe(true);
+      // The queue deadline now bounds the queued person's indicator; the pickup cancels it.
+      expect(
+        (gateway as unknown as { queuedPromptStops: Map<string, unknown> }).queuedPromptStops.has(sessionName),
+      ).toBe(true);
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personB });
+      expect(
+        (gateway as unknown as { queuedPromptStops: Map<string, unknown> }).queuedPromptStops.has(sessionName),
+      ).toBe(false);
     });
 
     it("ends the person's indicator when a notice taken in behind the person ends their batch", async () => {
