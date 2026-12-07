@@ -317,6 +317,85 @@ export function readThreadWait(input: {
 }
 
 /**
+ * Every session's wait in one pass, for the session queue: the same precedence as `readThreadWait`
+ * (handoff, then open thread decision, then CI follow, then background task), but each source is read
+ * ONCE per call instead of once per session (with hundreds of followed sessions the per-session reader
+ * scanned every trigger for each of them). Discovery covers every wait kind, so a session whose only
+ * wait is a decision or a background task is found too. Keyed by session key.
+ */
+export function readThreadWaitsBatch(
+  now: number,
+  resolveKey: (replySession: string) => string | null,
+): Map<string, ThreadWait> {
+  const handoffByKey = new Map<string, ThreadWait>();
+  for (const handoff of listHandoffs()) {
+    // listHandoffs is oldest first: the latest one per thread wins, as in readThreadWait.
+    handoffByKey.set(handoff.childSessionKey, { kind: handoff.kind, ref: handoff.ref, since: handoff.createdAt });
+  }
+  const decisionByKey = new Map<string, ThreadWait>();
+  for (const decision of listDecisions(undefined, true)) {
+    if (decision.origin.type !== "thread" || !decision.origin.sessionKey) continue;
+    decisionByKey.set(decision.origin.sessionKey, { kind: "decision", ref: decision.id, since: decision.createdAt });
+  }
+  const followByReply = new Map<string, { name: string; createdAt: number }>();
+  for (const trigger of dbListTriggers({ enabledOnly: true })) {
+    if (!isGhFollowTriggerName(trigger.name) || trigger.replySession === undefined) continue;
+    const previous = followByReply.get(trigger.replySession);
+    if (!previous || trigger.createdAt > previous.createdAt) {
+      followByReply.set(trigger.replySession, { name: trigger.name, createdAt: trigger.createdAt });
+    }
+  }
+  const taskRows = getDb()
+    .prepare(`
+    SELECT s.session_key AS session_key, json_extract(s.payload_json, '$.taskId') AS task_id, s.timestamp AS started_at
+    FROM session_events s
+    WHERE s.event_type = 'background_task.started' AND s.timestamp >= ?
+      AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM session_events e
+        WHERE e.session_key = s.session_key
+          AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
+          AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
+      )
+    ORDER BY s.timestamp ASC
+  `)
+    .all(now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS) as {
+    session_key: string;
+    task_id: unknown;
+    started_at: number;
+  }[];
+  const taskByKey = new Map<string, ThreadWait>();
+  for (const row of taskRows) {
+    taskByKey.set(row.session_key, {
+      kind: "task",
+      ref: typeof row.task_id === "string" ? row.task_id : null,
+      since: row.started_at,
+    });
+  }
+
+  const keys = new Set<string>([...handoffByKey.keys(), ...decisionByKey.keys(), ...taskByKey.keys()]);
+  const followKeys = new Map<string, ThreadWait>();
+  for (const [reply, follow] of followByReply) {
+    const key = resolveKey(reply);
+    if (!key) continue;
+    const wait: ThreadWait = {
+      kind: "ci",
+      ref: follow.name.slice(GH_FOLLOW_TRIGGER_PREFIX.length),
+      since: follow.createdAt,
+    };
+    const previous = followKeys.get(key);
+    if (!previous || wait.since > previous.since) followKeys.set(key, wait);
+    keys.add(key);
+  }
+  const out = new Map<string, ThreadWait>();
+  for (const key of keys) {
+    const wait = handoffByKey.get(key) ?? decisionByKey.get(key) ?? followKeys.get(key) ?? taskByKey.get(key);
+    if (wait) out.set(key, wait);
+  }
+  return out;
+}
+
+/**
  * Whether the thread moved since the last recheck. The recheck's own turn (the first one after it, when
  * the recheck woke the thread) and the return rule's follow-up of that turn (it asks a turn that replied
  * with text for a return) are the rule's own echo, not progress; any other turn (a CI event, an

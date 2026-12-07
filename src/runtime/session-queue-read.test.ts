@@ -11,6 +11,12 @@ mock.module("./start-admission-resume.js", () => ({
   isRetainedStartClaimed: (id: string) => claimedIds.has(id),
   classifyRetainedStart: (entry: Item) => ({ outcome: outcomes.get(entry.id) ?? "resumed" }),
   promptLane: (prompt: { lane?: string }) => (prompt.lane === "interactive" ? "interactive" : "background"),
+  resolveRetainedStartTarget: (envelope: { sessionName: string }) =>
+    envelope.sessionName.startsWith("renamed:")
+      ? { sessionName: envelope.sessionName.slice("renamed:".length), renamedFrom: envelope.sessionName }
+      : envelope.sessionName === "bound-old"
+        ? { invalid: "bound to the old name" }
+        : { sessionName: envelope.sessionName },
   retainedStartEnvelope: (entry: Item) => {
     const metadata = entry.metadata as { sessionName?: string; sessionKey?: string; prompt?: unknown };
     return metadata.sessionName && metadata.prompt
@@ -53,7 +59,7 @@ describe("saved requests read for the queue", () => {
       ["x", "expired"],
       ["s", "superseded"],
     ]);
-    const read = readRetainedStartsForQueue(10);
+    const read = readRetainedStartsForQueue(10, { inboxExists: () => true });
     expect(read.truncated).toBe(false);
     expect(read.items.map((entry) => [entry.itemId, entry.eligibility, entry.lane])).toEqual([
       ["c", "claimed", "background"],
@@ -67,19 +73,72 @@ describe("saved requests read for the queue", () => {
   it("a claimed request stays claimed even when the pass would otherwise resume it", () => {
     items = [item("c", "s", 1)];
     claimedIds = new Set(["c"]);
-    expect(readRetainedStartsForQueue(10).items[0]?.eligibility).toBe("claimed");
+    expect(readRetainedStartsForQueue(10, { inboxExists: () => true }).items[0]?.eligibility).toBe("claimed");
   });
 
   it("says the listing is truncated when it reaches its limit", () => {
     items = Array.from({ length: 4999 }, (_, index) => item(`i${index}`, `s${index}`, index));
-    expect(readRetainedStartsForQueue(10).truncated).toBe(false);
+    expect(readRetainedStartsForQueue(10, { inboxExists: () => true }).truncated).toBe(false);
     items.push(item("last", "last", 5000));
-    expect(readRetainedStartsForQueue(10).truncated).toBe(true);
+    expect(readRetainedStartsForQueue(10, { inboxExists: () => true }).truncated).toBe(true);
   });
 
   it("an item without a usable envelope keeps its session name from metadata and has no lane", () => {
     items = [{ id: "bad", createdAt: 7, metadata: { sessionName: "broken" } }];
-    expect(readRetainedStartsForQueue(10).items[0]).toMatchObject({ sessionName: "broken", lane: null, refusedAt: 7 });
+    expect(readRetainedStartsForQueue(10, { inboxExists: () => true }).items[0]).toMatchObject({
+      sessionName: "broken",
+      lane: null,
+      refusedAt: 7,
+    });
+  });
+});
+
+describe("saved requests: identity, assigned status and a missing inbox", () => {
+  it("attributes a request to the session the resume pass would run it under; a name-bound one is closing", () => {
+    items = [item("r", "renamed:new-name", 1), item("b", "bound-old", 2)];
+    const read = readRetainedStartsForQueue(10, { inboxExists: () => true }).items;
+    expect(read.map((entry) => [entry.sessionName, entry.eligibility])).toEqual([
+      ["new-name", "eligible"],
+      ["bound-old", "closing"],
+    ]);
+  });
+
+  it("an assigned receipt without a surviving claim event is claimed, as `retained list` reports it", () => {
+    items = [{ ...item("a", "s", 1), status: "assigned" } as Item];
+    expect(readRetainedStartsForQueue(10, { inboxExists: () => true }).items[0]?.eligibility).toBe("claimed");
+  });
+
+  it("leaves private bridge conversations out by saved name and by key", () => {
+    items = [
+      item("n", "console-0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", 1),
+      {
+        ...item("k", "ordinary", 2),
+        metadata: {
+          sessionName: "ordinary",
+          sessionKey: "agent:main:console:0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e",
+          prompt: { prompt: "x" },
+        },
+      },
+    ];
+    expect(readRetainedStartsForQueue(10, { inboxExists: () => true }).items).toEqual([]);
+  });
+
+  it("a missing inbox is unavailable with its cause, not an empty queue, and nothing is listed (no schema created)", () => {
+    items = [item("a", "s", 1)];
+    const read = readRetainedStartsForQueue(10, { inboxExists: () => false });
+    expect(read.items).toEqual([]);
+    expect(read.coverage).toEqual({
+      status: "unavailable",
+      error: "the local inbox has never been created on this installation",
+    });
+  });
+});
+
+describe("live snapshot validation", () => {
+  it("a reply with only a sessions list is an error with its cause, not a crash", async () => {
+    const result = await requestSessionQueueLiveSnapshot(50, (async () => ({ snapshot: { sessions: [] } })) as never);
+    expect(result.live).toBeNull();
+    expect(result.liveError).toBe("runtime host snapshot has no takenAt");
   });
 });
 

@@ -5,7 +5,8 @@
  */
 
 import { isBridgeSessionRef } from "../bridge/isolation.js";
-import type { RuntimeHostStreamingSession } from "./host-session.js";
+import { getPendingRuntimeTurnSuccessors, type RuntimeHostStreamingSession } from "./host-session.js";
+import { getSessionByName } from "../router/sessions.js";
 import type { RuntimeSessionPoolSnapshot } from "./session-pool.js";
 import type { RuntimeCredentialWaitSnapshot } from "./credential-wait.js";
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
@@ -16,7 +17,18 @@ export interface SessionQueueSnapshotSource {
   pendingStarts: readonly PendingRuntimeSessionStart[];
   credentialHolds(): RuntimeCredentialWaitSnapshot[];
   pool(): RuntimeSessionPoolSnapshot;
+  /** The stored key of a session name, so a renamed bridge session is recognized by key too. */
+  keyForName(name: string): string | null;
   now?(): number;
+}
+
+/** Default key lookup: the router's session row for that name. */
+export function routerKeyForName(name: string): string | null {
+  try {
+    return getSessionByName(name)?.sessionKey ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function liveActivity(session: RuntimeHostStreamingSession): SessionQueueActivity | null {
@@ -32,7 +44,15 @@ export function buildLiveSessionQueueEntry(
   session: RuntimeHostStreamingSession,
 ): SessionQueueLiveSession {
   const activity = session.done ? null : liveActivity(session);
-  const queuedTimes = session.pendingMessages
+  // Messages "behind its own turn" are the successors of the turn in service, the same set the host
+  // carries into a replacement runtime: the input the running turn is answering stays in pendingMessages
+  // until the turn completes and is not waiting behind itself. Between turns, everything pending waits.
+  const waiting = session.done
+    ? []
+    : activity !== null
+      ? getPendingRuntimeTurnSuccessors(session)
+      : (session.pendingMessages ?? []);
+  const queuedTimes = waiting
     .map((message) => message.queuedAt)
     .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   return {
@@ -41,7 +61,7 @@ export function buildLiveSessionQueueEntry(
     activity,
     toolName: activity === "tool" ? (session.currentToolName ?? null) : null,
     toolSince: activity === "tool" && typeof session.toolStartTime === "number" ? session.toolStartTime : null,
-    heldMessages: session.done ? 0 : session.pendingMessages.length,
+    heldMessages: waiting.length,
     heldSince: queuedTimes.length > 0 ? Math.min(...queuedTimes) : null,
     lastActivity: typeof session.lastActivity === "number" ? session.lastActivity : null,
   };
@@ -52,7 +72,8 @@ export function buildSessionQueueLiveSnapshot(source: SessionQueueSnapshotSource
   const sessions: SessionQueueLiveSession[] = [];
   // Private bridge conversations never leave the host on this generic surface, not even unfiltered on
   // the reply topic (human-bridge SPEC: generic list surfaces exclude the reserved namespace).
-  const listable = (name: string, key?: string | null) => !isBridgeSessionRef(name) && !isBridgeSessionRef(key);
+  const listable = (name: string, key?: string | null) =>
+    !isBridgeSessionRef(name) && !isBridgeSessionRef(key) && !isBridgeSessionRef(source.keyForName(name));
   for (const [name, session] of source.streamingSessions) {
     if (session.done || !listable(name, session.sessionKey)) continue;
     sessions.push(buildLiveSessionQueueEntry(name, session));

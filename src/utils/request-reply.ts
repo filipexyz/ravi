@@ -15,6 +15,11 @@ export class RequestReplyTimeoutError extends Error {}
 /**
  * Send a request and wait for a reply via NATS.
  *
+ * The reply subscription is closed on EVERY exit (reply, error, timeout): a long-lived process (the
+ * gateway) that answers many requests must not keep one subscription per timed-out request. Returning
+ * an async generator that is waiting for its next event does not stop that wait, so the subscription is
+ * tied to an AbortSignal that unsubscribes it. The deadline covers connecting and publishing too.
+ *
  * @param topic - Topic to emit the request to
  * @param data - Request payload (replyTopic is injected automatically)
  * @param timeoutMs - Max time to wait for reply (default: 15s)
@@ -26,47 +31,38 @@ export async function requestReply<T = Record<string, unknown>>(
   timeoutMs = 15000,
 ): Promise<T> {
   const replyTopic = `ravi._reply.${randomUUID()}`;
+  const controller = new AbortController();
 
   // Start listening BEFORE emitting to avoid race condition
-  const stream = nats.subscribe(replyTopic);
+  const stream = nats.subscribe(replyTopic, { signal: controller.signal });
+  const firstEvent = stream.next();
+  // The subscription is aborted on exit; a pending first event then settles and must not go unhandled.
+  firstEvent.catch(() => {});
 
-  // Emit the request with the reply topic
-  await nats.emit(topic, { ...data, replyTopic });
-
-  // Wait for first event or timeout
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-
-    const cleanup = () => {
-      if (!settled) {
-        settled = true;
-        stream.return?.(undefined);
-      }
-    };
-
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new RequestReplyTimeoutError(`Request timeout (${timeoutMs}ms) on ${topic}`));
-    }, timeoutMs);
-
-    (async () => {
-      try {
-        for await (const event of stream) {
-          clearTimeout(timer);
-          cleanup();
-          const result = event.data as Record<string, unknown>;
-          if (result.error) {
-            reject(new Error(result.error as string));
-          } else {
-            resolve(result as T);
-          }
-          return;
-        }
-      } catch (err) {
-        clearTimeout(timer);
-        cleanup();
-        reject(err);
-      }
-    })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new RequestReplyTimeoutError(`Request timeout (${timeoutMs}ms) on ${topic}`)),
+      timeoutMs,
+    );
   });
+  deadline.catch(() => {});
+
+  try {
+    // Emit the request with the reply topic
+    await Promise.race([nats.emit(topic, { ...data, replyTopic }), deadline]);
+    const next = await Promise.race([firstEvent, deadline]);
+    if (next.done) {
+      throw new Error(`Reply subscription on ${topic} closed before an answer`);
+    }
+    const result = next.value.data as Record<string, unknown>;
+    if (result.error) {
+      throw new Error(result.error as string);
+    }
+    return result as T;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    void Promise.resolve(stream.return?.(undefined)).catch(() => {});
+  }
 }

@@ -50,3 +50,15 @@ Everything in this capability is in English: command, flags, values, states, CLI
 - `ravi sessions threads` adds the queue record only for children the caller may read (`canAccessSession` when scoped) and never for a bridge conversation.
 - A scoped caller MUST see only sessions it may read (`canAccessSession`); the others are counted in `hiddenSessions` and never named. Pool numbers are aggregate.
 - The core does not know any channel. A channel adapter MAY render the state on its own thread card from the same projection; no prompt payload, other occupant or other session's title on a card.
+
+## Rules added by the independent review (Codex, 2026-12-05, B1–B8)
+
+- Identity: a saved request MUST be attributed to the session the resume pass would run it under (`resolveRetainedStartTarget`: a renamed session by its current name via the saved key; a request bound to the old name is `closing`), never to the saved name. A thread child shows queue state only when its stored key still resolves to its stored name and the child exists.
+- A receipt in status `assigned` MUST read as `claimed` even without a surviving claim event, as `ravi sessions retained list` reports it. Eligible age (`eligibleSince`) and place come only from the eligible cohort; an older expired or claimed receipt never ages them.
+- Messages "behind its own turn" MUST be the successors of the turn in service (`getPendingRuntimeTurnSuccessors`), the input the turn is answering never counts; between turns every pending message counts.
+- Waits MUST be read in one batch per command (`readThreadWaitsBatch`: each source once, the precedence of `readThreadWait`), discovering every kind (handoff, open thread decision, CI follow, background task), attributed by session key.
+- A read MUST NOT create a schema: when the local inbox was never created, saved requests are `unavailable` with that cause. Every durable source reports its coverage (`ok` or `unavailable` with the cause); the live snapshot MUST be validated whole before use (a partial reply is an error with its cause). An empty result says which sources answered and is qualified by scope.
+- The reply subscription of a live request MUST be closed on every exit (reply, error, timeout), through an AbortSignal; the deadline covers connecting and publishing (`src/utils/request-reply.ts`, used by every request/reply caller).
+- An agent turn through the gateway MUST get the English text lines, not the JSON (`sessions queue` renderer in `src/cli/agent-text.ts`); `--json` stays the full structure.
+- A missing session and one the caller may not read get the same typed `SESSION_NOT_FOUND` for an explicit target.
+- Pool numbers and saved-request totals are installation-wide aggregates; rows are filtered by what the caller may read. The snapshot covers the live pool, pending starts and credential holds; other custodians (stashed messages, deferred work) are not covered.

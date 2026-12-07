@@ -15,7 +15,7 @@ import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import type { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { isTaskRuntimeSessionName } from "../tasks/session-retention.js";
 import { SESSION_QUEUE_SNAPSHOT_TOPIC } from "./session-queue-state.js";
-import { buildSessionQueueLiveSnapshot } from "./session-queue-snapshot.js";
+import { buildSessionQueueLiveSnapshot, routerKeyForName } from "./session-queue-snapshot.js";
 
 const log = logger.child("runtime:host-subscriptions");
 
@@ -265,6 +265,7 @@ export class RuntimeHostSubscriptions {
       pendingStarts: dispatcher.pendingStarts,
       credentialHolds: () => dispatcher.credentialWaiter.snapshot(),
       pool: () => dispatcher.getRuntimeSessionPoolSnapshot(),
+      keyForName: routerKeyForName,
     });
     return Promise.resolve(this.options.safeEmit(replyTopic, { snapshot })).catch((error) => {
       log.warn("Failed to answer session queue snapshot", { error });

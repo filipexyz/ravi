@@ -3,14 +3,16 @@
  *
  * Durable sources are read from the database here (saved capacity refusals, thread waits). The live
  * part is asked of the runtime host with a short timeout; when it does not answer, the result says so
- * (`live: null`, `liveError`) instead of reporting everyone as idle.
+ * (`live: null`, `liveError`) instead of reporting everyone as idle. Each source reports its own
+ * coverage: a source that failed or does not exist yet is "unavailable" with the cause, never "zero".
+ *
+ * Read-only: no source is initialized here (no schema is created by a read).
  */
 
-import { listHandoffs } from "../handoffs/store.js";
+import { isBridgeSessionRef } from "../bridge/isolation.js";
+import { getDb } from "../router/router-db.js";
 import { getSession, getSessionByName } from "../router/sessions.js";
-import { readThreadWait } from "../threads/wait.js";
-import { dbListTriggers } from "../triggers/triggers-db.js";
-import { isGhFollowTriggerName } from "../triggers/follow-trigger-names.js";
+import { readThreadWaitsBatch } from "../threads/wait.js";
 import { requestReply } from "../utils/request-reply.js";
 import {
   RETAINED_START_LIST_LIMIT,
@@ -18,6 +20,7 @@ import {
   isRetainedStartClaimed,
   listRetainedStarts,
   promptLane,
+  resolveRetainedStartTarget,
   retainedStartEnvelope,
 } from "./start-admission-resume.js";
 import {
@@ -39,16 +42,49 @@ export interface SessionQueueLiveResult {
   liveError: string | null;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** The whole snapshot must be well formed before anything reads it: a partial reply is an error, not a crash. */
+export function validateSessionQueueLiveSnapshot(value: unknown): string | null {
+  if (!value || typeof value !== "object") return "runtime host answered without a snapshot";
+  const snapshot = value as Record<string, unknown>;
+  if (!isFiniteNumber(snapshot.takenAt)) return "runtime host snapshot has no takenAt";
+  const pool = snapshot.pool as Record<string, unknown> | undefined;
+  if (
+    !pool ||
+    typeof pool !== "object" ||
+    !["active", "limit", "backgroundLimit", "interactiveReserved", "pendingStarts"].every((field) =>
+      isFiniteNumber(pool[field]),
+    )
+  ) {
+    return "runtime host snapshot has no valid pool";
+  }
+  for (const field of ["sessions", "pendingStarts", "credentialHolds"] as const) {
+    const list = snapshot[field];
+    if (!Array.isArray(list)) return `runtime host snapshot has no ${field} list`;
+    if (
+      !list.every(
+        (entry) =>
+          entry && typeof entry === "object" && typeof (entry as { sessionName?: unknown }).sessionName === "string",
+      )
+    ) {
+      return `runtime host snapshot has a malformed ${field} entry`;
+    }
+  }
+  return null;
+}
+
 export async function requestSessionQueueLiveSnapshot(
   timeoutMs = SESSION_QUEUE_SNAPSHOT_TIMEOUT_MS,
   request: typeof requestReply = requestReply,
 ): Promise<SessionQueueLiveResult> {
   try {
-    const reply = await request<{ snapshot?: SessionQueueLiveSnapshot }>(SESSION_QUEUE_SNAPSHOT_TOPIC, {}, timeoutMs);
-    if (!reply?.snapshot || !Array.isArray(reply.snapshot.sessions)) {
-      return { live: null, liveError: "runtime host answered without a snapshot" };
-    }
-    return { live: reply.snapshot, liveError: null };
+    const reply = await request<{ snapshot?: unknown }>(SESSION_QUEUE_SNAPSHOT_TOPIC, {}, timeoutMs);
+    const invalid = validateSessionQueueLiveSnapshot(reply?.snapshot);
+    if (invalid) return { live: null, liveError: invalid };
+    return { live: reply.snapshot as SessionQueueLiveSnapshot, liveError: null };
   } catch (error) {
     // Matched by message, not class: the timeout error class is not part of every request-reply double.
     if (error instanceof Error && error.message.startsWith("Request timeout")) {
@@ -58,69 +94,115 @@ export async function requestSessionQueueLiveSnapshot(
   }
 }
 
+/** Coverage of one durable source: read, absent (never created on this installation) or failed. */
+export interface SessionQueueSourceCoverage {
+  status: "ok" | "unavailable";
+  error: string | null;
+}
+
 export interface RetainedStartsForQueue {
   items: SessionQueueRetainedStart[];
   /** The listing hit its limit: more open requests exist than were read. */
   truncated: boolean;
+  coverage: SessionQueueSourceCoverage;
+}
+
+function localInboxTablesExist(): boolean {
+  const rows = getDb()
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('inbox_items', 'inbox_item_events')")
+    .all() as { name: string }[];
+  return rows.length === 2;
 }
 
 /**
  * Open saved capacity refusals, in the order the resume pass reads them (oldest refusal first, then
- * insertion), each classified the way the pass would: eligible, claimed (never run blindly: running or
- * uncertain), or closing (expired, superseded, invalid). Read once per command, not per line.
+ * insertion), each classified the way the pass would:
+ * - `claimed`: a resume claimed it (claim fence) or it is `assigned` (running, or its outcome is uncertain);
+ * - `closing`: expired, superseded, invalid, or bound to a name the session no longer has;
+ * - `eligible`: the next pass would try it.
+ * Each request is attributed to the session the resume pass would run it under (a renamed session by
+ * its current name, via the saved key), not to the saved name. Private bridge conversations are left
+ * out by name and by key. Read once per command; never creates the inbox schema.
  */
-export function readRetainedStartsForQueue(now: number = Date.now()): RetainedStartsForQueue {
-  const items = listRetainedStarts();
-  return {
-    truncated: items.length >= RETAINED_START_LIST_LIMIT,
-    items: items.map((item) => {
-      const envelope = retainedStartEnvelope(item);
-      const metadata = (item.metadata ?? {}) as { sessionName?: unknown; sessionKey?: unknown };
-      const claimed = isRetainedStartClaimed(item.id);
-      const eligibility = claimed
-        ? ("claimed" as const)
+export function readRetainedStartsForQueue(
+  now: number = Date.now(),
+  deps: { inboxExists?: () => boolean } = {},
+): RetainedStartsForQueue {
+  let listed: ReturnType<typeof listRetainedStarts>;
+  try {
+    if (!(deps.inboxExists ?? localInboxTablesExist)()) {
+      return {
+        items: [],
+        truncated: false,
+        coverage: { status: "unavailable", error: "the local inbox has never been created on this installation" },
+      };
+    }
+    listed = listRetainedStarts();
+  } catch (error) {
+    return {
+      items: [],
+      truncated: false,
+      coverage: { status: "unavailable", error: error instanceof Error ? error.message : String(error) },
+    };
+  }
+  const items: SessionQueueRetainedStart[] = [];
+  for (const item of listed) {
+    const envelope = retainedStartEnvelope(item);
+    const metadata = (item.metadata ?? {}) as { sessionName?: unknown; sessionKey?: unknown };
+    const savedName = envelope?.sessionName ?? (typeof metadata.sessionName === "string" ? metadata.sessionName : "?");
+    const sessionKey = envelope?.sessionKey ?? (typeof metadata.sessionKey === "string" ? metadata.sessionKey : null);
+    const target = envelope ? resolveRetainedStartTarget(envelope) : null;
+    const sessionName = target && "sessionName" in target ? target.sessionName : savedName;
+    if (isBridgeSessionRef(sessionName) || isBridgeSessionRef(savedName) || isBridgeSessionRef(sessionKey)) continue;
+    const claimed = item.status === "assigned" || isRetainedStartClaimed(item.id);
+    const eligibility = claimed
+      ? ("claimed" as const)
+      : target && "invalid" in target
+        ? ("closing" as const)
         : classifyRetainedStart(item, now).outcome === "resumed"
           ? ("eligible" as const)
           : ("closing" as const);
-      return {
-        itemId: item.id,
-        sessionName: envelope?.sessionName ?? (typeof metadata.sessionName === "string" ? metadata.sessionName : "?"),
-        sessionKey: envelope?.sessionKey ?? (typeof metadata.sessionKey === "string" ? metadata.sessionKey : null),
-        refusedAt: item.occurredAt ?? item.createdAt,
-        lane: envelope ? promptLane(envelope.prompt) : null,
-        eligibility,
-      };
-    }),
-  };
+    items.push({
+      itemId: item.id,
+      sessionName,
+      sessionKey,
+      refusedAt: item.occurredAt ?? item.createdAt,
+      lane: envelope ? promptLane(envelope.prompt) : null,
+      eligibility,
+    });
+  }
+  return { items, truncated: listed.length >= RETAINED_START_LIST_LIMIT, coverage: { status: "ok", error: null } };
 }
 
-function sessionNameForKey(key: string): string {
-  return getSession(key)?.name ?? key;
+function sessionKeyForReply(reply: string): string | null {
+  return getSession(reply)?.sessionKey ?? getSessionByName(reply)?.sessionKey ?? null;
+}
+
+export interface ThreadWaitsForQueue {
+  waits: SessionQueueThreadWait[];
+  coverage: SessionQueueSourceCoverage;
 }
 
 /**
- * Thread waits of sessions that have one, from core records only (open handoffs and CI follows); the
- * per-session wait is read with the same function `sessions threads` uses.
+ * Every session's wait, read in one batch with the precedence of `readThreadWait` (handoff, decision,
+ * CI follow, background task), attributed by session key to the session's current name. Bridge
+ * conversations are left out.
  */
-export function readThreadWaitsForQueue(
-  now: number,
-  extraSessionKeys: Iterable<string> = [],
-): SessionQueueThreadWait[] {
-  const keys = new Set<string>(extraSessionKeys);
-  for (const handoff of listHandoffs()) keys.add(handoff.childSessionKey);
-  for (const trigger of dbListTriggers({ enabledOnly: true })) {
-    if (!isGhFollowTriggerName(trigger.name) || !trigger.replySession) continue;
-    const session = getSession(trigger.replySession) ?? getSessionByName(trigger.replySession);
-    if (session?.sessionKey) keys.add(session.sessionKey);
+export function readThreadWaitsForQueue(now: number): ThreadWaitsForQueue {
+  try {
+    const waits: SessionQueueThreadWait[] = [];
+    for (const [key, wait] of readThreadWaitsBatch(now, sessionKeyForReply)) {
+      const name = getSession(key)?.name ?? key;
+      if (isBridgeSessionRef(key) || isBridgeSessionRef(name)) continue;
+      waits.push({ sessionName: name, kind: wait.kind, ref: wait.ref, since: wait.since });
+    }
+    return { waits, coverage: { status: "ok", error: null } };
+  } catch (error) {
+    return {
+      waits: [],
+      coverage: { status: "unavailable", error: error instanceof Error ? error.message : String(error) },
+    };
   }
-  const waits: SessionQueueThreadWait[] = [];
-  for (const key of keys) {
-    const session = getSession(key);
-    const name = session?.name ?? key;
-    const wait = readThreadWait({ requestId: "", childSessionKey: key, childSessionName: session?.name, now });
-    if (wait) waits.push({ sessionName: name, kind: wait.kind, ref: wait.ref, since: wait.since });
-  }
-  return waits;
 }
 
 export interface SessionQueueReadResult extends SessionQueueLiveResult {
@@ -134,6 +216,11 @@ export interface SessionQueueReadResult extends SessionQueueLiveResult {
     claimed: number;
     closing: number;
     truncated: boolean;
+  };
+  /** What each source contributed: a source that is unavailable is not an empty queue. */
+  coverage: {
+    retained: SessionQueueSourceCoverage;
+    waits: SessionQueueSourceCoverage;
   };
 }
 
@@ -154,11 +241,12 @@ export async function readSessionQueue(
   const now = input.now ?? Date.now();
   const liveResult = input.live ?? (await requestSessionQueueLiveSnapshot());
   const retained = readRetainedStartsForQueue(now);
+  const waits = readThreadWaitsForQueue(now);
   const sources: SessionQueueSources = {
     live: liveResult.live,
     liveError: liveResult.liveError,
     retained: retained.items,
-    threadWaits: readThreadWaitsForQueue(now),
+    threadWaits: waits.waits,
   };
   return {
     ...liveResult,
@@ -166,6 +254,7 @@ export async function readSessionQueue(
     observedAt: liveResult.live?.takenAt ?? null,
     states: deriveSessionQueueStates(sources),
     retained: summarizeRetained(retained),
+    coverage: { retained: retained.coverage, waits: waits.coverage },
   };
 }
 
@@ -190,5 +279,3 @@ export function deriveQueueStatesForSessions(
   }
   return out;
 }
-
-export { sessionNameForKey };

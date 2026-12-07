@@ -833,6 +833,7 @@ const sessionQueueStateSchema = z
             closing: z.number(),
             lane: sessionQueueLaneSchema.nullable(),
             oldestSince: z.number(),
+            eligibleSince: z.number().nullable(),
             position: z.number().nullable(),
             ahead: z.number().nullable(),
           })
@@ -944,6 +945,13 @@ export const sessionQueueReturnSchema = z
           })
           .strict()
           .nullable(),
+      })
+      .strict(),
+    coverage: z
+      .object({
+        live: z.object({ status: z.enum(["ok", "unavailable"]), error: z.string().nullable() }).strict(),
+        retained: z.object({ status: z.enum(["ok", "unavailable"]), error: z.string().nullable() }).strict(),
+        waits: z.object({ status: z.enum(["ok", "unavailable"]), error: z.string().nullable() }).strict(),
       })
       .strict(),
     retained: z
@@ -1219,6 +1227,12 @@ const automationRunReportReturnSchema = z
 
 export const sessionCloseThreadReturnSchema = z.union([slackThreadCloseReturnSchema, automationRunCloseReturnSchema]);
 export const sessionReportReturnSchema = z.union([slackThreadReportReturnSchema, automationRunReportReturnSchema]);
+
+/** The child name stored on a thread still names the child key (session-targets view, so bridge rows never match). */
+function childNameMatchesKey(childSessionKey: string, childSessionName: string): boolean {
+  const stored = getSession(childSessionKey);
+  return Boolean(stored && (stored.name ?? stored.sessionKey) === childSessionName);
+}
 
 function queueStatePayload(state: SessionQueueState, now: number) {
   return { ...state, text: describeSessionQueueState(state, now) };
@@ -9208,8 +9222,21 @@ export class SessionCommands {
   ) {
     // An explicit session must exist and be visible (generic not-found otherwise); without one, the
     // current session is only highlighted, never required: the whole queue is still shown.
-    const explicit = sessionRef?.trim() ? this.resolveTarget(sessionRef.trim()) : null;
-    if (sessionRef?.trim() && !explicit) return;
+    // A missing session and one the caller may not read get the same typed answer (no enumeration).
+    let explicit: SessionEntry | null = null;
+    if (sessionRef?.trim()) {
+      const ref = sessionRef.trim();
+      const found = resolveSession(ref) ?? findSessionByChatId(ref);
+      const queueScope = getScopeContext();
+      if (
+        !found ||
+        !isListableSessionRef(found.name ?? found.sessionKey) ||
+        (isScopeEnforced(queueScope) && !canAccessSession(queueScope, found.name ?? found.sessionKey))
+      ) {
+        failSessionNotFound("sessions queue", ref, asJson);
+      }
+      explicit = found;
+    }
     const currentRef = explicit ? null : resolveCurrentSessionRef();
     const current = currentRef ? resolveSession(currentRef) : null;
     const focusSession = explicit ?? current;
@@ -9246,6 +9273,12 @@ export class SessionCommands {
         pool: result.live?.pool ?? null,
       },
       retained: result.retained,
+      // Which sources answered: an unavailable source is not an empty queue.
+      coverage: {
+        live: { status: result.live ? ("ok" as const) : ("unavailable" as const), error: result.liveError },
+        retained: result.coverage.retained,
+        waits: result.coverage.waits,
+      },
       // `explicit`: the session asked for; `current`: the session this command runs in; null without either.
       focus: focusState
         ? {
@@ -9282,7 +9315,18 @@ export class SessionCommands {
     if (focusState) {
       console.log(`this session (${focusState.sessionName}): ${describeSessionQueueState(focusState, result.readAt)}`);
     }
-    if (visible.length === 0) console.log("no session is running, has a request waiting or waits on someone");
+    const unavailable = [
+      result.live ? null : "live runtime state",
+      result.coverage.retained.status === "ok" ? null : "saved requests",
+      result.coverage.waits.status === "ok" ? null : "thread waits",
+    ].filter((name): name is string => name !== null);
+    if (visible.length === 0) {
+      console.log(
+        `no ${enforced ? "visible " : ""}session is running, has a request waiting or waits on someone${unavailable.length ? ` in the sources that answered (unavailable: ${unavailable.join(", ")})` : ""}`,
+      );
+    } else if (unavailable.length > 0) {
+      console.log(`incomplete: ${unavailable.join(", ")} unavailable`);
+    }
     for (const state of visible) {
       const marker = state.sessionName === focusName ? "* " : "  ";
       console.log(`${marker}${state.sessionName}: ${describeSessionQueueState(state, result.readAt)}`);
@@ -9330,7 +9374,13 @@ export class SessionCommands {
       (thread) =>
         thread.status === "open" &&
         thread.childSessionName &&
+        thread.childSessionKey &&
+        !thread.childSessionMissing &&
+        // The stored child name must still belong to the stored child key: a reused name never lends this
+        // thread another session's live activity.
+        childNameMatchesKey(thread.childSessionKey, thread.childSessionName) &&
         isListableSessionRef(thread.childSessionName) &&
+        isListableSessionRef(thread.childSessionKey) &&
         (!threadScopeEnforced || canAccessSession(threadScope, thread.childSessionName)),
     );
     let queueByRequest = new Map<string, ReturnType<typeof queueStatePayload>>();

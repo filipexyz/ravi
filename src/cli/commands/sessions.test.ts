@@ -461,6 +461,9 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
 
 mock.module("../../router/sessions.js", () => ({
   ...actualRouterSessionsModule,
+  // A key mapped in resolvedSessionsByRef resolves to that row; anything else reads the real store as before.
+  getSession: (sessionKey: string) =>
+    resolvedSessionsByRef?.[sessionKey] ?? actualRouterSessionsModule.getSession(sessionKey),
   listSessions: () => listedSessions,
   getSessionsByAgent: (agentId: string) => listedSessions.filter((session) => session.agentId === agentId),
   // The real helper opens a database transaction; the fake session store has none, so run the write directly.
@@ -5006,6 +5009,22 @@ describe("SessionCommands attach hints", () => {
     expect(payload.focus).toMatchObject({ source: "explicit", sessionName: "quiet", state: "idle", activity: "idle" });
   });
 
+  it("a thread whose stored child name now belongs to another session gets no queue state", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    resolvedSessionsByRef = {
+      [fakeSlackThreadSummary.childSessionKey]: {
+        sessionKey: fakeSlackThreadSummary.childSessionKey,
+        name: "renamed-elsewhere",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+      },
+    };
+    const listed = (await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>;
+    expect(listed.threads[0].queue).toBeUndefined();
+  });
+
   it("shows admission wait without an uncertainty cue while delivery is not uncertain", async () => {
     resolvedSession = { sessionKey: "parent", name: "parent", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: "parent", sessionName: "parent" };
@@ -5021,6 +5040,15 @@ describe("SessionCommands attach hints", () => {
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
     toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
 
+    // The stored child key still resolves to the stored child name: the thread may show that child's state.
+    resolvedSessionsByRef = {
+      [fakeSlackThreadSummary.childSessionKey]: {
+        sessionKey: fakeSlackThreadSummary.childSessionKey,
+        name: fakeSlackThreadSummary.childSessionName,
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+      },
+    };
     const listed = (await new SessionCommands().threads(undefined, undefined, true)) as Record<string, any>;
     expect(listed).toEqual({
       parentSession: { sessionKey: rootKey, sessionName: "dev-slack" },

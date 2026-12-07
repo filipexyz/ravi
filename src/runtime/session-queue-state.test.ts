@@ -155,6 +155,24 @@ describe("session queue state", () => {
     expect(state.requests.saved).toMatchObject({ count: 2, eligible: 2, oldestSince: NOW - 50_000, position: 1 });
   });
 
+  it("an eligible request is aged by the eligible cohort, not by an older expired receipt of the same session", () => {
+    const state = stateOf(
+      {
+        live: snapshot(),
+        retained: [
+          saved("old", "a", NOW - 5 * 60 * 60_000, { eligibility: "closing" }),
+          saved("new", "a", NOW - 60_000),
+        ],
+        threadWaits: [],
+      },
+      "a",
+    );
+    expect(state.requests.saved).toMatchObject({ eligibleSince: NOW - 60_000, oldestSince: NOW - 5 * 60 * 60_000 });
+    expect(state.since).toBe(NOW - 60_000);
+    expect(describeSessionQueueState(state, NOW)).toContain("1 saved request waiting for 1m (no_slot)");
+    expect(describeSessionQueueState(state, NOW)).not.toContain("5h");
+  });
+
   it("a start waiting for a slot in memory and a credential hold are both shown; the headline is no_slot", () => {
     const state = stateOf(
       {

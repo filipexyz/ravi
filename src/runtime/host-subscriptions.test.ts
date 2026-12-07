@@ -97,7 +97,11 @@ describe("session queue snapshot answers", () => {
       compacting: false,
       turnActive: true,
       done: false,
-      pendingMessages: [{ queuedAt: 5 }],
+      currentTurnPendingIds: ["p1"],
+      pendingMessages: [
+        { pendingId: "p1", queuedAt: 1 },
+        { pendingId: "p2", queuedAt: 5 },
+      ],
       lastActivity: 10,
     } as unknown as RuntimeHostStreamingSession;
     return new RuntimeHostSubscriptions({

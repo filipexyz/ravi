@@ -114,8 +114,10 @@ export interface SessionQueueSavedRequests {
   closing: number;
   /** Lane of the oldest eligible request (the one placed). */
   lane: SessionQueueLane | null;
-  /** Oldest open refusal of this session. */
+  /** Oldest open refusal of this session, whatever its disposition. */
   oldestSince: number;
+  /** Oldest ELIGIBLE refusal: the age of what actually waits for a slot (an expired one does not age it). */
+  eligibleSince: number | null;
   /** 1-based place of its oldest eligible request among the eligible requests of its lane, in pass order. */
   position: number | null;
   /** Eligible requests of the same lane ahead of it. */
@@ -214,6 +216,7 @@ export function indexSessionQueueSources(sources: SessionQueueSources): SessionQ
         closing: 0,
         lane: null,
         oldestSince: item.refusedAt,
+        eligibleSince: null,
         position: null,
         ahead: null,
       };
@@ -228,6 +231,8 @@ export function indexSessionQueueSources(sources: SessionQueueSources): SessionQ
       const index = laneCounters.get(laneKey) ?? 0;
       laneCounters.set(laneKey, index + 1);
       entry.eligible += 1;
+      entry.eligibleSince =
+        entry.eligibleSince === null ? item.refusedAt : Math.min(entry.eligibleSince, item.refusedAt);
       if (entry.position === null) {
         entry.position = index + 1;
         entry.ahead = index;
@@ -288,7 +293,14 @@ export function deriveSessionQueueState(sessionName: string, index: SessionQueue
   const savedWaiting = saved && saved.eligible + saved.claimed > 0 ? saved : null;
   if (requests.pendingStart)
     return { ...record, state: "queued", reason: "no_slot", since: requests.pendingStart.since };
-  if (savedWaiting) return { ...record, state: "queued", reason: "no_slot", since: savedWaiting.oldestSince };
+  if (savedWaiting) {
+    return {
+      ...record,
+      state: "queued",
+      reason: "no_slot",
+      since: savedWaiting.eligibleSince ?? savedWaiting.oldestSince,
+    };
+  }
   if (requests.noCredential) {
     return { ...record, state: "queued", reason: "no_credential", since: requests.noCredential.since };
   }
@@ -379,7 +391,7 @@ export function describeSessionQueueState(state: SessionQueueState, now: number)
           ? `, #${saved.position} of the eligible ${saved.lane ?? "background"} requests in the next resume pass (${saved.ahead} ahead)`
           : "";
       segments.push(
-        `${saved.eligible} saved request${saved.eligible === 1 ? "" : "s"} waiting${forPart(saved.oldestSince, now)} (no_slot)${place}`,
+        `${saved.eligible} saved request${saved.eligible === 1 ? "" : "s"} waiting${forPart(saved.eligibleSince, now)} (no_slot)${place}`,
       );
     }
     if (saved.claimed > 0) segments.push(`${saved.claimed} being resumed or with an uncertain outcome`);

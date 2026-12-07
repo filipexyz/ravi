@@ -35,15 +35,41 @@ describe("live session queue snapshot", () => {
     expect([idle.activity, idle.busy]).toEqual([null, false]);
   });
 
-  it("counts messages held behind the turn and their oldest queue time", () => {
+  it("between turns, every pending message waits: count and oldest queue time", () => {
     const entry = buildLiveSessionQueueEntry(
       "a",
       streaming({
-        turnActive: true,
+        turnActive: false,
         pendingMessages: [{ queuedAt: NOW - 5_000 }, { queuedAt: NOW - 9_000 }, {}] as never,
       }),
     );
     expect([entry.heldMessages, entry.heldSince]).toEqual([3, NOW - 9_000]);
+  });
+
+  it("in a turn, the input the turn is answering is not counted as waiting behind itself", () => {
+    // One yielded input, no successor: nothing waits (the host's own successor reader says 0).
+    const alone = buildLiveSessionQueueEntry(
+      "a",
+      streaming({
+        turnActive: true,
+        currentTurnPendingIds: ["p1"],
+        pendingMessages: [{ pendingId: "p1", queuedAt: NOW - 600_000 }] as never,
+      }),
+    );
+    expect([alone.heldMessages, alone.heldSince]).toEqual([0, null]);
+    // One successor four seconds old: one waits, for four seconds, not the active input's ten minutes.
+    const withSuccessor = buildLiveSessionQueueEntry(
+      "a",
+      streaming({
+        turnActive: true,
+        currentTurnPendingIds: ["p1"],
+        pendingMessages: [
+          { pendingId: "p1", queuedAt: NOW - 600_000 },
+          { pendingId: "p2", queuedAt: NOW - 4_000 },
+        ] as never,
+      }),
+    );
+    expect([withSuccessor.heldMessages, withSuccessor.heldSince]).toEqual([1, NOW - 4_000]);
   });
 
   it("a finished runtime is not busy and holds nothing", () => {
@@ -67,6 +93,7 @@ describe("live session queue snapshot", () => {
     const snapshot = buildSessionQueueLiveSnapshot({
       streamingSessions: sessions,
       pendingStarts,
+      keyForName: () => null,
       credentialHolds: () => [
         { sessionName: "c", since: NOW - 7_000, selection: { runtimeProvider: "claude", model: "opus" } as never },
       ],
@@ -111,8 +138,13 @@ describe("live session queue snapshot", () => {
         ["renamed", streaming({ sessionKey: bridgeKey, turnActive: true } as never)],
         ["ordinary", streaming({ turnActive: true })],
       ]),
-      pendingStarts: [{ sessionName: bridgeName, lane: "background", queuedAt: NOW }] as never,
+      pendingStarts: [
+        { sessionName: bridgeName, lane: "background", queuedAt: NOW },
+        { sessionName: "renamed-pending", lane: "background", queuedAt: NOW },
+      ] as never,
       credentialHolds: () => [{ sessionName: bridgeName, since: NOW, selection: {} as never }],
+      // A pending start under an ordinary name whose stored key is a bridge key is a bridge session too.
+      keyForName: (name: string) => (name === "renamed-pending" ? bridgeKey : null),
       pool: () => ({
         type: "runtime.session_pool.gauge",
         active: 3,

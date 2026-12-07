@@ -425,6 +425,56 @@ const renderJobsKill: Renderer = (p) => {
     : [`job ${one(p.id, 80)}: nada a parar, já terminou (${one(p.status, 20)})`];
 };
 
+/**
+ * `sessions queue`: the same lines the local command prints, from the structured result, so an agent
+ * turn through the gateway reads text and not the full JSON. Every state line carries the derived `text`.
+ */
+const renderSessionsQueue: Renderer = (p) => {
+  if (!isRec(p.live) || !isRec(p.retained) || !Array.isArray(p.sessions)) return null;
+  const lines: string[] = [];
+  const pool = isRec(p.live.pool) ? p.live.pool : null;
+  if (pool && typeof pool.active === "number" && typeof pool.limit === "number") {
+    const running = (p.sessions as unknown[]).filter((entry) => isRec(entry) && entry.activity === "running").length;
+    lines.push(
+      `pool: ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} visible running; background limit ${one(pool.backgroundLimit, 6)}, ${one(pool.interactiveReserved, 6)} reserved for people`,
+    );
+  } else {
+    lines.push(
+      `live state unknown: ${one(p.live.error ?? "no answer from the runtime host", 200)}; activity, credential holds and messages behind a turn are unknown`,
+    );
+  }
+  const retained = p.retained;
+  lines.push(
+    `saved requests (no_slot): ${one(retained.eligible, 6)} eligible, ${one(retained.claimed, 6)} being resumed or uncertain, ${one(retained.closing, 6)} closing${retained.truncated === true ? "; listing truncated" : ""}`,
+  );
+  const coverage = isRec(p.coverage) ? p.coverage : null;
+  const unavailable = [
+    p.live.known === false || !pool ? "live runtime state" : null,
+    coverage && isRec(coverage.retained) && coverage.retained.status !== "ok" ? "saved requests" : null,
+    coverage && isRec(coverage.waits) && coverage.waits.status !== "ok" ? "thread waits" : null,
+  ].filter((name): name is string => name !== null);
+  if (isRec(p.focus) && str(p.focus.sessionName)) {
+    const label = p.focus.source === "current" ? "this session" : "session";
+    lines.push(`${label} (${str(p.focus.sessionName)}): ${one(p.focus.text, 400)}`);
+  }
+  const sessions = (p.sessions as unknown[]).filter(isRec);
+  if (sessions.length === 0 && !(isRec(p.focus) && p.focus.source === "explicit")) {
+    lines.push(
+      `no visible session is running, has a request waiting or waits on someone${unavailable.length ? ` in the sources that answered (unavailable: ${unavailable.join(", ")})` : ""}`,
+    );
+  } else if (unavailable.length > 0) {
+    lines.push(`incomplete: ${unavailable.join(", ")} unavailable`);
+  }
+  for (const entry of sessions) {
+    if (!str(entry.sessionName)) continue;
+    lines.push(`  ${str(entry.sessionName)}: ${one(entry.text, 400)}`);
+  }
+  if (typeof p.hiddenSessions === "number" && p.hiddenSessions > 0) {
+    lines.push(`  (${p.hiddenSessions} more not visible to this context)`);
+  }
+  return lines;
+};
+
 /** Fatia 1: the commands agents call most. Keyed by `<group path> <command>` as in `commandOperation`. */
 const RENDERERS: Record<string, Renderer> = {
   "sessions create-thread": renderCreateThread,
@@ -439,10 +489,11 @@ const RENDERERS: Record<string, Renderer> = {
   "jobs tail": renderJobsTail,
   "jobs wait": renderJobsWait,
   "jobs kill": renderJobsKill,
+  "sessions queue": renderSessionsQueue,
 };
 
 /** Reads can be repeated with --json to see the detail; every other renderer is a write. */
-const READ_OPS = new Set(["sessions handoffs", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
+const READ_OPS = new Set(["sessions handoffs", "sessions queue", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
 
 export function hasAgentTextRenderer(op: string): boolean {
   return Object.hasOwn(RENDERERS, op);
