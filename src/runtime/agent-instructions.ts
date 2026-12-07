@@ -286,7 +286,7 @@ export const CLAUDE_MANAGED_SETTINGS = {
  * expands the file's `@` imports, applies the project's excludes, reads the files when it starts the session (a later
  * turn of the same live process keeps what it read, as it keeps Ravi's append) and hands them to its subagents. Only the shape Ravi writes counts: AGENTS.md holds the instructions and
  * CLAUDE.md is the bridge that imports it, both regular files (no symlink) within Claude Code's size limit, and no
- * settings file Claude Code reads names `claudeMdExcludes` (it could leave AGENTS.md out). In any other case Ravi
+ * settings file Claude Code reads names `claudeMdExcludes` (it could leave AGENTS.md out) or `env` (it could switch the loading off). In any other case Ravi
  * keeps its copy: the instructions may arrive twice, never zero times.
  */
 export function claudeCodeLoadsWorkspaceInstructions(
@@ -321,8 +321,10 @@ export function claudeCodeLoadsWorkspaceInstructions(
     const raw = readPlainFile(settingsPath);
     if (raw === null) return false;
     try {
-      const parsed = JSON.parse(raw) as { claudeMdExcludes?: unknown };
-      if (parsed.claudeMdExcludes !== undefined) return false;
+      // `env` in settings reaches Claude Code without passing through the request's environment, where Ravi checks
+      // the switches that turn the loading off (`CLAUDE_CODE_SIMPLE` among them): keep Ravi's copy.
+      const parsed = JSON.parse(raw) as { claudeMdExcludes?: unknown; env?: unknown };
+      if (parsed.claudeMdExcludes !== undefined || parsed.env !== undefined) return false;
     } catch {
       // no-cause: settings Ravi cannot read may exclude anything; Ravi keeps its copy.
       return false;

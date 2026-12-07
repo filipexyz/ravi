@@ -1325,6 +1325,43 @@ describe("registered-only MCP loading", () => {
     );
   });
 
+  it("claims it for the environment a real request gets: prepareSession's env through buildRuntimeRequestEnv", async () => {
+    const { buildRuntimeRequestEnv } = await import("./runtime-request-context.js");
+    // A daemon started from a Claude Code session inherits CLAUDE* names; the production daemon carries none of those.
+    const inherited = Object.keys(process.env).filter((key) => key.startsWith("CLAUDE"));
+    const saved = Object.fromEntries(inherited.map((key) => [key, process.env[key]]));
+    for (const key of inherited) delete process.env[key];
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-claude-prepare-"));
+    try {
+      const provider = createClaudeRuntimeProvider();
+      const prepared = await provider.prepareSession?.({ agentId: "main", cwd });
+      // Ravi clears CLAUDECODE on every request: proved only with that empty value.
+      expect(prepared?.env).toMatchObject({ CLAUDECODE: "" });
+      const requestEnv = (providerEnv: Record<string, string>) =>
+        buildRuntimeRequestEnv({
+          raviEnv: {},
+          providerEnv,
+          runtimeCapabilities: provider.getCapabilities(),
+          runtimeProviderId: "claude",
+        });
+      const env = requestEnv({ ...prepared?.env, CLAUDE_CODE_OAUTH_TOKEN: "fixture" });
+      expect(claudeCodeReadsProjectInstructionsHere(env, "0.3.323")).toBe(true);
+      expect(claudeCodeReadsProjectInstructionsHere(requestEnv({ ...prepared?.env, CLAUDECODE: "1" }), "0.3.323")).toBe(
+        false,
+      );
+      expect(
+        claudeCodeReadsProjectInstructionsHere(requestEnv({ ...prepared?.env, CLAUDE_CODE_SIMPLE: "1" }), "0.3.323"),
+      ).toBe(false);
+      // The capability is that same function with the bundled package's version.
+      expect(provider.getCapabilities().systemPrompt.readsProjectInstructions?.(env)).toBe(
+        claudeCodeReadsProjectInstructionsHere(env),
+      );
+    } finally {
+      Object.assign(process.env, saved);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("claims it only for an environment whose every CLAUDE* variable was proved to keep the reading", () => {
     // What the daemon carries, what Ravi sets and what a credential brings: proved on the effective prompt.
     const proved = {

@@ -724,16 +724,22 @@ export const CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS: ReadonlyS
  * file as it is (07/12: effective prompt captured with each one set, CLAUDE_CONFIG_DIR naming a settings file that
  * excludes AGENTS.md). Claude Code reads hundreds of `CLAUDE_CODE_*` switches and some turn that loading off
  * (`CLAUDE_CODE_SIMPLE` and `CLAUDE_CODE_SAFE_MODE` did: zero copies), so any other one is no proof and Ravi keeps
- * its copy. These are the ones Ravi itself sets (file mentions off), the daemon carries, or a credential brings (OAuth
- * token, profile directory), so a credential rotated between turns cannot switch the reading off either.
+ * its copy. These are the ones Ravi itself sets (file mentions off, agent teams, `CLAUDECODE` cleared by
+ * `prepareSession`), the daemon carries, or a credential brings (OAuth token, profile directory), so a credential
+ * rotated between turns cannot switch the reading off either. A name maps to the values proved, or `"any"` when the
+ * capture varied it; `CLAUDECODE` was proved only empty, as `prepareSession` sends it.
  */
-export const CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS: ReadonlySet<string> = new Set([
-  "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
-  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-  "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_AGENT_SDK_VERSION",
-  "CLAUDE_CONFIG_DIR",
+export const CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS: ReadonlyMap<string, "any" | readonly string[]> = new Map<
+  string,
+  "any" | readonly string[]
+>([
+  ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "any"],
+  ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "any"],
+  ["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "any"],
+  ["CLAUDE_CODE_OAUTH_TOKEN", "any"],
+  ["CLAUDE_AGENT_SDK_VERSION", "any"],
+  ["CLAUDE_CONFIG_DIR", "any"],
+  ["CLAUDECODE", [""]],
 ]);
 
 /**
@@ -749,7 +755,8 @@ export function claudeCodeReadsProjectInstructionsHere(
   const queryEnv = applyClaudeRequiredPromptEnv({ ...env });
   for (const [key, value] of Object.entries(queryEnv)) {
     if (value === undefined || !key.startsWith("CLAUDE")) continue;
-    if (!CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS.has(key)) return false;
+    const proved = CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS.get(key);
+    if (proved === undefined || (proved !== "any" && !proved.includes(value))) return false;
   }
   return (
     nativePackageVersion !== null && CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS.has(nativePackageVersion)

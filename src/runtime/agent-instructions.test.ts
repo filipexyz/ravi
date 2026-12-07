@@ -255,6 +255,9 @@ describe("claudeCodeLoadsWorkspaceInstructions (one copy per call for Claude)", 
     for (const [file, body] of [
       ["settings.json", JSON.stringify({ claudeMdExcludes: ["**/AGENTS.md"] })],
       ["settings.local.json", JSON.stringify({ claudeMdExcludes: [] })],
+      // `env` in settings could switch the loading off without passing through the request's environment.
+      ["settings.json", JSON.stringify({ env: { CLAUDE_CODE_SIMPLE: "1" } })],
+      ["settings.local.json", JSON.stringify({ env: {} })],
       ["settings.json", "{not json"],
     ] as const) {
       const cwd = bridged();
