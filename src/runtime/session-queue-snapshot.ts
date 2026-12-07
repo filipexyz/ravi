@@ -27,6 +27,7 @@ export function routerKeyForName(name: string): string | null {
   try {
     return getSessionByName(name)?.sessionKey ?? null;
   } catch {
+    // no-cause: an unreadable session row only means this name is matched without its key
     return null;
   }
 }

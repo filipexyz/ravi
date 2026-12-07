@@ -139,11 +139,7 @@ export function readRetainedStartsForQueue(
     }
     listed = listRetainedStarts();
   } catch (error) {
-    return {
-      items: [],
-      truncated: false,
-      coverage: { status: "unavailable", error: error instanceof Error ? error.message : String(error) },
-    };
+    return { items: [], truncated: false, coverage: unavailableSource(error) };
   }
   const items: SessionQueueRetainedStart[] = [];
   for (const item of listed) {
@@ -198,10 +194,7 @@ export function readThreadWaitsForQueue(now: number): ThreadWaitsForQueue {
     }
     return { waits, coverage: { status: "ok", error: null } };
   } catch (error) {
-    return {
-      waits: [],
-      coverage: { status: "unavailable", error: error instanceof Error ? error.message : String(error) },
-    };
+    return { waits: [], coverage: unavailableSource(error) };
   }
 }
 
@@ -278,4 +271,9 @@ export function deriveQueueStatesForSessions(
     out.set(session.sessionName, deriveSessionQueueState(session.sessionName, index));
   }
   return out;
+}
+
+/** A durable source that could not be read: reported as unavailable with its cause, never as empty. */
+function unavailableSource(cause: unknown): { status: "unavailable"; error: string } {
+  return { status: "unavailable", error: cause instanceof Error ? cause.message : String(cause) };
 }

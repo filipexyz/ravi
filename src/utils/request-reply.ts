@@ -37,7 +37,8 @@ export async function requestReply<T = Record<string, unknown>>(
   const stream = nats.subscribe(replyTopic, { signal: controller.signal });
   const firstEvent = stream.next();
   // The subscription is aborted on exit; a pending first event then settles and must not go unhandled.
-  firstEvent.catch(() => {});
+  // no-cause: the caller awaits firstEvent below and receives its rejection there; this only marks it handled
+  firstEvent.catch((_unhandledHere) => {});
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
@@ -46,7 +47,8 @@ export async function requestReply<T = Record<string, unknown>>(
       timeoutMs,
     );
   });
-  deadline.catch(() => {});
+  // no-cause: the deadline is raced below, where its rejection reaches the caller
+  deadline.catch((_unhandledHere) => {});
 
   try {
     // Emit the request with the reply topic
@@ -65,6 +67,7 @@ export async function requestReply<T = Record<string, unknown>>(
   } finally {
     clearTimeout(timer);
     controller.abort();
-    void Promise.resolve(stream.return?.(undefined)).catch(() => {});
+    // no-cause: closing an aborted subscription can only fail after the answer was already decided
+    void Promise.resolve(stream.return?.(undefined)).catch((_closeFailure) => {});
   }
 }
