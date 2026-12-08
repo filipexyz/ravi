@@ -2061,11 +2061,59 @@ export const runtimeCredentialStatusReturnSchema = z
   })
   .passthrough();
 
+// One credential's account as the provider reports it (status --live).
+// A probe that could not read the provider carries `error`, never zero usage.
+export const runtimeCredentialLiveStatusReturnSchema = z
+  .object({
+    credentialId: z.string(),
+    label: z.string(),
+    provider: z.string(),
+    source: z.literal("provider-live"),
+    checkedAt: z.number(),
+    account: z.object({ type: z.string().nullable(), email: z.string().nullable() }).strict().nullable(),
+    plan: z.string().nullable(),
+    windows: z.array(
+      z
+        .object({
+          name: z.string(),
+          usedPercent: z.number().nullable(),
+          windowMinutes: z.number().nullable(),
+          resetAt: z.number().nullable(),
+        })
+        .strict(),
+    ),
+    usageAllowed: z.boolean().nullable(),
+    limitReached: z.string().nullable(),
+    credits: z
+      .object({ hasCredits: z.boolean(), unlimited: z.boolean(), balance: z.string().nullable() })
+      .strict()
+      .nullable(),
+    error: z
+      .object({
+        code: z.enum([
+          "unsupported",
+          "secret_unavailable",
+          "provider_rate_limited",
+          "provider_auth_rejected",
+          "provider_error",
+          "timeout",
+        ]),
+        message: z.string(),
+        retryable: z.boolean(),
+        retryAfterMs: z.number().nullable(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
 // status without an id returns the pool listing, while status <id> returns
 // one credential and its health. reset-health retains the single-item schema.
+// With --live either shape also carries `live`, one entry per credential read.
 export const runtimeCredentialsStatusReturnSchema = runtimeCredentialStatusReturnSchema
   .partial()
   .extend(runtimeCredentialsListReturnSchema.partial().shape)
+  .extend({ live: z.array(runtimeCredentialLiveStatusReturnSchema).optional() })
   .refine(
     (value) =>
       runtimeCredentialStatusReturnSchema.safeParse(value).success ||

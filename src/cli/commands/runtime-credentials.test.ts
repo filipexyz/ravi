@@ -91,6 +91,60 @@ describe("RuntimeCredentialsCommands", () => {
     expect(runtimeCredentialsStatusReturnSchema.safeParse({}).success).toBe(false);
     expect(runtimeCredentialsStatusReturnSchema.safeParse({ total: 0 }).success).toBe(false);
   });
+  it("adds the live provider view with --live and keeps the result inside the status schema", async () => {
+    const { getReturnsMetadata } = await import("../decorators.js");
+    const statusSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("status")!;
+    const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
+    // A Codex API-key credential and a disabled one: neither needs the network,
+    // the first answers "unsupported" and the disabled one is not probed at all.
+    const keyed = createRuntimeCredential({
+      runtimeProvider: "codex",
+      label: "Live fixture",
+      sourceKind: "env",
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "TEST_API_KEY",
+          secretRef: "env:TEST_API_KEY",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const disabled = createRuntimeCredential({
+      runtimeProvider: "grok",
+      label: "Disabled fixture",
+      enabled: false,
+      sourceKind: "env",
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "TEST_GROK_KEY",
+          secretRef: "env:TEST_GROK_KEY",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const commands = new RuntimeCredentialsCommands();
+    const listing = (await captureConsoleAsync(() => Promise.resolve(commands.status(undefined, true, true))))
+      .result as { live: Array<{ credentialId: string; error: { code: string } | null }> };
+    expect(statusSchema.safeParse(listing).success).toBe(true);
+    expect(listing.live.map((item) => [item.credentialId, item.error?.code])).toEqual([[keyed.id, "unsupported"]]);
+    expect(listing.live.some((item) => item.credentialId === disabled.id)).toBe(false);
+    const detail = (await captureConsoleAsync(() => Promise.resolve(commands.status(keyed.id, true, true)))).result as {
+      live: unknown[];
+      credential: unknown;
+    };
+    expect(statusSchema.safeParse(detail).success).toBe(true);
+    expect(detail.live).toHaveLength(1);
+    // Without --live the command stays synchronous and never adds the provider view.
+    const plain = captureConsole(() => commands.status(keyed.id, true)).result as Record<string, unknown>;
+    expect(plain instanceof Promise).toBe(false);
+    expect("live" in plain).toBe(false);
+  });
   it("adds and lists credential pools as redacted JSON", () => {
     const commands = new RuntimeCredentialsCommands();
     const added = captureConsole(() =>
