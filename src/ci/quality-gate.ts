@@ -355,6 +355,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/person-credential.test.ts",
     // A finishing session keeps its slot until its loop restarts the stashed recovery (pool reclaimer race).
     "src/runtime/recoverable-interrupt-slot-release.test.ts",
+    "src/runtime/clone-seed-effort.test.ts",
     // Agent runtime env: the provider spawn carries no daemon secret (allowlist, per-provider login).
     "src/runtime/agent-env-policy.test.ts",
     // Credential pool: the liveness probe, the select preview and a real turn ask the same question (derived upstream, secret checks).
@@ -486,6 +487,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-services.confined-files.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
     "src/runtime/assistant-transcript.test.ts",
+    // Runtime tree marks: a Bash call's leftovers end with the runtime that started them.
+    "src/runtime/runtime-tree.test.ts",
   ],
   "src/jobs/": [
     "src/jobs/jobs.test.ts",
@@ -494,6 +497,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // setsid, registro, exit code, kill) e o kill entregando desfecho.
     "src/jobs/detach.test.ts",
     "src/jobs/detach-wrapper.test.ts",
+    // Leftovers of a tool call: deadline, runtime end, holder proof, fate race, redacted record.
+    "src/jobs/detach-leftovers.test.ts",
   ],
   "src/watch/": [
     // Contrato: o que o connector declara suportado localmente é o que o poller
