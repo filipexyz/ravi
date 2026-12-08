@@ -74,13 +74,16 @@ export function isRetainedStartClaimed(itemId: string): boolean {
   return latestLocalInboxEventIsClaim(itemId, RETAINED_START_FENCE);
 }
 
+/** The listing reads at most this many open requests; a fuller inbox is reported as truncated. */
+export const RETAINED_START_LIST_LIMIT = 5000;
+
 /** Saved capacity refusals still open, oldest first. `resumableOnly` drops the ones already claimed. */
 export function listRetainedStarts(options: { resumableOnly?: boolean } = {}): LocalInboxItem[] {
   const items = listLocalInboxItemsBySourceType({
     sourceDomain: "system",
     sourceType: RETAINED_START_SOURCE_TYPE,
     statuses: options.resumableOnly ? RESUMABLE_STATUSES : OPEN_STATUSES,
-    limit: 5000,
+    limit: RETAINED_START_LIST_LIMIT,
   });
   return options.resumableOnly ? items.filter((item) => !isRetainedStartClaimed(item.id)) : items;
 }
@@ -215,7 +218,8 @@ function closeRetainedStart(
   });
 }
 
-function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
+/** The lane a saved request asks for: the pass blocks each lane separately. */
+export function promptLane(prompt: RuntimeLaunchPrompt): "background" | "interactive" {
   return classifyTurnProvenance({ prompt }).background === true ? "background" : "interactive";
 }
 

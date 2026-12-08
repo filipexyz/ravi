@@ -116580,6 +116580,999 @@ export const SessionsPruneReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `sessions.queue`. */
+export const SessionsQueueInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "session": {
+      "description": "Show only this session. Without it: the whole queue, with the current session (the one this command runs in) highlighted",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `sessions.queue`. */
+export const SessionsQueueReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "live": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "unavailable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        },
+        "retained": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "unavailable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        },
+        "waits": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "unavailable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "live",
+        "retained",
+        "waits"
+      ],
+      "type": "object"
+    },
+    "focus": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "activity": {
+              "enum": [
+                "running",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "activityDetail": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "starting",
+                    "turn",
+                    "tool",
+                    "compacting"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activitySince": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activityUnknownReason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "no_slot",
+                    "no_credential",
+                    "behind_own_turn",
+                    "ci",
+                    "review",
+                    "decision",
+                    "parent",
+                    "task"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "behindOwnTurn": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "noCredential": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "since": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "provider",
+                        "model"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendingStart": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lane": {
+                          "enum": [
+                            "interactive",
+                            "background"
+                          ],
+                          "type": "string"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lane",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "claimed": {
+                          "type": "number"
+                        },
+                        "closing": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "eligible": {
+                          "type": "number"
+                        },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "lane": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "interactive",
+                                "background"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "oldestSince": {
+                          "type": "number"
+                        },
+                        "position": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "eligible",
+                        "claimed",
+                        "closing",
+                        "lane",
+                        "oldestSince",
+                        "eligibleSince",
+                        "position",
+                        "ahead"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "saved",
+                "pendingStart",
+                "noCredential",
+                "behindOwnTurn"
+              ],
+              "type": "object"
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "enum": [
+                "explicit",
+                "current"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "running",
+                "queued",
+                "waiting",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "toolName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waiting": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "no_slot",
+                        "no_credential",
+                        "behind_own_turn",
+                        "ci",
+                        "review",
+                        "decision",
+                        "parent",
+                        "task"
+                      ],
+                      "type": "string"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "kind",
+                    "ref",
+                    "since"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionName",
+            "state",
+            "reason",
+            "since",
+            "activity",
+            "activityDetail",
+            "toolName",
+            "activitySince",
+            "activityUnknownReason",
+            "requests",
+            "waiting",
+            "text",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hiddenSessions": {
+      "type": "number"
+    },
+    "live": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "known": {
+          "type": "boolean"
+        },
+        "pool": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "active": {
+                  "type": "number"
+                },
+                "backgroundLimit": {
+                  "type": "number"
+                },
+                "interactiveReserved": {
+                  "type": "number"
+                },
+                "limit": {
+                  "type": "number"
+                },
+                "pendingStarts": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "active",
+                "limit",
+                "backgroundLimit",
+                "interactiveReserved",
+                "pendingStarts"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "known",
+        "error",
+        "pool"
+      ],
+      "type": "object"
+    },
+    "observedAt": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "readAt": {
+      "type": "number"
+    },
+    "retained": {
+      "additionalProperties": false,
+      "properties": {
+        "claimed": {
+          "type": "number"
+        },
+        "closing": {
+          "type": "number"
+        },
+        "eligible": {
+          "type": "number"
+        },
+        "open": {
+          "type": "number"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "open",
+        "eligible",
+        "claimed",
+        "closing",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "sessions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "enum": [
+              "running",
+              "idle",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "activityDetail": {
+            "anyOf": [
+              {
+                "enum": [
+                  "starting",
+                  "turn",
+                  "tool",
+                  "compacting"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "activitySince": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "activityUnknownReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_slot",
+                  "no_credential",
+                  "behind_own_turn",
+                  "ci",
+                  "review",
+                  "decision",
+                  "parent",
+                  "task"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requests": {
+            "additionalProperties": false,
+            "properties": {
+              "behindOwnTurn": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "count": {
+                        "type": "number"
+                      },
+                      "since": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "since"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "noCredential": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "model": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "provider": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "since": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "since",
+                      "provider",
+                      "model"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pendingStart": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lane": {
+                        "enum": [
+                          "interactive",
+                          "background"
+                        ],
+                        "type": "string"
+                      },
+                      "since": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "lane",
+                      "since"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "saved": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "ahead": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "claimed": {
+                        "type": "number"
+                      },
+                      "closing": {
+                        "type": "number"
+                      },
+                      "count": {
+                        "type": "number"
+                      },
+                      "eligible": {
+                        "type": "number"
+                      },
+                      "eligibleSince": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "lane": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "interactive",
+                              "background"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "oldestSince": {
+                        "type": "number"
+                      },
+                      "position": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "count",
+                      "eligible",
+                      "claimed",
+                      "closing",
+                      "lane",
+                      "oldestSince",
+                      "eligibleSince",
+                      "position",
+                      "ahead"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "saved",
+              "pendingStart",
+              "noCredential",
+              "behindOwnTurn"
+            ],
+            "type": "object"
+          },
+          "sessionName": {
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "running",
+              "queued",
+              "waiting",
+              "idle",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "toolName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "no_slot",
+                      "no_credential",
+                      "behind_own_turn",
+                      "ci",
+                      "review",
+                      "decision",
+                      "parent",
+                      "task"
+                    ],
+                    "type": "string"
+                  },
+                  "ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "since": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "reason",
+                  "kind",
+                  "ref",
+                  "since"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sessionName",
+          "state",
+          "reason",
+          "since",
+          "activity",
+          "activityDetail",
+          "toolName",
+          "activitySince",
+          "activityUnknownReason",
+          "requests",
+          "waiting",
+          "text"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "readAt",
+    "observedAt",
+    "live",
+    "coverage",
+    "retained",
+    "focus",
+    "sessions",
+    "hiddenSessions"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `sessions.read`. */
 export const SessionsReadInputSchema = {
   "additionalProperties": false,
@@ -120581,6 +121574,381 @@ export const SessionsThreadConfigureReturnSchema = {
         "pendingAnswerCount": {
           "type": "number"
         },
+        "queue": {
+          "additionalProperties": false,
+          "properties": {
+            "activity": {
+              "enum": [
+                "running",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "activityDetail": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "starting",
+                    "turn",
+                    "tool",
+                    "compacting"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activitySince": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activityUnknownReason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "no_slot",
+                    "no_credential",
+                    "behind_own_turn",
+                    "ci",
+                    "review",
+                    "decision",
+                    "parent",
+                    "task"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "behindOwnTurn": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "noCredential": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "since": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "provider",
+                        "model"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendingStart": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lane": {
+                          "enum": [
+                            "interactive",
+                            "background"
+                          ],
+                          "type": "string"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lane",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "claimed": {
+                          "type": "number"
+                        },
+                        "closing": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "eligible": {
+                          "type": "number"
+                        },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "lane": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "interactive",
+                                "background"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "oldestSince": {
+                          "type": "number"
+                        },
+                        "position": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "eligible",
+                        "claimed",
+                        "closing",
+                        "lane",
+                        "oldestSince",
+                        "eligibleSince",
+                        "position",
+                        "ahead"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "saved",
+                "pendingStart",
+                "noCredential",
+                "behindOwnTurn"
+              ],
+              "type": "object"
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "enum": [
+                "running",
+                "queued",
+                "waiting",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "toolName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waiting": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "no_slot",
+                        "no_credential",
+                        "behind_own_turn",
+                        "ci",
+                        "review",
+                        "decision",
+                        "parent",
+                        "task"
+                      ],
+                      "type": "string"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "kind",
+                    "ref",
+                    "since"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionName",
+            "state",
+            "reason",
+            "since",
+            "activity",
+            "activityDetail",
+            "toolName",
+            "activitySince",
+            "activityUnknownReason",
+            "requests",
+            "waiting",
+            "text"
+          ],
+          "type": "object"
+        },
         "requestId": {
           "type": "string"
         },
@@ -121146,6 +122514,381 @@ export const SessionsThreadSendReturnSchema = {
         "pendingAnswerCount": {
           "type": "number"
         },
+        "queue": {
+          "additionalProperties": false,
+          "properties": {
+            "activity": {
+              "enum": [
+                "running",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "activityDetail": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "starting",
+                    "turn",
+                    "tool",
+                    "compacting"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activitySince": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "activityUnknownReason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "no_slot",
+                    "no_credential",
+                    "behind_own_turn",
+                    "ci",
+                    "review",
+                    "decision",
+                    "parent",
+                    "task"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requests": {
+              "additionalProperties": false,
+              "properties": {
+                "behindOwnTurn": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "noCredential": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "provider": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "since": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "provider",
+                        "model"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pendingStart": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "lane": {
+                          "enum": [
+                            "interactive",
+                            "background"
+                          ],
+                          "type": "string"
+                        },
+                        "since": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lane",
+                        "since"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ahead": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "claimed": {
+                          "type": "number"
+                        },
+                        "closing": {
+                          "type": "number"
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "eligible": {
+                          "type": "number"
+                        },
+                        "eligibleSince": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "lane": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "interactive",
+                                "background"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "oldestSince": {
+                          "type": "number"
+                        },
+                        "position": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "eligible",
+                        "claimed",
+                        "closing",
+                        "lane",
+                        "oldestSince",
+                        "eligibleSince",
+                        "position",
+                        "ahead"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "saved",
+                "pendingStart",
+                "noCredential",
+                "behindOwnTurn"
+              ],
+              "type": "object"
+            },
+            "sessionName": {
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "state": {
+              "enum": [
+                "running",
+                "queued",
+                "waiting",
+                "idle",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "toolName": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "waiting": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        "no_slot",
+                        "no_credential",
+                        "behind_own_turn",
+                        "ci",
+                        "review",
+                        "decision",
+                        "parent",
+                        "task"
+                      ],
+                      "type": "string"
+                    },
+                    "ref": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "since": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason",
+                    "kind",
+                    "ref",
+                    "since"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionName",
+            "state",
+            "reason",
+            "since",
+            "activity",
+            "activityDetail",
+            "toolName",
+            "activitySince",
+            "activityUnknownReason",
+            "requests",
+            "waiting",
+            "text"
+          ],
+          "type": "object"
+        },
         "requestId": {
           "type": "string"
         },
@@ -121586,6 +123329,381 @@ export const SessionsThreadsReturnSchema = {
           },
           "pendingAnswerCount": {
             "type": "number"
+          },
+          "queue": {
+            "additionalProperties": false,
+            "properties": {
+              "activity": {
+                "enum": [
+                  "running",
+                  "idle",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "activityDetail": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "starting",
+                      "turn",
+                      "tool",
+                      "compacting"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "activitySince": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "activityUnknownReason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "no_slot",
+                      "no_credential",
+                      "behind_own_turn",
+                      "ci",
+                      "review",
+                      "decision",
+                      "parent",
+                      "task"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "requests": {
+                "additionalProperties": false,
+                "properties": {
+                  "behindOwnTurn": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "count": {
+                            "type": "number"
+                          },
+                          "since": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "since"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "noCredential": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "model": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "provider": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "since": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "since",
+                          "provider",
+                          "model"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "pendingStart": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "lane": {
+                            "enum": [
+                              "interactive",
+                              "background"
+                            ],
+                            "type": "string"
+                          },
+                          "since": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "lane",
+                          "since"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "saved": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "ahead": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "claimed": {
+                            "type": "number"
+                          },
+                          "closing": {
+                            "type": "number"
+                          },
+                          "count": {
+                            "type": "number"
+                          },
+                          "eligible": {
+                            "type": "number"
+                          },
+                          "eligibleSince": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "lane": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "interactive",
+                                  "background"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "oldestSince": {
+                            "type": "number"
+                          },
+                          "position": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "count",
+                          "eligible",
+                          "claimed",
+                          "closing",
+                          "lane",
+                          "oldestSince",
+                          "eligibleSince",
+                          "position",
+                          "ahead"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "saved",
+                  "pendingStart",
+                  "noCredential",
+                  "behindOwnTurn"
+                ],
+                "type": "object"
+              },
+              "sessionName": {
+                "type": "string"
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "running",
+                  "queued",
+                  "waiting",
+                  "idle",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "toolName": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "waiting": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "enum": [
+                          "no_slot",
+                          "no_credential",
+                          "behind_own_turn",
+                          "ci",
+                          "review",
+                          "decision",
+                          "parent",
+                          "task"
+                        ],
+                        "type": "string"
+                      },
+                      "ref": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "since": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "reason",
+                      "kind",
+                      "ref",
+                      "since"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sessionName",
+              "state",
+              "reason",
+              "since",
+              "activity",
+              "activityDetail",
+              "toolName",
+              "activitySince",
+              "activityUnknownReason",
+              "requests",
+              "waiting",
+              "text"
+            ],
+            "type": "object"
           },
           "requestId": {
             "type": "string"
