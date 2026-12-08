@@ -37,19 +37,28 @@ export function externalOpenCommand(
   return { command: "xdg-open", args: [href] };
 }
 
+/** What `openExternal` uses to start the opener; tests replace it. */
+export interface OpenExternalDeps {
+  spawn?: typeof spawn;
+  platform?: NodeJS.Platform;
+}
+
 /**
- * Open a page in the operator's browser, the same way `ravi login` does.
+ * Open a page in the operator's browser. Every opener in the CLI (`ravi login`,
+ * connectors, gmail approvals, MCP login) goes through here, so the link is
+ * checked by `safeExternalUrl` before any program starts.
  * Best effort: callers print the link first and ignore a failure.
  */
-export function openExternal(url: string): Promise<void> {
+export function openExternal(url: string, deps: OpenExternalDeps = {}): Promise<void> {
   let target: { command: string; args: string[] };
   try {
-    target = externalOpenCommand(url);
+    target = externalOpenCommand(url, deps.platform);
   } catch (error) {
     return Promise.reject(error);
   }
+  const start = deps.spawn ?? spawn;
   return new Promise((resolve, reject) => {
-    const child = spawn(target.command, target.args, { stdio: "ignore", detached: true });
+    const child = start(target.command, target.args, { stdio: "ignore", detached: true });
     child.on("error", reject);
     child.on("spawn", () => {
       child.unref();
