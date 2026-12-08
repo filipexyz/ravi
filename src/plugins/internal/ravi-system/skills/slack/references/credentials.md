@@ -38,6 +38,25 @@ precisa de `mutate:credentials.secrets:<target>`. O comando não concede permiss
 O alvo é fixo, o convite expira em dez minutos e aceita uma submissão. Destino já
 cadastrado exige rotação separada.
 
+## Adicionar credencial fora do Slack (WhatsApp e outros canais)
+
+Num turno que não é do Slack, o mesmo comando cria um link de uso único (10 min)
+para uma página privada do Console. A pessoa entra no Console com a conta ligada
+à conversa (`ravi link`) e digita o valor lá; a página cifra no navegador para
+esta instalação e o valor nunca passa pela conversa nem pelo agente. Só funciona
+em conversa privada com quem vai digitar; em grupo é recusado.
+
+```bash
+ravi credentials request connection:omie:convit-pedidos --reason "Ler pedidos do Omie" --label "Convit pedidos" --backend keychain --json --execute
+ravi credentials request-status connection:omie:convit-pedidos <requestId> --json
+```
+
+Mande o link na resposta; não peça o valor. Depois que a pessoa avisar, consulte
+`request-status` (só o mesmo turno de sessão que pediu enxerga o resultado).
+Recusas: `INTAKE_PRIVATE_CHAT_REQUIRED` (está num grupo),
+`INTAKE_RECIPIENT_UNLINKED` (rode `ravi link` nesta conversa),
+`INTAKE_LINK_UNAVAILABLE` (o Console ainda não oferece o pedido por link).
+
 O padrão é arquivo local privado (diretório 0700, arquivo 0600), funciona em
 Linux e macOS. `--backend keychain|vault` é opcional. Env continua limitado à
 allowlist, com escopo do host; uma conexão mantém as permissões de uso atuais.

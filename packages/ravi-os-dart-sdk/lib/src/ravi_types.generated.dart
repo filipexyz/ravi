@@ -12086,12 +12086,13 @@ class CredentialsRequestOptions {
 }
 
 class CredentialsRequestReturn {
-  const CredentialsRequestReturn({required this.delivery, required this.expiresAt, required this.requestId, required this.target});
+  const CredentialsRequestReturn({required this.delivery, required this.expiresAt, required this.requestId, required this.target, this.url});
 
   final String delivery;
   final double expiresAt;
   final String requestId;
   final String target;
+  final String? url;
 
   factory CredentialsRequestReturn.fromJson(Map<String, Object?> json) {
     return CredentialsRequestReturn(
@@ -12099,6 +12100,7 @@ class CredentialsRequestReturn {
       expiresAt: raviJsonAsDouble(json["expiresAt"]),
       requestId: raviJsonAsString(json["requestId"]),
       target: raviJsonAsString(json["target"]),
+      url: json["url"] == null ? null : raviJsonAsString(json["url"]),
     );
   }
 

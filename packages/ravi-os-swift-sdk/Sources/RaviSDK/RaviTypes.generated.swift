@@ -14356,12 +14356,14 @@ public struct CredentialsRequestReturn: Codable, Sendable {
   public var expiresAt: Double
   public var requestId: String
   public var target: String
+  public var url: String?
 
-  public init(delivery: String, expiresAt: Double, requestId: String, target: String) {
+  public init(delivery: String, expiresAt: Double, requestId: String, target: String, url: String? = nil) {
     self.delivery = delivery
     self.expiresAt = expiresAt
     self.requestId = requestId
     self.target = target
+    self.url = url
   }
 
   enum CodingKeys: String, CodingKey {
@@ -14369,6 +14371,7 @@ public struct CredentialsRequestReturn: Codable, Sendable {
     case expiresAt = "expiresAt"
     case requestId = "requestId"
     case target = "target"
+    case url = "url"
   }
 }
 

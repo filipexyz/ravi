@@ -196,6 +196,7 @@ export async function openLinkIntake(
       expiresAt: new Date(request.expiresAt).toISOString(),
     });
   } catch (error) {
+    // no-cause: a Console 404 only says it has no credential intake; its body is not forwarded to the agent.
     rmSync(keyPath, { force: true });
     if (error instanceof IntakeError) throw error;
     if (error instanceof CloudAuthError && (error.code === "NOT_FOUND" || error.status === 404)) {

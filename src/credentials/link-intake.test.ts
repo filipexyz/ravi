@@ -5,6 +5,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { closeCredentialsDb } from "./store.js";
 import {
   claimIntakeRequest,
+  claimLinkIntakeRequest,
   createIntakeRequest,
   getIntakeRequest,
   IntakeError,
@@ -159,6 +160,14 @@ describe("link credential intake", () => {
         viewId: "V1",
       }),
     ).toThrow("INTAKE_BINDING_MISMATCH");
+  });
+
+  it("only the recipient contact can claim a link request, and only once", () => {
+    const request = createIntakeRequest(linkMetadata());
+    expect(() => claimLinkIntakeRequest(request.id, "contact_someone_else")).toThrow("INTAKE_BINDING_MISMATCH");
+    expect(() => claimLinkIntakeRequest(request.id, "")).toThrow("INTAKE_BINDING_MISMATCH");
+    expect(claimLinkIntakeRequest(request.id, RECIPIENT).status).toBe("pending");
+    expect(() => claimLinkIntakeRequest(request.id, RECIPIENT)).toThrow("INTAKE_ALREADY_USED");
   });
 
   it("decrypts what the browser sealed and stores it once, as the store expects", async () => {

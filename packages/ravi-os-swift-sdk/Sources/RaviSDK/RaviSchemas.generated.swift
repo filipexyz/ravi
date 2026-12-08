@@ -68461,7 +68461,10 @@ public enum RaviSchemas {
     "additionalProperties": false,
     "properties": {
       "delivery": {
-        "const": "ephemeral",
+        "enum": [
+          "ephemeral",
+          "link"
+        ],
         "type": "string"
       },
       "expiresAt": {
@@ -68471,6 +68474,9 @@ public enum RaviSchemas {
         "type": "string"
       },
       "target": {
+        "type": "string"
+      },
+      "url": {
         "type": "string"
       }
     },
@@ -68493,7 +68499,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "target": {
-        "description": "remote:<destination>:<KEY>",
+        "description": "The request target: remote:<destination>:<KEY>, or any target of a link request",
         "type": "string"
       }
     },

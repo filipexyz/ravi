@@ -12520,10 +12520,11 @@ export type CredentialsRequestInput = {
 
 /** Return shape for `credentials.request`. */
 export type CredentialsRequestReturn = {
-  delivery: "ephemeral";
+  delivery: "ephemeral" | "link";
   expiresAt: number;
   requestId: string;
   target: string;
+  url?: string;
 };
 
 /** Input shape for `credentials.request-status`. */
