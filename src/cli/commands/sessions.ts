@@ -13,6 +13,7 @@ import { logger } from "../../utils/logger.js";
 import "reflect-metadata";
 import {
   isBridgeSessionTarget,
+  isListableSessionRef,
   listSessions,
   getSessionsByAgent,
   getSession,
@@ -207,6 +208,20 @@ import {
   summarizeSlackThread,
 } from "../../channels/slack/thread-lifecycle.js";
 import { THREAD_WAIT_KINDS } from "../../threads/wait.js";
+import {
+  deriveQueueStatesForSessions,
+  readRetainedStartsForQueue,
+  readSessionQueue,
+  requestSessionQueueLiveSnapshot,
+} from "../../runtime/session-queue-read.js";
+import {
+  deriveSessionQueueState,
+  describeSessionQueueState,
+  indexSessionQueueSources,
+  isQuietSessionQueueState,
+  sortSessionQueueStates,
+  type SessionQueueState,
+} from "../../runtime/session-queue-state.js";
 import { resolveSlackThreadRequester } from "../../channels/slack/thread-requester.js";
 import {
   closeChildRun,
@@ -794,6 +809,56 @@ export const sessionCreateThreadReturnSchema = z
     }),
   })
   .strict();
+const sessionQueueLaneSchema = z.enum(["interactive", "background"]);
+const sessionQueueStateSchema = z
+  .object({
+    sessionName: z.string(),
+    state: z.enum(["running", "queued", "waiting", "idle", "unknown"]),
+    reason: z
+      .enum(["no_slot", "no_credential", "behind_own_turn", "ci", "review", "decision", "parent", "task"])
+      .nullable(),
+    since: z.number().nullable(),
+    activity: z.enum(["running", "idle", "unknown"]),
+    activityDetail: z.enum(["starting", "turn", "tool", "compacting"]).nullable(),
+    toolName: z.string().nullable(),
+    activitySince: z.number().nullable(),
+    activityUnknownReason: z.string().nullable(),
+    requests: z
+      .object({
+        saved: z
+          .object({
+            count: z.number(),
+            eligible: z.number(),
+            claimed: z.number(),
+            closing: z.number(),
+            lane: sessionQueueLaneSchema.nullable(),
+            oldestSince: z.number(),
+            eligibleSince: z.number().nullable(),
+            position: z.number().nullable(),
+            ahead: z.number().nullable(),
+          })
+          .strict()
+          .nullable(),
+        pendingStart: z.object({ lane: sessionQueueLaneSchema, since: z.number().nullable() }).strict().nullable(),
+        noCredential: z
+          .object({ since: z.number(), provider: z.string().nullable(), model: z.string().nullable() })
+          .strict()
+          .nullable(),
+        behindOwnTurn: z.object({ count: z.number(), since: z.number().nullable() }).strict().nullable(),
+      })
+      .strict(),
+    waiting: z
+      .object({
+        reason: z.enum(["no_slot", "no_credential", "behind_own_turn", "ci", "review", "decision", "parent", "task"]),
+        kind: z.string(),
+        ref: z.string().nullable(),
+        since: z.number().nullable(),
+      })
+      .strict()
+      .nullable(),
+    text: z.string(),
+  })
+  .strict();
 const slackThreadSummarySchema = z
   .object({
     turnHealth: z
@@ -857,6 +922,53 @@ const slackThreadSummarySchema = z
       .strict()
       .nullable()
       .optional(),
+    // `ravi sessions threads` only: the child session's queue state (running, queued, waiting, idle).
+    queue: sessionQueueStateSchema.optional(),
+  })
+  .strict();
+export const sessionQueueReturnSchema = z
+  .object({
+    readAt: z.number(),
+    // When the runtime host took the live snapshot; null when it did not answer.
+    observedAt: z.number().nullable(),
+    live: z
+      .object({
+        known: z.boolean(),
+        error: z.string().nullable(),
+        pool: z
+          .object({
+            active: z.number(),
+            limit: z.number(),
+            backgroundLimit: z.number(),
+            interactiveReserved: z.number(),
+            pendingStarts: z.number(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    coverage: z
+      .object({
+        live: z.object({ status: z.enum(["ok", "unavailable"]), error: z.string().nullable() }).strict(),
+        retained: z.object({ status: z.enum(["ok", "unavailable"]), error: z.string().nullable() }).strict(),
+        waits: z.object({ status: z.enum(["ok", "unavailable"]), error: z.string().nullable() }).strict(),
+      })
+      .strict(),
+    retained: z
+      .object({
+        open: z.number(),
+        eligible: z.number(),
+        claimed: z.number(),
+        closing: z.number(),
+        truncated: z.boolean(),
+      })
+      .strict(),
+    focus: sessionQueueStateSchema
+      .extend({ source: z.enum(["explicit", "current"]) })
+      .strict()
+      .nullable(),
+    sessions: z.array(sessionQueueStateSchema),
+    hiddenSessions: z.number(),
   })
   .strict();
 export const sessionThreadsReturnSchema = z
@@ -1115,6 +1227,16 @@ const automationRunReportReturnSchema = z
 
 export const sessionCloseThreadReturnSchema = z.union([slackThreadCloseReturnSchema, automationRunCloseReturnSchema]);
 export const sessionReportReturnSchema = z.union([slackThreadReportReturnSchema, automationRunReportReturnSchema]);
+
+/** The child name stored on a thread still names the child key (session-targets view, so bridge rows never match). */
+function childNameMatchesKey(childSessionKey: string, childSessionName: string): boolean {
+  const stored = getSession(childSessionKey);
+  return Boolean(stored && (stored.name ?? stored.sessionKey) === childSessionName);
+}
+
+function queueStatePayload(state: SessionQueueState, now: number) {
+  return { ...state, text: describeSessionQueueState(state, now) };
+}
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -9078,6 +9200,149 @@ export class SessionCommands {
   }
 
   @Command({
+    name: "queue",
+    description:
+      "Show the runtime pool and every session that is running, queued (no slot, no credential, behind its own turn) or waiting (CI, review, decision, parent). Read-only",
+  })
+  @CommandAccess({
+    kind: "read",
+    resource: "sessions",
+    action: "queue",
+    risk: "low",
+  })
+  async queue(
+    @Arg("session", {
+      description:
+        "Show only this session. Without it: the whole queue, with the current session (the one this command runs in) highlighted",
+      required: false,
+    })
+    sessionRef?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" })
+    asJson?: boolean,
+  ) {
+    // An explicit session must exist and be visible (generic not-found otherwise); without one, the
+    // current session is only highlighted, never required: the whole queue is still shown.
+    // A missing session and one the caller may not read get the same typed answer (no enumeration).
+    let explicit: SessionEntry | null = null;
+    if (sessionRef?.trim()) {
+      const ref = sessionRef.trim();
+      const found = resolveSession(ref) ?? findSessionByChatId(ref);
+      const queueScope = getScopeContext();
+      if (
+        !found ||
+        !isListableSessionRef(found.name ?? found.sessionKey) ||
+        (isScopeEnforced(queueScope) && !canAccessSession(queueScope, found.name ?? found.sessionKey))
+      ) {
+        failSessionNotFound("sessions queue", ref, asJson);
+      }
+      explicit = found;
+    }
+    const currentRef = explicit ? null : resolveCurrentSessionRef();
+    const current = currentRef ? resolveSession(currentRef) : null;
+    const focusSession = explicit ?? current;
+    const focusName = focusSession ? (focusSession.name ?? focusSession.sessionKey) : null;
+    const read = await readSessionQueue();
+    // Private bridge conversations are not listed, for any caller, and are not counted as hidden:
+    // the same rule as `sessions list` (session-targets).
+    const result = { ...read, states: read.states.filter((state) => isListableSessionRef(state.sessionName)) };
+    const scopeCtx = getScopeContext();
+    const enforced = isScopeEnforced(scopeCtx);
+    // A caller sees only the sessions it may read; the pool numbers are aggregate.
+    const visible = sortSessionQueueStates(
+      result.states.filter((state) => !enforced || canAccessSession(scopeCtx, state.sessionName)),
+    ).filter((state) => !isQuietSessionQueueState(state));
+    const hiddenSessions = enforced
+      ? result.states.filter(
+          (state) => !isQuietSessionQueueState(state) && !canAccessSession(scopeCtx, state.sessionName),
+        ).length
+      : 0;
+    const focusState = focusName
+      ? (result.states.find((state) => state.sessionName === focusName) ??
+        // In no source: derived from an empty view of it (idle when the host answered, unknown when not).
+        deriveSessionQueueState(
+          focusName,
+          indexSessionQueueSources({ live: result.live, liveError: result.liveError, retained: [], threadWaits: [] }),
+        ))
+      : null;
+    const payload = {
+      readAt: result.readAt,
+      observedAt: result.observedAt,
+      live: {
+        known: result.live !== null,
+        error: result.liveError,
+        pool: result.live?.pool ?? null,
+      },
+      retained: result.retained,
+      // Which sources answered: an unavailable source is not an empty queue.
+      coverage: {
+        live: { status: result.live ? ("ok" as const) : ("unavailable" as const), error: result.liveError },
+        retained: result.coverage.retained,
+        waits: result.coverage.waits,
+      },
+      // `explicit`: the session asked for; `current`: the session this command runs in; null without either.
+      focus: focusState
+        ? {
+            source: explicit ? ("explicit" as const) : ("current" as const),
+            ...queueStatePayload(focusState, result.readAt),
+          }
+        : null,
+      sessions: explicit ? [] : visible.map((state) => queueStatePayload(state, result.readAt)),
+      hiddenSessions: explicit ? 0 : hiddenSessions,
+    };
+    if (asJson) {
+      printJson(payload);
+      return payload;
+    }
+    const pool = result.live?.pool;
+    // The same count as the agent text: distinct sessions this caller sees (the list and the focus).
+    const running = new Set(
+      [...visible, ...(focusState ? [focusState] : [])]
+        .filter((state) => state.activity === "running")
+        .map((state) => state.sessionName),
+    ).size;
+    if (pool) {
+      console.log(
+        `pool (observed ${new Date(result.observedAt ?? result.readAt).toISOString().slice(11, 19)}Z): ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} visible running; background limit ${pool.backgroundLimit}, ${pool.interactiveReserved} reserved for people`,
+      );
+    } else {
+      console.log(
+        `live state unknown: ${result.liveError ?? "no answer from the runtime host"}. Shown: saved requests and thread waits only; activity, credential holds and messages behind a turn are unknown`,
+      );
+    }
+    const retained = result.retained;
+    console.log(
+      `saved requests (no_slot): ${retained.eligible} eligible for the next resume pass, ${retained.claimed} being resumed or uncertain, ${retained.closing} closing${retained.truncated ? "; the listing hit its limit, more exist" : ""}`,
+    );
+    const unavailable = [
+      result.live ? null : "live runtime state",
+      result.coverage.retained.status === "ok" ? null : "saved requests",
+      result.coverage.waits.status === "ok" ? null : "thread waits",
+    ].filter((name): name is string => name !== null);
+    if (explicit && focusState) {
+      // An unavailable source is said before the state, so a zero from it never reads as confirmed.
+      if (unavailable.length > 0) console.log(`incomplete: ${unavailable.join(", ")} unavailable`);
+      console.log(`${focusState.sessionName}: ${describeSessionQueueState(focusState, result.readAt)}`);
+      return payload;
+    }
+    if (focusState) {
+      console.log(`this session (${focusState.sessionName}): ${describeSessionQueueState(focusState, result.readAt)}`);
+    }
+    if (visible.length === 0) {
+      console.log(
+        `no ${enforced ? "visible " : ""}session is running, has a request waiting or waits on someone${unavailable.length ? ` in the sources that answered (unavailable: ${unavailable.join(", ")})` : ""}`,
+      );
+    } else if (unavailable.length > 0) {
+      console.log(`incomplete: ${unavailable.join(", ")} unavailable`);
+    }
+    for (const state of visible) {
+      const marker = state.sessionName === focusName ? "* " : "  ";
+      console.log(`${marker}${state.sessionName}: ${describeSessionQueueState(state, result.readAt)}`);
+    }
+    if (hiddenSessions > 0) console.log(`  (${hiddenSessions} more not visible to this context)`);
+    return payload;
+  }
+
+  @Command({
     name: "threads",
     description: "List the Slack threads this session opened or owns",
   })
@@ -9087,7 +9352,7 @@ export class SessionCommands {
     action: "threads",
     risk: "low",
   })
-  threads(
+  async threads(
     @Option({ flags: "--all", description: "Include closed threads" })
     includeClosed?: boolean,
     @Option({
@@ -9108,20 +9373,66 @@ export class SessionCommands {
     const session = this.resolveTarget(target);
     if (!session) return;
     const listed = listSlackThreadsForSession(session, { includeClosed: Boolean(includeClosed) });
+    const threadScope = getScopeContext();
+    const threadScopeEnforced = isScopeEnforced(threadScope);
+    // The live activity of a child is shown only when the caller may read that child, and never for a
+    // private bridge conversation.
+    const openThreads = listed.threads.filter(
+      (thread) =>
+        thread.status === "open" &&
+        thread.childSessionName &&
+        thread.childSessionKey &&
+        !thread.childSessionMissing &&
+        // The stored child name must still belong to the stored child key: a reused name never lends this
+        // thread another session's live activity.
+        childNameMatchesKey(thread.childSessionKey, thread.childSessionName) &&
+        isListableSessionRef(thread.childSessionName) &&
+        isListableSessionRef(thread.childSessionKey) &&
+        (!threadScopeEnforced || canAccessSession(threadScope, thread.childSessionName)),
+    );
+    let queueByRequest = new Map<string, ReturnType<typeof queueStatePayload>>();
+    if (openThreads.length > 0) {
+      const live = await requestSessionQueueLiveSnapshot();
+      const now = Date.now();
+      const states = deriveQueueStatesForSessions(
+        openThreads.map((thread) => ({
+          sessionName: thread.childSessionName as string,
+          wait: thread.wait
+            ? {
+                sessionName: thread.childSessionName as string,
+                kind: thread.wait.kind,
+                ref: thread.wait.ref,
+                since: thread.wait.since,
+              }
+            : null,
+        })),
+        live,
+        readRetainedStartsForQueue(),
+      );
+      queueByRequest = new Map(
+        openThreads.flatMap((thread) => {
+          const state = states.get(thread.childSessionName as string);
+          return state ? [[thread.requestId, queueStatePayload(state, now)] as const] : [];
+        }),
+      );
+    }
     const payload = {
       parentSession: {
         sessionKey: listed.parentSessionKey,
         sessionName: listed.parentSessionName,
       },
       includeClosed: Boolean(includeClosed),
-      threads: listed.threads,
+      threads: listed.threads.map((thread) => {
+        const queue = queueByRequest.get(thread.requestId);
+        return queue ? { ...thread, queue } : thread;
+      }),
     };
     if (asJson) printJson(payload);
     else if (listed.threads.length === 0) {
       console.log(`No ${includeClosed ? "" : "open "}Slack threads for ${listed.parentSessionName}`);
     } else {
       console.log(`Slack threads for ${listed.parentSessionName}:`);
-      for (const thread of listed.threads) {
+      for (const thread of payload.threads) {
         const name = thread.childSessionName ?? thread.requestId;
         const title = thread.title ? ` — ${thread.title}` : "";
         const pending = thread.parentReturn.pending ? " (return pending)" : "";
@@ -9140,8 +9451,10 @@ export class SessionCommands {
         const runtime = [thread.runtime.provider, thread.runtime.model, thread.runtime.effort]
           .filter((value): value is string => Boolean(value))
           .join(" · ");
+        const queued = (thread as { queue?: { text: string } }).queue;
+        const queue = queued ? ` [${queued.text}]` : "";
         console.log(
-          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}`,
+          `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
         );
       }
     }
@@ -10542,6 +10855,7 @@ declareCommandReturns(SessionCommands, {
   threadConfigure: sessionThreadConfigureReturnSchema,
   threadSend: sessionThreadSendReturnSchema,
   threads: sessionThreadsReturnSchema,
+  queue: sessionQueueReturnSchema,
   trace: commandEnvelopeReturnSchema,
   update: sessionRuntimeUpdateReturnSchema,
   visibility: commandEnvelopeReturnSchema,
