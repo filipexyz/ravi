@@ -16,10 +16,6 @@ import {
 import { bootstrapCapabilitiesFor } from "../permissions/runtime-bootstrap-provider.js";
 import { breakGlassDeniesForContact, withholdFromTurn } from "../permissions/actor-break-glass.js";
 import { canWithCapabilities } from "../permissions/provider-runtime.js";
-import {
-  WORKSPACE_INSTRUCTION_DIR_SEGMENTS,
-  WORKSPACE_INSTRUCTION_FILE_NAMES,
-} from "../runtime/workspace-instruction-files.js";
 
 // A person's turn in an agent that holds only the bootstrap floor (no break-glass), as
 // turn-power builds it: the floor plus the denies for what the person does not hold.
@@ -361,9 +357,10 @@ describe("a confined person's file tools write only in the session workspace", (
     ["a held relay", { relayNarrowing: true }],
     ["held below the agent", { actorBreakGlassWithheld: ["use:tool:Bash"] }],
   ] as const) {
-    test(`${who}: a write outside the workspace is refused, inside allowed`, async () => {
+    test(`${who}: writes only in the session's scratch directory, nowhere else (the workspace included)`, async () => {
+      expect(await writeDecision(metadata, join(sessionTempRoot(CONFINED_SESSION_KEY)!, "draft.txt"))).toBe("allow");
       expect(await writeDecision(metadata, outsideWrite())).toBe("deny");
-      expect(await writeDecision(metadata, join(workspace, "out.txt"))).toBe("allow");
+      expect(await writeDecision(metadata, join(workspace, "out.txt"))).toBe("deny");
     });
   }
 
@@ -388,35 +385,31 @@ describe("a confined person's file tools write only in the session workspace", (
     expect(await toolDecision({}, "SendMessage", { to: "main", message: "hi" })).toBe("allow");
   });
 
-  test("a confined person writes in the session's own temp directory and in no other agent instruction file", async () => {
+  test("a confined person writes no file of the workspace: whatever a later turn may read, by any name", async () => {
     const own = sessionTempRoot(CONFINED_SESSION_KEY)!;
     for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
-      expect(await writeDecision(metadata, join(own, "draft.txt"))).toBe("allow");
-      // Every later turn of the agent, the operator's included, reads these as instructions, rules, memory or skills:
-      // each name the runtimes load, at the root and nested, and each folder they load from.
-      const names = [
-        // Named here so that dropping one from the shared list fails this test.
+      expect(await writeDecision(metadata, join(own, "report", "out.md"))).toBe("allow");
+      // Instructions, rules, memory, skills, commands, the heartbeat list, spec prompts, and names nobody listed.
+      for (const name of [
         "AGENTS.md",
         "AGENTS.override.md",
         "CLAUDE.md",
-        "CLAUDE.local.md",
         "MEMORY.md",
+        "HEARTBEAT.md",
+        "SPEC_INSTRUCTIONS.md",
         ".ravi/rules/team.md",
-        ".claude/rules/team.md",
+        ".ravi/commands/deploy.md",
         ".agents/skills/deploy/SKILL.md",
-        // And whatever else the list holds.
-        ...WORKSPACE_INSTRUCTION_FILE_NAMES,
-        ...WORKSPACE_INSTRUCTION_FILE_NAMES.map((name) => `sub/${name}`),
-        "claude.local.md",
-        ...WORKSPACE_INSTRUCTION_DIR_SEGMENTS.map((dir) => `${dir.join("/")}/x/SKILL.md`),
-        ".ravi/rules/imported/claude/project/testing.md",
-      ];
-      for (const name of names) {
+        "TASKS.md",
+        "notes/any-name.txt",
+        "linked-notes.md",
+      ]) {
         expect(await writeDecision(metadata, join(workspace, name)), name).toBe("deny");
       }
-      // A link in the workspace that points to an instruction file is refused too.
-      expect(await writeDecision(metadata, join(workspace, "linked-notes.md"))).toBe("deny");
+      // Climbing out of the scratch directory is outside it.
+      expect(await writeDecision(metadata, join(own, "..", "..", "escape.md"))).toBe("deny");
     }
+    // The agent's own turn writes in its workspace as before.
     expect(await writeDecision({}, join(workspace, "AGENTS.md"))).toBe("allow");
   });
 

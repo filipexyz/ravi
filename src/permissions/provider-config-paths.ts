@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { normalizeRuntimeBuiltinToolName } from "../cli/tool-registry.js";
@@ -7,10 +7,6 @@ import type { CapabilityContextLike } from "./capability-context.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { canWithCapabilityContext } from "./provider-runtime.js";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
-import {
-  WORKSPACE_INSTRUCTION_DIR_SEGMENTS,
-  WORKSPACE_INSTRUCTION_FILE_NAMES,
-} from "../runtime/workspace-instruction-files.js";
 
 /**
  * Runtime providers load their own settings from these places (Claude Code's
@@ -68,23 +64,6 @@ export function physicalPathForPermissionCheck(path: string, cwd = process.cwd()
     current = next;
   }
   return current;
-}
-
-const INSTRUCTION_FILE_NAMES = new Set(WORKSPACE_INSTRUCTION_FILE_NAMES.map((name) => name.toLowerCase()));
-
-/** Whether a path (as written or after following links) is one the runtimes load as instructions in later turns. */
-function isAgentInstructionFile(path: string, cwd?: string): boolean {
-  if (!path) return false;
-  const physical = physicalPathForPermissionCheck(path.replace(/^~(?=\/|$)/, homedir()), cwd);
-  return [path, ...(physical ? [physical] : [])].some((candidate) => namesInstructionFile(candidate));
-}
-
-function namesInstructionFile(path: string): boolean {
-  if (INSTRUCTION_FILE_NAMES.has(basename(path).toLowerCase())) return true;
-  const segments = path.toLowerCase().split(/[\\/]+/);
-  return WORKSPACE_INSTRUCTION_DIR_SEGMENTS.some((dir) =>
-    segments.some((_, at) => dir.every((part, offset) => segments[at + offset] === part.toLowerCase())),
-  );
 }
 
 export function isProviderConfigPath(path: string, cwd?: string): boolean {
@@ -442,26 +421,25 @@ export function providerConfigWriteDenial(input: {
   targets: string[];
   cwd?: string;
   /**
-   * A person confined to the session workspace (the confined predicate of `source/hold.ts`): file writes become an allowlist, the
-   * same as reads: the session workspace and the session's own temp directory, never the shared temp directory
-   * (other sessions and the operator read what lands there). Operator config (`~/.ravi/.env`, the installed bundle,
-   * shell rc, launch agents) turns into code at the next boot, which is what `execute:executable:*` guards.
+   * A person confined to the session workspace (the confined predicate of `source/hold.ts`): writes become a single
+   * allowlist entry, the session's scratch directory (`sessionTempRoot`). Nothing else, the workspace included: the
+   * runtime and the agent read files of the workspace in later turns (instructions, rules, memory, skills, commands,
+   * the heartbeat list, anything an agent decides to read), so no file there is the person's to write. Operator config
+   * (`~/.ravi/.env`, the installed bundle, shell rc, launch agents) turns into code at the next boot, which is what
+   * `execute:executable:*` guards.
    */
-  restrictToWorkspace?: boolean;
-  /** The temp directory of the session the turn was issued for (`sessionTempRoot`). */
+  confined?: boolean;
+  /** The scratch directory of the session the turn was issued for (`sessionTempRoot`). */
   sessionTempRoot?: string | null;
 }): string | undefined {
   const breakGlass = input.can("admin", "system", "*") || input.can("execute", "executable", "*");
-  if (input.restrictToWorkspace && !breakGlass) {
-    const outside = input.targets.filter(
-      (target) => !isWorkspaceOrSessionTempPath(target, input.cwd, input.sessionTempRoot),
-    );
-    if (outside.length > 0) {
-      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write outside the session workspace for the person who asked (${outside.join(", ")}); writing there needs execute:executable:* or admin:system:*. The shared temp directory is not writable either: put the file in the session workspace${input.sessionTempRoot ? ` or ${input.sessionTempRoot}` : ""}`;
-    }
-    const instructions = input.targets.filter((target) => isAgentInstructionFile(target, input.cwd));
-    if (instructions.length > 0) {
-      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write the agent's instruction, rule, memory or skill files for the person who asked (${instructions.join(", ")}): every later turn of the agent, the operator's included, reads them as instructions`;
+  if (input.confined && !breakGlass) {
+    const refused = input.targets.filter((target) => !isSessionScratchPath(target, input.cwd, input.sessionTempRoot));
+    if (refused.length > 0) {
+      const scratch = input.sessionTempRoot
+        ? `the session's scratch directory, ${input.sessionTempRoot}`
+        : "the session's scratch directory (none here: the turn names no session)";
+      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write ${refused.join(", ")} for the person who asked: a confined person writes only in ${scratch}, which no later turn loads; writing anywhere else, the workspace included, needs execute:executable:* or admin:system:*`;
     }
   }
   const appTargets = input.targets.filter((target) => isAppStatePath(target, input.cwd));
@@ -526,6 +504,16 @@ export function providerFileReadDenial(input: {
  * The per-session temp directory a held turn may read: `<tmpdir>/ravi-session-<hash of the session key>`. The name is
  * derived from the authenticated session, never from anything the caller declares.
  */
+/**
+ * Creates the session's scratch directory (private to the user) for a confined turn, so the one place that person may
+ * write exists before their first write. Returns it, or null when the turn names no session.
+ */
+export function ensureSessionScratchDir(sessionKey: string | undefined | null): string | null {
+  const scratch = sessionTempRoot(sessionKey);
+  if (scratch) mkdirSync(scratch, { recursive: true, mode: 0o700 });
+  return scratch;
+}
+
 export function sessionTempRoot(sessionKey: string | undefined | null): string | null {
   if (!sessionKey) return null;
   const base = physicalPathForPermissionCheck(tmpdir());
@@ -610,6 +598,17 @@ export function isHardlinkedFile(path: string): boolean {
     // A file that does not exist yet has no other name; an unreadable one fails closed.
     return code !== "ENOENT" && code !== "ENOTDIR";
   }
+}
+
+/** The physical target is inside the session's scratch directory (symlinks followed; hardlinks and protected roots never). */
+function isSessionScratchPath(target: string, cwd?: string, scratch?: string | null): boolean {
+  if (!target || !scratch) return false;
+  const resolved = physicalPathForPermissionCheck(target.replace(/^~(?=\/|$)/, homedir()), cwd);
+  if (!resolved) return false;
+  const physical = canonicalCase(resolved);
+  if (isHardlinkedFile(physical)) return false;
+  if (alwaysDeniedRoots().some((root) => isUnder(physical, root))) return false;
+  return isUnder(physical, scratch);
 }
 
 /** The physical target is inside the session workspace or the session's own temp directory (symlinks followed). */

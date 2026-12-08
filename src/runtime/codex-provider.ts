@@ -311,6 +311,18 @@ export function confinedCodexToolConfig(env: Record<string, string | undefined> 
 }
 
 /**
+ * Why Codex's `apply_patch` is refused for a person confined to the session workspace, or null. Codex's file-change
+ * approval names no path (`FileChangeRequestApprovalParams`: thread, turn, item id, reason), so the host cannot check
+ * where it writes: the confined person changes no file through it. They write in the session's scratch directory only,
+ * which no Codex tool reaches without a path the host can check.
+ */
+export function confinedCodexFileChangeDenial(env: Record<string, string | undefined> | undefined): string | null {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1"
+    ? "Permissão negada: o turno de quem pediu não altera arquivos pelo apply_patch do Codex, porque o pedido não diz quais arquivos muda; quem pediu não escreve no workspace."
+    : null;
+}
+
+/**
  * Whether this codex turn runs in the contact sandbox. Only a held turn (a person below the agent) of
  * an agent whose `contactSandbox` is explicitly "restricted" does; by default the contact turn runs in
  * the agent's own sandbox and approval policy, so a chat grant never moves a person into a sandbox
@@ -1783,7 +1795,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       activeTurn?.queue.push(buildApprovalTraceEvent("approval.requested", request));
 
       let approvalResult: RuntimeApprovalResult;
-      if (activeTurn?.heldBelowAgent) {
+      const confinedFileChange =
+        request.kind === "file_change" ? confinedCodexFileChangeDenial(activeTurn?.heldEnv) : null;
+      if (confinedFileChange) {
+        approvalResult = { approved: false, reason: confinedFileChange };
+      } else if (activeTurn?.heldBelowAgent) {
         // Resolve the credential of THIS held turn anew for every approval. Never use the agent's ceiling.
         const key = activeTurn.heldEnv?.RAVI_CONTEXT_KEY;
         const context = key ? resolveRuntimeContext(key, { touch: false }) : null;

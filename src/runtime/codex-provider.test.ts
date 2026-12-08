@@ -3685,6 +3685,137 @@ rl.on("line", (line) => {
     expect(approvalResponses.input_req.answers).toEqual({ choice: "A" });
   }, 20_000);
 
+  it("refuses a confined person's apply_patch outright: Codex's file-change approval names no path", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-approval-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+const rl = createInterface({ input: process.stdin });
+const responses = {};
+const expected = ["file_req"];
+const send = (message) => {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+};
+const finishIfReady = () => {
+  if (!expected.every((id) => responses[id])) return;
+  send({
+    jsonrpc: "2.0",
+    method: "item/completed",
+    params: {
+      item: {
+        id: "msg_approval",
+        type: "agentMessage",
+        text: JSON.stringify(responses),
+        status: "completed",
+        parentItemId: "turn_approval",
+      },
+    },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "thread/tokenUsage/updated",
+    params: { tokenUsage: { last: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 } } },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "turn/completed",
+    params: { threadId: "thread_approval", turn: { id: "turn_approval", status: "completed" } },
+  });
+};
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && !message.method) {
+    responses[message.id] = message.result;
+    finishIfReady();
+    return;
+  }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === "initialized") {
+    return;
+  }
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    send({
+      id: message.id,
+      result: {
+        thread: { id: "thread_approval", title: "Approval thread" },
+        model: "gpt-5.4",
+        modelProvider: "openai",
+      },
+    });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "thread/started",
+      params: { thread: { id: "thread_approval", title: "Approval thread" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/started",
+      params: { threadId: "thread_approval", turn: { id: "turn_approval", status: "inProgress" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: "file_req",
+      method: "item/fileChange/requestApproval",
+      // The shape Codex 0.174 sends (FileChangeRequestApprovalParams): no path.
+      params: {
+        threadId: "thread_approval",
+        turnId: "turn_approval",
+        itemId: "file_approval",
+        reason: null,
+        grantRoot: null,
+        startedAtMs: 1765170000000,
+      },
+    });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const approvalRequests: Array<Parameters<NonNullable<RuntimeStartRequest["approveRuntimeRequest"]>>[0]> = [];
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["approval"], {
+        cwd,
+        agentId: "main",
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", RAVI_TURN_HELD_BELOW_AGENT: "1" },
+        approveRuntimeRequest: async (request) => {
+          approvalRequests.push(request);
+          if (request.kind === "file_change") {
+            return { approved: false, reason: "file changes require review" };
+          }
+          if (request.kind === "permission") {
+            return { approved: true, inherited: false, permissions: { Bash: true } };
+          }
+          if (request.kind === "user_input") {
+            return { approved: true, answers: { choice: "A" } };
+          }
+          return { approved: true, inherited: true };
+        },
+      }),
+    );
+
+    const events = await collectEvents(session.events);
+    const assistantText = findEventsByType(events, "assistant.message")[0]?.text ?? "{}";
+    const approvalResponses = JSON.parse(assistantText);
+    // Never handed to the host's approval: nothing there could check a write with no path.
+    expect(approvalRequests.map((request) => request.kind)).toEqual([]);
+    expect(approvalResponses.file_req.decision).toBe("deny");
+    expect(approvalResponses.file_req.reason).toContain("apply_patch");
+  }, 20_000);
+
   it("rejects unexpected app-server dynamic tool calls without native CLI execution", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-tool-call-"));
     const command = join(cwd, "fake-codex-app-server.mjs");

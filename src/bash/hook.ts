@@ -1031,7 +1031,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
           cwd,
           // Defense in depth: a confined turn's shell is refused before this check, and its two exceptions carry no
           // redirect; kept so a future exception still cannot write outside the workspace.
-          restrictToWorkspace: confinedToSessionWorkspace(ctx),
+          confined: confinedToSessionWorkspace(ctx),
           sessionTempRoot: sessionTempRoot(ctx.sessionKey),
         }),
       ),
@@ -1561,7 +1561,7 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       agentId,
       targets: fileWriteToolTargets(toolName, input.tool_input),
       cwd: input.cwd,
-      restrictToWorkspace: confinedToSessionWorkspace(bashContext),
+      confined: confinedToSessionWorkspace(bashContext),
       sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
     });
     if (configWriteDenial) {

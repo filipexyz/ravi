@@ -1,6 +1,7 @@
 // Registers who counts as the owner for a contact status write: these tests block contacts as the local operator.
 import "../permissions/source/owner-check.js";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { sessionTempRoot } from "../permissions/provider-config-paths.js";
 import { sessionCloneSeedPublisher } from "../cli/commands/sessions.js";
 import { buildSessionCloneSeedTurn } from "../sessions/clone-seed-turn.js";
 import {
@@ -2740,6 +2741,10 @@ describe("runtime request context chat-scoped user overlay", () => {
     });
 
     const strangerContext = contextFor(stranger.id, chat);
+    // The one place this confined person may write exists before their first write, private to the user.
+    const scratch = sessionTempRoot(`agent:provider-agent:chat:${chat.id}:${stranger.id}`)!;
+    expect(existsSync(scratch)).toBe(true);
+    expect(statSync(scratch).mode & 0o777).toBe(0o700);
     expect(canWithCapabilities(strangerContext.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(strangerContext.capabilities, "execute", "executable", "rm")).toBe(false);
     expect(canWithCapabilities(strangerContext.capabilities, "mutate", "image", "generate")).toBe(true);

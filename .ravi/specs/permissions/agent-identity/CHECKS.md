@@ -49,14 +49,14 @@
   MUST be refused, through Claude's tool hook and the runtime host services
   (`confined-tool.test.ts`, `held-turn-read-confinement.test.ts`,
   `host-services.confined-files.test.ts`).
-- A confined person's writes MUST stay in the session workspace and the
-  session's own temp directory, never the shared temp directory, and MUST NOT
-  create or change any file of the runtimes' instruction list
-  (`workspace-instruction-files.ts`: instruction, rule, memory and skill files
-  and folders, as written or behind a link) that later turns read, in each
-  caller, Codex's `apply_patch` included
-  (`provider-config-writes.test.ts`, `held-turn-read-confinement.test.ts`,
-  `host-services.confined-files.test.ts`, `caller-cwd.test.ts`).
+- A confined person's writes MUST go only to the session's scratch directory
+  (created for the turn, private to the user): never the workspace, by any
+  name (`AGENTS.md`, `HEARTBEAT.md`, `.ravi/commands`, any other), never the
+  shared temp directory, in each caller and with each runtime's write tool,
+  and Codex's `apply_patch` MUST be refused outright for that person, since its
+  approval names no path (`codex-provider.test.ts`, `provider-config-writes.test.ts`,
+  `held-turn-read-confinement.test.ts`, `host-services.confined-files.test.ts`,
+  `caller-cwd.test.ts`, `runtime-request-context.test.ts`).
 - A glob that climbs with `..` after a wildcard MUST read as the root, and
   written or searched text (`content`, `newText`, `data`, `body`...) MUST
   NOT be read as a path (`confined-tool.test.ts`).

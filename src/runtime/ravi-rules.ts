@@ -4,8 +4,8 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import type { PromptContextSection } from "../prompt-builder.js";
 import { safeRealpath } from "../fs/safe-realpath.js";
-import { RAVI_RULES_SEGMENTS } from "./workspace-instruction-files.js";
 
+const RAVI_RULES_SEGMENTS = [".ravi", "rules"] as const;
 const RAVI_RULES_SECTION_PRIORITY = 30;
 const SUPPORTED_RULE_EXTENSIONS = new Set(["", ".md", ".markdown", ".txt"]);
 const IMPORTED_RULES_SEGMENT = "imported";

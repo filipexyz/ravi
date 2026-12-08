@@ -113,8 +113,8 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
           // A limited person's workspace is the authenticated session's, never the cwd the
           // caller declares (`x-ravi-cwd` is chosen by the caller: a `cd` would move it).
           cwd: confined ? (heldWorkspace ?? NO_SESSION_WORKSPACE) : getCallerCwd(),
-          restrictToWorkspace: confined,
-          // Writes stay where reads do: the session workspace and this session's own temp directory.
+          confined,
+          // Writes go only to this session's scratch directory (no file of the workspace is the person's to write).
           sessionTempRoot: sessionTempRoot(context.sessionKey),
         })
       : providerFileReadDenial({

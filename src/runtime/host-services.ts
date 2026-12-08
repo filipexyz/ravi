@@ -1026,7 +1026,7 @@ async function authorizeRuntimeToolUse(
         agentId: options.agentId,
         targets: writeTargets,
         cwd: options.cwd,
-        restrictToWorkspace,
+        confined: restrictToWorkspace,
         sessionTempRoot: sessionTempRoot(options.context.sessionKey),
       });
   if (configWriteDenial) {

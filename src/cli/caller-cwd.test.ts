@@ -82,7 +82,7 @@ describe("resolveCallerPath file authority", () => {
     expect(() => runWithContext(writer, () => resolveCallerPath(".claude/settings.json", "write"))).toThrow(denied);
   });
 
-  it("bounds a person held below break-glass to the session's workspace, not a cwd the caller declares", async () => {
+  it("bounds a person held below break-glass to the session's scratch for writes and its workspace for reads, not a cwd the caller declares", async () => {
     const stateDir = await createIsolatedRaviState("caller-cwd-limited-");
     try {
       // Outside the temp roots, so only the workspace rule can allow it.
@@ -93,10 +93,8 @@ describe("resolveCallerPath file authority", () => {
         const base = agentContext("use:tool:Write", "deny_execute:executable:*");
         return { ...base, cwd, context: { ...base.context!, sessionKey: "agent:reporter:limited" } };
       };
-      expect(runWithContext(limited(workspace), () => resolveCallerPath("notes.md", "write"))).toBe(
-        join(workspace, "notes.md"),
-      );
-      // The session's own temp directory is the person's too; the shared one and instruction files are not.
+      // A confined person writes only in the session's scratch directory: no file of the workspace.
+      expect(() => runWithContext(limited(workspace), () => resolveCallerPath("notes.md", "write"))).toThrow(denied);
       const ownTemp = join(sessionTempRoot("agent:reporter:limited")!, "draft.md");
       expect(runWithContext(limited(workspace), () => resolveCallerPath(ownTemp, "write"))).toBe(ownTemp);
       expect(() =>
@@ -111,7 +109,7 @@ describe("resolveCallerPath file authority", () => {
           resolveCallerPath(join(homedir(), "ravi-daemon-side-test", "daemon-side.txt"), "write"),
         ),
       ).toThrow(denied);
-      // Reads by the daemon for this person stay in the same place as writes.
+      // Reads by the daemon for this person stay in the session workspace (and its scratch directory).
       const limitedReader = (cwd: string): ToolContext => {
         const base = agentContext("use:tool:Read", "deny_execute:executable:*");
         return { ...base, cwd, context: { ...base.context!, sessionKey: "agent:reporter:limited" } };
@@ -143,7 +141,7 @@ describe("resolveCallerPath file authority", () => {
         runWithContext(chatGrantReader(workspace), () => resolveCallerPath(join(homedir(), ".ravi", ".env"))),
       ).toThrow(denied);
       expect(() => runWithContext(chatGrantReader(elsewhere), () => resolveCallerPath("AGENTS.md"))).toThrow(denied);
-      // No session on the context: only temp stays writable.
+      // No session on the context: nowhere is writable.
       const sessionless = { ...agentContext("use:tool:Write", "deny_execute:executable:*"), cwd: workspace };
       expect(() => runWithContext(sessionless, () => resolveCallerPath("notes.md", "write"))).toThrow(denied);
     } finally {

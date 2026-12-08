@@ -95,46 +95,41 @@ describe("runtime host services: a confined person's file tools", () => {
         input: { file_path: join(tmpdir(), "ravi-confined-planted.txt"), content: "x" },
       });
       expect(sharedTemp.approved).toBe(false);
-      const insideWrite = await services.authorizeToolUse({
+      // No file of the workspace is the person's to write: later turns read them.
+      const workspaceWrite = await services.authorizeToolUse({
         toolName: "Write",
         input: { file_path: join(workspace, "out.txt"), content: "x" },
       });
-      expect(insideWrite.approved).toBe(true);
+      expect(workspaceWrite.approved).toBe(false);
     });
   }
 
-  it("a confined person writes in the session's own temp directory, not in agent instruction files", async () => {
+  it("each runtime's write tool writes only the session's scratch directory for a confined person", async () => {
+    const scratch = sessionTempRoot(SESSION_KEY)!;
+    // Pi write/edit, Grok WriteFile/EditFile/str_replace_editor (Claude's Write: the tool hook test; Codex's
+    // apply_patch names no path, so the Codex provider refuses it before the host: codex-provider test).
+    const calls: Array<[string, (path: string) => Record<string, unknown>]> = [
+      ["write", (path) => ({ path, content: "x" })],
+      ["edit", (path) => ({ path, oldText: "a", newText: "b" })],
+      ["WriteFile", (path) => ({ target_file: path, content: "x" })],
+      ["EditFile", (path) => ({ target_file: path, instructions: "x" })],
+      ["str_replace_editor", (path) => ({ path, old_str: "a", new_str: "b" })],
+    ];
     for (const [, metadata] of CONFINED) {
       const services = host(metadata);
-      const own = await services.authorizeToolUse({
-        toolName: "Write",
-        input: { file_path: join(sessionTempRoot(SESSION_KEY)!, "draft.txt"), content: "x" },
-      });
-      expect(own.approved).toBe(true);
-      const instructions = await services.authorizeToolUse({
-        toolName: "Write",
-        input: { file_path: join(workspace, "AGENTS.md"), content: "x" },
-      });
-      expect(instructions.approved).toBe(false);
-    }
-  });
-
-  it("Codex's apply_patch of a confined person writes only the workspace and no instruction file", async () => {
-    for (const [, metadata] of CONFINED) {
-      const services = host(metadata);
-      const patch = (path: string) => `*** Begin Patch\n*** Add File: ${path}\n+x\n*** End Patch\n`;
-      const inside = await services.authorizeToolUse({
-        toolName: "apply_patch",
-        input: { patch: patch(join(workspace, "notes.md")) },
-      });
-      expect(inside.approved).toBe(true);
-      for (const path of [
-        join(outside, "planted.md"),
-        join(workspace, "AGENTS.md"),
-        join(workspace, ".ravi/rules/x.md"),
-      ]) {
-        const decision = await services.authorizeToolUse({ toolName: "apply_patch", input: { patch: patch(path) } });
-        expect(decision.approved, path).toBe(false);
+      for (const [toolName, input] of calls) {
+        const ok = await services.authorizeToolUse({ toolName, input: input(join(scratch, "report.md")) });
+        expect(ok.approved, `${toolName} scratch`).toBe(true);
+        for (const path of [
+          join(workspace, "notes.md"),
+          join(workspace, "AGENTS.md"),
+          join(workspace, "HEARTBEAT.md"),
+          join(workspace, ".ravi/commands/deploy.md"),
+          join(outside, "planted.md"),
+        ]) {
+          const decision = await services.authorizeToolUse({ toolName, input: input(path) });
+          expect(decision.approved, `${toolName} ${path}`).toBe(false);
+        }
       }
     }
   });

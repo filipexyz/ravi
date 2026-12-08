@@ -213,11 +213,17 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   removes power: nothing a person could not do before becomes possible.
 - Reads and writes for that person use one predicate
   (`confinedToSessionWorkspace`) in Claude's tool hook, the runtime host
-  services of the other providers and the CLI. Writes and reads have the same
-  allowlist, without the
-  shared temp directory: the session workspace and the session's own temp
+  services of the other providers and the CLI. Reads stay in the session
+  workspace and the session's own temp directory, never the shared temp
   directory, symlinks resolved, the always-refused roots above included
-  (`providerFileReadDenial`). It covers the file tools of every provider,
+  (`providerFileReadDenial`). Writes are an allowlist of one place: the
+  session's scratch directory (`sessionTempRoot`, created for a confined turn,
+  private to the user), which no runtime loads as instructions, rules,
+  memory, skills, commands or the heartbeat list. No file of the workspace is
+  the person's to write: later turns of the agent, the operator's included,
+  read files there (instructions, rules, `HEARTBEAT.md`, commands, anything
+  the agent decides to read), so a list of "files that become instructions"
+  would never be complete. This covers the file tools of every provider,
   recognized by what they do under every name a provider uses
   (`fileToolKind`: `Read`, `read_file`, `ReadFile`, `ListDir`,
   `list_directory`, `view_image`, `ls`, `find`, `grep`...). Paths come from
@@ -228,24 +234,24 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `file://`, `..`); a Glob reads the fixed prefix of each brace alternative.
   Writes take their paths the same way. A tool whose effect on files is not
   known (a name no table lists), a tool that runs commands outside the shell
-  tool, and a tool that hands work to another session or a later moment
+  tool, a tool that hands work to another session or a later moment
   (`SendMessage`, `CronCreate`, `ScheduleWakeup`...), and the subagent and
   background-work tools (`Agent`, `Task` and their output and stop tools),
   which can outlive the turn and report back into a turn with the agent's
   power, are refused for a confined person: only tools proven confined stay,
-  and nothing that outlives the turn. Writes of the files the runtimes load
-  as instructions, rules, memory or skills in later turns are refused too:
-  one list shared by the loaders and the guard
-  (`runtime/workspace-instruction-files.ts`: `AGENTS.md`,
-  `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `MEMORY.md`,
-  `.ravi/rules/`, `.claude/rules/`, `.agents/skills/`), as written or behind a
-  link. In Codex, a confined turn in the agent's own sandbox runs with
-  `approvalPolicy: untrusted`, so every `apply_patch` and command asks the
-  host first, and native subagents (`features.multi_agent`) are off. In Codex, `view_image` is
-  switched off for that person (`confinedCodexToolConfig`). The refusal of an
-  unknown name (`confinedToolDenial`) means a provider that retries under
-  another name gets the same answer. Paths are checked as written, whether or not they exist.
-  The CLI's own file reads use the same predicate. Break-glass lifts it.
+  and nothing that outlives the turn. In Codex, a confined turn in the
+  agent's own sandbox runs with `approvalPolicy: untrusted`, so every
+  `apply_patch` and every command Codex does not classify as safe asks the
+  host first; Codex's Bash hook refuses the rest. Codex's file-change
+  approval names no path (`FileChangeRequestApprovalParams`), so the
+  provider refuses a confined person's `apply_patch` outright
+  (`confinedCodexFileChangeDenial`): in Codex that person changes no file. `view_image` and native
+  subagents (`features.multi_agent`) are off for that person
+  (`confinedCodexToolConfig`). The refusal of an unknown name
+  (`confinedToolDenial`) means a provider that retries under another name
+  gets the same answer. Paths are checked as written, whether or not they
+  exist. The CLI's own file reads and writes use the same predicate.
+  Break-glass lifts it.
 - A relay or thread opened from such a turn is held too (`relayNarrowing`),
   so it carries the same withheld shell and the same confinement.
 - Derived contexts inherit the hold through `inheritedTurnLimits`
@@ -259,9 +265,10 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
 - The limit is read from the capabilities as well as the metadata
   (`isActorBreakGlassLimitedContext`), so derived contexts that inherit the
   `deny_*` keep every guard.
-- Known residual risk: inside the workspace, file tools stay open, so a
-  person without grants can edit files in the agent's workspace (AGENTS.md, MEMORY.md, skills) that later autonomous turns
-  read as instructions. Follow-up of design, not closed here.
+- Closed: a confined person no longer edits files of the agent's workspace
+  (AGENTS.md, MEMORY.md, skills, HEARTBEAT.md, any other) that later turns
+  read as instructions: their writes go only to the session's scratch
+  directory, which no turn loads.
 - Consequence: revoking the last grant of a chat can never widen a participant
   to the agent's break-glass.
 
