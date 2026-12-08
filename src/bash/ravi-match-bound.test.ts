@@ -136,6 +136,9 @@ describe("bound on the ravi call expressions", () => {
     const lines = [
       ...generatedLines(20_000),
       "a=x\\;ravi ravi sessions send other hi",
+      "a=x\\\\\\;ravi ravi sessions read other",
+      "a=x\\\\;ravi ravi sessions send other hi",
+      "A=\\;ravi ravi sessions answer other asker 'ok'",
       "a=b;ravi ravi sessions send t",
       "FOO=1 BAR=2 /opt/bin/ravi sessions send other 'hi'",
       "cd /x && ravi sessions answer --to y asker 'ok'",
@@ -192,6 +195,20 @@ describe("hook decisions on bounded lines", () => {
     expect(decision.allowed).toBe(false);
     expect(decision.denialType).toBe("session_scope");
     expect(decision.toolName).toBe("sessions_send");
+  });
+
+  it("checks the session behind any odd number of backslashes before the separator, for every session command", () => {
+    const lines: Array<[string, string]> = [
+      ["a=x\\\\\\;ravi ravi sessions send other hi", "sessions_send"],
+      ["a=x\\;ravi ravi sessions read other", "sessions_read"],
+      ["A=\\;ravi ravi sessions answer other asker 'ok'", "sessions_answer"],
+    ];
+    for (const [line, toolName] of lines) {
+      const decision = evaluateBashPermission(line, context());
+      expect(decision.allowed).toBe(false);
+      expect(decision.denialType).toBe("session_scope");
+      expect(decision.toolName).toBe(toolName);
+    }
   });
 
   it("refuses a line too costly to read, quickly and as unknown_parse", () => {
