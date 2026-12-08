@@ -13,6 +13,7 @@
  * enforceScopeCheck() in the CLI process, not here.
  */
 
+import { extractRaviTarget, extractRaviToolName, sessionsAnswerArguments } from "./ravi-command-match.js";
 import {
   analyzeBashCommand,
   checkDangerousPatterns,
@@ -162,35 +163,6 @@ type HookCallback = (
 interface HookCallbackMatcher {
   matcher?: string;
   hooks: HookCallback[];
-}
-
-/**
- * Extract ravi CLI tool name from a bash command.
- * e.g. "ravi sessions send ..." → "sessions_send"
- *      "ravi daemon restart ..." → "daemon_restart"
- *      "ravi agents list" → "agents_list"
- *
- * Returns null if not a ravi command or can't parse.
- */
-function extractRaviToolName(command: string): string | null {
-  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/);
-  if (match) {
-    return `${match[1]}_${match[2]}`;
-  }
-  return null;
-}
-
-/**
- * Extract the first positional argument from a ravi CLI command.
- * e.g. "ravi sessions send main 'msg'" → "main"
- *      "ravi sessions list" → null
- *      "ravi sessions read my-session" → "my-session"
- */
-function extractRaviTarget(command: string): string | null {
-  const match = command.match(
-    /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
-  );
-  return match?.[1] ?? null;
 }
 
 /** A literal variable name, as opposed to `$X`, `${X}` or a brace expansion. */
@@ -1111,9 +1083,9 @@ const ANSWER_VALUE_OPTIONS = new Set(["--channel", "--to", "--barrier"]);
  * come before the target, with or without a value. Null when the line cannot be read.
  */
 function extractAnswerTarget(command: string): string | null {
-  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s);
-  if (!match) return null;
-  const tokens = match[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const rest = sessionsAnswerArguments(command);
+  if (rest === null) return null;
+  const tokens = rest.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token.startsWith("--")) {

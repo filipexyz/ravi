@@ -1,3 +1,4 @@
+import { extractRaviTarget } from "../bash/ravi-command-match.js";
 import { authorizeBridgeCommand } from "../bridge/command.js";
 import { runWithContext } from "../cli/context.js";
 import { getAllCommandClasses, createSdkTools } from "../cli/tool-definitions.js";
@@ -715,7 +716,7 @@ async function authorizeRuntimeCommandExecution(
 
   const afterExecutableApproval = evaluateBashPermission(command, buildBashContext());
   if (!afterExecutableApproval.allowed && afterExecutableApproval.denialType === "session_scope") {
-    const target = extractRaviSessionTarget(command);
+    const target = extractRaviTarget(command);
     if (target) {
       const sessionAuthorization = await authorizeRuntimeContext({
         context: options.context,
@@ -1167,11 +1168,4 @@ async function requestRuntimeUserInput(
   }).catch(() => {});
 
   return { approved: true, answers };
-}
-
-function extractRaviSessionTarget(command: string): string | null {
-  const match = command.match(
-    /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
-  );
-  return match?.[1] ?? null;
 }
