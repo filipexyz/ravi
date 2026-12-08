@@ -934,6 +934,27 @@ describe("remote gateway exit taxonomy", () => {
     expect(error?.message).toBe(message);
   });
 
+  // The list check reads each "..." once: an earlier form accepted it two
+  // ways and took exponential time on a list that does not end well.
+  it("checks a long profile list with elided items in linear time", () => {
+    const tail =
+      ". Inspect built-ins with 'ravi skills show permissions' and stored profiles with 'ravi tags list --kind system --source permissions --json'. Provide --capabilities <permission>:<objectType>:<objectId> to bootstrap a custom profile.";
+    const head = "Unknown or empty permission profile: permission-missing. Available profiles: bootstrap";
+    const send = (message: string) =>
+      remoteGatewayErrorToContractError(
+        "permissions allow",
+        result({ status: 400, body: JSON.stringify({ error: "ValidationError", message }) }),
+      );
+
+    const elidedLast = `${head}, chat-only, ...${tail}`;
+    expect(send(elidedLast)?.message).toBe(elidedLast);
+
+    // "Bad" is not a profile name, so the list check fails after reading every "...".
+    const started = performance.now();
+    send(`${head}${", ...".repeat(28)}, Bad${tail}`);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("redacts secret-bearing unknown keys while retaining ordinary field names", () => {
     const secretKey = "password-hunter2";
     const error = remoteGatewayErrorToContractError(

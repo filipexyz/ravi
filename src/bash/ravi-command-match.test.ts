@@ -1,14 +1,29 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { extractRaviTarget, extractRaviToolName, sessionsAnswerArguments } from "./ravi-command-match.js";
 
-// The forms used before: same captures, but exponential backtracking on crafted lines.
-// Only ever run here on short generated lines.
+// The expressions used before, kept as data in a JSON file: same reading of a
+// line, but exponential backtracking on crafted lines. Only ever run here on
+// short generated lines.
+const previousSource = JSON.parse(readFileSync(new URL("./ravi-command-match.previous.json", import.meta.url), "utf8"));
 const PREVIOUS = {
-  tool: /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/,
-  target:
-    /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
-  answer: /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s,
+  tool: new RegExp(previousSource.tool),
+  target: new RegExp(previousSource.target),
+  answer: new RegExp(previousSource.answer, "s"),
 };
+
+function previousReading(line: string): Array<string | null> {
+  const tool = line.match(PREVIOUS.tool);
+  return [
+    tool ? `${tool[1]}_${tool[2]}` : null,
+    line.match(PREVIOUS.target)?.[1] ?? null,
+    line.match(PREVIOUS.answer)?.[1] ?? null,
+  ];
+}
+
+function reading(line: string): Array<string | null> {
+  return [extractRaviToolName(line), extractRaviTarget(line), sessionsAnswerArguments(line)];
+}
 
 describe("ravi command matching", () => {
   it("reads the tool name and the target", () => {
@@ -35,6 +50,12 @@ describe("ravi command matching", () => {
       "./ravi",
       "x/ravi",
       "/ravi/ravi",
+      "//ravi/ravi",
+      "//ravi/x/ravi",
+      "///ravi/ravi",
+      "/;/ravi",
+      "x;/a/ravi",
+      "a&&/b/ravi",
       "a=b",
       "A=",
       "=x",
@@ -56,9 +77,12 @@ describe("ravi command matching", () => {
       "x;ravi",
       "a=ravi",
       "ravi=1",
+      "k=/x/ravi",
       "\n",
+      "/",
+      "//",
     ];
-    const separators = [" ", "  ", "\t", "", ";", "&&", " && ", "\n"];
+    const separators = [" ", "  ", "\t", "", ";", "&&", " && ", "\n", "/"];
     let seed = 12345;
     const next = (n: number) => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
@@ -72,13 +96,63 @@ describe("ravi command matching", () => {
         const separator = j ? separators[next(separators.length)] : next(3) ? "" : separators[next(separators.length)];
         line += separator + tokens[next(tokens.length)];
       }
-      const tool = line.match(PREVIOUS.tool);
-      expect(extractRaviToolName(line)).toBe(tool ? `${tool[1]}_${tool[2]}` : null);
-      expect(extractRaviTarget(line)).toBe(line.match(PREVIOUS.target)?.[1] ?? null);
-      expect(sessionsAnswerArguments(line)).toBe(line.match(PREVIOUS.answer)?.[1] ?? null);
+      expect(reading(line)).toEqual(previousReading(line));
       compared++;
     }
     expect(compared).toBe(40_000);
+  });
+
+  // Paths that start with `//ravi/` or hold `//` are rare in random lines, so
+  // every prefix × path × tail combination is checked here.
+  it("reads every path form the same way as the previous form", () => {
+    const prefixes = ["", "x ", "; ", "&& ", "FOO=1 ", "a=b ", "x;", "a&&", "a||"];
+    const paths = [
+      "ravi",
+      "/ravi",
+      "//ravi",
+      "//ravi/ravi",
+      "//ravi/x/ravi",
+      "/ravi/ravi",
+      "//ravi//ravi",
+      "///ravi/ravi",
+      "/x//ravi",
+      "//x/ravi",
+      "//ravi/bin/ravi",
+      "/usr/bin/ravi",
+      "//ravi/",
+      "/ravi/",
+      "//ravi/ravi/ravi",
+      "//ravi/a=b/ravi",
+      "/a//ravi/ravi",
+      "/;/ravi",
+      "/&&/ravi",
+      "x/ravi",
+      "./ravi",
+    ];
+    const tails = [" sessions send main x", " sessions answer main yes", " daemon restart", " a b", ""];
+    let compared = 0;
+    for (const prefix of prefixes) {
+      for (const path of paths) {
+        for (const tail of tails) {
+          const line = prefix + path + tail;
+          expect([line, ...reading(line)]).toEqual([line, ...previousReading(line)]);
+          compared++;
+        }
+      }
+    }
+    expect(compared).toBe(prefixes.length * paths.length * tails.length);
+    expect(extractRaviToolName("//ravi/ravi sessions send main x")).toBe("sessions_send");
+    expect(extractRaviTarget("//ravi/ravi sessions send main x")).toBe("main");
+  });
+
+  // The one reading that differs on purpose: a word that looks like an
+  // assignment but ends a command (`a=b;ravi`) followed by another `ravi`.
+  // The shell runs `ravi ravi sessions send t`, which is what is read now;
+  // the previous form skipped that `ravi` and read `sessions send t`.
+  it("reads the command the shell runs after a=b;ravi", () => {
+    const line = "a=b;ravi ravi sessions send t";
+    expect(reading(line)).toEqual(["ravi_sessions", "send", null]);
+    expect(previousReading(line)).toEqual(["sessions_send", "t", null]);
   });
 
   it("stays fast on lines built to make a backtracking matcher hang", () => {
@@ -88,6 +162,10 @@ describe("ravi command matching", () => {
       " " + "/".repeat(64_000) + "x",
       "a=b ".repeat(64_000) + "x",
       "ravi a b " + "-x   y   ".repeat(40_000),
+      // A search that starts again at every `;` or `&&` of one long path is quadratic.
+      " " + "/;".repeat(32_000) + "x",
+      " " + "/&&".repeat(32_000) + "x",
+      "x" + "/a".repeat(64_000) + "/ravi",
     ];
     for (const line of crafted) {
       const started = performance.now();
