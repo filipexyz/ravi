@@ -368,6 +368,22 @@ Required capability materializers:
   `process_substitution`, `heredoc`, `launcher`), or fail with the named error
   `unknown_parse`. The policy decides. `unknown_parse` MUST be refused as
   `shell_syntax` / `unknown_parse`, never as a missing executable permission.
+- The expressions that read a `ravi` call (which command, which session,
+  which asker) backtrack, so the hook MUST bound their work before running
+  them (`src/bash/ravi-match-bound.ts`). A line containing `ravi` whose
+  estimated matching work is above the budget, or longer than 64 KiB, MUST be
+  refused as `shell_syntax` / `unknown_parse` with a reason that names the way
+  out (split the command; long file content goes through the Write tool), and
+  MUST NOT be read any other way. The estimate MUST be linear in the line
+  length. A line without `ravi` is never refused by this bound and the
+  expressions MUST NOT run on it. Each extractor MUST run the guard itself, not
+  only rely on the check in the decision order. The expressions stay as they
+  are: rewriting them changed which call was read. Known cost: a here-document
+  of `KEY=value` lines written to a path containing `ravi` is refused from
+  about 95 lines, and from 6 to 9 lines when the values hold another `=`
+  (base64 padding, query strings): there the expressions are exponential,
+  each line doubling or tripling their time (20 such lines took 2 s). No line
+  agents ran between 2026-12-04 and 2026-12-08 was refused.
 - Dollar-paren and backtick substitutions (also inside double quotes), process
   substitutions and the substitutions of an unquoted here-document body are
   commands: each MUST be authorized by its own grant and the policy below. A
