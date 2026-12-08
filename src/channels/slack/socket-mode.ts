@@ -589,6 +589,10 @@ export class SlackAssistantThreadPresence implements NativePresenceDelivery {
     return supportsSlackTarget(target, this.scope);
   }
 
+  canShow(target: MessageTarget): boolean {
+    return Boolean(target.threadId ?? target.statusAnchorMessageId ?? target.sourceMessageId);
+  }
+
   async sendPresence(request: NativePresenceDeliveryRequest): Promise<NativePresenceDeliveryResult> {
     const threadTs = request.target.threadId ?? request.target.statusAnchorMessageId ?? request.target.sourceMessageId;
     if (!threadTs) {
@@ -634,6 +638,10 @@ export class SlackReactionPresence implements NativePresenceDelivery {
 
   supports(target: MessageTarget): boolean {
     return supportsSlackTarget(target, this.scope);
+  }
+
+  canShow(target: MessageTarget): boolean {
+    return Boolean(target.statusAnchorMessageId ?? target.sourceMessageId);
   }
 
   async sendPresence(request: NativePresenceDeliveryRequest): Promise<NativePresenceDeliveryResult> {
@@ -698,6 +706,12 @@ export class SlackPresenceStack implements NativePresenceDelivery {
 
   supports(target: MessageTarget): boolean {
     return this.primary.supports(target) || this.reaction?.supports(target) === true;
+  }
+
+  canShow(target: MessageTarget): boolean {
+    if (presenceCanShow(this.primary, target)) return true;
+    const reaction = this.reaction;
+    return reaction !== null && (this.options.reactionMode ?? "off") === "always" && presenceCanShow(reaction, target);
   }
 
   async sendPresence(request: NativePresenceDeliveryRequest): Promise<NativePresenceDeliveryResult> {
@@ -3808,4 +3822,8 @@ function isSlackAudioFile(file: Pick<SlackNormalizedFile, "mimeType" | "fileType
 
 function slackFileDownloadUrl(file: SlackNormalizedFile): string | undefined {
   return file.privateDownloadUrl ?? file.privateUrl;
+}
+
+function presenceCanShow(delivery: NativePresenceDelivery, target: MessageTarget): boolean {
+  return delivery.canShow ? delivery.canShow(target) : true;
 }
