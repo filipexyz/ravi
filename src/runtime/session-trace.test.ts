@@ -1210,6 +1210,85 @@ describe("runtime session trace instrumentation", () => {
     });
   }
 
+  for (const [reads, sources, remote, envSays] of [
+    [true, ["project"], undefined, true],
+    [true, ["user"], undefined, true],
+    [true, ["user", "project"], undefined, true],
+    [true, ["project"], "vm-remote", true],
+    [true, ["project"], "worker:w1", true],
+    // The runtime reads the file, but not with this request's environment (Claude Code's simple mode, for one).
+    [true, ["project"], undefined, false],
+    [false, ["project"], undefined, true],
+  ] as const) {
+    const leftOut = reads && envSays && sources.length === 1 && sources[0] === "project" && remote === undefined;
+    it(`a runtime that ${reads ? "reads" : "does not read"} project instructions${envSays ? "" : " (not with this request's env)"} with ${sources.join(",")} settings${remote ? ` on ${remote}` : ""} gets Ravi's copy ${leftOut ? "left out" : "in"}`, async () => {
+      const cwd = stateDir ?? "/tmp";
+      writeFileSync(join(cwd, "AGENTS.md"), "# Agent\n\nNative marker 51c9.\n");
+      rmSync(join(cwd, "CLAUDE.md"), { force: true });
+      const streaming = makeStreamingSession({
+        pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "oi", source })],
+      });
+      const askedWith: Array<Readonly<Record<string, string>>> = [];
+      const providerCapabilities: RuntimeCapabilities = {
+        ...capabilities,
+        systemPrompt: {
+          ...capabilities.systemPrompt,
+          ...(reads
+            ? {
+                readsProjectInstructions: (env: Readonly<Record<string, string>>) => {
+                  askedWith.push(env);
+                  return envSays;
+                },
+              }
+            : {}),
+        },
+        supportsRemoteSpawn: true,
+      };
+      const provider: SessionRuntimeProvider = {
+        id: PROVIDER,
+        getCapabilities: () => providerCapabilities,
+        startSession: () => makeRuntimeSession([]),
+      };
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: `run-native-${reads}-${envSays}-${sources.join("")}-${remote ?? "local"}`,
+        sessionName: SESSION_NAME,
+        prompt: { prompt: "oi", source },
+        session: makeSession(),
+        agent: makeAgent({ settingSources: [...sources], ...(remote ? { remote } : {}) }),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: provider,
+        runtimeCapabilities: providerCapabilities,
+        sessionCwd: cwd,
+        dbSessionKey: SESSION_KEY,
+        model: MODEL,
+        configModel: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: source,
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+
+      expect(runtimeRequest.systemPromptAppend.includes("Native marker 51c9.")).toBe(!leftOut);
+      expect(runtimeRequest.systemPromptAppend).toContain("## Workspace Instructions");
+      // Asked with the environment the runtime starts with, not the daemon's.
+      if (reads) {
+        expect(askedWith).toHaveLength(1);
+        expect(askedWith[0]).toBe(runtimeRequest.env as Readonly<Record<string, string>>);
+      }
+      streaming.done = true;
+      streaming.onTurnComplete?.();
+      await runtimeRequest.prompt.return(undefined);
+    });
+  }
+
   it("a thread asked for with --agent runs as that agent: its directory, instructions and identity, kept across prompts", async () => {
     const parentCwd = stateDir ?? "/tmp";
     writeFileSync(

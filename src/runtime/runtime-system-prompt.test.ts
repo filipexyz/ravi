@@ -52,6 +52,30 @@ describe("buildRuntimeSystemPrompt", () => {
     }
   });
 
+  it("leaves its copy out when the runtime reads the same file itself, and keeps it otherwise", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-runtime-system-prompt-"));
+    try {
+      writeFileSync(join(cwd, "AGENTS.md"), "# Main Agent\n\nRule marker 7f3a.\n");
+      const base = { cwd, sessionName: "dev", agent: { id: "main", cwd } };
+
+      const native = await buildRuntimeSystemPrompt({ ...base, runtimeReadsProjectInstructions: true });
+      expect(native.text).not.toContain("Rule marker 7f3a.");
+      expect(native.text).toContain("## Workspace Instructions");
+      expect(native.text).toContain("loaded by the model runtime itself");
+
+      // A runtime that does not read it (Codex, pi, a Claude session without `project`) keeps Ravi's copy.
+      const carried = await buildRuntimeSystemPrompt(base);
+      expect(carried.text).toContain("Rule marker 7f3a.");
+
+      // The runtime would read a different file: Ravi keeps its copy (twice is fine, zero is not).
+      writeFileSync(join(cwd, "CLAUDE.md"), "# Something else\n");
+      const divergent = await buildRuntimeSystemPrompt({ ...base, runtimeReadsProjectInstructions: true });
+      expect(divergent.text).toContain("Rule marker 7f3a.");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("renders bounded runtime capabilities without exposing context keys", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-runtime-system-prompt-"));
     try {
