@@ -155,6 +155,17 @@ describe("ravi command matching", () => {
     expect(previousReading(line)).toEqual(["sessions_send", "t", null]);
   });
 
+  // An earlier form of this matcher searched again from every `;` or `&&` of a
+  // long path: seconds of work, and then no match at all, so the hook skipped
+  // the session check of the call that follows.
+  it.each([";/", "&&/"])("reads the ravi call after %s repeated 16k times, in under 50 ms", (run) => {
+    const line = `${run.repeat(16_000)}ravi sessions send other hi`;
+    const started = performance.now();
+    const read = reading(line);
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(read).toEqual(["sessions_send", "other", null]);
+  });
+
   it("stays fast on lines built to make a backtracking matcher hang", () => {
     const crafted = [
       "\t" + "!==!\t".repeat(20_000) + "x",

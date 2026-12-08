@@ -11,9 +11,10 @@
  * The scan is linear on any input: the hook reads lines an agent writes, the
  * earlier expression backtracked exponentially on crafted lines, and any
  * regular expression that searches for the start position again from every
- * `;` or `&&` inside a long path is quadratic. Here each whitespace-separated
- * word is read once, and only a word that ends in `ravi` is checked; the
- * words after it are read with a sticky expression from that point.
+ * `;` or `&&` inside a long path is quadratic (and the engine may give up and
+ * report no match). Here each whitespace-separated word is read once, only a
+ * word that ends in `ravi` is checked, and the words after it are read by hand
+ * from that point: no regular expression with backtracking is involved.
  */
 
 const WORD = /\S+/g;
@@ -43,25 +44,95 @@ function endsWithInvocation(line: string, start: number, end: number): boolean {
   return false;
 }
 
+// Character classes of the words read after `ravi`, as JavaScript regular
+// expressions define them without the `u` flag (`\s`, `\w`).
+const isSpace = (ch: string | undefined): boolean => ch !== undefined && /\s/.test(ch);
+const isWordChar = (ch: string | undefined): boolean => ch !== undefined && /\w/.test(ch);
+const isNameChar = (ch: string | undefined): boolean => isWordChar(ch) || ch === "-";
+const isTargetChar = (ch: string | undefined): boolean => ch !== undefined && ch !== '"' && ch !== "'" && !isSpace(ch);
+
+/** End of the run of characters accepted by `accept` from `at` (at itself when none). */
+function runEnd(line: string, at: number, accept: (ch: string | undefined) => boolean): number {
+  let end = at;
+  while (end < line.length && accept(line[end])) end++;
+  return end;
+}
+
+/** `\s+([\w-]+)`: the name after whitespace, or null. */
+function readName(line: string, at: number): { name: string; end: number } | null {
+  const nameStart = runEnd(line, at, isSpace);
+  if (nameStart === at) return null;
+  const end = runEnd(line, nameStart, isNameChar);
+  return end === nameStart ? null : { name: line.slice(nameStart, end), end };
+}
+
+/** `["']?([^"'\s]+)` at `at`: the positional argument, or null. */
+function readTarget(line: string, at: number): string | null {
+  const start = line[at] === '"' || line[at] === "'" ? at + 1 : at;
+  const end = runEnd(line, start, isTargetChar);
+  return end === start ? null : line.slice(start, end);
+}
+
+/** The group and command names after the `ravi` that ends at `at`. */
+function readToolName(line: string, at: number): { group: string; command: string; end: number } | null {
+  const group = readName(line, at);
+  const command = group && readName(line, group.end);
+  return group && command ? { group: group.name, command: command.name, end: command.end } : null;
+}
+
 /**
- * The first invocation whose following words match `after` (a sticky
- * expression that starts with whitespace), in line order.
+ * The first positional argument after `ravi <group> <command>`, skipping
+ * `-flag value` pairs: the reading of
+ * `\s+[\w-]+\s+[\w-]+\s+(?:-\w+\s+\S+\s+)*["']?([^"'\s]+)`, where the
+ * last pair is taken as the argument when nothing follows it.
  */
-function matchAfterInvocation(line: string, after: RegExp): RegExpExecArray | null {
-  WORD.lastIndex = 0;
-  for (let word = WORD.exec(line); word; word = WORD.exec(line)) {
-    const end = word.index + word[0].length;
-    if (!endsWithInvocation(line, word.index, end)) continue;
-    after.lastIndex = end;
-    const match = after.exec(line);
-    if (match) return match;
+function readTargetAfter(line: string, at: number): string | null {
+  const tool = readToolName(line, at);
+  if (!tool) return null;
+  let position = runEnd(line, tool.end, isSpace);
+  if (position === tool.end) return null;
+  const pairStarts: number[] = [];
+  for (;;) {
+    if (line[position] !== "-") break;
+    const flagEnd = runEnd(line, position + 1, isWordChar);
+    if (flagEnd === position + 1) break;
+    const valueStart = runEnd(line, flagEnd, isSpace);
+    if (valueStart === flagEnd) break;
+    const valueEnd = runEnd(line, valueStart, (ch) => ch !== undefined && !isSpace(ch));
+    if (valueEnd === valueStart) break;
+    const next = runEnd(line, valueEnd, isSpace);
+    if (next === valueEnd) break;
+    pairStarts.push(position);
+    position = next;
+  }
+  for (let index = pairStarts.length; index >= 0; index--) {
+    const target = readTarget(line, index === pairStarts.length ? position : pairStarts[index]);
+    if (target !== null) return target;
   }
   return null;
 }
 
-const TOOL_NAME_AFTER = /\s+([\w-]+)\s+([\w-]+)/y;
-const TARGET_AFTER = /\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/y;
-const SESSIONS_ANSWER_AFTER = /\s+sessions\s+answer\b(.*)$/sy;
+/** Everything after `ravi sessions answer` (`\s+sessions\s+answer\b(.*)$`), or null. */
+function readSessionsAnswer(line: string, at: number): string | null {
+  const group = runEnd(line, at, isSpace);
+  if (group === at || !line.startsWith("sessions", group)) return null;
+  const command = runEnd(line, group + 8, isSpace);
+  if (command === group + 8 || !line.startsWith("answer", command)) return null;
+  const rest = command + 6;
+  return isWordChar(line[rest]) ? null : line.slice(rest);
+}
+
+/** The first invocation, in line order, for which `read` finds its words. */
+function readAfterInvocation<T>(line: string, read: (line: string, at: number) => T | null): T | null {
+  WORD.lastIndex = 0;
+  for (let word = WORD.exec(line); word; word = WORD.exec(line)) {
+    const end = word.index + word[0].length;
+    if (!endsWithInvocation(line, word.index, end)) continue;
+    const found = read(line, end);
+    if (found !== null) return found;
+  }
+  return null;
+}
 
 /**
  * Extract ravi CLI tool name from a bash command.
@@ -72,8 +143,8 @@ const SESSIONS_ANSWER_AFTER = /\s+sessions\s+answer\b(.*)$/sy;
  * Returns null if not a ravi command or can't parse.
  */
 export function extractRaviToolName(command: string): string | null {
-  const match = matchAfterInvocation(command, TOOL_NAME_AFTER);
-  return match ? `${match[1]}_${match[2]}` : null;
+  const tool = readAfterInvocation(command, readToolName);
+  return tool ? `${tool.group}_${tool.command}` : null;
 }
 
 /**
@@ -83,10 +154,10 @@ export function extractRaviToolName(command: string): string | null {
  *      "ravi sessions read my-session" → "my-session"
  */
 export function extractRaviTarget(command: string): string | null {
-  return matchAfterInvocation(command, TARGET_AFTER)?.[1] ?? null;
+  return readAfterInvocation(command, readTargetAfter);
 }
 
 /** Everything after `ravi sessions answer`, or null when the line has no such call. */
 export function sessionsAnswerArguments(command: string): string | null {
-  return matchAfterInvocation(command, SESSIONS_ANSWER_AFTER)?.[1] ?? null;
+  return readAfterInvocation(command, readSessionsAnswer);
 }

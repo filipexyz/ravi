@@ -1275,8 +1275,16 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
     };
   }
 
-  const toolName = extractRaviToolName(command);
-  const scopeResult = checkScopePermissionForContext(command, toolName, ctx);
+  // A line whose ravi call cannot be read is refused, never let through unchecked.
+  let toolName: string | null;
+  let scopeResult: ReturnType<typeof checkScopePermissionForContext>;
+  try {
+    toolName = extractRaviToolName(command);
+    scopeResult = checkScopePermissionForContext(command, toolName, ctx);
+  } catch {
+    // no-cause: the refusal is the outcome; the reason names what could not be read, and no input is known to reach here.
+    return unknownParseDenial("the ravi call in this line could not be read");
+  }
   if (!scopeResult.allowed) {
     return {
       allowed: false,
