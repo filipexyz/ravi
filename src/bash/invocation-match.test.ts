@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import previous from "./invocation-match.previous.json";
+import previous from "./invocation-match.previous.json" with { type: "json" };
 import { containsInvocation } from "./invocation-match.js";
 
 // The expression the guard used before, loaded as data: the matcher must decide exactly as it did.
