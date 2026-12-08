@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authorizeGrokAcpPermission } from "../runtime/grok-provider.js";
-import { confinedToolDenial, fileToolKind } from "./provider-config-paths.js";
+import { confinedToolDenial, fileToolKind, fileWriteToolTargets } from "./provider-config-paths.js";
 
 let base: string;
 let workspace: string;
@@ -17,6 +17,7 @@ beforeAll(() => {
   mkdirSync(outside);
   writeFileSync(join(workspace, "notes.txt"), "ok\n");
   writeFileSync(join(outside, "secret.env"), "S=1\n");
+  symlinkSync(join(outside, "secret.env"), join(workspace, "link.env"));
 });
 
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -100,6 +101,59 @@ describe("a confined person's file tools, by provider", () => {
     ]) {
       expect(held(tool, {})).toBeUndefined();
     }
+  });
+
+  test("a path under a key no table names is still checked: plural keys, nested objects, path-like text", () => {
+    const secret = join(outside, "secret.env");
+    const shapes: Array<[string, Record<string, unknown>]> = [
+      ["ReadFile", { paths: [secret] }],
+      ["read_file", { files: [secret] }],
+      ["read", { filePaths: [secret] }],
+      ["ReadFile", { locations: [{ path: secret, line: 1 }] }],
+      ["file_search", { query: `${outside}/*` }],
+      ["ReadFile", { request: { target: { name: secret } } }],
+      ["list_directory", { options: { dirs: [outside] } }],
+    ];
+    for (const [tool, input] of shapes) expect(held(tool, input), `${tool} ${JSON.stringify(input)}`).toBeString();
+    // A plain name under a plural path key is a path: a link in the workspace that points outside is caught.
+    for (const key of ["paths", "files", "filePaths", "targets", "directories", "target_directories", "folders"]) {
+      expect(held("ReadFile", { [key]: ["link.env"] }), key).toBeString();
+    }
+    // The same shapes inside the workspace stay allowed.
+    expect(held("ReadFile", { paths: [join(workspace, "notes.txt")] })).toBeUndefined();
+    expect(held("ReadFile", { locations: [{ path: join(workspace, "notes.txt"), line: 1 }] })).toBeUndefined();
+    // Field names other tools use: plural target directories, a Grep glob aimed outside.
+    expect(held("codebase_search", { query: "x", target_directories: [outside] })).toBeString();
+    expect(held("Grep", { pattern: "x", glob: `${outside}/*` })).toBeString();
+    expect(held("Read", { file_paths: [secret] })).toBeString();
+    expect(held("Read", { directories: [outside] })).toBeString();
+    // A Glob whose braces stay in the workspace is not read as the root.
+    expect(held("Glob", { pattern: "*.{ts,tsx}" })).toBeUndefined();
+    expect(held("Glob", { pattern: "src/**/*.{ts,tsx}" })).toBeUndefined();
+    expect(held("Glob", { pattern: "{/etc,x}/passwd" })).toBeString();
+    expect(held("Glob", { pattern: "{x,../operator}/*" })).toBeString();
+    // A content search pattern is matched against text, not opened.
+    expect(held("Grep", { pattern: "/api/", path: workspace })).toBeUndefined();
+  });
+
+  test("write tools take paths from every path field, plural and nested, never from the text they write", () => {
+    const secret = join(outside, "x");
+    for (const input of [
+      { file_paths: [secret] },
+      { files: [secret] },
+      { edits: [{ file_path: secret, old_string: "a", new_string: "b" }] },
+      { target: { path: secret } },
+    ]) {
+      expect(fileWriteToolTargets("Write", input), JSON.stringify(input)).toContain(secret);
+    }
+    // A relative name under a plural key is a path too (a link in the workspace is resolved by the check).
+    expect(fileWriteToolTargets("Write", { files: ["notes/x.md"] })).toEqual(["notes/x.md"]);
+    expect(fileWriteToolTargets("Write", { file_path: "a.md", content: "/etc/passwd is a path in prose" })).toEqual([
+      "a.md",
+    ]);
+    expect(fileWriteToolTargets("Edit", { file_path: "a.md", old_string: "/old", new_string: "~/new" })).toEqual([
+      "a.md",
+    ]);
   });
 
   test("a read with no session workspace is refused, not checked against the daemon's directory", () => {

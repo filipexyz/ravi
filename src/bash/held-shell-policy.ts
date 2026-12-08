@@ -56,9 +56,11 @@ function operandsAreFiles(tool: string, refused: RegExp | null = null): Validato
 /**
  * Short and long options of one tool. `flags`: single-letter options with no value (may be combined, `-nr`).
  * `valued`: single letters that take a value (separate or glued). `fileValued`: the subset whose value is a file.
- * `long`/`longValued`/`longFileValued`: the same for `--name` / `--name=value`.
+ * `long`/`longValued`/`longFileValued`: the same for `--name` / `--name=value`. `longOptional`: long options whose
+ * value is optional in GNU or BSD (`--color[=WHEN]`): the value comes only after `=`, and the next word is an operand.
+ * A long option is in `longValued` only when it requires its value in every implementation that has it.
  */
-interface OptionSpec {
+export interface OptionSpec {
   flags: string;
   /** `-5` / `+5` mean a count (head, tail). */
   numeric?: boolean;
@@ -67,6 +69,7 @@ interface OptionSpec {
   long?: readonly string[];
   longValued?: readonly string[];
   longFileValued?: readonly string[];
+  longOptional?: readonly string[];
 }
 
 interface ParsedOptions {
@@ -77,31 +80,52 @@ interface ParsedOptions {
   values: Array<{ option: string; value: string }>;
 }
 
+/**
+ * Reads options and operands the way both GNU (options anywhere) and BSD (options stop at the first operand) would,
+ * and returns as a path every word either of them could open: after the first operand, BSD reads an option word and
+ * its separate value as files (`head notes.txt -n /x` reads /x on macOS), so those words are checked as paths too.
+ */
 function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOptions {
   const out: ParsedOptions = { operands: [], paths: [], values: [] };
   const long = new Set(spec.long ?? []);
   const longValued = new Set([...(spec.longValued ?? []), ...(spec.longFileValued ?? [])]);
   const longFileValued = new Set(spec.longFileValued ?? []);
+  const longOptional = new Set(spec.longOptional ?? []);
   const valued = spec.valued ?? "";
   const fileValued = spec.fileValued ?? "";
   let endOfOptions = false;
+  let afterOperand = false;
+  // A separate value is a file to BSD when it comes after an operand.
+  const separateValue = (index: number): string | undefined => {
+    const value = argv[index];
+    if (value !== undefined && afterOperand) out.paths.push(value);
+    return value;
+  };
   for (let index = 0; index < argv.length; index++) {
     const word = argv[index]!;
     if (endOfOptions || word === "-" || !word.startsWith("-")) {
       out.operands.push(word);
+      afterOperand = true;
       continue;
     }
+    if (afterOperand) out.paths.push(word);
     if (word === "--") {
       endOfOptions = true;
       continue;
     }
-    if (spec.numeric && /^-\d+[a-z]?$/.test(word)) continue;
+    // `-5`, and the obsolete `-5c`/`-5b`/`-5l` units; not `-5f`, which follows the file forever.
+    if (spec.numeric && /^-\d+[bcl]?$/.test(word)) continue;
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       const name = eq === -1 ? word.slice(2) : word.slice(2, eq);
       if (long.has(name) && eq === -1) continue;
+      if (longOptional.has(name)) {
+        // `--color` alone takes no value: the next word is an operand, checked as one.
+        if (eq !== -1) out.values.push({ option: `--${name}`, value: word.slice(eq + 1) });
+        continue;
+      }
       if (!longValued.has(name)) return { ...out, denial: refuse(tool, `--${name}`).denial };
-      const value = eq === -1 ? argv[++index] : word.slice(eq + 1);
+      const value = eq === -1 ? separateValue(++index) : word.slice(eq + 1);
       if (value === undefined) return { ...out, denial: refuse(tool, `--${name} without a value`).denial };
       if (longFileValued.has(name)) out.paths.push(value);
       out.values.push({ option: `--${name}`, value });
@@ -113,7 +137,7 @@ function parseOptions(tool: string, argv: string[], spec: OptionSpec): ParsedOpt
       if (spec.flags.includes(letter)) continue;
       if (valued.includes(letter) || fileValued.includes(letter)) {
         const rest = word.slice(at + 1);
-        const value = rest !== "" ? rest : argv[++index];
+        const value = rest !== "" ? rest : separateValue(++index);
         if (value === undefined) return { ...out, denial: refuse(tool, `-${letter} without a value`).denial };
         if (fileValued.includes(letter)) out.paths.push(value);
         out.values.push({ option: `-${letter}`, value });
@@ -149,7 +173,8 @@ const TAIL: OptionSpec = {
   // -f/-F/--follow wait forever and would hold the turn: not on the list.
   flags: "qvrz",
   numeric: true,
-  valued: "ncb",
+  // Not -b: BSD takes a block count, GNU reads it as the obsolete `-b` (ten blocks) and the next word as a file.
+  valued: "nc",
   long: ["quiet", "silent", "verbose", "zero-terminated"],
   longValued: ["lines", "bytes"],
 };
@@ -189,7 +214,6 @@ const LS: OptionSpec = {
     "escape",
     "directory",
     "dired",
-    "classify",
     "file-type",
     "full-time",
     "group-directories-first",
@@ -209,12 +233,12 @@ const LS: OptionSpec = {
     "context",
     "zero",
   ],
+  // GNU --classify[=WHEN], --color[=WHEN], --hyperlink[=WHEN]; BSD --color[=when].
+  longOptional: ["classify", "color", "hyperlink"],
   longValued: [
     "block-size",
-    "color",
     "format",
     "hide",
-    "hyperlink",
     "indicator-style",
     "ignore",
     "quoting-style",
@@ -252,8 +276,10 @@ const SORT: OptionSpec = {
 const UNIQ: OptionSpec = {
   flags: "cdDiuz",
   valued: "fsw",
-  long: ["count", "repeated", "ignore-case", "unique", "zero-terminated", "all-repeated"],
-  longValued: ["skip-fields", "skip-chars", "check-chars", "group"],
+  long: ["count", "repeated", "ignore-case", "unique", "zero-terminated"],
+  // GNU --all-repeated[=METHOD], --group[=METHOD].
+  longOptional: ["all-repeated", "group"],
+  longValued: ["skip-fields", "skip-chars", "check-chars"],
 };
 
 const RG: OptionSpec = {
@@ -346,7 +372,8 @@ const SED_OPTIONS: OptionSpec = {
 // Every operand is checked as a path, the pattern included: a check that guessed which operand is the pattern was
 // how `rg --files <outside>` slipped through. A pattern that looks like a path outside the workspace (`/api`) is
 // given with `-e` instead (option values are not paths).
-const RG_VALIDATOR = withSpec("rg", RG, (parsed) => ({ paths: parsed.operands }));
+// With no path operand rg searches the working directory: "." is always checked.
+const RG_VALIDATOR = withSpec("rg", RG, (parsed) => ({ paths: [...parsed.operands, "."] }));
 
 const SED_VALIDATOR = withSpec("sed", SED_OPTIONS, (parsed) => {
   const scripts = parsed.values.filter((entry) => entry.option === "-e" || entry.option === "--expression");
@@ -480,13 +507,22 @@ const SORT_VALIDATOR = withSpec("sort", SORT, (parsed) => ({ paths: parsed.opera
  * any other path outside.
  */
 function raviPathWords(argv: string[]): string[] {
-  return argv
-    .flatMap((word) => {
-      if (!word.startsWith("-")) return [word];
+  return raviWords(argv).filter(isPathForm);
+}
+
+/**
+ * Operands and option values glued to their option (`--file=x`, `-fx`): the words a CLI may open. A short cluster
+ * (`-abc`) is read as a letter and its glued value too; a plain name that is not a file is skipped by the caller.
+ */
+function raviWords(argv: string[]): string[] {
+  return argv.flatMap((word) => {
+    if (!word.startsWith("-") || word === "-") return [word];
+    if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       return eq === -1 ? [] : [word.slice(eq + 1)];
-    })
-    .filter(isPathForm);
+    }
+    return word.length > 2 ? [word.slice(2)] : [];
+  });
 }
 
 function isPathForm(word: string): boolean {
@@ -494,7 +530,7 @@ function isPathForm(word: string): boolean {
 }
 
 function raviPlainWords(argv: string[]): string[] {
-  return argv.filter((word) => !word.startsWith("-") && !isPathForm(word));
+  return raviWords(argv).filter((word) => word !== "" && !isPathForm(word));
 }
 
 /** Builtins and tools with nothing to run and nothing to write: every operand is a file, or nothing. */
@@ -504,7 +540,8 @@ const HELD_SHELL_TOOLS: Readonly<Record<string, Validator>> = {
   ravi: (argv) => ({ paths: raviPathWords(argv), pathsIfPresent: raviPlainWords(argv) }),
   cat: withSpec("cat", CAT, (parsed) => ({ paths: parsed.operands })),
   head: withSpec("head", HEAD, (parsed) => ({ paths: parsed.operands })),
-  tail: withSpec("tail", TAIL, (parsed) => ({ paths: parsed.operands.filter((word) => !/^\+\d+$/.test(word)) })),
+  // `+3` is a count to some tails and a file to others (always after `--`): it is checked as a path either way.
+  tail: withSpec("tail", TAIL, (parsed) => ({ paths: parsed.operands })),
   nl: withSpec("nl", NL, (parsed) => ({ paths: parsed.operands })),
   wc: withSpec("wc", WC, (parsed) => ({ paths: parsed.operands })),
   ls: withSpec("ls", LS, (parsed) => ({ paths: parsed.operands.length > 0 ? parsed.operands : ["."] })),
@@ -535,7 +572,7 @@ export function heldShellCheck(
   const argv = command.argv.filter((word): word is string => word !== null);
   if (argv.length !== command.argv.length) {
     return {
-      denial: `${command.name} with an argument the shell expands at run time (a variable, glob or substitution) is not allowed for a person held below the agent; write it literally`,
+      denial: `${command.name} with an argument the shell expands at run time (a variable, glob, brace expansion or substitution) is not allowed for a person held below the agent; write it literally, or quote it`,
       paths: [],
     };
   }
@@ -566,6 +603,20 @@ export const HELD_SHELL_VALUED_LETTERS: Readonly<Record<string, string>> = {
   ls: (LS as OptionSpec).valued ?? "",
   cat: (CAT as OptionSpec).valued ?? "",
   wc: (WC as OptionSpec).valued ?? "",
+};
+
+/** Exported for tests and the oracle: the option table of each listed tool that parses options. */
+export const HELD_SHELL_OPTION_SPECS: Readonly<Record<string, OptionSpec>> = {
+  cat: CAT,
+  head: HEAD,
+  tail: TAIL,
+  nl: NL,
+  wc: WC,
+  ls: LS,
+  sort: SORT,
+  uniq: UNIQ,
+  rg: RG,
+  sed: SED_OPTIONS,
 };
 
 /** Exported for tests: the tools on the list. */

@@ -9,6 +9,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { RulesCommands } from "./commands/rules.js";
 import { WidgetsCommands } from "./commands/widgets.js";
 import { runWithContext, type ToolContext } from "./context.js";
+import { CHAT_GRANTS_AUTHORIZATION_MODE } from "../permissions/source/hold.js";
 
 describe("parseCallerCwd", () => {
   it("accepts absolute paths and ignores missing values", () => {
@@ -114,6 +115,26 @@ describe("resolveCallerPath file authority", () => {
         runWithContext(limitedReader(workspace), () => resolveCallerPath(join(homedir(), ".ravi", ".env"))),
       ).toThrow(denied);
       expect(() => runWithContext(limitedReader(elsewhere), () => resolveCallerPath("AGENTS.md"))).toThrow(denied);
+      // A person narrowed to chat grants reads under the same rule (the hook and the CLI share one predicate).
+      const chatGrantReader = (cwd: string): ToolContext => {
+        const base = agentContext("use:tool:Read");
+        return {
+          ...base,
+          cwd,
+          context: {
+            ...base.context!,
+            sessionKey: "agent:reporter:limited",
+            metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+          },
+        };
+      };
+      expect(runWithContext(chatGrantReader(workspace), () => resolveCallerPath("page.html"))).toBe(
+        join(workspace, "page.html"),
+      );
+      expect(() =>
+        runWithContext(chatGrantReader(workspace), () => resolveCallerPath(join(homedir(), ".ravi", ".env"))),
+      ).toThrow(denied);
+      expect(() => runWithContext(chatGrantReader(elsewhere), () => resolveCallerPath("AGENTS.md"))).toThrow(denied);
       // No session on the context: only temp stays writable.
       const sessionless = { ...agentContext("use:tool:Write", "deny_execute:executable:*"), cwd: workspace };
       expect(() => runWithContext(sessionless, () => resolveCallerPath("notes.md", "write"))).toThrow(denied);

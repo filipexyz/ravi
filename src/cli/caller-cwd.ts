@@ -22,7 +22,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, sta
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { followedSpecialFileKind, NOT_A_REGULAR_FILE, safeRealpathSync } from "../fs/safe-realpath.js";
-import { isTurnHeldBelowAgent } from "../permissions/source/hold.js";
+import { isTurnHeldBelowAgent, readsConfinedToWorkspace } from "../permissions/source/hold.js";
 import {
   providerConfigWriteDenial,
   providerFileReadDenial,
@@ -99,10 +99,13 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
   // out of its sandbox (`canEscalateRestrictedRaviCli`): a person held below the
   // agent's break-glass, or a held relay. Both stay in the session workspace.
   const held = isTurnHeldBelowAgent(context);
+  // Reads follow the same predicate as the Bash hook and the tool hook: a held person, or a person narrowed to
+  // chat grants, reads only the session workspace.
+  const readsConfined = readsConfinedToWorkspace(context);
   // A held turn is bound to the workspace of the session it was issued for. When that workspace is
   // unknown (no session, or a session without a cwd) the answer is NOT "the caller's cwd": nothing
   // is a workspace, and only the temp directory stays reachable (fail closed).
-  const heldWorkspace = held ? authenticatedSessionWorkspace(context) : null;
+  const heldWorkspace = held || readsConfined ? authenticatedSessionWorkspace(context) : null;
   const allowed = can("use", "tool", tool) || can("execute", "executable", "*") || can("admin", "system", "*");
   const denial = !allowed
     ? `Permission denied: this context cannot ${mode} local files (${path}); it needs use:tool:${tool}`
@@ -120,15 +123,15 @@ export function assertCallerFileAccess(path: string, mode: CallerPathMode): void
           can,
           agentId: ctx?.agentId ?? context.agentId,
           targets: [path],
-          cwd: held ? (heldWorkspace ?? NO_SESSION_WORKSPACE) : getCallerCwd(),
-          restrictToWorkspace: held,
+          cwd: readsConfined ? (heldWorkspace ?? NO_SESSION_WORKSPACE) : getCallerCwd(),
+          restrictToWorkspace: readsConfined,
           // Reads never reach the SHARED temp directory (other sessions and the operator leave files there):
           // only this session's own temp directory, named from the authenticated session key.
           sessionTempRoot: sessionTempRoot(context.sessionKey),
         });
   if (denial) {
     const unknownWorkspace =
-      held && heldWorkspace === null
+      (held || readsConfined) && heldWorkspace === null
         ? " (the session workspace of this turn is unknown, so only the session temp directory is reachable)"
         : "";
     throw new CliExpectedError(

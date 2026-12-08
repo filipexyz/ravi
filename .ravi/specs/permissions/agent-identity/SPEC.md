@@ -210,9 +210,11 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `TMPDIR`), link following (`ls -L`, `find -L`, `rg --follow`) and `tail -f`
   (it never ends). Every operand of a listed tool is checked as a path, the
   pattern of `rg` and the script operand of `sed` included (a pattern or script
-  that looks like a path outside goes with `-e`); a path word with brace
-  expansion (`{a,b}`, `{1..3}`) is refused, so a regular expression with a
-  repetition such as `a{1,3}` goes with `-e` too (option values are not paths).
+  that looks like a path outside goes with `-e`), and `rg` with no path checks
+  the working directory. Brace expansion (`{a,b}`, `{1..3}`) without quotes is
+  a run-time expansion in any word, option values included: the shell parser
+  reports such a word as dynamic, so it is refused; a quoted brace is literal
+  and stays allowed (`-e 'a{1,3}'`).
   The words of `ravi` are checked the same way when they have a path form
   (separator, leading `~` or `.`, `file://`), or name an entry of the working
   directory (a link there that points outside is caught); `/reset` as a `ravi`
@@ -220,10 +222,22 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   rules apply to a person narrowed to chat grants as well: a chat grant to run
   a tool does not grant setting its environment. No `ls` letter takes a value
   (`-I` and `-D` differ between BSD and GNU and could swallow a path operand);
-  every value-taking letter of the listed tools has the same arity on both, or
-  is an invalid option on one (tested against both manuals). Words of a `ravi`
-  command that look like paths are checked too: the CLI reads file arguments
-  as the agent's user.
+  every value-taking letter and long option of the listed tools requires its
+  value on both, or is invalid on one (tested against both manuals); a long
+  option whose value is optional on either (`--color[=WHEN]`) takes it only
+  after `=`, and the next word is an operand, checked as a path. Options the
+  two implementations read differently are off the list (`tail -b`). After
+  the first operand BSD tools stop reading options, so an option word and its
+  separate value there are checked as paths too. A generated matrix (each
+  option with no value, a required or an optional value × before or after a
+  file × literal, braces, `~`, glob) runs every row on the real binaries, the
+  platform's and GNU's when installed (`held-shell-oracle.test.ts`). Input
+  redirects are read as the whole shell word, decoded like an argument; no word
+  is exempted for looking like a URL (a tool that does not fetch URLs reads it
+  as a path); after a granted `cd`, relative words are checked from every
+  directory the command may be in. Words of a
+  `ravi` command that look like paths are checked too, values glued with `=`
+  included: the CLI reads file arguments as the agent's user.
   A person narrowed to chat grants keeps the executables granted there, but
   the listed tools still follow their option lists.
 - File reads for that person are the same allowlist as writes, without the
@@ -232,9 +246,14 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   (`providerFileReadDenial`, `readsConfinedToWorkspace`). It covers the file
   tools of every provider, recognized by what they do under every name a
   provider uses (`fileToolKind`: `Read`, `read_file`, `ReadFile`,
-  `ListDir`, `list_directory`, `view_image`, `ls`, `find`, `grep`...; a path is
-  taken from every path-like input field; a Glob whose first segment is a brace
-  reads as the root). A tool whose effect on files is not known (a name no
+  `ListDir`, `list_directory`, `view_image`, `ls`, `find`, `grep`...; every
+  string of the input is read at any depth: under a path key, singular or
+  plural (`path`, `paths`, `locations[].path`), as a path, and under any other
+  key when it has a path form (absolute, `~`, `file://`, `..`), by its glob
+  prefix; a content search pattern is text; a Glob whose first segment is a
+  brace reads as the root). The CLI's own file reads use the same predicate
+  (`readsConfinedToWorkspace`), so a person narrowed to chat grants is
+  confined there too. A tool whose effect on files is not known (a name no
   table lists) is refused for a confined person (`confinedToolDenial`), so a
   provider that retries under another name cannot get around the check. Shell
   tools go through the shell rules, MCP tools through their own authorization and every word the listed

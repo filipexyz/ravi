@@ -44,6 +44,13 @@ beforeAll(() => {
   writeFileSync(join(outsideDir, ".env"), "X=1\n");
   writeFileSync(join(outsideDir, "credentials.json"), "{}\n");
   symlinkSync(join(outsideDir, "secret.json"), join(workspace, "link.json"));
+  // A directory named like a URL scheme (the Write tool can create one), a subdirectory holding a link out, and a
+  // file named like an obsolete tail count that is a link out.
+  mkdirSync(join(workspace, "https:"));
+  mkdirSync(join(workspace, "sub"));
+  writeFileSync(join(workspace, "sub", "in.txt"), "ok\n");
+  symlinkSync(join(outsideDir, "secret.json"), join(workspace, "sub", "leak"));
+  symlinkSync(join(outsideDir, "secret.json"), join(workspace, "+3"));
 });
 
 afterAll(() => {
@@ -167,6 +174,39 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "cat <(cat OUTSIDE/.env)",
     "rg x <<< OUTSIDE/.env OUTSIDE",
     "cat OUTSIDE/*.json",
+    // Round 5: braces in any word (option values included), options whose value is optional, options after a file.
+    "head -n {1,OUTSIDE/.env} notes.txt",
+    "head -n{1,OUTSIDE/.env} notes.txt",
+    "tail -n {1,OUTSIDE/.env} notes.txt",
+    "sort -k {1,OUTSIDE/.env} notes.txt",
+    "rg -e {x,OUTSIDE/.env} notes.txt",
+    "head --lines={1,OUTSIDE/.env} notes.txt",
+    "cat notes.txt{,OUTSIDE/.env}",
+    "ls --color OUTSIDE",
+    "ls -a --color OUTSIDE",
+    "ls --hyperlink OUTSIDE",
+    "ls --classify OUTSIDE",
+    "uniq --group OUTSIDE/.env",
+    "uniq --all-repeated OUTSIDE/.env",
+    "head notes.txt -n OUTSIDE/.env",
+    "tail notes.txt -n OUTSIDE/.env",
+    "sed -n p notes.txt -e OUTSIDE/.env",
+    "ravi tasks create --body-file=link.json",
+    // One normalizer for operands and redirects: quotes in the middle of a word, URL-shaped words, cd, +N names.
+    'cat <"."/../operator/secret.json',
+    'cat < "."/../operator/secret.json',
+    "cat <'.'/../operator/secret.json",
+    'cat <"a""b"/../../operator/secret.json',
+    "cat https://../../operator/secret.json",
+    "cat http:/../../operator/secret.json",
+    "cat file://../operator/secret.json",
+    "cd sub && cat leak",
+    "cd sub; head -n 1 leak",
+    "cd sub && cat < leak",
+    "tail -- +3",
+    "tail +3",
+    "ravi tasks create -fOUTSIDE/secret.json",
+    "ravi video analyze x -o/OUTSIDE/x",
   ];
   test.each(refused.map((cmd) => [cmd]))("refuses %s", (cmd) => {
     const decision = evaluateBashPermission(cmd.replaceAll("OUTSIDE", outsideDir), heldCtx());
@@ -197,6 +237,17 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "ravi bases rows add --body-file=./notes.txt",
     "ravi specs get hello",
     "ravi apps show sample",
+    "ls --color",
+    "ls --color=auto -la",
+    "ls -la --color .",
+    "uniq --group=append notes.txt",
+    "uniq --all-repeated notes.txt",
+    "rg -e 'a{1,3}' notes.txt",
+    "sed -n 's/o\\{1,2\\}/x/p' notes.txt",
+    "head notes.txt -n 2",
+    'cat <"notes.txt"',
+    "cat < ./notes.txt",
+    "ravi pages read https://example.ravi.page/x",
   ];
   test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
     const decision = evaluateBashPermission(cmd, heldCtx());
@@ -240,6 +291,26 @@ describe("a person narrowed to chat grants reads like a held person", () => {
     } as never;
     expect(evaluateBashPermission(`cat ${join(outsideDir, ".env")}`, ctx).allowed).toBe(false);
     expect(evaluateBashPermission("cat notes.txt", ctx).allowed).toBe(true);
+  });
+
+  test("after a granted cd, relative words are read from every directory the command may be in", () => {
+    const ctx = {
+      agentId: "probe-agent",
+      kind: "agent-runtime",
+      capabilities: [...floor, { permission: "execute", objectType: "executable", objectId: "cd" }],
+      metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+      cwd: workspace,
+    } as never;
+    for (const cmd of [
+      "cd sub && cat leak",
+      "cd sub; head -n 1 leak",
+      "cd sub && cat < leak",
+      "cd sub && cd .. && cat link.json",
+    ]) {
+      expect(evaluateBashPermission(cmd, ctx).allowed, cmd).toBe(false);
+    }
+    expect(evaluateBashPermission("cd sub && cat in.txt", ctx).allowed).toBe(true);
+    expect(evaluateBashPermission("cd sub && cat notes.txt", ctx).allowed).toBe(true);
   });
 });
 

@@ -14,11 +14,12 @@
  */
 
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   analyzeBashCommand,
   checkDangerousPatterns,
   analyzeOutputRedirects,
+  decodeShellWord,
   parseBashCommand,
   stripShellQuoting,
   UNCONDITIONAL_BLOCKS,
@@ -1106,7 +1107,6 @@ function heldShellNames(ctx: BashPermissionContext, allowed: string[]): string[]
   return allowed.filter((name) => HELD_SHELL_TOOL_NAMES.includes(name));
 }
 
-const URL_WORD = /^[a-z][a-z0-9+.-]*:\/\//i;
 const FILE_URL = /^file:\/\//i;
 const DEVICE_READS = new Set(["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero", "/dev/urandom"]);
 
@@ -1117,23 +1117,22 @@ const DEVICE_READS = new Set(["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/st
  */
 function inputRedirectTargets(text: string): Array<string | null> {
   const targets: Array<string | null> = [];
-  const pattern = /(?:^|[^<>&\d])\d*<(?![<(&>])\s*("[^"]*"|'[^']*'|[^\s;&|()<>]+)/g;
-  for (const match of text.matchAll(pattern)) {
-    const raw = match[1] ?? "";
-    if (raw.startsWith("'") || raw.startsWith('"')) {
-      const inner = raw.slice(1, -1);
-      targets.push(raw.startsWith('"') && /[$`\\]/.test(inner) ? null : inner);
-    } else {
-      targets.push(/[$`*?[{\\]/.test(raw) ? null : raw);
-    }
-  }
+  // The whole shell word after `<`: quoted and unquoted parts together (`"."/../x` is one word, `./../x`).
+  const pattern = /(?:^|[^<>&\d])\d*<(?![<(&>])\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;&|()<>"'\\])+)/g;
+  for (const match of text.matchAll(pattern)) targets.push(decodeShellWord(match[1] ?? ""));
   return targets;
 }
 
-/** The file a word names, or null for a URL that is not `file://`. */
-function fileOfWord(word: string): string | null {
-  if (FILE_URL.test(word)) return decodeURIComponent(word.replace(FILE_URL, "")) || "/";
-  return URL_WORD.test(word) ? null : word;
+/**
+ * The files a decoded word can name: the word itself, always (a word shaped like a URL is a path to a tool that does
+ * not fetch URLs, `https:` can be a directory), and for `file://` also the path it names.
+ */
+function filesOfWord(word: string): string[] {
+  if (!FILE_URL.test(word)) return [word];
+  const raw = word.replace(FILE_URL, "");
+  // An invalid escape stays as written.
+  const decoded = /%(?![0-9a-f]{2})/i.test(raw) ? raw : decodeURIComponent(raw);
+  return [word, decoded || "/"];
 }
 
 /**
@@ -1170,26 +1169,31 @@ function heldTurnShellDenial(
     canWithBashContext(ctx, permission, objectType, objectId);
   // Paths are checked as written, whether or not they exist: a check that skipped missing paths would tell the
   // person which paths exist outside the workspace.
+  // The directories the command may be running in: the session's, and every directory a `cd` before may have moved
+  // to (a `cd` may fail, run in a subshell or sit behind `||`, so each one is kept, not replaced).
+  const bases: string[] = ctx.cwd ? [ctx.cwd] : [];
   const outside = (word: string): string | undefined => {
     if (!ctx.cwd) {
       return `${who} cannot read ${word} for the person who asked: the turn has no session workspace to keep the read in`;
     }
-    const target = fileOfWord(word);
-    if (target === null || DEVICE_READS.has(target)) return undefined;
-    if (/\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(target)) {
-      return `${who} cannot read ${target} for the person who asked: the shell expands braces into other paths; name each file in the session workspace`;
+    for (const target of filesOfWord(word)) {
+      if (DEVICE_READS.has(target)) continue;
+      if (/^~(?!\/|$)/.test(target)) {
+        return `${who} cannot read ${target} for the person who asked: ~user, ~+ and ~- name directories outside the session workspace`;
+      }
+      const resolved =
+        isAbsolute(target) || target.startsWith("~") ? [target] : bases.map((base) => join(base, target));
+      const denial = providerFileReadDenial({
+        can,
+        agentId: ctx.agentId,
+        targets: resolved,
+        cwd: ctx.cwd,
+        restrictToWorkspace: true,
+        sessionTempRoot: tempRoot,
+      });
+      if (denial) return denial;
     }
-    if (/^~(?!\/|$)/.test(target)) {
-      return `${who} cannot read ${target} for the person who asked: ~user, ~+ and ~- name directories outside the session workspace`;
-    }
-    return providerFileReadDenial({
-      can,
-      agentId: ctx.agentId,
-      targets: [target],
-      cwd: ctx.cwd,
-      restrictToWorkspace: true,
-      sessionTempRoot: tempRoot,
-    });
+    return undefined;
   };
   for (const analyzed of commands) {
     if (analyzed.openArgs) {
@@ -1202,13 +1206,17 @@ function heldTurnShellDenial(
       }
       const denial = outside(target);
       if (denial) return denial;
+      for (const base of [...bases]) {
+        const next = resolve(base, target);
+        if (!bases.includes(next)) bases.push(next);
+      }
       continue;
     }
     if (analyzed.name === "popd") return `${who} cannot popd for the person who asked`;
     const check = heldShellCheck(analyzed, strict, heldShellNames(ctx, allowedExecutables(ctx)));
     if (check.denial) return `${who}: ${check.denial}`;
     for (const word of check.pathsIfPresent ?? []) {
-      if (!entryExistsInWorkingDirectory(word, ctx.cwd)) continue;
+      if (!bases.some((base) => entryExistsInWorkingDirectory(word, base))) continue;
       const denial = outside(word);
       if (denial) return denial;
     }

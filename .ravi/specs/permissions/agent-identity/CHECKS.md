@@ -42,11 +42,19 @@
   session workspace and the session's own temp directory, through Bash and the
   file tools; a dynamic argument, run-time path list or followed link MUST be
   refused, and the agent's own turn MUST NOT be confined by this rule
-  (`held-turn-read-confinement.test.ts`).
+  (`held-turn-read-confinement.test.ts`). Brace expansion without quotes in
+  any word, option values included, MUST be refused; a long option whose value
+  is optional on BSD or GNU MUST NOT take the next word; an option after a
+  file MUST have its words checked as paths; every long option with a value
+  MUST be in the arity table (`held-shell-policy.test.ts`), and no row of the
+  generated option matrix that the hook allows MAY read outside on the real
+  binaries (`held-shell-oracle.test.ts`). The CLI's own file reads MUST use the
+  same predicate (`caller-cwd.test.ts`).
 - Every provider's file-reading tools, under each name the provider uses, MUST
   be confined for a confined person, and a tool whose effect on files is not
   known MUST be refused for them; Grok asking under several names MUST NOT get
-  an outside read approved (`confined-tool.test.ts`).
+  an outside read approved; a path under a key no table names (plural, nested
+  or path-like text) MUST still be checked (`confined-tool.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
   contact grant (`permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary

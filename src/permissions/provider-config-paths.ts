@@ -92,25 +92,12 @@ export function isFileWriteTool(toolName: string): boolean {
 export function fileWriteToolTargets(toolName: string, input: unknown): string[] {
   if (!isFileWriteTool(toolName) || !input || typeof input !== "object") return [];
   const record = input as Record<string, unknown>;
-  const targets: string[] = [];
-  for (const [key, value] of Object.entries(record)) {
-    if (!/(?:path|file|dir|directory|folder|target|uri|location|destination|source)$/i.test(key)) continue;
-    for (const entry of Array.isArray(value) ? value : [value]) {
-      const text = stringValue(entry);
-      if (text) targets.push(text.replace(/^file:\/\//, ""));
-    }
-  }
+  const targets = toolInputPaths(input, { pathKeys: WRITE_PATH_KEYS, textKeys: WRITTEN_TEXT_KEYS });
   for (const text of [record.patch, record.input, record.content].map(stringValue)) {
     if (!text?.includes("*** ")) continue;
     for (const match of text.matchAll(PATCH_PATH_LINE)) targets.push(match[1]!.trim());
   }
-  if (Array.isArray(record.changes)) {
-    for (const change of record.changes) {
-      const path = stringValue((change as Record<string, unknown> | null)?.path);
-      if (path) targets.push(path);
-    }
-  }
-  return targets;
+  return [...new Set(targets)];
 }
 
 const GLOB_CHARS = /[*?[{]/;
@@ -230,36 +217,137 @@ export function isFileReadTool(toolName: string): boolean {
   return fileToolKind(toolName) === "read";
 }
 
-const PATH_KEYS = /(?:path|file|dir|directory|folder|target|uri|location|root|cwd)$/i;
+const READ_PATH_KEYS = /(?:path|file|dir|directory|directories|folder|target|uri|location|root|cwd)(?:e?s)?$/i;
+const WRITE_PATH_KEYS =
+  /(?:path|file|dir|directory|directories|folder|target|uri|location|destination|source)(?:e?s)?$/i;
+/** Keys whose text is written into a file or matched against content: never a file the tool opens. */
+const WRITTEN_TEXT_KEYS = new Set([
+  "content",
+  "contents",
+  "text",
+  "oldstring",
+  "newstring",
+  "oldstr",
+  "newstr",
+  "filetext",
+  "inserttext",
+  "newsource",
+  "patch",
+  "input",
+  "description",
+  "message",
+]);
+/** Keys a content search matches against text: never opened as files. */
+const CONTENT_SEARCH_KEYS = new Set(["pattern", "regex", "query"]);
+/** Keys holding a glob over files, read by their fixed prefix. */
+const GLOB_KEYS = new Set(["pattern", "glob", "globpattern", "include", "exclude"]);
+/** Text that names a file wherever it appears: absolute, home, `file://`, or climbing with `..`. */
+const PATH_LIKE = /^(?:\/|~|file:)|(?:^|[\\/])\.\.(?:[\\/]|$)/i;
+const MAX_INPUT_DEPTH = 8;
+const MAX_BRACE_ALTERNATIVES = 64;
+
+const fieldKey = (field: string) => field.toLowerCase().replace(/[\s_-]/g, "");
 
 /**
- * The paths a file-reading tool call would read, by the input shapes the providers use (`file_path`, `path`,
- * `target_file`, `target_directory`, `uri`, ...). A tool with no path reads from its working directory (`"."`).
- * A glob pattern counts by its fixed prefix: `~/.x/**` reads under `~/.x`.
+ * Every path a tool input names, by its shape rather than by a list of field names: the walk visits every string at
+ * any depth. A string under a path field (singular or plural: `file_path`, `paths`, `target_directories`,
+ * `locations[].path`) is a path; under a text field (what is written, what is searched for) it is not; under any
+ * other field it counts when it has the form of a path (absolute, `~`, `file://`, `..`). An input nested deeper than
+ * the walk goes counts as the root (fail closed).
+ */
+function toolInputPaths(
+  input: unknown,
+  options: { pathKeys: RegExp; textKeys: ReadonlySet<string>; globKeys?: ReadonlySet<string> },
+): string[] {
+  const targets: string[] = [];
+  const walk = (value: unknown, field: string, depth: number): void => {
+    if (depth > MAX_INPUT_DEPTH) {
+      targets.push("/");
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, field, depth + 1);
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [name, entry] of Object.entries(value as Record<string, unknown>)) walk(entry, name, depth + 1);
+      return;
+    }
+    const text = stringValue(value);
+    if (!text) return;
+    const key = fieldKey(field);
+    if (options.globKeys?.has(key)) {
+      targets.push(...globTargets(text.replace(/^file:\/\//i, "")));
+      return;
+    }
+    if (options.textKeys.has(key)) return;
+    if (options.pathKeys.test(field)) {
+      targets.push(text.replace(/^file:\/\//i, ""));
+      return;
+    }
+    if (PATH_LIKE.test(text)) targets.push(...globTargets(text.replace(/^file:\/\//i, "")));
+  };
+  walk(input, "", 0);
+  return targets;
+}
+
+/** The alternatives of a brace pattern (`*.{ts,tsx}` → `*.ts`, `*.tsx`), or null when there are too many. */
+function expandBracePattern(pattern: string): string[] | null {
+  const out: string[] = [];
+  const pending = [pattern];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    const open = current.indexOf("{");
+    let depth = 0;
+    let close = -1;
+    const commas: number[] = [];
+    for (let at = open; open !== -1 && at < current.length; at++) {
+      const char = current[at];
+      if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        close = at;
+        break;
+      } else if (char === "," && depth === 1) commas.push(at);
+    }
+    if (open === -1 || close === -1) {
+      out.push(current);
+    } else {
+      const bounds = [open, ...commas, close];
+      for (let index = 0; index + 1 < bounds.length; index++) {
+        pending.push(
+          current.slice(0, open) + current.slice(bounds[index]! + 1, bounds[index + 1]) + current.slice(close + 1),
+        );
+      }
+    }
+    if (out.length + pending.length > MAX_BRACE_ALTERNATIVES) return null;
+  }
+  return out;
+}
+
+/** The directories a glob pattern reads: the fixed prefix of each of its brace alternatives. */
+function globTargets(pattern: string): string[] {
+  const alternatives = expandBracePattern(pattern);
+  if (alternatives === null) return ["/"];
+  return alternatives.map((alternative) => {
+    const segments = alternative.split(/[\\/]/);
+    const cut = segments.findIndex((segment) => GLOB_CHARS.test(segment));
+    const prefix = (cut === -1 ? segments : segments.slice(0, cut)).join("/");
+    return prefix === "" ? (alternative.startsWith("/") ? "/" : ".") : prefix;
+  });
+}
+
+/**
+ * The paths a file-reading tool call would read (`toolInputPaths`): a glob tool's pattern by its fixed prefixes, a
+ * content search's pattern as text. A tool with no path reads from its working directory (`"."`).
  */
 export function fileReadToolTargets(toolName: string, input: unknown): string[] {
   if (!isFileReadTool(toolName)) return [];
-  const record = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-  const targets: string[] = [];
-  for (const [key, value] of Object.entries(record)) {
-    if (!PATH_KEYS.test(key)) continue;
-    const values = Array.isArray(value) ? value : [value];
-    for (const entry of values) {
-      const text = stringValue(entry);
-      if (text) targets.push(text.replace(/^file:\/\//, ""));
-    }
-  }
-  const pattern = stringValue(record.pattern) ?? stringValue(record.glob) ?? stringValue(record.glob_pattern);
   const key = toolKey(toolName);
-  if (pattern && (key.includes("glob") || key === "findfiles" || key === "find")) {
-    // A brace in the first segment can hold an absolute alternative (`{/etc,x}/...`): read as the root.
-    if (/^[^\\/]*\{/.test(pattern)) targets.push("/");
-    const fixed = pattern.split(/[\\/]/);
-    const cut = fixed.findIndex((segment) => GLOB_CHARS.test(segment));
-    const prefix = (cut === -1 ? fixed : fixed.slice(0, cut)).join("/");
-    targets.push(prefix === "" ? (pattern.startsWith("/") ? "/" : ".") : prefix);
-  }
-  return targets.length > 0 ? targets : ["."];
+  const globTool = key.includes("glob") || key === "findfiles" || key === "find" || key === "filesearch";
+  const textKeys = new Set<string>(key.includes("grep") || key === "codebasesearch" ? CONTENT_SEARCH_KEYS : []);
+  const globKeys = new Set<string>(globTool ? [...GLOB_KEYS, "query"] : ["glob", "globpattern", "include", "exclude"]);
+  const targets = toolInputPaths(input, { pathKeys: READ_PATH_KEYS, textKeys, globKeys });
+  return targets.length > 0 ? [...new Set(targets)] : ["."];
 }
 
 type CanCheck = (permission: string, objectType: string, objectId: string) => boolean;

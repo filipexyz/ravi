@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  HELD_SHELL_OPTION_SPECS,
   HELD_SHELL_TOOL_NAMES,
   HELD_SHELL_VALUED_LETTERS,
   heldShellCheck,
@@ -48,6 +49,8 @@ const CLASS: Record<string, { refused: string[][]; allowed: string[][] }> = {
       ["-F", "f"],
       ["--follow", "f"],
       ["--pid=1", "f"],
+      ["-b", "1", "f"],
+      ["-5f", "f"],
     ],
     allowed: [
       ["-n", "5", "f"],
@@ -241,20 +244,31 @@ describe("held shell policy: the class of each tool, from its manual", () => {
   });
 
   test("words read as files are returned as paths", () => {
-    expect(run("rg", "x", "a", "b").paths).toEqual(["x", "a", "b"]);
-    expect(run("rg", "-e", "x", "a").paths).toEqual(["a"]);
-    expect(run("rg", "-fpat", "a").paths).toEqual(["pat", "a"]);
+    expect(run("rg", "x", "a", "b").paths).toEqual(["x", "a", "b", "."]);
+    expect(run("rg", "-e", "x", "a").paths).toEqual(["a", "."]);
+    expect(run("rg", "-fpat", "a").paths).toEqual(["pat", "a", "."]);
     expect(run("sed", "-n", "p", "a").paths).toEqual(["p", "a"]);
     expect(run("find", ".", "-newer", "ref").paths).toEqual([".", "ref"]);
-    expect(run("tail", "+3", "a").paths).toEqual(["a"]);
-    expect(run("rg", "--files", "/etc").paths).toEqual(["/etc"]);
-    expect(run("rg", "pattern", "a").paths).toEqual(["pattern", "a"]);
+    // `+3` is a count to some tails and a file to others: checked as a path.
+    expect(run("tail", "+3", "a").paths).toEqual(["+3", "a"]);
+    expect(run("rg", "--files", "/etc").paths).toEqual(["/etc", "."]);
+    expect(run("rg", "pattern", "a").paths).toEqual(["pattern", "a", "."]);
     expect(run("sed", "1,5p", "a").paths).toEqual(["1,5p", "a"]);
-    expect(run("rg", "--files", "--hidden", "a", "b").paths).toEqual(["a", "b"]);
+    expect(run("rg", "--files", "--hidden", "a", "b").paths).toEqual(["a", "b", "."]);
     expect(run("ravi", "sessions", "report", "--body-file", "/x/y.md", "hi").paths).toEqual(["/x/y.md"]);
     expect(run("ravi", "pages", "ship", "--html=./p.html").paths).toEqual(["./p.html"]);
     expect(run("ravi", "specs", "get", "/reset").paths).toEqual(["/reset"]);
     expect(run("ravi", "bases", "add", "--body-file", "sub/../../x").paths).toEqual(["sub/../../x"]);
+    // rg with no path searches the working directory.
+    expect(run("rg", "--hidden", "-e", "x").paths).toEqual(["."]);
+    // An option whose value is optional takes it only after `=`: the next word is an operand.
+    expect(run("ls", "--color", "/x").paths).toEqual(["/x"]);
+    expect(run("ls", "--color=auto", "/x").paths).toEqual(["/x"]);
+    expect(run("uniq", "--group", "/x").paths).toEqual(["/x"]);
+    // After a file BSD stops reading options: the option word and its separate value are files there.
+    expect(run("head", "a", "-n", "/x").paths).toEqual(["-n", "/x", "a"]);
+    expect(run("sort", "a", "--key", "/x").paths).toEqual(["--key", "/x", "a"]);
+    expect(run("ravi", "tasks", "create", "--body-file=link.json").pathsIfPresent).toContain("link.json");
   });
 });
 
@@ -325,7 +339,8 @@ describe("the matrix covers every listed tool", () => {
  */
 const ARITY: Record<string, Record<string, { bsd: "value" | "invalid"; gnu: "value" | "invalid" }>> = {
   head: { n: { bsd: "value", gnu: "value" }, c: { bsd: "value", gnu: "value" } },
-  tail: { n: { bsd: "value", gnu: "value" }, c: { bsd: "value", gnu: "value" }, b: { bsd: "value", gnu: "invalid" } },
+  // tail -b is off the list: GNU reads it as the obsolete `-b` with no value (found by the oracle).
+  tail: { n: { bsd: "value", gnu: "value" }, c: { bsd: "value", gnu: "value" } },
   nl: Object.fromEntries([..."bdfhilnsvw"].map((letter) => [letter, { bsd: "value" as const, gnu: "value" as const }])),
   sort: { k: { bsd: "value", gnu: "value" }, t: { bsd: "value", gnu: "value" }, S: { bsd: "value", gnu: "value" } },
   uniq: { f: { bsd: "value", gnu: "value" }, s: { bsd: "value", gnu: "value" }, w: { bsd: "invalid", gnu: "value" } },
@@ -352,4 +367,95 @@ describe("value-taking letters have the same arity on BSD and GNU", () => {
       ).toBe([...letters].sort().join(""));
     });
   }
+});
+
+/**
+ * Arity of every long option that takes a value, from the manuals: GNU `--help` (`--name=X` required, `--name[=X]`
+ * optional) and the BSD/macOS man pages. `optional` on either side means the value comes only after `=` there, so the
+ * table must list it as optional (the next word is an operand, checked as a path); `value` means both require it, or
+ * one lacks the option and fails. `held-shell-oracle.test.ts` runs each row on the real binaries.
+ */
+type LongArity = "value" | "optional";
+const LONG_ARITY: Record<string, Record<string, LongArity>> = {
+  cat: {},
+  head: { lines: "value", bytes: "value" },
+  tail: { lines: "value", bytes: "value" },
+  nl: Object.fromEntries(
+    [
+      "body-numbering",
+      "section-delimiter",
+      "footer-numbering",
+      "header-numbering",
+      "line-increment",
+      "join-blank-lines",
+      "number-format",
+      "number-separator",
+      "starting-line-number",
+      "number-width",
+    ].map((name) => [name, "value" as const]),
+  ),
+  wc: { total: "value" },
+  ls: {
+    classify: "optional",
+    color: "optional",
+    hyperlink: "optional",
+    ...Object.fromEntries(
+      [
+        "block-size",
+        "format",
+        "hide",
+        "indicator-style",
+        "ignore",
+        "quoting-style",
+        "sort",
+        "time",
+        "time-style",
+        "tabsize",
+        "width",
+      ].map((name) => [name, "value" as const]),
+    ),
+  },
+  sort: { key: "value", "field-separator": "value", "buffer-size": "value", sort: "value" },
+  uniq: {
+    "all-repeated": "optional",
+    group: "optional",
+    "skip-fields": "value",
+    "skip-chars": "value",
+    "check-chars": "value",
+  },
+  // ripgrep is one program on every platform and has no optional values.
+  rg: Object.fromEntries(
+    (HELD_SHELL_OPTION_SPECS.rg?.longValued ?? [])
+      .concat(HELD_SHELL_OPTION_SPECS.rg?.longFileValued ?? [])
+      .map((name) => [name, "value" as const]),
+  ),
+  sed: { expression: "value", "line-length": "value" },
+};
+
+describe("long options with a value: required vs optional, from the manuals", () => {
+  for (const [tool, spec] of Object.entries(HELD_SHELL_OPTION_SPECS)) {
+    test(tool, () => {
+      const table = LONG_ARITY[tool] ?? {};
+      const required = [...(spec.longValued ?? []), ...(spec.longFileValued ?? [])].sort();
+      const optional = [...(spec.longOptional ?? [])].sort();
+      expect(required).toEqual(
+        Object.keys(table)
+          .filter((name) => table[name] === "value")
+          .sort(),
+      );
+      expect(optional).toEqual(
+        Object.keys(table)
+          .filter((name) => table[name] === "optional")
+          .sort(),
+      );
+    });
+  }
+
+  test("an optional value never takes the next word", () => {
+    for (const [tool, spec] of Object.entries(HELD_SHELL_OPTION_SPECS)) {
+      for (const name of spec.longOptional ?? []) {
+        expect(run(tool, `--${name}`, "/outside").paths, `${tool} --${name}`).toContain("/outside");
+      }
+    }
+  });
 });

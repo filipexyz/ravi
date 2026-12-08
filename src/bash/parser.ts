@@ -386,14 +386,53 @@ function scanAtoms(command: string): Atom[] {
 const dynamicExpansion = () => ({ op: "glob", pattern: "unknown expansion" });
 
 /**
+ * Whether the shell expands braces in this raw word (`{a,b}`, `x{,y}`, `{1..3}`): an unquoted, unescaped `{` with a
+ * comma or `..` before its closing `}`. Quoted and escaped braces are literal and stay so.
+ */
+export function expandsBraces(raw: string): boolean {
+  let masked = "";
+  let quote: "'" | '"' | "$'" | null = null;
+  for (let at = 0; at < raw.length; at++) {
+    const char = raw[at]!;
+    if (quote === null) {
+      if (char === "\\") {
+        masked += "__";
+        at++;
+      } else if (char === "'" || char === '"') {
+        quote = char;
+        masked += "_";
+      } else if (char === "$" && raw[at + 1] === "'") {
+        quote = "$'";
+        masked += "__";
+        at++;
+      } else masked += char;
+      continue;
+    }
+    masked += "_";
+    if (char === "\\" && quote !== "'") {
+      masked += "_";
+      at++;
+    } else if (char === (quote === "$'" ? "'" : quote)) quote = null;
+  }
+  return /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(masked);
+}
+
+/**
  * Decode a word the way the shell would. `null` means the word depends on an
- * expansion (variable, glob, substitution placeholder) and cannot be known.
+ * expansion (variable, glob, brace expansion, substitution placeholder) and cannot be known: a brace expansion
+ * turns one word into several (`-n {1,/x}` is `-n 1 /x`), so no check on its decoded text holds.
  */
 function decodeWord(raw: string): string | null {
+  if (expandsBraces(raw)) return null;
   const tokens = parseWords(raw, dynamicExpansion);
   if (tokens.length === 0) return "";
   if (tokens.length === 1 && typeof tokens[0] === "string") return tokens[0];
   return null;
+}
+
+/** One shell word as the shell would pass it (quotes joined, escapes removed), or null when it expands at run time. */
+export function decodeShellWord(raw: string): string | null {
+  return decodeWord(raw);
 }
 
 /** Decode a command word, refusing anything the shell would compute at run time. */
