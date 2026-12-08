@@ -41,9 +41,12 @@ export function breakGlassDeniesForContact(
     target === SHELL_TOOL_CAPABILITY
       ? BREAK_GLASS_TARGETS.some((other) => other !== SHELL_TOOL_CAPABILITY && holds(other))
       : holds(target);
+  // The shell is withheld from the person whether or not the agent holds it: its deny is what marks the turn as held,
+  // so a contact in an agent without a shell is confined to the session workspace too.
   return BREAK_GLASS_TARGETS.filter(
     (target) =>
-      canWithCapabilities(agentCapabilities, target.permission, target.objectType, target.objectId) &&
+      (target === SHELL_TOOL_CAPABILITY ||
+        canWithCapabilities(agentCapabilities, target.permission, target.objectType, target.objectId)) &&
       !contactHolds(target),
   ).map((target) => ({
     permission: `deny_${target.permission}`,

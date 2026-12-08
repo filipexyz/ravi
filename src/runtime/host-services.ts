@@ -64,7 +64,7 @@ import {
   isFileWriteTool,
   providerConfigWriteDenial,
 } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassLimitedContext, readsConfinedToWorkspace } from "../permissions/source/hold.js";
+import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import {
   commandLineRunsSkillRemediation,
   extractRequestedSkillsFromCommandLine,
@@ -1009,7 +1009,7 @@ async function authorizeRuntimeToolUse(
   }
 
   const writeTargets = fileWriteToolTargets(request.toolName, request.input);
-  const restrictToWorkspace = isActorBreakGlassLimitedContext(options.context);
+  const restrictToWorkspace = confinedToSessionWorkspace(options.context);
   // A file-change approval that names no path (e.g. a Codex change known only
   // by item id) cannot be checked against the workspace: refuse it for a
   // limited person instead of approving an unchecked write.
@@ -1040,7 +1040,7 @@ async function authorizeRuntimeToolUse(
 
   // Reads of a person held below the agent (or narrowed to chat grants) stay in the session workspace, as in the
   // Claude tool hook: a provider's file-reading tool runs as the agent's operating-system user.
-  if (readsConfinedToWorkspace(options.context)) {
+  if (confinedToSessionWorkspace(options.context)) {
     const readDenial = confinedToolDenial({
       can: contextCan(options.context),
       agentId: options.agentId,

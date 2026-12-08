@@ -176,7 +176,10 @@ const SHELL_TOOL_KEYS = new Set([
   "terminal",
   "execute",
 ]);
-/** Tools that touch no file of the host. */
+/**
+ * Tools that touch no file of the host. Tools that run commands outside the shell tool (`Monitor`, `EnterWorktree`,
+ * `ExitWorktree`) are not listed: they stay unknown, so a confined person cannot use them.
+ */
 const NON_FILE_TOOL_KEYS = new Set([
   "websearch",
   "webfetch",
@@ -197,6 +200,18 @@ const NON_FILE_TOOL_KEYS = new Set([
   "killshell",
   "killbash",
   "updateplan",
+  "taskcreate",
+  "taskupdate",
+  "tasklist",
+  "taskget",
+  "schedulewakeup",
+  "croncreate",
+  "crondelete",
+  "cronlist",
+  "pushnotification",
+  "remotetrigger",
+  "listagents",
+  "workflow",
 ]);
 
 export type FileToolKind = "read" | "write" | "shell" | "none" | "mcp" | "unknown";
@@ -388,7 +403,7 @@ export function confinedToolDenial(input: {
 /**
  * Why a confined person's turn may not run a shell command, or undefined: the shell runs on the agent's
  * operating-system user and reaches every file that user reaches, so a person whose reads stay in the session
- * workspace (`readsConfinedToWorkspace`, checked by the caller) has no shell. Break-glass lifts it. One sentence in
+ * workspace (the confined predicate of `source/hold.ts`, checked by the caller) has no shell. Break-glass lifts it. One sentence in
  * Portuguese, with the reason and what to use instead.
  */
 export function confinedShellDenial(input: { can: CanCheck }): string | undefined {

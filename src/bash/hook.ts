@@ -43,7 +43,7 @@ import {
   fileWriteToolTargets,
   providerConfigWriteDenial,
 } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassLimitedContext, readsConfinedToWorkspace } from "../permissions/source/hold.js";
+import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import {
   carriesOwnerAuthority,
   hasTurnCapabilityNarrowing,
@@ -1028,7 +1028,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
           agentId: ctx.agentId,
           targets: [write.target],
           cwd,
-          restrictToWorkspace: isActorBreakGlassLimitedContext(ctx),
+          restrictToWorkspace: confinedToSessionWorkspace(ctx),
         }),
       ),
     )
@@ -1299,7 +1299,7 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
   // A person whose reads stay in the session workspace has no shell: it runs on the agent's operating-system user and
   // reaches every file that user reaches. The exceptions are the existing escalations of a held turn, which never
   // grant shell authority (`isConfinedShellException`).
-  if (readsConfinedToWorkspace(ctx)) {
+  if (confinedToSessionWorkspace(ctx)) {
     const shellDenial = confinedShellDenial({
       can: (permission, objectType, objectId) => canWithBashContext(ctx, permission, objectType, objectId),
     });
@@ -1309,7 +1309,8 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
         reason: shellDenial,
         denialType: "executable",
         blockType: "bash_confined_person_shell",
-        deniedCapabilities: [{ relation: "use", objectType: "tool", objectId: "Bash" }],
+        // Only break-glass gives the shell back (a grant of the shell alone does not): that is what a fix plans.
+        deniedCapabilities: [{ relation: "execute", objectType: "executable", objectId: "*" }],
       };
     }
   }
@@ -1556,7 +1557,7 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       agentId,
       targets: fileWriteToolTargets(toolName, input.tool_input),
       cwd: input.cwd,
-      restrictToWorkspace: isActorBreakGlassLimitedContext(bashContext),
+      restrictToWorkspace: confinedToSessionWorkspace(bashContext),
     });
     if (configWriteDenial) {
       log.warn("Tool blocked: provider settings write", { agentId, tool: toolName });
@@ -1576,7 +1577,7 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       };
     }
 
-    if (readsConfinedToWorkspace(bashContext)) {
+    if (confinedToSessionWorkspace(bashContext)) {
       const readDenial = confinedToolDenial({
         can: (permission, objectType, objectId) => canWithBashContext(bashContext, permission, objectType, objectId),
         agentId,

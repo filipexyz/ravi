@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateBashPermission } from "./hook.js";
-import { CHAT_GRANTS_AUTHORIZATION_MODE } from "../permissions/source/hold.js";
+import { createToolPermissionHook, evaluateBashPermission } from "./hook.js";
+import { runWithContext } from "../cli/context.js";
+import { homedir } from "node:os";
+import { CHAT_GRANTS_AUTHORIZATION_MODE, confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import { USER_OVERLAY_AUTHORIZATION_MODE } from "../permissions/contact-policy-permissions-provider.js";
 import { fileReadToolTargets, isFileReadTool, providerFileReadDenial } from "../permissions/provider-config-paths.js";
 import { bootstrapCapabilitiesFor } from "../permissions/runtime-bootstrap-provider.js";
@@ -65,6 +67,22 @@ describe("a person's turn has no shell", () => {
     expect(canWithCapabilities(withholdFromTurn(floor, denies), "use", "tool", "Bash")).toBe(false);
     // Every other tool of the agent stays.
     expect(canWithCapabilities(withholdFromTurn(floor, denies), "use", "tool", "Read")).toBe(true);
+  });
+
+  test("in an agent without the shell or break-glass, a person's turn is still held and confined", () => {
+    const readOnlyAgent = [
+      { permission: "use", objectType: "tool", objectId: "Read", source: "test" },
+      { permission: "use", objectType: "tool", objectId: "Write", source: "test" },
+    ];
+    const withheld = breakGlassDeniesForContact(readOnlyAgent, "c-person", []);
+    expect(withheld.map((d) => `${d.permission}:${d.objectType}:${d.objectId}`)).toEqual(["deny_use:tool:Bash"]);
+    const turn = {
+      capabilities: withholdFromTurn(readOnlyAgent, withheld),
+      metadata: { actorBreakGlassWithheld: ["use:tool:Bash"] },
+    };
+    expect(confinedToSessionWorkspace(turn)).toBe(true);
+    // A context derived with the capabilities only (no metadata) is held as well.
+    expect(confinedToSessionWorkspace({ capabilities: turn.capabilities })).toBe(true);
   });
 
   test("a grant of the shell alone does not keep it; a person holding break-glass does", () => {
@@ -249,6 +267,8 @@ describe("a person's turn has no shell", () => {
 
   test("the refusal is one sentence in Portuguese with the reason and what to use", () => {
     const decision = evaluateBashPermission("cat notes.txt", heldCtx());
+    // A fix plans break-glass in that chat: a grant of the shell alone would not give it back.
+    expect(decision.deniedCapabilities).toEqual([{ relation: "execute", objectType: "executable", objectId: "*" }]);
     expect(decision.reason).toBe(
       "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo, que leem e escrevem só no workspace.",
     );
@@ -286,6 +306,67 @@ describe("a person's turn has no shell", () => {
     for (const cmd of ["cat notes.txt", "bun s.ts", "node s.js", `cat ${join(outsideDir, "secret.json")}`]) {
       expect(evaluateBashPermission(cmd, agentCtx()).allowed, cmd).toBe(true);
     }
+  });
+});
+
+describe("a confined person's file tools write only in the session workspace", () => {
+  // Outside the temp roots (writes may use the shared temp directory); nothing is created: the hook only decides.
+  const outsideWrite = () => join(homedir(), "ravi-confined-write-probe-not-created", "x.txt");
+  async function writeDecision(metadata: Record<string, unknown>, filePath: string) {
+    return toolDecision(metadata, "Write", { file_path: filePath, content: "x" });
+  }
+
+  async function toolDecision(metadata: Record<string, unknown>, toolName: string, toolInput: Record<string, unknown>) {
+    const hook = createToolPermissionHook({ getAgentId: () => "probe-agent" }).hooks[0]!;
+    const context = {
+      contextId: "ctx_confined_write",
+      contextKey: "rctx_confined_write",
+      kind: "agent-runtime",
+      agentId: "probe-agent",
+      capabilities: floor,
+      metadata,
+      createdAt: 0,
+    };
+    const result = (await runWithContext({ agentId: "probe-agent", context } as never, () =>
+      hook(
+        {
+          hook_event_name: "PreToolUse",
+          tool_name: toolName,
+          tool_input: toolInput,
+          cwd: workspace,
+        },
+        null,
+        { signal: new AbortController().signal },
+      ),
+    )) as { hookSpecificOutput?: { permissionDecision?: string } };
+    return result.hookSpecificOutput?.permissionDecision ?? "allow";
+  }
+
+  for (const [who, metadata] of [
+    ["narrowed to chat grants", { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }],
+    ["a held relay", { relayNarrowing: true }],
+    ["held below the agent", { actorBreakGlassWithheld: ["use:tool:Bash"] }],
+  ] as const) {
+    test(`${who}: a write outside the workspace is refused, inside allowed`, async () => {
+      expect(await writeDecision(metadata, outsideWrite())).toBe("deny");
+      expect(await writeDecision(metadata, join(workspace, "out.txt"))).toBe("allow");
+    });
+  }
+
+  test("Claude's tool hook refuses a confined person's Read outside the workspace (the production path)", async () => {
+    for (const metadata of [
+      { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+      { relayNarrowing: true },
+      { actorBreakGlassWithheld: ["use:tool:Bash"] },
+    ]) {
+      expect(await toolDecision(metadata, "Read", { file_path: join(outsideDir, "secret.json") })).toBe("deny");
+      expect(await toolDecision(metadata, "Read", { file_path: join(workspace, "notes.txt") })).toBe("allow");
+    }
+    expect(await toolDecision({}, "Read", { file_path: join(outsideDir, "secret.json") })).toBe("allow");
+  });
+
+  test("the agent's own turn writes where its tools allow", async () => {
+    expect(await writeDecision({}, outsideWrite())).toBe("allow");
   });
 });
 

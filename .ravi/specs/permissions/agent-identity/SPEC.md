@@ -87,7 +87,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   what the `admin:system:*` shortcut grants (images, web, tools), but carries a
   `deny_<permission>` entry for each break-glass power the agent holds and the
   contact does not: `admin:system:*` and `execute:executable:*`, and the shell
-  tool (`use:tool:Bash`, `SHELL_TOOL_CAPABILITY`): a shell there runs on the
+  tool (`use:tool:Bash`, `SHELL_TOOL_CAPABILITY`), whether or not the agent
+  holds it: a shell there runs on the
   agent's operating-system user and reaches every file that user reaches, so
   no check of the command can keep it in the workspace. The named entry is
   dropped from the turn as well (`withholdFromTurn`), since the matcher lets
@@ -194,7 +195,7 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
 - A person held below the agent, or narrowed to chat grants, has no shell
-  (`confinedShellDenial`, `readsConfinedToWorkspace`): every shell command of
+  (`confinedShellDenial`, `confinedToSessionWorkspace`): every shell command of
   every provider is refused with one sentence in Portuguese that gives the
   reason and says to use the file tools. A chat grant of executables does not
   bring the shell back; break-glass does. The exceptions are the escalations a
@@ -203,10 +204,17 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call
   to the host's own Ravi CLI (`restrictedRaviCliArgv`), which the daemon
   authorizes as that person and whose file reads stay in the session
-  workspace. In Claude's tool hook only the trusted app call crosses, as
-  before. The owner's own turns are not held and keep the shell. This only
+  workspace. In Claude's tool hook a held person (the shell withheld) gets
+  only the trusted app call through, as before; a person narrowed to chat
+  grants whose grants include the shell tool reaches the shell decision, where
+  the literal Ravi CLI call passes too. The owner's own turns are not held and
+  keep the shell, unless a chat narrows the owner to its grants. The refusal
+  plans break-glass in that chat as its fix (`deniedCapabilities`). This only
   removes power: nothing a person could not do before becomes possible.
-- File reads for that person are the same allowlist as writes, without the
+- Reads and writes for that person use one predicate
+  (`confinedToSessionWorkspace`) in Claude's tool hook, the runtime host
+  services of the other providers and the CLI. File reads are the same
+  allowlist as writes, without the
   shared temp directory: the session workspace and the session's own temp
   directory, symlinks resolved, the always-refused roots above included
   (`providerFileReadDenial`). It covers the file tools of every provider,

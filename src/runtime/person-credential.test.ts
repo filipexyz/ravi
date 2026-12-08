@@ -188,14 +188,19 @@ describe("person credentials", () => {
     const credential = credentialFor(stranger.id);
     revokeRuntimeContext(credential.contextId, { reason: "test" });
     const revoked = turnFor(relayPrompt(credential.contextId));
-    expect(revoked.capabilities).toEqual([]);
+    // Nothing positive: only the withheld shell's deny, which marks the turn as held.
+    expect(revoked.capabilities.filter((capability) => !capability.permission.startsWith("deny_"))).toEqual([]);
     expect(isRelayHeldBelowAgent(revoked.metadata)).toBe(true);
 
     const blocked = createContact({ phone: "5511900000993", name: "Blocked" });
     const live = credentialFor(blocked.id);
     blockContact(blocked.id);
     expect(resolvePersonCredentialCaller(relayPrompt(live.contextId))?.usable).toBe(false);
-    expect(turnFor(relayPrompt(live.contextId)).capabilities).toEqual([]);
+    expect(
+      turnFor(relayPrompt(live.contextId)).capabilities.filter(
+        (capability) => !capability.permission.startsWith("deny_"),
+      ),
+    ).toEqual([]);
   });
 
   it("only a key without an agent or session is a person credential", () => {

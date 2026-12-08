@@ -83,6 +83,23 @@ describe("a confined person's file tools, by provider", () => {
     }
   });
 
+  test("Claude's built-in tools that touch no file stay usable; the ones that run commands stay refused", () => {
+    for (const tool of [
+      "TaskCreate",
+      "TaskUpdate",
+      "TaskList",
+      "TaskGet",
+      "ScheduleWakeup",
+      "CronCreate",
+      "Workflow",
+    ]) {
+      expect(held(tool, {}), tool).toBeUndefined();
+    }
+    for (const tool of ["Monitor", "EnterWorktree", "ExitWorktree"]) {
+      expect(held(tool, { command: "cat x" }), tool).toBeString();
+    }
+  });
+
   test("a tool no provider table lists is refused for a confined person", () => {
     expect(held("mystery_tool", { path: join(workspace, "notes.txt") })).toBeString();
     expect(held("ReadMcpResourceTool", {})).toBeString();
@@ -134,6 +151,20 @@ describe("a confined person's file tools, by provider", () => {
     expect(held("Glob", { pattern: "{x,../operator}/*" })).toBeString();
     // A content search pattern is matched against text, not opened.
     expect(held("Grep", { pattern: "/api/", path: workspace })).toBeUndefined();
+  });
+
+  test("an input nested deeper than the walk, or a glob with too many brace alternatives, reads as the root", () => {
+    let nested: Record<string, unknown> = { name: "notes.txt" };
+    for (let depth = 0; depth < 12; depth++) nested = { wrap: nested };
+    expect(held("ReadFile", nested)).toBeString();
+    expect(held("Glob", { pattern: "{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}/*" })).toBeString();
+    expect(held("Glob", { pattern: "{a,b}/*.{ts,tsx}" })).toBeUndefined();
+  });
+
+  test("write tools under each provider's names take their paths the same way", () => {
+    for (const tool of ["WriteFile", "EditFile", "str_replace_editor", "write", "edit"]) {
+      expect(fileWriteToolTargets(tool, { file_path: "notes/x.md" }), tool).toEqual(["notes/x.md"]);
+    }
   });
 
   test("write tools take paths from every path field, plural and nested, never from the text they write", () => {

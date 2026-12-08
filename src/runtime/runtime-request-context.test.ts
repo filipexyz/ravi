@@ -6,7 +6,7 @@ import { buildSessionCloneSeedTurn } from "../sessions/clone-seed-turn.js";
 import {
   isActorBreakGlassLimitedContext,
   isRelayHeldBelowAgent,
-  readsConfinedToWorkspace,
+  confinedToSessionWorkspace,
 } from "../permissions/source/hold.js";
 import { evaluateBashPermission } from "../bash/hook.js";
 import {
@@ -2755,7 +2755,7 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(ownerContext.metadata?.actorBreakGlassWithheld).toBeUndefined();
     // The owner keeps the shell in the same chat: their turn is not held, and their reads are not confined.
     expect(canWithCapabilities(ownerContext.capabilities, "use", "tool", "Bash")).toBe(true);
-    expect(readsConfinedToWorkspace(ownerContext)).toBe(false);
+    expect(confinedToSessionWorkspace(ownerContext)).toBe(false);
     expect(evaluateBashPermission("cat notes.txt", { ...ownerContext, cwd: "/tmp" }).allowed).toBe(true);
 
     // A turn relayed from the person's turn keeps the agent minus break-glass:

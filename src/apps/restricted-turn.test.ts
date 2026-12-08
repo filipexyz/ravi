@@ -538,7 +538,7 @@ it("a person with no shell keeps the held turn's escalations: a trusted app call
   };
   expect(evaluateBashPermission("ravi apps show sample", ctx).allowed).toBe(true);
   expect(evaluateBashPermission("ravi apps run sample read --json", ctx).allowed).toBe(true);
-  // Cassia (Convit) asks the host's CLI by path; the daemon authorizes the command as her.
+  // A client agent asks the host's CLI by path; the daemon authorizes the command as the person.
   expect(evaluateBashPermission(`${raviBin} pages published --json`, ctx).allowed).toBe(true);
   expect(evaluateBashPermission(`${raviBin} sessions list`, ctx).allowed).toBe(true);
   // Anything else is the shell, refused with the reason in Portuguese.
