@@ -12,6 +12,7 @@ import {
   runtimeCredentialsListReturnSchema,
   runtimeCredentialStatusReturnSchema,
   runtimeCredentialsStatusReturnSchema,
+  runtimeCredentialsUsageReturnSchema,
 } from "./operational-return-schemas.js";
 import {
   createRuntimeCredential,
@@ -43,6 +44,13 @@ import type {
   RuntimeCredentialSecretBinding,
   RuntimeCredentialStatus,
 } from "../../runtime/credential-types.js";
+
+/** `usage` reads at most this many credentials per call (the store's page ceiling). */
+const USAGE_MAX_CREDENTIALS = 500;
+/** Time `usage` spends probing; credentials not reached by then come back as `timeout` without a call. */
+const USAGE_PROBE_BUDGET_MS = 90_000;
+/** The gateway waits for the probe budget plus one in-flight probe (15 s) and the answer. */
+const USAGE_REMOTE_TIMEOUT_MS = 120_000;
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -419,20 +427,17 @@ export class RuntimeCredentialsCommands {
     return payload;
   }
 
-  @Command({ name: "status", description: "Show credential health and provider health" })
+  @Command({
+    name: "status",
+    description:
+      "Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage)",
+  })
   @CommandAccess({ kind: "read", resource: "runtime.credentials", action: "status", risk: "low" })
   @Returns(runtimeCredentialsStatusReturnSchema)
   status(
     @Arg("id", { required: false, description: "Credential id" }) id?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
-    @Option({
-      flags: "--live",
-      description:
-        "Also ask each provider for the account behind the credential: plan, usage per window and when it resets (read only, cached 60 s)",
-    })
-    live = false,
   ) {
-    if (live) return this.liveStatus(id, asJson);
     if (id) {
       const credential = getRuntimeCredential(id);
       if (!credential) failRuntimeCredentialNotFound("runtime credentials status", id, asJson);
@@ -440,46 +445,56 @@ export class RuntimeCredentialsCommands {
         credential: serializeRuntimeCredential(credential, { includeBindings: true }),
         health: getRuntimeCredentialHealth(id),
       };
-      printPayload(payload, asJson, () => printCredentialDetail(credential, payload.health));
+      printPayload(payload, asJson, () => {
+        console.log(`${credential.id} (${credential.label})`);
+        console.log(
+          `  status=${credential.status} provider=${credential.runtimeProvider} auth=${credential.authMethod ?? "-"}`,
+        );
+        if (credential.lastErrorMessageRedacted && credential.status !== "healthy") {
+          console.log(`  error=${credential.lastErrorMessageRedacted}`);
+        }
+        const shapeWarning = describeLocalSecretShapeWarning(credential);
+        if (shapeWarning) console.log(`  warning=${shapeWarning}`);
+        console.log(`  health=${JSON.stringify(payload.health)}`);
+      });
       return payload;
     }
     return this.list(undefined, undefined, undefined, true, asJson, undefined, undefined, undefined);
   }
 
-  private async liveStatus(id: string | undefined, asJson: boolean) {
+  @Command({
+    name: "usage",
+    description:
+      "Ask each provider for the account behind a credential: plan, usage per window and when it resets. Uses the stored credential against the provider's account endpoint; never spends model quota",
+    remoteTimeoutMs: USAGE_REMOTE_TIMEOUT_MS,
+  })
+  @CommandAccess({ kind: "mutate", resource: "runtime.credentials", action: "usage", risk: "high" })
+  @Returns(runtimeCredentialsUsageReturnSchema)
+  async usage(
+    @Arg("id", { required: false, description: "Credential id (default: every credential, up to 500)" }) id?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+  ) {
+    let credentials: RuntimeCredentialRecord[];
+    let total: number;
     if (id) {
       const credential = getRuntimeCredential(id);
-      if (!credential) failRuntimeCredentialNotFound("runtime credentials status", id, asJson);
-      const health = getRuntimeCredentialHealth(id);
-      const live = await readRuntimeCredentialLiveStatuses([credential]);
-      const payload = {
-        credential: serializeRuntimeCredential(credential, { includeBindings: true }),
-        health,
-        live,
-      };
-      printPayload(payload, asJson, () => {
-        printCredentialDetail(credential, health);
-        printLiveStatuses(live);
-      });
-      return payload;
+      if (!credential) failRuntimeCredentialNotFound("runtime credentials usage", id, asJson);
+      credentials = [credential];
+      total = 1;
+    } else {
+      const page = listRuntimeCredentials({ includeDisabled: true, limit: USAGE_MAX_CREDENTIALS });
+      credentials = page.items;
+      total = page.total;
     }
-    const page = listRuntimeCredentials({ includeDisabled: true });
-    const live = await readRuntimeCredentialLiveStatuses(page.items.filter((item) => item.enabled));
-    const payload = {
-      total: page.total,
-      pagination: buildCliOffsetPagination({
-        baseCommand: ["ravi", "runtime", "credentials", "status"],
-        limit: page.limit,
-        offset: page.offset,
-        returned: page.items.length,
-        total: page.total,
-        options: ["--live"],
-      }),
-      credentials: page.items.map((item) => serializeRuntimeCredential(item, { includeBindings: true })),
-      providerHealth: listRuntimeProviderHealth(),
-      live,
-    };
-    printPayload(payload, asJson, () => printLiveStatuses(live));
+    // Disabled credentials come back as `disabled` without a provider call.
+    const usage = await readRuntimeCredentialLiveStatuses(credentials, {
+      deadlineAt: Date.now() + USAGE_PROBE_BUDGET_MS,
+    });
+    const payload = { total, truncated: total > credentials.length, usage };
+    printPayload(payload, asJson, () => {
+      printLiveStatuses(usage);
+      if (payload.truncated) console.log(`\nShowing ${credentials.length} of ${total} credentials.`);
+    });
     return payload;
   }
 
@@ -698,7 +713,7 @@ function formatLiveTime(ms: number | null): string {
 }
 
 function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {
-  console.log("\nLive account status (asked to each provider):\n");
+  console.log("\nAccount usage (asked to each provider):\n");
   for (const item of statuses) {
     const who = [item.account?.email, item.plan].filter(Boolean).join(" ");
     console.log(`  ${item.label}  ${item.provider}${who ? `  ${who}` : ""}`);
@@ -711,22 +726,11 @@ function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {
       const used = window.usedPercent === null ? "?" : `${window.usedPercent}%`;
       console.log(`    ${window.name}: ${used} used, resets ${formatLiveTime(window.resetAt)}`);
     }
+    if (item.credits) {
+      const balance = item.credits.unlimited ? "unlimited" : (item.credits.balance ?? "?");
+      console.log(`    credits: ${balance}`);
+    }
     if (item.usageAllowed === false) console.log(`    usage blocked: ${item.limitReached ?? "limit reached"}`);
+    if (item.usageAllowed === null) console.log("    usage permission: unknown (the provider did not say)");
   }
-}
-
-function printCredentialDetail(
-  credential: RuntimeCredentialRecord,
-  health: ReturnType<typeof getRuntimeCredentialHealth>,
-): void {
-  console.log(`${credential.id} (${credential.label})`);
-  console.log(
-    `  status=${credential.status} provider=${credential.runtimeProvider} auth=${credential.authMethod ?? "-"}`,
-  );
-  if (credential.lastErrorMessageRedacted && credential.status !== "healthy") {
-    console.log(`  error=${credential.lastErrorMessageRedacted}`);
-  }
-  const shapeWarning = describeLocalSecretShapeWarning(credential);
-  if (shapeWarning) console.log(`  warning=${shapeWarning}`);
-  console.log(`  health=${JSON.stringify(health)}`);
 }

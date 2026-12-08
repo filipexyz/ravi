@@ -1,7 +1,11 @@
-import { beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   clearRuntimeCredentialLiveStatusCache,
   maskEmail,
+  readCodexAccountFromAppServer,
   readRuntimeCredentialLiveStatus,
   readRuntimeCredentialLiveStatuses,
 } from "./credential-live-status.js";
@@ -118,12 +122,183 @@ describe("codex live status", () => {
     expect(status.windows).toEqual([]);
   });
 
-  it("turns an app-server answer with no account data into a provider error", async () => {
+  it("turns an app-server answer with no account data into an unknown shape, never an empty healthy read", async () => {
     const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
       now: () => NOW,
       readCodexAccount: async () => ({}),
     });
+    expect(status.error?.code).toBe("unknown_shape");
+    expect(status.usageAllowed).toBeNull();
+  });
+
+  it("reports a refused usage read as a provider error and keeps the account it did read", async () => {
+    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
+      now: () => NOW,
+      readCodexAccount: async () => ({
+        account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
+        rateLimits: undefined,
+        rateLimitsError: { code: -32603, message: "usage backend unavailable" },
+      }),
+    });
     expect(status.error?.code).toBe("provider_error");
+    expect(status.error?.message).toContain("code -32603");
+    expect(status.error?.retryable).toBe(true);
+    expect(status.account?.email).toBe("pe***@example.com");
+    expect(status.windows).toEqual([]);
+    expect(status.usageAllowed).toBeNull();
+    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+  });
+
+  it("reports an account read without the rate-limit snapshot as an unknown shape", async () => {
+    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
+      now: () => NOW,
+      readCodexAccount: async () => ({
+        account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
+        rateLimits: { renamedLimits: {} },
+      }),
+    });
+    expect(status.error?.code).toBe("unknown_shape");
+    expect(status.account?.type).toBe("chatgpt");
+  });
+
+  it("reports a rate-limit snapshot without windows or credits as an unknown shape", async () => {
+    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
+      now: () => NOW,
+      readCodexAccount: async () => ({ rateLimits: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } } }),
+    });
+    expect(status.error?.code).toBe("unknown_shape");
+    expect(status.usageAllowed).toBeNull();
+  });
+
+  it("leaves usage permission unknown when the backend does not say, and reads every bucket", async () => {
+    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
+      now: () => NOW,
+      readCodexAccount: async () => ({
+        rateLimits: {
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_100 },
+            spendControlReached: true,
+          },
+          rateLimitsByLimitId: {
+            codex: { limitId: "codex", primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_100 } },
+            codex_other: {
+              limitId: "codex_other",
+              primary: { usedPercent: 70, windowDurationMins: 10080, resetsAt: 1_800_500_000 },
+            },
+          },
+        },
+      }),
+    });
+    expect(status.error).toBeNull();
+    expect(status.usageAllowed).toBeNull();
+    expect(status.limitReached).toBe("spend_control_reached");
+    expect(status.windows.map((window) => [window.name, window.usedPercent])).toEqual([
+      ["codex", 10],
+      ["codex_other", 70],
+    ]);
+  });
+});
+
+describe("codex app-server child", () => {
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A fake `codex` on PATH that records its pid and a grandchild's pid in CODEX_HOME, then runs `body`. */
+  function fakeCodex(body: string) {
+    const root = mkdtempSync(join(tmpdir(), "live-status-codex-"));
+    dirs.push(root);
+    const bin = join(root, "bin");
+    const home = join(root, "home");
+    mkdirSync(bin);
+    mkdirSync(home);
+    writeFileSync(
+      join(bin, "codex"),
+      `#!/bin/sh\necho $$ > "$CODEX_HOME/pid"\nsleep 300 &\necho $! > "$CODEX_HOME/grandchild"\n${body}\n`,
+    );
+    chmodSync(join(bin, "codex"), 0o755);
+    const cred = credential({
+      id: `rcred_codex_${dirs.length}`,
+      runtimeProvider: "codex",
+      sourceKind: "provider-profile",
+      authProfileRef: home,
+    });
+    const env = { PATH: `${bin}:/bin:/usr/bin`, HOME: root };
+    const pids = () =>
+      ["pid", "grandchild"]
+        .map((name) => join(home, name))
+        .filter((path) => existsSync(path))
+        .map((path) => Number(readFileSync(path, "utf8").trim()));
+    return { cred, env, pids };
+  }
+
+  function alive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      // no-cause: ESRCH is the answer this probe asks for.
+      return false;
+    }
+  }
+
+  async function waitGone(pids: number[], ms: number): Promise<number[]> {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      if (!pids.some(alive)) return [];
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return pids.filter(alive);
+  }
+
+  it("kills the app-server and its process group when the probe times out", async () => {
+    const fake = fakeCodex("exec sleep 300");
+    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 1_000 });
+    expect(status.error?.code).toBe("timeout");
+    const pids = fake.pids();
+    expect(pids).toHaveLength(2);
+    expect(await waitGone(pids, 3_000)).toEqual([]);
+  });
+
+  it("escalates to SIGKILL when the app-server ignores SIGTERM", async () => {
+    const fake = fakeCodex("trap '' TERM\nexec sleep 300");
+    const status = await readRuntimeCredentialLiveStatus(fake.cred, {
+      env: fake.env,
+      timeoutMs: 1_000,
+      readCodexAccount: (input) => readCodexAccountFromAppServer({ ...input, killGraceMs: 200 }),
+    });
+    expect(status.error?.code).toBe("timeout");
+    const pids = fake.pids();
+    expect(pids).toHaveLength(2);
+    expect(await waitGone(pids, 3_000)).toEqual([]);
+  });
+
+  it("reports an app-server that exits at once as a provider error, without waiting for the timeout", async () => {
+    const fake = fakeCodex("exit 3");
+    const started = Date.now();
+    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
+    expect(status.error?.code).toBe("provider_error");
+    expect(status.error?.message).toContain("exited before answering");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
+  });
+
+  it("passes a JSON-RPC error through as a provider error and stops the child after answering", async () => {
+    const fake = fakeCodex(
+      [
+        'read l; echo \'{"id":1,"result":{}}\'',
+        'read l; read l; echo \'{"id":2,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}}}\'',
+        'read l; echo \'{"id":3,"error":{"code":-32600,"message":"usage unavailable"}}\'',
+        "exec sleep 300",
+      ].join("\n"),
+    );
+    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
+    expect(status.error?.code).toBe("provider_error");
+    expect(status.error?.message).toContain("code -32600");
+    expect(status.account).toEqual({ type: "chatgpt", email: "pe***@example.com" });
+    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
   });
 });
 
@@ -155,6 +330,80 @@ describe("claude live status", () => {
     expect(status.usageAllowed).toBe(false);
     expect(JSON.stringify(status)).not.toContain(OAUTH);
     expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+  });
+
+  it("ignores answer keys outside the known windows", async () => {
+    const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({
+        status: 200,
+        retryAfterSeconds: null,
+        body: {
+          five_hour: { utilization: 5, resets_at: null },
+          extra_usage: { utilization: 100, resets_at: null, is_enabled: false },
+        },
+      }),
+    });
+    expect(status.windows.map((window) => window.name)).toEqual(["five_hour"]);
+    expect(status.usageAllowed).toBe(true);
+  });
+
+  for (const [label, body] of [
+    ["an empty object", {}],
+    ["renamed fields", { five_hour: { used: 40, resets: "2027-01-15T10:00:00Z" } }],
+    ["a non-numeric utilization", { five_hour: { utilization: "40", resets_at: null } }],
+    ["a body that is not an object", "ok"],
+  ] as const) {
+    it(`reports a 200 with ${label} as an unknown shape, never as no usage`, async () => {
+      const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+        now: () => NOW,
+        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async () => ({ status: 200, retryAfterSeconds: null, body }),
+      });
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.windows).toEqual([]);
+      expect(status.usageAllowed).toBeNull();
+    });
+  }
+
+  it("treats a window without utilization as unknown, not as free", async () => {
+    const read = (body: unknown) =>
+      readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+        now: () => NOW,
+        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async () => ({ status: 200, retryAfterSeconds: null, body }),
+      });
+    const unknown = await read({ five_hour: { utilization: 20, resets_at: null }, seven_day: { resets_at: null } });
+    expect(unknown.error).toBeNull();
+    expect(unknown.usageAllowed).toBeNull();
+    clearRuntimeCredentialLiveStatusCache();
+    const blocked = await read({ five_hour: { utilization: 100, resets_at: null }, seven_day: { resets_at: null } });
+    expect(blocked.usageAllowed).toBe(false);
+  });
+
+  it("reads the token from the binding the Claude runtime uses", async () => {
+    let seenToken = "";
+    const status = await readRuntimeCredentialLiveStatus(
+      credential({
+        ...claudeEnvCredential,
+        id: "rcred_two_bindings",
+        bindings: [
+          { ...claudeEnvCredential.bindings[0], targetName: "ANTHROPIC_BASE_URL", secretRef: "env:FIXTURE_OTHER" },
+          claudeEnvCredential.bindings[0],
+        ],
+      }),
+      {
+        now: () => NOW,
+        env: { FIXTURE_OTHER: "not-a-token", FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async ({ token }) => {
+          seenToken = token;
+          return { status: 200, retryAfterSeconds: null, body: { five_hour: { utilization: 1, resets_at: null } } };
+        },
+      },
+    );
+    expect(status.error).toBeNull();
+    expect(seenToken).toBe(OAUTH);
   });
 
   it("keeps a provider rate limit as a retryable error and caches it until retry-after", async () => {
@@ -277,6 +526,63 @@ describe("live status shell", () => {
     clock += 31_000;
     await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps);
     expect(calls).toBe(2);
+  });
+
+  it("does not probe a disabled credential", async () => {
+    const status = await readRuntimeCredentialLiveStatus(credential({ ...claudeEnvCredential, enabled: false }), {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => {
+        throw new Error("must not be called");
+      },
+    });
+    expect(status.error?.code).toBe("disabled");
+  });
+
+  it("reads again when the secret source changes and never caches a missing secret", async () => {
+    let calls = 0;
+    const deps = {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH, FIXTURE_NEW_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => {
+        calls += 1;
+        return { status: 200, retryAfterSeconds: null, body: { five_hour: { utilization: 1, resets_at: null } } };
+      },
+    };
+    await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps);
+    const rebound = credential({
+      ...claudeEnvCredential,
+      bindings: [{ ...claudeEnvCredential.bindings[0], secretRef: "env:FIXTURE_NEW_TOKEN" }],
+    });
+    await readRuntimeCredentialLiveStatus(rebound, deps);
+    expect(calls).toBe(2);
+    // Once the variable is set, the next read goes to the provider instead of a cached failure.
+    const fresh = credential({
+      ...claudeEnvCredential,
+      id: "rcred_fresh",
+      bindings: [{ ...claudeEnvCredential.bindings[0], secretRef: "env:FIXTURE_LATE_TOKEN" }],
+    });
+    expect((await readRuntimeCredentialLiveStatus(fresh, { ...deps, env: {} })).error?.code).toBe("secret_unavailable");
+    await readRuntimeCredentialLiveStatus(fresh, { ...deps, env: { FIXTURE_LATE_TOKEN: OAUTH } });
+    expect(calls).toBe(3);
+  });
+
+  it("answers credentials past the command deadline as timeouts without calling the provider", async () => {
+    let calls = 0;
+    const statuses = await readRuntimeCredentialLiveStatuses(
+      [1, 2, 3, 4, 5].map((n) => credential({ ...claudeEnvCredential, id: `rcred_deadline_${n}` })),
+      {
+        now: () => NOW,
+        deadlineAt: NOW,
+        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async () => {
+          calls += 1;
+          return { status: 200, retryAfterSeconds: null, body: { five_hour: { utilization: 1, resets_at: null } } };
+        },
+      },
+    );
+    expect(calls).toBe(0);
+    expect(statuses.map((item) => item.error?.code)).toEqual(["timeout", "timeout", "timeout", "timeout", "timeout"]);
   });
 
   it("marks providers without a reader as unsupported and keeps every credential in the answer", async () => {

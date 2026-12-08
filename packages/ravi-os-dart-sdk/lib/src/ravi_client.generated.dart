@@ -8173,17 +8173,29 @@ class RuntimeCredentialsNamespace {
     );
   }
 
-  Future<RuntimeCredentialsStatusReturn> status([String? id, RuntimeCredentialsStatusOptions options = const RuntimeCredentialsStatusOptions()]) async {
+  Future<RuntimeCredentialsStatusReturn> status([String? id]) async {
     final requestBody = <String, RaviJson>{};
     if (id != null) {
       requestBody["id"] = RaviJson.from(id);
     }
-    options.encodeBody(requestBody);
     return _transport.callJson(
       groupSegments: const ["runtime", "credentials"],
       command: "status",
       body: requestBody,
       decode: runtimeCredentialsStatusReturnFromJson,
+    );
+  }
+
+  Future<RuntimeCredentialsUsageReturn> usage([String? id]) async {
+    final requestBody = <String, RaviJson>{};
+    if (id != null) {
+      requestBody["id"] = RaviJson.from(id);
+    }
+    return _transport.callJson(
+      groupSegments: const ["runtime", "credentials"],
+      command: "usage",
+      body: requestBody,
+      decode: runtimeCredentialsUsageReturnFromJson,
     );
   }
 }

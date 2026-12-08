@@ -108187,10 +108187,6 @@ export const RuntimeCredentialsStatusInputSchema = {
     "id": {
       "description": "Credential id",
       "type": "string"
-    },
-    "live": {
-      "description": "Also ask each provider for the account behind the credential: plan, usage per window and when it resets (read only, cached 60 s)",
-      "type": "boolean"
     }
   },
   "type": "object"
@@ -108225,7 +108221,94 @@ export const RuntimeCredentialsStatusReturnSchema = {
         }
       ]
     },
-    "live": {
+    "pagination": {
+      "additionalProperties": {},
+      "properties": {
+        "hasMore": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "nextCommand": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextOffset": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "type": "number"
+        },
+        "returned": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "limit",
+        "offset",
+        "returned",
+        "total",
+        "hasMore",
+        "nextOffset",
+        "nextCommand"
+      ],
+      "type": "object"
+    },
+    "providerHealth": {
+      "items": {
+        "additionalProperties": {},
+        "properties": {},
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "total": {
+      "type": "number"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the input body of `runtime.credentials.usage`. */
+export const RuntimeCredentialsUsageInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Credential id (default: every credential, up to 500)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `runtime.credentials.usage`. */
+export const RuntimeCredentialsUsageReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "total": {
+      "type": "number"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "usage": {
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -108314,10 +108397,12 @@ export const RuntimeCredentialsStatusReturnSchema = {
                   "code": {
                     "enum": [
                       "unsupported",
+                      "disabled",
                       "secret_unavailable",
                       "provider_rate_limited",
                       "provider_auth_rejected",
                       "provider_error",
+                      "unknown_shape",
                       "timeout"
                     ],
                     "type": "string"
@@ -108458,69 +108543,13 @@ export const RuntimeCredentialsStatusReturnSchema = {
         "type": "object"
       },
       "type": "array"
-    },
-    "pagination": {
-      "additionalProperties": {},
-      "properties": {
-        "hasMore": {
-          "type": "boolean"
-        },
-        "limit": {
-          "type": "number"
-        },
-        "nextCommand": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "nextOffset": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "offset": {
-          "type": "number"
-        },
-        "returned": {
-          "type": "number"
-        },
-        "total": {
-          "type": "number"
-        }
-      },
-      "required": [
-        "limit",
-        "offset",
-        "returned",
-        "total",
-        "hasMore",
-        "nextOffset",
-        "nextCommand"
-      ],
-      "type": "object"
-    },
-    "providerHealth": {
-      "items": {
-        "additionalProperties": {},
-        "properties": {},
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "total": {
-      "type": "number"
     }
   },
+  "required": [
+    "total",
+    "truncated",
+    "usage"
+  ],
   "type": "object"
 } as const satisfies SdkJsonSchema;
 

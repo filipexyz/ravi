@@ -26,3 +26,23 @@
 
 - `bun test src/cli/commands/runtime-credentials.test.ts` validates empty/nonempty status listings and a selected credential with health; incomplete objects MUST fail.
 - Generated TypeScript, Dart and Swift status responses MUST expose credential/health and listing fields as named properties, never degrade the whole result to an untyped JSON alias. `sdk client check`, `sdk dart check`, `sdk swift check` MUST show no drift.
+
+## Account usage
+
+- `bun test src/runtime/credential-live-status.test.ts` MUST pass. It covers:
+  Codex JSON-RPC error, missing snapshot and empty snapshot as error states;
+  Claude 200 with an empty object, renamed fields, non-numeric utilization or
+  a non-object body as `unknown_shape`; missing utilization as unknown
+  permission; window allowlist; binding choice; disabled credential not
+  probed; cache key per secret source; command deadline; and, with a fake
+  `codex` on PATH, that a timeout or an early answer leaves no process of the
+  app-server's group alive (SIGTERM, then SIGKILL when TERM is ignored).
+- `bun test src/cli/commands/runtime-credentials.test.ts` MUST show that a
+  `read:runtime.credentials:status` or `read:runtime.credentials:*` grant is
+  denied on `usage`, that `mutate:runtime.credentials:usage` is allowed, and
+  that `status` returns only `{credential, health}` or the listing.
+- Each guard above has a mutant that turns a test red (removing the group
+  kill, the SIGKILL escalation, `detached`, the unknown-shape branches, the
+  allowlist, the disabled check, the cache key, the deadline, the exit
+  listener, the RPC error, or declaring `usage` as `read/low`).
+

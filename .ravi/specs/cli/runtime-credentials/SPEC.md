@@ -104,3 +104,48 @@ teaches this surface.
 validate as `{credential, health}`. The command return schema and generated
 clients MUST express both variants. `reset-health` remains a single credential
 response. Neither status variant mutates credentials or exposes secrets.
+
+## Account usage (`usage`)
+
+`ravi runtime credentials usage [id]` asks each provider for the account behind
+a credential: masked account e-mail, plan, every usage window with the percent
+used and the reset time, credit balance and whether the provider currently
+allows ordinary use. `status` stays a read of the pool and never calls a
+provider.
+
+- Access: `usage` is declared `mutate runtime.credentials usage`, risk `high`,
+  because it uses the stored credential against the provider's account
+  endpoint (an HTTP call with the Claude token, or a short-lived
+  `codex app-server` with the Codex login profile). A grant for `status`, or
+  `read:runtime.credentials:*`, MUST NOT reach it. The operator holds it; no
+  agent or contact receives it by default and this command adds no grant.
+- Effects: it MUST NOT start a turn, spend model quota or write the pool.
+  The Codex app-server may refresh its own login token in the profile it
+  reads, the same as any Codex run with that profile.
+- Not on the turn dispatch path: the command is the only caller.
+- Every credential in the answer carries `error` or a read. A failed read, an
+  answer whose shape the reader does not know (`unknown_shape`), or a
+  credential that was not read MUST NOT come back as zero usage or as allowed.
+  A window whose utilization is missing makes `usageAllowed` null, unless
+  another window is exhausted (`false`). Only `five_hour`, `seven_day` and
+  `seven_day_*` count as Claude windows; other keys are ignored.
+- Error codes: `unsupported` (no reader for this provider or credential kind,
+  e.g. API keys and inference-only Claude tokens), `disabled` (not probed),
+  `secret_unavailable` (the bound env var is unset in the daemon),
+  `provider_rate_limited` (with `retryAfterMs`), `provider_auth_rejected`,
+  `provider_error` (non-200, JSON-RPC error with its code, child exited),
+  `unknown_shape`, `timeout`. `retryable` says whether trying later can help.
+- Cost bounds: 15 s per credential; at most 4 at a time; the whole call stops
+  probing after 90 s and answers the rest as `timeout` without a call; the
+  gateway waits 120 s. At most 500 credentials per call (`truncated` when the
+  pool has more). Answers are cached 60 s per credential and secret source; a
+  provider rate limit is cached until its retry-after (at most 1 h). Locally
+  decided errors (`unsupported`, `disabled`, `secret_unavailable`) are not
+  cached.
+- A probe that ends, early or by timeout, MUST stop the `codex app-server` it
+  started: the child runs in its own process group, which gets SIGTERM and,
+  2 s later, SIGKILL. No orphan may outlive the command.
+- Secrets: the token is sent only to the provider's account endpoint; the
+  Codex child receives only `CODEX_HOME`, `PATH` and `HOME`; e-mails are
+  masked (first two characters and the domain); error text is redacted.
+

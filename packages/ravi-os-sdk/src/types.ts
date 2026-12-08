@@ -20722,7 +20722,6 @@ export type RuntimeCredentialsSelectReturn = {
 /** Input shape for `runtime.credentials.status`. */
 export type RuntimeCredentialsStatusInput = {
   id?: string;
-  live?: boolean;
 };
 
 /** Return shape for `runtime.credentials.status`. */
@@ -20730,7 +20729,31 @@ export type RuntimeCredentialsStatusReturn = {
   credential?: Record<string, unknown>;
   credentials?: Array<Record<string, unknown>>;
   health?: (Record<string, unknown>) | null;
-  live?: Array<{
+  pagination?: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+    [k: string]: unknown;
+  };
+  providerHealth?: Array<Record<string, unknown>>;
+  total?: number;
+  [k: string]: unknown;
+};
+
+/** Input shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageInput = {
+  id?: string;
+};
+
+/** Return shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageReturn = {
+  total: number;
+  truncated: boolean;
+  usage: Array<{
     account: ({
       email: string | null;
       type: string | null;
@@ -20743,7 +20766,7 @@ export type RuntimeCredentialsStatusReturn = {
       unlimited: boolean;
     }) | null;
     error: ({
-      code: "unsupported" | "secret_unavailable" | "provider_rate_limited" | "provider_auth_rejected" | "provider_error" | "timeout";
+      code: "unsupported" | "disabled" | "secret_unavailable" | "provider_rate_limited" | "provider_auth_rejected" | "provider_error" | "unknown_shape" | "timeout";
       message: string;
       retryAfterMs: number | null;
       retryable: boolean;
@@ -20761,19 +20784,6 @@ export type RuntimeCredentialsStatusReturn = {
       windowMinutes: number | null;
     }>;
   }>;
-  pagination?: {
-    hasMore: boolean;
-    limit: number;
-    nextCommand: string | null;
-    nextOffset: number | null;
-    offset: number;
-    returned: number;
-    total: number;
-    [k: string]: unknown;
-  };
-  providerHealth?: Array<Record<string, unknown>>;
-  total?: number;
-  [k: string]: unknown;
 };
 
 /** Input shape for `runtime.env.get`. */

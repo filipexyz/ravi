@@ -24551,25 +24551,12 @@ class RuntimeCredentialsSelectReturn {
 
 RuntimeCredentialsSelectReturn runtimeCredentialsSelectReturnFromJson(Object? json) => RuntimeCredentialsSelectReturn.fromJsonValue(json);
 
-class RuntimeCredentialsStatusOptions {
-  const RuntimeCredentialsStatusOptions({this.live});
-
-  final bool? live;
-
-  void encodeBody(Map<String, RaviJson> into) {
-    if (live != null) {
-      into["live"] = RaviJson.from(live);
-    }
-  }
-}
-
 class RuntimeCredentialsStatusReturn {
-  const RuntimeCredentialsStatusReturn({this.credential, this.credentials, this.health, this.live, this.pagination, this.providerHealth, this.total});
+  const RuntimeCredentialsStatusReturn({this.credential, this.credentials, this.health, this.pagination, this.providerHealth, this.total});
 
   final Map<String, RaviJson>? credential;
   final List<Map<String, RaviJson>>? credentials;
   final RaviJson? health;
-  final List<RaviJson>? live;
   final RaviJson? pagination;
   final List<Map<String, RaviJson>>? providerHealth;
   final double? total;
@@ -24579,7 +24566,6 @@ class RuntimeCredentialsStatusReturn {
       credential: json["credential"] == null ? null : raviJsonAsRaviJsonMap(json["credential"]),
       credentials: json["credentials"] == null ? null : raviJsonAsList(json["credentials"], raviJsonAsRaviJsonMap),
       health: json["health"] == null ? null : RaviJson.from(json["health"]),
-      live: json["live"] == null ? null : raviJsonAsList(json["live"], RaviJson.from),
       pagination: json["pagination"] == null ? null : RaviJson.from(json["pagination"]),
       providerHealth: json["providerHealth"] == null ? null : raviJsonAsList(json["providerHealth"], raviJsonAsRaviJsonMap),
       total: json["total"] == null ? null : raviJsonAsDouble(json["total"]),
@@ -24592,6 +24578,28 @@ class RuntimeCredentialsStatusReturn {
 }
 
 RuntimeCredentialsStatusReturn runtimeCredentialsStatusReturnFromJson(Object? json) => RuntimeCredentialsStatusReturn.fromJsonValue(json);
+
+class RuntimeCredentialsUsageReturn {
+  const RuntimeCredentialsUsageReturn({required this.total, required this.truncated, required this.usage});
+
+  final double total;
+  final bool truncated;
+  final List<RaviJson> usage;
+
+  factory RuntimeCredentialsUsageReturn.fromJson(Map<String, Object?> json) {
+    return RuntimeCredentialsUsageReturn(
+      total: raviJsonAsDouble(json["total"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      usage: raviJsonAsList(json["usage"], RaviJson.from),
+    );
+  }
+
+  static RuntimeCredentialsUsageReturn fromJsonValue(Object? json) {
+    return RuntimeCredentialsUsageReturn.fromJson(raviJsonObject(json, "RuntimeCredentialsUsageReturn"));
+  }
+}
+
+RuntimeCredentialsUsageReturn runtimeCredentialsUsageReturnFromJson(Object? json) => RuntimeCredentialsUsageReturn.fromJsonValue(json);
 
 class RuntimeEnvGetReturn {
   const RuntimeEnvGetReturn({required this.key, required this.origin, required this.path, required this.present, required this.processPresent, required this.redacted, required this.secret, required this.value});

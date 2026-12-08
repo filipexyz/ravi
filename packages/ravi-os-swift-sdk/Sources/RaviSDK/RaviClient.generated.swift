@@ -5790,13 +5790,20 @@ public struct RuntimeCredentialsNamespace: Sendable {
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "select", body: requestBody, as: RuntimeCredentialsSelectReturn.self)
   }
 
-  public func status(_ id: String? = nil, _ options: RuntimeCredentialsStatusOptions = .init()) async throws -> RuntimeCredentialsStatusReturn {
+  public func status(_ id: String? = nil) async throws -> RuntimeCredentialsStatusReturn {
     var requestBody: [String: RaviJSON] = [:]
     if let id {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
-    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "status", body: requestBody, as: RuntimeCredentialsStatusReturn.self)
+  }
+
+  public func usage(_ id: String? = nil) async throws -> RuntimeCredentialsUsageReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "usage", body: requestBody, as: RuntimeCredentialsUsageReturn.self)
   }
 }
 

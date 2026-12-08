@@ -2061,8 +2061,9 @@ export const runtimeCredentialStatusReturnSchema = z
   })
   .passthrough();
 
-// One credential's account as the provider reports it (status --live).
-// A probe that could not read the provider carries `error`, never zero usage.
+// One credential's account as the provider reports it (runtime credentials usage).
+// A probe that could not read the provider, or got an answer it does not know,
+// carries `error`, never zero usage.
 export const runtimeCredentialLiveStatusReturnSchema = z
   .object({
     credentialId: z.string(),
@@ -2092,10 +2093,12 @@ export const runtimeCredentialLiveStatusReturnSchema = z
       .object({
         code: z.enum([
           "unsupported",
+          "disabled",
           "secret_unavailable",
           "provider_rate_limited",
           "provider_auth_rejected",
           "provider_error",
+          "unknown_shape",
           "timeout",
         ]),
         message: z.string(),
@@ -2109,17 +2112,26 @@ export const runtimeCredentialLiveStatusReturnSchema = z
 
 // status without an id returns the pool listing, while status <id> returns
 // one credential and its health. reset-health retains the single-item schema.
-// With --live either shape also carries `live`, one entry per credential read.
 export const runtimeCredentialsStatusReturnSchema = runtimeCredentialStatusReturnSchema
   .partial()
   .extend(runtimeCredentialsListReturnSchema.partial().shape)
-  .extend({ live: z.array(runtimeCredentialLiveStatusReturnSchema).optional() })
   .refine(
     (value) =>
       runtimeCredentialStatusReturnSchema.safeParse(value).success ||
       runtimeCredentialsListReturnSchema.safeParse(value).success,
     "Expected a credential with health or a complete credential-pool listing",
   );
+
+// runtime credentials usage: one entry per credential read (disabled ones as
+// `disabled`, without a provider call); `truncated` when the pool has more
+// credentials than one call reads.
+export const runtimeCredentialsUsageReturnSchema = z
+  .object({
+    total: z.number(),
+    truncated: z.boolean(),
+    usage: z.array(runtimeCredentialLiveStatusReturnSchema),
+  })
+  .strict();
 
 export const runtimeCredentialRefreshReturnSchema = z
   .object({

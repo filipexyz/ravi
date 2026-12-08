@@ -122591,10 +122591,6 @@
                   "id": {
                     "description": "Credential id",
                     "type": "string"
-                  },
-                  "live": {
-                    "description": "Also ask each provider for the account behind the credential: plan, usage per window and when it resets (read only, cached 60 s)",
-                    "type": "boolean"
                   }
                 },
                 "type": "object"
@@ -122635,7 +122631,132 @@
                         }
                       ]
                     },
-                    "live": {
+                    "pagination": {
+                      "additionalProperties": {},
+                      "properties": {
+                        "hasMore": {
+                          "type": "boolean"
+                        },
+                        "limit": {
+                          "type": "number"
+                        },
+                        "nextCommand": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "nextOffset": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "offset": {
+                          "type": "number"
+                        },
+                        "returned": {
+                          "type": "number"
+                        },
+                        "total": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "limit",
+                        "offset",
+                        "returned",
+                        "total",
+                        "hasMore",
+                        "nextOffset",
+                        "nextCommand"
+                      ],
+                      "type": "object"
+                    },
+                    "providerHealth": {
+                      "items": {
+                        "additionalProperties": {},
+                        "properties": {},
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage)",
+        "tags": [
+          "runtime"
+        ]
+      }
+    },
+    "/api/v1/runtime/credentials/usage": {
+      "post": {
+        "operationId": "runtime.credentials.usage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "Credential id (default: every credential, up to 500)",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "total": {
+                      "type": "number"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    },
+                    "usage": {
                       "items": {
                         "additionalProperties": false,
                         "properties": {
@@ -122724,10 +122845,12 @@
                                   "code": {
                                     "enum": [
                                       "unsupported",
+                                      "disabled",
                                       "secret_unavailable",
                                       "provider_rate_limited",
                                       "provider_auth_rejected",
                                       "provider_error",
+                                      "unknown_shape",
                                       "timeout"
                                     ],
                                     "type": "string"
@@ -122868,69 +122991,13 @@
                         "type": "object"
                       },
                       "type": "array"
-                    },
-                    "pagination": {
-                      "additionalProperties": {},
-                      "properties": {
-                        "hasMore": {
-                          "type": "boolean"
-                        },
-                        "limit": {
-                          "type": "number"
-                        },
-                        "nextCommand": {
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "nextOffset": {
-                          "anyOf": [
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "offset": {
-                          "type": "number"
-                        },
-                        "returned": {
-                          "type": "number"
-                        },
-                        "total": {
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "limit",
-                        "offset",
-                        "returned",
-                        "total",
-                        "hasMore",
-                        "nextOffset",
-                        "nextCommand"
-                      ],
-                      "type": "object"
-                    },
-                    "providerHealth": {
-                      "items": {
-                        "additionalProperties": {},
-                        "properties": {},
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "total": {
-                      "type": "number"
                     }
                   },
+                  "required": [
+                    "total",
+                    "truncated",
+                    "usage"
+                  ],
                   "type": "object"
                 }
               }
@@ -122955,7 +123022,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Show credential health and provider health",
+        "summary": "Ask each provider for the account behind a credential: plan, usage per window and when it resets. Uses the stored credential against the provider's account endpoint; never spends model quota",
         "tags": [
           "runtime"
         ]

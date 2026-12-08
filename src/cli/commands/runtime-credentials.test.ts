@@ -91,15 +91,15 @@ describe("RuntimeCredentialsCommands", () => {
     expect(runtimeCredentialsStatusReturnSchema.safeParse({}).success).toBe(false);
     expect(runtimeCredentialsStatusReturnSchema.safeParse({ total: 0 }).success).toBe(false);
   });
-  it("adds the live provider view with --live and keeps the result inside the status schema", async () => {
+  it("reads account usage through its own command and leaves status as a pool read", async () => {
     const { getReturnsMetadata } = await import("../decorators.js");
-    const statusSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("status")!;
+    const usageSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("usage")!;
     const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
     // A Codex API-key credential and a disabled one: neither needs the network,
     // the first answers "unsupported" and the disabled one is not probed at all.
     const keyed = createRuntimeCredential({
       runtimeProvider: "codex",
-      label: "Live fixture",
+      label: "Usage fixture",
       sourceKind: "env",
       bindings: [
         {
@@ -113,7 +113,7 @@ describe("RuntimeCredentialsCommands", () => {
       ],
     });
     const disabled = createRuntimeCredential({
-      runtimeProvider: "grok",
+      runtimeProvider: "claude",
       label: "Disabled fixture",
       enabled: false,
       sourceKind: "env",
@@ -121,29 +121,76 @@ describe("RuntimeCredentialsCommands", () => {
         {
           sourceKind: "env",
           targetKind: "env",
-          targetName: "TEST_GROK_KEY",
-          secretRef: "env:TEST_GROK_KEY",
+          targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+          secretRef: "env:TEST_DISABLED_CLAUDE_TOKEN",
           sensitive: true,
           remoteForward: false,
         },
       ],
     });
     const commands = new RuntimeCredentialsCommands();
-    const listing = (await captureConsoleAsync(() => Promise.resolve(commands.status(undefined, true, true))))
-      .result as { live: Array<{ credentialId: string; error: { code: string } | null }> };
-    expect(statusSchema.safeParse(listing).success).toBe(true);
-    expect(listing.live.map((item) => [item.credentialId, item.error?.code])).toEqual([[keyed.id, "unsupported"]]);
-    expect(listing.live.some((item) => item.credentialId === disabled.id)).toBe(false);
-    const detail = (await captureConsoleAsync(() => Promise.resolve(commands.status(keyed.id, true, true)))).result as {
-      live: unknown[];
-      credential: unknown;
+    const listing = (await captureConsoleAsync(() => commands.usage(undefined, true))).result as {
+      total: number;
+      truncated: boolean;
+      usage: Array<{ credentialId: string; error: { code: string } | null }>;
     };
-    expect(statusSchema.safeParse(detail).success).toBe(true);
-    expect(detail.live).toHaveLength(1);
-    // Without --live the command stays synchronous and never adds the provider view.
+    expect(usageSchema.safeParse(listing).success).toBe(true);
+    expect(listing.truncated).toBe(false);
+    expect(Object.fromEntries(listing.usage.map((item) => [item.credentialId, item.error?.code]))).toEqual({
+      [keyed.id]: "unsupported",
+      [disabled.id]: "disabled",
+    });
+    // Asked by id, a disabled credential is still not probed.
+    const byId = (await captureConsoleAsync(() => commands.usage(disabled.id, true))).result as {
+      usage: Array<{ error: { code: string } | null }>;
+    };
+    expect(usageSchema.safeParse(byId).success).toBe(true);
+    expect(byId.usage.map((item) => item.error?.code)).toEqual(["disabled"]);
+    // status stays a synchronous read of the pool with no provider view in it.
     const plain = captureConsole(() => commands.status(keyed.id, true)).result as Record<string, unknown>;
     expect(plain instanceof Promise).toBe(false);
-    expect("live" in plain).toBe(false);
+    expect(Object.keys(plain).sort()).toEqual(["credential", "health"]);
+  });
+  it("does not let a status-only grant reach the provider through usage", async () => {
+    const { getCommandAccessMetadata } = await import("../decorators.js");
+    const { enforceCliCommandAuthorization } = await import("../command-access.js");
+    const access = getCommandAccessMetadata(RuntimeCredentialsCommands);
+    expect(access.get("usage")).toMatchObject({ kind: "mutate", action: "usage", risk: "high" });
+    expect(access.get("status")).toMatchObject({ kind: "read", action: "status", risk: "low" });
+    const authorize = (
+      capabilities: Array<{ permission: string; objectType: string; objectId: string }>,
+      command: string,
+    ) =>
+      actualCliContextModule.runWithContext(
+        {
+          agentId: "monitor",
+          context: {
+            contextId: "ctx_usage_access",
+            contextKey: "rctx_usage_access",
+            kind: "turn-runtime",
+            agentId: "monitor",
+            capabilities,
+            metadata: { authorityMode: "delegated" },
+            createdAt: 0,
+          },
+        },
+        () =>
+          enforceCliCommandAuthorization({
+            group: "runtime.credentials",
+            command,
+            access: access.get(command),
+            source: "gateway",
+            scope: "open",
+            input: {},
+          }),
+      );
+    const statusOnly = [{ permission: "read", objectType: "runtime.credentials", objectId: "status" }];
+    expect(authorize(statusOnly, "status").allowed).toBe(true);
+    expect(authorize(statusOnly, "usage").allowed).toBe(false);
+    const readAll = [{ permission: "read", objectType: "runtime.credentials", objectId: "*" }];
+    expect(authorize(readAll, "usage").allowed).toBe(false);
+    const usageGrant = [{ permission: "mutate", objectType: "runtime.credentials", objectId: "usage" }];
+    expect(authorize(usageGrant, "usage").allowed).toBe(true);
   });
   it("adds and lists credential pools as redacted JSON", () => {
     const commands = new RuntimeCredentialsCommands();
