@@ -48,13 +48,15 @@ const CHUNK_OUTPUT_MIMETYPE = "audio/mpeg";
  * audio written for ffmpeg is never placed in a shared, predictable path that
  * another local user could pre-create, read or point elsewhere.
  */
-async function withPrivateWorkDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
+export async function withPrivateWorkDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "ravi-audio-"));
   try {
     return await run(dir);
   } finally {
-    // no-cause: removing the private scratch directory is cleanup; the result (or the error) of `run` is what the caller needs.
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    // Cleanup does not replace the result (or the error) of `run`; a failure is logged so audio left on disk is visible.
+    await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+      log.warn("Could not remove the audio scratch directory", { dir, error });
+    });
   }
 }
 
@@ -101,11 +103,7 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
     // container duration, so meeting capture can provide a trusted track hint.
     const declared = sanitizeDurationHint(opts.durationHintSec) ?? (await getAudioDuration(buffer, ext));
     const duration = Math.min(declared, MAX_TRANSCRIBE_SEC);
-    if (declared > duration)
-      log.warn("Declared audio duration exceeds max; clamping", {
-        declared,
-        max: duration,
-      });
+    if (declared > duration) log.warn("Declared audio duration exceeds max; clamping", { declared, max: duration });
     const maxChunks = opts.maxChunks ?? MAX_AUDIO_CHUNKS;
     log.debug("Audio duration", { duration, chunkDuration, overlap });
 
@@ -124,11 +122,7 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
       const startSec = start;
       const segmentDuration = Math.min(chunkDuration, duration - startSec);
       if (segmentDuration < MIN_TRANSCRIBABLE_DURATION_SEC) {
-        log.warn("Skipping too-short trailing audio chunk", {
-          index,
-          startSec,
-          duration: segmentDuration,
-        });
+        log.warn("Skipping too-short trailing audio chunk", { index, startSec, duration: segmentDuration });
         break;
       }
 
@@ -163,11 +157,7 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
         try {
           chunkDurationSec = await getAudioDuration(chunkBuffer, CHUNK_OUTPUT_EXT);
         } catch (err) {
-          log.warn("Could not detect chunk duration", {
-            index,
-            startSec,
-            error: err,
-          });
+          log.warn("Could not detect chunk duration", { index, startSec, error: err });
         }
 
         if (chunkDurationSec === undefined || chunkDurationSec < MIN_TRANSCRIBABLE_DURATION_SEC) {
@@ -196,20 +186,14 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
       }
 
       if (chunks.length >= maxChunks) {
-        log.warn("Chunk cap reached; truncating", {
-          duration,
-          chunks: chunks.length,
-        });
+        log.warn("Chunk cap reached; truncating", { duration, chunks: chunks.length });
         break;
       }
       start = Number((start + step).toFixed(6));
       index++;
     }
 
-    log.info("Audio split into chunks", {
-      totalChunks: chunks.length,
-      totalDuration: duration,
-    });
+    log.info("Audio split into chunks", { totalChunks: chunks.length, totalDuration: duration });
     return chunks;
   });
 }
