@@ -485,6 +485,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-services.approval.test.ts",
     // A confined person's file tools through the runtime host services (Codex, Pi, Grok).
     "src/runtime/host-services.confined-files.test.ts",
+    // Codex features a confined person does not get, reviewed against the installed Codex.
+    "src/runtime/codex-confined-features.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
     "src/runtime/assistant-transcript.test.ts",
     // Runtime tree marks: a Bash call's leftovers end with the runtime that started them.
