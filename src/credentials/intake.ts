@@ -32,7 +32,9 @@ export type IntakeErrorCode =
   | "INTAKE_STORE_FAILED"
   | "INTAKE_RECONCILIATION_REQUIRED"
   | "INTAKE_LINK_UNAVAILABLE"
-  | "INTAKE_RECIPIENT_UNLINKED";
+  | "INTAKE_RECIPIENT_UNLINKED"
+  | "INTAKE_RECIPIENT_NOT_OWNER"
+  | "INTAKE_RECIPIENT_DENIED";
 
 /** Never retain a cause: backend/parser errors may contain the secret. */
 export class IntakeError extends Error {
@@ -416,6 +418,29 @@ export function completeIntakeRequest(
     const completed = { ...request, ...result };
     audit(completed, result.status, now);
     return completed;
+  })();
+}
+
+/**
+ * Close a link request that will never be stored (wrong submitter, revoked
+ * authority, late envelope, Console refusal): `failed` with its code, or
+ * `cancelled` when it never reached the Console. Only open or pending rows
+ * move; a stored row never does.
+ */
+export function closeLinkIntakeRequest(
+  id: string,
+  result: { status: "failed"; errorCode: IntakeErrorCode } | { status: "cancelled" },
+  options: { now?: number } = {},
+): void {
+  getDb().transaction(() => {
+    const request = getIntakeRequest(id);
+    if (!request || request.delivery !== "link") return;
+    if (request.status !== "open" && request.status !== "pending") return;
+    const errorCode = result.status === "failed" ? result.errorCode : null;
+    getDb()
+      .prepare("UPDATE credential_intake_requests SET status = ?, error_code = ? WHERE id = ?")
+      .run(result.status, errorCode, id);
+    audit({ ...request, ...result }, result.status, options.now ?? Date.now());
   })();
 }
 

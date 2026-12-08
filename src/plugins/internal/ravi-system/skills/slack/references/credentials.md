@@ -44,16 +44,22 @@ Num turno que não é do Slack, o mesmo comando cria um link de uso único (10 m
 para uma página privada do Console. A pessoa entra no Console com a conta ligada
 à conversa (`ravi link`) e digita o valor lá; a página cifra no navegador para
 esta instalação e o valor nunca passa pela conversa nem pelo agente. Só funciona
-em conversa privada com quem vai digitar; em grupo é recusado.
+em conversa privada com o dono desta instalação (a conta do `ravi login`), num
+turno escrito por ele; em grupo, com outra pessoa, por relay de agente ou por
+rotina, é recusado. A permissão do agente e a do dono são conferidas de novo na
+hora de gravar: se alguma foi tirada nesses 10 minutos, nada é gravado.
 
 ```bash
 ravi credentials request connection:omie:convit-pedidos --reason "Ler pedidos do Omie" --label "Convit pedidos" --backend keychain --json --execute
 ravi credentials request-status connection:omie:convit-pedidos <requestId> --json
 ```
 
-Mande o link na resposta; não peça o valor. Depois que a pessoa avisar, consulte
-`request-status` (só o mesmo turno de sessão que pediu enxerga o resultado).
+Mande o link e a impressão da chave (`keyFingerprint`) na resposta: a página
+mostra a mesma; se for outra, a pessoa não digita nada. Não peça o valor. Depois
+que a pessoa avisar, consulte `request-status` (só o mesmo turno de sessão que
+pediu enxerga o resultado).
 Recusas: `INTAKE_PRIVATE_CHAT_REQUIRED` (está num grupo),
+`INTAKE_RECIPIENT_NOT_OWNER` (a pessoa não é a dona desta instalação),
 `INTAKE_RECIPIENT_UNLINKED` (rode `ravi link` nesta conversa),
 `INTAKE_LINK_UNAVAILABLE` (o Console ainda não oferece o pedido por link).
 

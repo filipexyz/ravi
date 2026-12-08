@@ -1,6 +1,6 @@
 import { actorCanGrantRequestedPermission } from "../../approval/grantor.js";
 import "./grantors.js";
-import { authorizeIntakeSubject } from "../../credentials/intake-authorization.js";
+import { authorizeIntakeHandoff } from "../../credentials/intake-authorization.js";
 import {
   bindIntakeView,
   cancelIntakeRequest,
@@ -112,11 +112,6 @@ const defaultDependencies: CredentialIntakeDependencies = {
   authorize: (request, userId, instanceId) => {
     // The human handoff outlives its issuing turn; recheck the agent's current
     // authority, not the expired turn context or a client-supplied capability.
-    if (
-      request.issuerAgentId &&
-      !authorizeIntakeSubject("agent", request.issuerAgentId, "credentials.requests", request.target)
-    )
-      return null;
     const actor = actorCanGrantRequestedPermission({
       channel: "slack",
       accountId: request.accountId,
@@ -126,11 +121,8 @@ const defaultDependencies: CredentialIntakeDependencies = {
       objectType: "credentials.secrets",
       objectId: request.target,
     });
-    return actor.allowed &&
-      actor.subjectType === "contact" &&
-      actor.subjectId &&
-      authorizeIntakeSubject("contact", actor.subjectId, "credentials.secrets", request.target)
-      ? actor.subjectId
+    return actor.allowed && actor.subjectType === "contact" && authorizeIntakeHandoff(request, actor.subjectId)
+      ? actor.subjectId!
       : null;
   },
 };

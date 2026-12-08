@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { closeCredentialsDb } from "./store.js";
+import { authorizeIntakeHandoff } from "./intake-authorization.js";
 import {
+  bindIntakeView,
   claimIntakeRequest,
   claimLinkIntakeRequest,
   createIntakeRequest,
@@ -15,10 +17,14 @@ import {
 import {
   LINK_INTAKE_HKDF_INFO,
   linkIntakeFields,
+  linkIntakeKeyFingerprint,
+  linkIntakeUrl,
   linkSecretFromPlaintext,
   openLinkEnvelope,
+  authorizeLinkIntake,
   openLinkIntake,
   reconcileLinkIntake,
+  sweepLinkIntakeKeys,
   type LinkIntakeConsole,
   type LinkIntakeEnvelope,
 } from "./link-intake.js";
@@ -97,6 +103,9 @@ function fakeConsole(state: {
   publicKey?: string;
   envelope?: LinkIntakeEnvelope;
   submittedBy?: string;
+  agentId?: string;
+  consoleFingerprint?: string;
+  created?: number;
   status?: "open" | "submitted" | "expired" | "consumed";
   completes: Array<{ status: string; code?: string }>;
   createError?: Error;
@@ -105,9 +114,15 @@ function fakeConsole(state: {
     async create(input) {
       if (state.createError) throw state.createError;
       state.publicKey = input.publicKey;
+      state.agentId = input.agentId;
+      state.created = (state.created ?? 0) + 1;
       expect(input.recipientConsoleUserId).toBe(CONSOLE_USER);
       expect(JSON.stringify(input)).not.toContain("app_secret_value");
-      return { url: `https://console.ravi.bot/credential/tok-${input.requestId}`, expiresAt: input.expiresAt };
+      return {
+        url: `https://console.ravi.bot/credential/tok-${input.requestId}`,
+        expiresAt: input.expiresAt,
+        keyFingerprint: state.consoleFingerprint ?? linkIntakeKeyFingerprint(input.publicKey),
+      };
     },
     async fetch() {
       return {
@@ -131,10 +146,14 @@ async function opened(state: Parameters<typeof fakeConsole>[0]): Promise<IntakeR
   await openLinkIntake(request, {
     console: fakeConsole(state),
     consoleUserForContact: (id) => (id === RECIPIENT ? CONSOLE_USER : null),
+    installationOwner: () => CONSOLE_USER,
     keyPath: keyPathFor,
   });
   return request;
 }
+
+/** Authority and ownership hold unless a test says otherwise. */
+const live = { installationOwner: () => CONSOLE_USER, authorize: () => true };
 
 const omiePlaintext = JSON.stringify({ fields: { app_key: "app_key_value_123", app_secret: "app_secret_value" } });
 
@@ -152,13 +171,26 @@ describe("link credential intake", () => {
   it("a Slack binding cannot claim a link request", () => {
     const request = createIntakeRequest(linkMetadata());
     expect(() =>
+      // Coordinates equal to the link row's (none): only the delivery guard refuses.
       claimIntakeRequest(request.id, {
-        accountId: "",
-        teamId: "",
-        userId: "",
+        accountId: undefined as unknown as string,
+        teamId: undefined as unknown as string,
+        userId: undefined as unknown as string,
         actorContactId: RECIPIENT,
         viewId: "V1",
       }),
+    ).toThrow("INTAKE_BINDING_MISMATCH");
+    expect(() =>
+      bindIntakeView(
+        request.id,
+        {
+          accountId: undefined as unknown as string,
+          teamId: undefined as unknown as string,
+          userId: undefined as unknown as string,
+          actorContactId: RECIPIENT,
+        },
+        "V1",
+      ),
     ).toThrow("INTAKE_BINDING_MISMATCH");
   });
 
@@ -180,6 +212,7 @@ describe("link credential intake", () => {
     state.submittedBy = CONSOLE_USER;
     const stored: string[] = [];
     const outcome = await reconcileLinkIntake(request.id, {
+      ...live,
       console: fakeConsole(state),
       consoleUserForContact: () => CONSOLE_USER,
       keyPath: keyPathFor,
@@ -203,6 +236,7 @@ describe("link credential intake", () => {
     let storeCalled = false;
     await expect(
       reconcileLinkIntake(request.id, {
+        ...live,
         console: fakeConsole(state),
         consoleUserForContact: () => CONSOLE_USER,
         keyPath: keyPathFor,
@@ -214,7 +248,8 @@ describe("link credential intake", () => {
     ).rejects.toMatchObject({ code: "INTAKE_BINDING_MISMATCH" });
     expect(storeCalled).toBe(false);
     expect(existsSync(keyPathFor(request.id))).toBe(false);
-    expect(getIntakeRequest(request.id)?.status).toBe("open");
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_BINDING_MISMATCH" });
+    expect(state.completes).toEqual([{ status: "failed", code: "INTAKE_BINDING_MISMATCH" }]);
   });
 
   it("an envelope sealed for another request does not open (request id is bound)", async () => {
@@ -225,6 +260,7 @@ describe("link credential intake", () => {
     state.submittedBy = CONSOLE_USER;
     await expect(
       reconcileLinkIntake(request.id, {
+        ...live,
         console: fakeConsole(state),
         consoleUserForContact: () => CONSOLE_USER,
         keyPath: keyPathFor,
@@ -243,6 +279,7 @@ describe("link credential intake", () => {
     state.envelope = { ...envelope, ct: ct.toString("base64url") };
     state.submittedBy = CONSOLE_USER;
     const error = await reconcileLinkIntake(request.id, {
+      ...live,
       console: fakeConsole(state),
       consoleUserForContact: () => CONSOLE_USER,
       keyPath: keyPathFor,
@@ -280,12 +317,264 @@ describe("link credential intake", () => {
     expect(existsSync(keyPathFor(request.id))).toBe(false);
   });
 
+  it("goes only to the owner of this installation: another linked person is refused before anything is created", async () => {
+    for (const owner of [() => "user_console_someone_else", () => null]) {
+      const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+      const request = createIntakeRequest(linkMetadata());
+      await expect(
+        openLinkIntake(request, {
+          console: fakeConsole(state),
+          consoleUserForContact: () => CONSOLE_USER,
+          installationOwner: owner,
+          keyPath: keyPathFor,
+        }),
+      ).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_NOT_OWNER" });
+      expect(state.created).toBeUndefined();
+      expect(existsSync(keyPathFor(request.id))).toBe(false);
+    }
+  });
+
+  it("names the asking agent to the Console and returns the key fingerprint the page shows", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = createIntakeRequest(linkMetadata());
+    const link = await openLinkIntake(request, {
+      console: fakeConsole(state),
+      consoleUserForContact: () => CONSOLE_USER,
+      installationOwner: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+    });
+    expect(state.agentId).toBe("assistant");
+    expect(link.keyFingerprint).toMatch(/^[0-9a-f]{4}( [0-9a-f]{4}){3}$/);
+    expect(link.keyFingerprint).toBe(linkIntakeKeyFingerprint(state.publicKey!));
+  });
+
+  it("a Console that shows a different key fingerprint is refused and the key removed", async () => {
+    const request = createIntakeRequest(linkMetadata());
+    await expect(
+      openLinkIntake(request, {
+        console: fakeConsole({ completes: [], consoleFingerprint: "0000 0000 0000 0000" }),
+        consoleUserForContact: () => CONSOLE_USER,
+        installationOwner: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_LINK_UNAVAILABLE" });
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+  });
+
+  it("rechecks the live authority of the agent and the person when storing: a revocation inside the ten minutes wins", async () => {
+    for (const revoked of ["contact", "agent"] as const) {
+      const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+      const request = await opened(state);
+      state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+      state.submittedBy = CONSOLE_USER;
+      const checked: string[] = [];
+      let storeCalled = false;
+      await expect(
+        reconcileLinkIntake(request.id, {
+          ...live,
+          console: fakeConsole(state),
+          consoleUserForContact: () => CONSOLE_USER,
+          keyPath: keyPathFor,
+          authorize: (current) => {
+            checked.push(`${current.issuerAgentId}:${current.recipientContactId}`);
+            return false;
+          },
+          store: async () => {
+            storeCalled = true;
+            return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+          },
+        }),
+      ).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
+      expect(checked, revoked).toEqual([`assistant:${RECIPIENT}`]);
+      expect(storeCalled).toBe(false);
+      expect(existsSync(keyPathFor(request.id))).toBe(false);
+      expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_RECIPIENT_DENIED" });
+      expect(state.completes).toEqual([{ status: "failed", code: "INTAKE_RECIPIENT_DENIED" }]);
+    }
+  });
+
+  it("with the real live check, an agent and a person without the capabilities store nothing", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    const { authorize: _ignored, ...ownerOnly } = live;
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...ownerOnly,
+        console: fakeConsole(state),
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
+    expect(getIntakeRequest(request.id)?.status).toBe("failed");
+  });
+
+  it("the shared live check needs a person, and the issuer when required; a link always requires it", () => {
+    const calls: string[] = [];
+    const check = (type: "agent" | "contact", id: string, resource: string, target: string) => {
+      calls.push(`${type}:${id}:${resource}:${target}`);
+      return true;
+    };
+    const target = "connection:omie:convit-pedidos";
+    expect(authorizeIntakeHandoff({ issuerAgentId: "assistant", target }, "", { check })).toBe(false);
+    expect(authorizeIntakeHandoff({ issuerAgentId: undefined, target }, RECIPIENT, { check })).toBe(true);
+    expect(
+      authorizeIntakeHandoff({ issuerAgentId: undefined, target }, RECIPIENT, { issuerRequired: true, check }),
+    ).toBe(false);
+    const request = createIntakeRequest(linkMetadata());
+    calls.length = 0;
+    expect(authorizeLinkIntake(request, check)).toBe(true);
+    expect(calls).toEqual([
+      `agent:assistant:credentials.requests:${target}`,
+      `contact:${RECIPIENT}:credentials.secrets:${target}`,
+    ]);
+    expect(authorizeLinkIntake({ ...request, issuerAgentId: undefined }, check)).toBe(false);
+    expect(authorizeLinkIntake(request, (type) => type === "contact")).toBe(false);
+    expect(authorizeLinkIntake(request, (type) => type === "agent")).toBe(false);
+  });
+
+  it("a value the store refuses closes the request with the store's code and tells the Console", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = createIntakeRequest(linkMetadata({ target: "connection:acme:scratch" }));
+    await openLinkIntake(request, {
+      ...live,
+      console: fakeConsole(state),
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+    });
+    // Too short for the real store (it needs at least 16 characters).
+    state.envelope = await browserSeal(request.id, state.publicKey!, JSON.stringify({ fields: { value: "short" } }));
+    state.submittedBy = CONSOLE_USER;
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: fakeConsole(state),
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_SECRET_INVALID" });
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_SECRET_INVALID" });
+    expect(state.completes).toEqual([{ status: "failed", code: "INTAKE_SECRET_INVALID" }]);
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+  });
+
+  it("an envelope read after the deadline is refused and its key removed, even if it was sent in time", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    let storeCalled = false;
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: fakeConsole(state),
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+        now: () => request.expiresAt + 24 * 60 * 60_000,
+        store: async () => {
+          storeCalled = true;
+          return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_EXPIRED" });
+    expect(storeCalled).toBe(false);
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_EXPIRED" });
+    expect(state.completes).toEqual([{ status: "failed", code: "INTAKE_EXPIRED" }]);
+  });
+
+  it("the key sweep removes the keys of expired or closed requests and keeps open ones", async () => {
+    const old = await opened({ completes: [] });
+    const fresh = await opened({ completes: [] });
+    sweepLinkIntakeKeys({ keyPath: keyPathFor, now: () => old.expiresAt - 1 });
+    expect(existsSync(keyPathFor(old.id))).toBe(true);
+    sweepLinkIntakeKeys({
+      keyPath: keyPathFor,
+      now: () => old.expiresAt + 1,
+      get: (id) => {
+        const row = getIntakeRequest(id);
+        return row && id === fresh.id ? { ...row, expiresAt: old.expiresAt + 60_000 } : row;
+      },
+    });
+    expect(existsSync(keyPathFor(old.id))).toBe(false);
+    expect(existsSync(keyPathFor(fresh.id))).toBe(true);
+    claimLinkIntakeRequest(fresh.id, RECIPIENT);
+    sweepLinkIntakeKeys({ keyPath: keyPathFor });
+    expect(existsSync(keyPathFor(fresh.id))).toBe(false);
+  });
+
+  it("a missing private key closes the request instead of leaving it pending", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    rmSync(keyPathFor(request.id));
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: fakeConsole(state),
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_NOT_AVAILABLE" });
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_NOT_AVAILABLE" });
+  });
+
+  it("a request already being stored is not fetched again", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    claimLinkIntakeRequest(request.id, RECIPIENT);
+    await expect(
+      reconcileLinkIntake(request.id, { ...live, console: fakeConsole(state), keyPath: keyPathFor }),
+    ).rejects.toMatchObject({ code: "INTAKE_RECONCILIATION_REQUIRED" });
+  });
+
+  it("the claim refuses an expired request and a target already being stored", () => {
+    const expired = createIntakeRequest(linkMetadata());
+    expect(() => claimLinkIntakeRequest(expired.id, RECIPIENT, { now: expired.expiresAt + 1 })).toThrow(
+      "INTAKE_EXPIRED",
+    );
+    const first = createIntakeRequest(linkMetadata({ target: "connection:omie:busy" }));
+    const second = createIntakeRequest(linkMetadata({ target: "connection:omie:busy" }));
+    claimLinkIntakeRequest(first.id, RECIPIENT);
+    expect(() => claimLinkIntakeRequest(second.id, RECIPIENT)).toThrow("INTAKE_TARGET_BUSY");
+  });
+
+  it("refuses to open a link for a request that is not a link request", async () => {
+    const request = createIntakeRequest(linkMetadata());
+    await expect(
+      openLinkIntake({ ...request, delivery: "slack" }, { ...live, console: fakeConsole({ completes: [] }) }),
+    ).rejects.toMatchObject({ code: "INTAKE_METADATA_INVALID" });
+  });
+
+  it("accepts a page only on this installation's Console origin, under /credential/", () => {
+    const consoleUrl = "https://console.ravi.bot";
+    expect(linkIntakeUrl("https://console.ravi.bot/credential/tok_1-A", consoleUrl)).toBe(
+      "https://console.ravi.bot/credential/tok_1-A",
+    );
+    for (const url of [
+      "https://evil.example/credential/tok",
+      "http://console.ravi.bot/credential/tok",
+      "https://console.ravi.bot.evil.example/credential/tok",
+      "https://console.ravi.bot/login?next=/credential/tok",
+      "https://console.ravi.bot/credential/tok?x=1",
+      "https://console.ravi.bot/connect/tok",
+      "https://console.ravi.bot/credential/tok/extra",
+      "https://user:pw@console.ravi.bot/credential/tok",
+      "not a url",
+    ]) {
+      expect(() => linkIntakeUrl(url, consoleUrl), url).toThrow("INTAKE_LINK_UNAVAILABLE");
+    }
+  });
+
   it("a Console that refuses the request leaves no private key behind", async () => {
     const request = createIntakeRequest(linkMetadata());
     await expect(
       openLinkIntake(request, {
         console: fakeConsole({ completes: [], createError: new IntakeError("INTAKE_LINK_UNAVAILABLE") }),
         consoleUserForContact: () => CONSOLE_USER,
+        installationOwner: () => CONSOLE_USER,
         keyPath: keyPathFor,
       }),
     ).rejects.toMatchObject({ code: "INTAKE_LINK_UNAVAILABLE" });
@@ -296,6 +585,7 @@ describe("link credential intake", () => {
     const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
     const request = await opened(state);
     const outcome = await reconcileLinkIntake(request.id, {
+      ...live,
       console: fakeConsole(state),
       consoleUserForContact: () => CONSOLE_USER,
       keyPath: keyPathFor,
@@ -311,6 +601,7 @@ describe("link credential intake", () => {
     state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
     state.submittedBy = CONSOLE_USER;
     const deps = {
+      ...live,
       console: fakeConsole(state),
       consoleUserForContact: () => CONSOLE_USER,
       keyPath: keyPathFor,

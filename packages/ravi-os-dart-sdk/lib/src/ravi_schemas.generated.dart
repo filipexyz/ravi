@@ -68445,7 +68445,7 @@ class RaviSchemas {
       "type": "string"
     },
     "user": {
-      "description": "Slack user who will provide the credential privately",
+      "description": "Slack user who will provide the credential privately (Slack only)",
       "type": "string"
     }
   },
@@ -68469,6 +68469,9 @@ class RaviSchemas {
     },
     "expiresAt": {
       "type": "number"
+    },
+    "keyFingerprint": {
+      "type": "string"
     },
     "requestId": {
       "type": "string"

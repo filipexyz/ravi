@@ -7,7 +7,8 @@ import { enforceCliCommandAccess } from "../command-access.js";
 import { runWithContext, type ToolContext } from "../context.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import type { ContextRecord, ChannelConfig } from "../../router/router-db.js";
-import type { IntakeRequest } from "../../credentials/intake.js";
+import { IntakeError, type IntakeRequest } from "../../credentials/intake.js";
+import type { ConnectorTurnResult } from "../../link/connector-turn.js";
 
 const remoteSnapshot = {
   destinationVersion: "47ebf6bb-6865-4478-bbbf-905f34b394aa",
@@ -346,24 +347,54 @@ describe("credential request gateway boundary", () => {
 
 describe("credential request CLI from a conversation without a Slack modal", () => {
   const omieTarget = "connection:omie:convit-pedidos";
-  function whatsappFixture(input: { privateChat?: boolean; principal?: string | null; allowed?: boolean } = {}) {
+  function whatsappFixture(
+    input: {
+      conversation?: "dm" | "group";
+      speaker?: "owner" | "contact" | "relay";
+      allowed?: boolean;
+      recipientError?: string;
+      openError?: string;
+      /** The classifier admits the turn although the speaker is not the owner. */
+      okTurn?: boolean;
+    } = {},
+  ) {
     const f = fixture();
     const source = { channel: "whatsapp", accountId: "hana", chatId: "5511999999999@s.whatsapp.net" };
     f.ctx.context!.source = source;
     f.ctx.source = source;
-    f.ctx.context!.metadata = {
-      authorityMode: "delegated",
-      ...(input.principal === null ? {} : { actorPrincipal: input.principal ?? "contact:contact-luis" }),
-    };
+    f.ctx.context!.metadata = { authorityMode: "delegated", actorPrincipal: "contact:contact-luis" };
     const opened: string[] = [];
-    f.deps.isPrivateChat = () => input.privateChat ?? true;
+    const speaker = input.speaker ?? "owner";
+    const conversation = input.conversation ?? "dm";
+    const turn = {
+      actorPrincipal: "contact:contact-luis",
+      speaker: { kind: speaker === "relay" ? ("agent" as const) : speaker, contactId: "contact-luis" },
+      conversation,
+    };
+    f.deps.classifyTurn = () =>
+      speaker === "owner" || input.okTurn
+        ? { ok: true, turn }
+        : ({ ok: false, actorPrincipal: turn.actorPrincipal, candidate: turn } as unknown as ConnectorTurnResult);
+    f.deps.linkRecipient = (contactId) => {
+      opened.push(`recipient:${contactId}`);
+      if (input.recipientError) throw new IntakeError(input.recipientError as never);
+      return "user_console_luis";
+    };
+    f.deps.closeLink = (id, result) => {
+      opened.push(`close:${id}:${result.status}`);
+    };
     f.deps.authorizeContact = (contactId, target) => {
       opened.push(`authorize:${contactId}:${target}`);
       return input.allowed ?? true;
     };
     f.deps.openLink = async (request) => {
       opened.push(`link:${request.id}`);
-      return { url: "https://console.ravi.bot/credential/tok", expiresAt: new Date(request.expiresAt).toISOString() };
+      if (input.openError) throw new IntakeError(input.openError as never);
+      return {
+        url: "https://console.ravi.bot/credential/tok",
+        expiresAt: new Date(request.expiresAt).toISOString(),
+        keyFingerprint: "ab12 cd34 ef56 7890",
+      };
     };
     return { ...f, opened };
   }
@@ -375,7 +406,11 @@ describe("credential request CLI from a conversation without a Slack modal", () 
   it("creates a link request for the verified person of a private conversation and returns only the link", async () => {
     const f = whatsappFixture();
     const result = await run(f);
-    expect(result).toMatchObject({ delivery: "link", url: "https://console.ravi.bot/credential/tok" });
+    expect(result).toMatchObject({
+      delivery: "link",
+      url: "https://console.ravi.bot/credential/tok",
+      keyFingerprint: "ab12 cd34 ef56 7890",
+    });
     const created = f.calls.find((call) => typeof call === "object" && call && "delivery" in call) as Record<
       string,
       unknown
@@ -383,23 +418,59 @@ describe("credential request CLI from a conversation without a Slack modal", () 
     expect(created).toMatchObject({ delivery: "link", recipientContactId: "contact-luis", backend: "keychain" });
     expect(created).not.toHaveProperty("accountId");
     expect(f.calls).not.toContain("client");
-    expect(f.opened).toEqual([`authorize:contact-luis:${omieTarget}`, "link:request-test"]);
+    expect(f.opened).toEqual([`authorize:contact-luis:${omieTarget}`, "recipient:contact-luis", "link:request-test"]);
   });
 
-  it("never sends a link into a group", async () => {
-    const f = whatsappFixture({ privateChat: false });
-    await expect(run(f)).rejects.toMatchObject({ code: "INTAKE_PRIVATE_CHAT_REQUIRED" });
-    expect(f.calls).toEqual([]);
+  it("never sends a link into a group, even the owner's", async () => {
+    for (const speaker of ["owner", "contact"] as const) {
+      const f = whatsappFixture({ conversation: "group", speaker });
+      await expect(run(f)).rejects.toMatchObject({ code: "INTAKE_PRIVATE_CHAT_REQUIRED" });
+      expect(f.calls).toEqual([]);
+    }
   });
 
-  it("needs a verified person in the turn and that person's authority over the target", async () => {
-    await expect(run(whatsappFixture({ principal: null }))).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
-    await expect(run(whatsappFixture({ principal: "agent:other" }))).rejects.toMatchObject({
-      code: "INTAKE_RECIPIENT_DENIED",
-    });
+  it("opens a link only from the owner's own turn: another person, a relay or an unclassified turn is refused", async () => {
+    for (const speaker of ["contact", "relay"] as const) {
+      const f = whatsappFixture({ speaker });
+      await expect(run(f)).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
+      expect(f.calls).toEqual([]);
+    }
+    // Even a turn the classifier admits is refused unless its speaker is the owner.
+    const admitted = whatsappFixture({ speaker: "contact", okTurn: true });
+    await expect(run(admitted)).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
+    expect(admitted.calls).toEqual([]);
+    const unclassified = whatsappFixture();
+    unclassified.deps.classifyTurn = () => {
+      throw new Error("no context");
+    };
+    await expect(run(unclassified)).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
     const denied = whatsappFixture({ allowed: false });
     await expect(run(denied)).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
     expect(denied.calls).toEqual([]);
+  });
+
+  it("checks the Console link and the owner before any request row exists", async () => {
+    for (const code of ["INTAKE_RECIPIENT_UNLINKED", "INTAKE_RECIPIENT_NOT_OWNER"]) {
+      const f = whatsappFixture({ recipientError: code });
+      await expect(run(f)).rejects.toMatchObject({ code });
+      expect(f.calls).toEqual([]);
+    }
+  });
+
+  it("closes the request when the Console refuses the link", async () => {
+    const f = whatsappFixture({ openError: "INTAKE_LINK_UNAVAILABLE" });
+    await expect(run(f)).rejects.toMatchObject({ code: "INTAKE_LINK_UNAVAILABLE" });
+    expect(f.opened).toContain("close:request-test:cancelled");
+  });
+
+  it("asks for a reason on a link request", async () => {
+    const f = whatsappFixture();
+    await expect(
+      runWithContext(f.ctx, () =>
+        f.command.request(omieTarget, undefined, "  ", "Convit", "keychain", undefined, true, true),
+      ),
+    ).rejects.toMatchObject({ code: "INTAKE_METADATA_INVALID", message: expect.stringContaining("--reason") });
+    expect(f.calls).toEqual([]);
   });
 
   it("dry-run validates without creating anything", async () => {
@@ -439,6 +510,17 @@ describe("credential request CLI from a conversation without a Slack modal", () 
     ).rejects.toMatchObject({ code: "INTAKE_NOT_AVAILABLE" });
     expect(reconciled).toBe(0);
     request.issuerSessionKey = "intake-session";
+    // Same session, another agent: refused.
+    request.issuerAgentId = "another-agent";
+    await expect(
+      runWithContext(f.ctx, () => f.command.requestStatus(omieTarget, "link-request", true)),
+    ).rejects.toMatchObject({ code: "INTAKE_NOT_AVAILABLE" });
+    request.issuerAgentId = "intake-test";
+    // The right turn asking under another target: refused.
+    await expect(
+      runWithContext(f.ctx, () => f.command.requestStatus("connection:omie:other", "link-request", true)),
+    ).rejects.toMatchObject({ code: "INTAKE_NOT_AVAILABLE" });
+    expect(reconciled).toBe(0);
     await expect(
       runWithContext(f.ctx, () => f.command.requestStatus(omieTarget, "link-request", true)),
     ).resolves.toMatchObject({ status: "stored", receipt: "dddddddddddd" });

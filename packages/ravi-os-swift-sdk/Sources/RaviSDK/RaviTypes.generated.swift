@@ -14354,13 +14354,15 @@ public struct CredentialsRequestOptions: Codable, Sendable {
 public struct CredentialsRequestReturn: Codable, Sendable {
   public var delivery: String
   public var expiresAt: Double
+  public var keyFingerprint: String?
   public var requestId: String
   public var target: String
   public var url: String?
 
-  public init(delivery: String, expiresAt: Double, requestId: String, target: String, url: String? = nil) {
+  public init(delivery: String, expiresAt: Double, keyFingerprint: String? = nil, requestId: String, target: String, url: String? = nil) {
     self.delivery = delivery
     self.expiresAt = expiresAt
+    self.keyFingerprint = keyFingerprint
     self.requestId = requestId
     self.target = target
     self.url = url
@@ -14369,6 +14371,7 @@ public struct CredentialsRequestReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case delivery = "delivery"
     case expiresAt = "expiresAt"
+    case keyFingerprint = "keyFingerprint"
     case requestId = "requestId"
     case target = "target"
     case url = "url"

@@ -74039,7 +74039,7 @@
                     "type": "string"
                   },
                   "user": {
-                    "description": "Slack user who will provide the credential privately",
+                    "description": "Slack user who will provide the credential privately (Slack only)",
                     "type": "string"
                   }
                 },
@@ -74068,6 +74068,9 @@
                     },
                     "expiresAt": {
                       "type": "number"
+                    },
+                    "keyFingerprint": {
+                      "type": "string"
                     },
                     "requestId": {
                       "type": "string"
@@ -74099,7 +74102,7 @@
           }
         },
         "security": [],
-        "summary": "Send a private Slack button to add an API credential; accepts metadata only",
+        "summary": "Ask a person to add an API credential privately (Slack modal or one-time Console link); accepts metadata only",
         "tags": [
           "credentials"
         ]
@@ -74177,7 +74180,7 @@
           }
         },
         "security": [],
-        "summary": "Reconcile a remote credential request without reading or resubmitting its secret",
+        "summary": "Read the outcome of a remote or link credential request without reading or resubmitting its secret",
         "tags": [
           "credentials"
         ]

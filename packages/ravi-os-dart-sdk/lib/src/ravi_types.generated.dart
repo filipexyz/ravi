@@ -12086,10 +12086,11 @@ class CredentialsRequestOptions {
 }
 
 class CredentialsRequestReturn {
-  const CredentialsRequestReturn({required this.delivery, required this.expiresAt, required this.requestId, required this.target, this.url});
+  const CredentialsRequestReturn({required this.delivery, required this.expiresAt, this.keyFingerprint, required this.requestId, required this.target, this.url});
 
   final String delivery;
   final double expiresAt;
+  final String? keyFingerprint;
   final String requestId;
   final String target;
   final String? url;
@@ -12098,6 +12099,7 @@ class CredentialsRequestReturn {
     return CredentialsRequestReturn(
       delivery: raviJsonAsString(json["delivery"]),
       expiresAt: raviJsonAsDouble(json["expiresAt"]),
+      keyFingerprint: json["keyFingerprint"] == null ? null : raviJsonAsString(json["keyFingerprint"]),
       requestId: raviJsonAsString(json["requestId"]),
       target: raviJsonAsString(json["target"]),
       url: json["url"] == null ? null : raviJsonAsString(json["url"]),

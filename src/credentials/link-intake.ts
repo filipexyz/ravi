@@ -1,5 +1,6 @@
 import {
   createDecipheriv,
+  createHash,
   createPrivateKey,
   createPublicKey,
   diffieHellman,
@@ -7,8 +8,8 @@ import {
   hkdfSync,
 } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { ConsoleApiClient, getMeWithAutoRefresh } from "../cloud-auth/client.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
@@ -18,13 +19,15 @@ import type { CloudCredentials } from "../cloud-auth/types.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import {
   claimLinkIntakeRequest,
-  completeIntakeRequest,
+  closeLinkIntakeRequest,
   getIntakeRequest,
   IntakeError,
+  type IntakeErrorCode,
   normalizeIntakeTarget,
   storeIntakeSecret,
   type IntakeRequest,
 } from "./intake.js";
+import { authorizeIntakeHandoff, type authorizeIntakeSubject } from "./intake-authorization.js";
 
 /**
  * Link delivery of a credential request.
@@ -70,8 +73,9 @@ export interface LinkIntakeConsole {
     fields: Array<{ name: string; label: string }>;
     publicKey: string;
     recipientConsoleUserId: string;
+    agentId?: string;
     expiresAt: string;
-  }): Promise<{ url: string; expiresAt: string }>;
+  }): Promise<{ url: string; expiresAt: string; keyFingerprint?: string }>;
   fetch(requestId: string): Promise<{
     status: "open" | "submitted" | "expired" | "consumed";
     envelope?: LinkIntakeEnvelope;
@@ -83,10 +87,14 @@ export interface LinkIntakeConsole {
 export interface LinkIntakeDeps {
   console?: LinkIntakeConsole;
   consoleUserForContact?: (contactId: string) => string | null;
+  /** The Console account this installation is logged in as (`ravi login`). */
+  installationOwner?: () => string | null;
   keyPath?: (requestId: string) => string;
   store?: typeof storeIntakeSecret;
   claim?: typeof claimLinkIntakeRequest;
   get?: typeof getIntakeRequest;
+  /** Live authority of the issuing agent and the recipient (default: `authorizeIntakeHandoff`). */
+  authorize?: (request: IntakeRequest) => boolean;
   now?: () => number;
 }
 
@@ -97,6 +105,22 @@ export function linkIntakeKeyPath(requestId: string, env: NodeJS.ProcessEnv = pr
 
 function defaultConsoleUserForContact(contactId: string): string | null {
   return readActorBindingForActiveLogin(contactId)?.consoleUserId ?? null;
+}
+
+function defaultInstallationOwner(): string | null {
+  try {
+    const id = readCloudCredentials()?.user?.id;
+    return typeof id === "string" && id.trim() ? id.trim() : null;
+  } catch {
+    // no-cause: an unreadable login means there is no owner to receive the request; the caller refuses with a fixed code.
+    return null;
+  }
+}
+
+/** Same fingerprint the Console page shows: the first 16 hex of SHA-256 of the raw public key, in groups of 4. */
+export function linkIntakeKeyFingerprint(publicKey: string): string {
+  const hex = createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex").slice(0, 16);
+  return hex.match(/.{4}/g)!.join(" ");
 }
 
 function base64url(buffer: Buffer): string {
@@ -170,6 +194,74 @@ export function linkSecretFromPlaintext(target: string, plaintext: string): stri
 }
 
 /**
+ * The recipient of a link is the owner of this installation, reached through
+ * the contact's own `ravi link`. Checked before a request row exists, again
+ * when the Console is asked, and again when the value is stored.
+ */
+export function linkIntakeRecipient(contactId: string, deps: LinkIntakeDeps = {}): string {
+  const consoleUserId = (deps.consoleUserForContact ?? defaultConsoleUserForContact)(contactId);
+  if (!consoleUserId) throw new IntakeError("INTAKE_RECIPIENT_UNLINKED");
+  // Only the owner of this installation may receive its request: the Console
+  // refuses anyone else too, so a member cannot collect another's credential.
+  const owner = (deps.installationOwner ?? defaultInstallationOwner)();
+  if (!owner || owner !== consoleUserId) throw new IntakeError("INTAKE_RECIPIENT_NOT_OWNER");
+  return consoleUserId;
+}
+
+/**
+ * Remove every private key whose request can no longer be stored: gone,
+ * closed, or past its deadline. A key never outlives its ten minutes by more
+ * than the next link operation.
+ */
+export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
+  const keyPath = deps.keyPath ?? linkIntakeKeyPath;
+  const get = deps.get ?? getIntakeRequest;
+  const now = (deps.now ?? Date.now)();
+  let dir: string;
+  let names: string[];
+  try {
+    dir = dirname(keyPath("00000000-0000-0000-0000-000000000000"));
+    names = existsSync(dir) ? readdirSync(dir) : [];
+  } catch {
+    // no-cause: an unreadable key directory holds nothing this sweep can remove; each request still removes its own key.
+    return;
+  }
+  for (const name of names) {
+    const id = name.endsWith(".key") ? name.slice(0, -4) : "";
+    if (!/^[a-f0-9-]{36}$/.test(id)) continue;
+    const request = get(id);
+    if (!request || request.status !== "open" || request.expiresAt <= now) {
+      rmSync(join(dir, name), { force: true });
+    }
+  }
+}
+
+/** The page lives only on this installation's Console: same origin, `/credential/<token>`. */
+export function linkIntakeUrl(url: string, consoleUrl: string): string {
+  let page: URL;
+  let consoleOrigin: string;
+  try {
+    page = new URL(url);
+    consoleOrigin = new URL(consoleUrl).origin;
+  } catch {
+    // no-cause: a malformed URL from the Console is refused with a fixed code; its text is not forwarded.
+    throw new IntakeError("INTAKE_LINK_UNAVAILABLE");
+  }
+  if (
+    page.protocol !== "https:" ||
+    page.origin !== consoleOrigin ||
+    !/^\/credential\/[A-Za-z0-9_-]+$/.test(page.pathname) ||
+    page.search ||
+    page.hash ||
+    page.username ||
+    page.password
+  ) {
+    throw new IntakeError("INTAKE_LINK_UNAVAILABLE");
+  }
+  return page.toString();
+}
+
+/**
  * Register the link on the Console for an already created request. The
  * private key is written 0600 before the Console call and removed if the
  * Console refuses, so no key outlives a request that never existed remotely.
@@ -177,24 +269,32 @@ export function linkSecretFromPlaintext(target: string, plaintext: string): stri
 export async function openLinkIntake(
   request: IntakeRequest,
   deps: LinkIntakeDeps = {},
-): Promise<{ url: string; expiresAt: string }> {
+): Promise<{ url: string; expiresAt: string; keyFingerprint: string }> {
   if (request.delivery !== "link" || !request.recipientContactId) throw new IntakeError("INTAKE_METADATA_INVALID");
-  const consoleUserId = (deps.consoleUserForContact ?? defaultConsoleUserForContact)(request.recipientContactId);
-  if (!consoleUserId) throw new IntakeError("INTAKE_RECIPIENT_UNLINKED");
+  sweepLinkIntakeKeys(deps);
+  const consoleUserId = linkIntakeRecipient(request.recipientContactId, deps);
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const keyPath = (deps.keyPath ?? linkIntakeKeyPath)(request.id);
   writeUserOnlyFile(keyPath, privateKey.export({ format: "pem", type: "pkcs8" }).toString());
+  const publicKeyB64 = base64url(rawPublicKey(publicKey));
+  const keyFingerprint = linkIntakeKeyFingerprint(publicKeyB64);
   try {
-    return await (deps.console ?? defaultLinkIntakeConsole()).create({
+    const created = await (deps.console ?? defaultLinkIntakeConsole()).create({
       requestId: request.id,
       target: request.target,
       ...(request.label ? { label: request.label } : {}),
       reason: request.reason,
       fields: linkIntakeFields(request.target),
-      publicKey: base64url(rawPublicKey(publicKey)),
+      publicKey: publicKeyB64,
       recipientConsoleUserId: consoleUserId,
+      ...(request.issuerAgentId ? { agentId: request.issuerAgentId } : {}),
       expiresAt: new Date(request.expiresAt).toISOString(),
     });
+    // The page shows the Console's fingerprint; it must name this key.
+    if (created.keyFingerprint !== undefined && created.keyFingerprint !== keyFingerprint) {
+      throw new IntakeError("INTAKE_LINK_UNAVAILABLE");
+    }
+    return { url: created.url, expiresAt: created.expiresAt, keyFingerprint };
   } catch (error) {
     // no-cause: a Console 404 only says it has no credential intake; its body is not forwarded to the agent.
     rmSync(keyPath, { force: true });
@@ -208,9 +308,20 @@ export async function openLinkIntake(
 
 export type LinkIntakeStatus = "open" | "stored" | "failed" | "expired";
 
+/** The live check of a link request: its agent must exist and still ask; its recipient must still hold the secret. */
+export function authorizeLinkIntake(request: IntakeRequest, check?: typeof authorizeIntakeSubject): boolean {
+  return authorizeIntakeHandoff(request, request.recipientContactId, {
+    issuerRequired: true,
+    ...(check ? { check } : {}),
+  });
+}
+
 /**
  * Fetch the envelope once and store the value. Idempotent on the local
- * state: a stored or failed request is answered from the database.
+ * state: a stored or failed request is answered from the database. Once the
+ * Console handed the envelope over it is gone there, so every outcome after
+ * the fetch is final: the private key is removed, the local row is closed and
+ * the Console is told.
  */
 export async function reconcileLinkIntake(
   requestId: string,
@@ -222,45 +333,87 @@ export async function reconcileLinkIntake(
   if (!request || request.delivery !== "link" || !request.recipientContactId) {
     throw new IntakeError("INTAKE_NOT_AVAILABLE");
   }
+  sweepLinkIntakeKeys(deps);
   const keyPath = (deps.keyPath ?? linkIntakeKeyPath)(request.id);
   if (request.status === "stored")
     return { status: "stored", ...(request.fingerprint ? { fingerprint: request.fingerprint } : {}) };
-  if (request.status === "failed" || request.status === "cancelled") return { status: "failed" };
+  if (request.status === "failed" || request.status === "cancelled") {
+    return { status: request.errorCode === "INTAKE_EXPIRED" ? "expired" : "failed" };
+  }
   if (request.status === "pending") throw new IntakeError("INTAKE_RECONCILIATION_REQUIRED");
   const consoleClient = deps.console ?? defaultLinkIntakeConsole();
   const remote = await consoleClient.fetch(request.id);
   if (remote.status === "open") {
     if (request.expiresAt <= now) {
       rmSync(keyPath, { force: true });
+      closeLinkIntakeRequest(request.id, { status: "failed", errorCode: "INTAKE_EXPIRED" }, { now });
       return { status: "expired" };
     }
     return { status: "open" };
   }
   if (remote.status !== "submitted" || !remote.envelope) {
     rmSync(keyPath, { force: true });
-    return { status: remote.status === "expired" ? "expired" : "failed" };
+    const expired = remote.status === "expired";
+    closeLinkIntakeRequest(
+      request.id,
+      { status: "failed", errorCode: expired ? "INTAKE_EXPIRED" : "INTAKE_NOT_AVAILABLE" },
+      { now },
+    );
+    return { status: expired ? "expired" : "failed" };
   }
-  // The Console says who submitted; it must be the recipient's own account.
-  const expectedUser = (deps.consoleUserForContact ?? defaultConsoleUserForContact)(request.recipientContactId);
-  if (!expectedUser || remote.submittedByConsoleUserId !== expectedUser) {
-    rmSync(keyPath, { force: true });
-    await consoleClient.complete(request.id, { status: "failed", code: "INTAKE_BINDING_MISMATCH" });
-    throw new IntakeError("INTAKE_BINDING_MISMATCH");
-  }
-  if (!existsSync(keyPath)) throw new IntakeError("INTAKE_NOT_AVAILABLE");
-  const claimed = (deps.claim ?? claimLinkIntakeRequest)(request.id, request.recipientContactId, { now });
-  try {
-    const plaintext = openLinkEnvelope(request.id, readFileSync(keyPath, "utf8"), remote.envelope);
-    const secret = linkSecretFromPlaintext(request.target, plaintext);
-    const receipt = await (deps.store ?? storeIntakeSecret)(claimed, secret);
-    await consoleClient.complete(request.id, { status: "stored" });
-    return { status: "stored", fingerprint: receipt.fingerprint };
-  } catch (error) {
-    if (error instanceof IntakeError && error.code === "INTAKE_SECRET_INVALID") {
-      completeIntakeRequest(request.id, { status: "failed", errorCode: "INTAKE_SECRET_INVALID" });
-      await consoleClient.complete(request.id, { status: "failed", code: "INTAKE_SECRET_INVALID" });
+  const fail = async (code: IntakeErrorCode): Promise<never> => {
+    closeLinkIntakeRequest(request.id, { status: "failed", errorCode: code }, { now });
+    try {
+      await consoleClient.complete(request.id, { status: "failed", code });
+    } catch {
+      // no-cause: the local row is already closed with its code; a Console that cannot be told keeps its own deadline.
     }
-    throw error;
+    throw new IntakeError(code);
+  };
+  try {
+    // The Console says who submitted; it must be the recipient's own account,
+    // which is still the owner of this installation.
+    let expectedUser: string;
+    try {
+      expectedUser = linkIntakeRecipient(request.recipientContactId, deps);
+    } catch {
+      // no-cause: an unlinked or replaced owner is reported as the same binding mismatch, without saying which.
+      return await fail("INTAKE_BINDING_MISMATCH");
+    }
+    if (remote.submittedByConsoleUserId !== expectedUser) return await fail("INTAKE_BINDING_MISMATCH");
+    if (request.expiresAt <= now) return await fail("INTAKE_EXPIRED");
+    if (!existsSync(keyPath)) return await fail("INTAKE_NOT_AVAILABLE");
+    // Live authority at the moment of storing, as the Slack modal and the
+    // remote destination do: the agent that asked and the person who typed.
+    if (!(deps.authorize ?? authorizeLinkIntake)(request)) return await fail("INTAKE_RECIPIENT_DENIED");
+    let secret: string;
+    try {
+      const plaintext = openLinkEnvelope(request.id, readFileSync(keyPath, "utf8"), remote.envelope);
+      secret = linkSecretFromPlaintext(request.target, plaintext);
+    } catch (error) {
+      // no-cause: crypto and parser errors become one fixed intake code; their text may hold the value.
+      return await fail(error instanceof IntakeError ? error.code : "INTAKE_SECRET_INVALID");
+    }
+    let claimed: IntakeRequest;
+    try {
+      claimed = (deps.claim ?? claimLinkIntakeRequest)(request.id, request.recipientContactId, { now });
+    } catch (error) {
+      // no-cause: a claim refusal is one fixed intake code.
+      return await fail(error instanceof IntakeError ? error.code : "INTAKE_STORE_FAILED");
+    }
+    let receipt: { fingerprint: string };
+    try {
+      receipt = await (deps.store ?? storeIntakeSecret)(claimed, secret);
+    } catch (error) {
+      // no-cause: the store already closed its row with a fixed code (or this closes it); backend text is not forwarded.
+      return await fail(error instanceof IntakeError ? error.code : "INTAKE_STORE_FAILED");
+    }
+    try {
+      await consoleClient.complete(request.id, { status: "stored" });
+    } catch {
+      // no-cause: the value is stored locally; the Console row expires on its own deadline.
+    }
+    return { status: "stored", fingerprint: receipt.fingerprint };
   } finally {
     rmSync(keyPath, { force: true });
   }
@@ -269,6 +422,7 @@ export async function reconcileLinkIntake(
 interface ConsoleSession {
   client: ConsoleApiClient;
   accessToken: string;
+  consoleUrl: string;
 }
 
 async function consoleSession(): Promise<ConsoleSession> {
@@ -281,7 +435,7 @@ async function consoleSession(): Promise<ConsoleSession> {
     write: (c: CloudCredentials) => writeCloudCredentials(c),
     delete: () => deleteCloudCredentials(),
   });
-  return { client, accessToken: fresh.accessToken };
+  return { client, accessToken: fresh.accessToken, consoleUrl: credentials.consoleUrl };
 }
 
 function stringField(value: unknown): string | undefined {
@@ -300,8 +454,13 @@ export function defaultLinkIntakeConsole(): LinkIntakeConsole {
       )) as Record<string, unknown> | null;
       const url = stringField(answer?.url);
       const expiresAt = stringField(answer?.expiresAt);
-      if (!url || !expiresAt || !/^https:\/\//.test(url)) throw new IntakeError("INTAKE_LINK_UNAVAILABLE");
-      return { url, expiresAt };
+      if (!url || !expiresAt) throw new IntakeError("INTAKE_LINK_UNAVAILABLE");
+      const keyFingerprint = stringField(answer?.keyFingerprint);
+      return {
+        url: linkIntakeUrl(url, session.consoleUrl),
+        expiresAt,
+        ...(keyFingerprint ? { keyFingerprint } : {}),
+      };
     },
     async fetch(requestId) {
       const session = await consoleSession();

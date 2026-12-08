@@ -67872,7 +67872,7 @@ export const CredentialsRequestInputSchema = {
       "type": "string"
     },
     "user": {
-      "description": "Slack user who will provide the credential privately",
+      "description": "Slack user who will provide the credential privately (Slack only)",
       "type": "string"
     }
   },
@@ -67895,6 +67895,9 @@ export const CredentialsRequestReturnSchema = {
     },
     "expiresAt": {
       "type": "number"
+    },
+    "keyFingerprint": {
+      "type": "string"
     },
     "requestId": {
       "type": "string"

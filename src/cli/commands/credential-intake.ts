@@ -15,6 +15,7 @@ import {
   getIntakeRequest,
   reconcileRemoteIntakeRequest,
   slackIntakeCoordinates,
+  closeLinkIntakeRequest,
 } from "../../credentials/intake.js";
 import { prepareRemoteIntake } from "../../credentials/remote-intake.js";
 import { RemoteCredentialError } from "../../credentials/remote/ssh.js";
@@ -25,8 +26,9 @@ import type { ChannelConfig } from "../../router/router-db.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { authorizeIntakeSubject } from "../../credentials/intake-authorization.js";
 import { runtimeCommandSource } from "../../runtime/context-source.js";
-import { dbFindChat } from "../../router/router-db.js";
-import { openLinkIntake, reconcileLinkIntake } from "../../credentials/link-intake.js";
+import { linkIntakeRecipient, openLinkIntake, reconcileLinkIntake } from "../../credentials/link-intake.js";
+import { resolveOperatorTurnClassification } from "../../library/turn.js";
+import type { ConnectorTurnResult } from "../../link/connector-turn.js";
 
 function failIntake(code: string, message: string, asJson?: boolean, exitCode?: 1 | 2 | 3): never {
   const op = "credentials request";
@@ -40,6 +42,7 @@ const requestResultSchema = z
     expiresAt: z.number(),
     delivery: z.enum(["ephemeral", "link"]),
     url: z.string().optional(),
+    keyFingerprint: z.string().optional(),
   })
   .strict();
 
@@ -54,8 +57,10 @@ export interface CredentialIntakeCommandDeps {
   get?: typeof getIntakeRequest;
   reconcile?: typeof reconcileRemoteIntakeRequest;
   /** Link delivery (any channel without a direct Slack modal). */
-  isPrivateChat?: (source: { channel: string; accountId: string; chatId: string; instanceId?: string }) => boolean;
+  classifyTurn?: () => ConnectorTurnResult;
   authorizeContact?: (contactId: string, target: string) => boolean;
+  linkRecipient?: (contactId: string) => string;
+  closeLink?: typeof closeLinkIntakeRequest;
   openLink?: typeof openLinkIntake;
   reconcileLink?: typeof reconcileLinkIntake;
 }
@@ -86,12 +91,7 @@ const defaults: CredentialIntakeCommandDeps = {
   },
   create: createIntakeRequest,
   cancel: cancelIntakeRequest,
-  isPrivateChat: (source) =>
-    dbFindChat({
-      channel: source.channel,
-      instanceId: source.instanceId ?? source.accountId,
-      platformChatId: source.chatId,
-    })?.chatType === "dm",
+  classifyTurn: () => resolveOperatorTurnClassification(),
   authorizeContact: (contactId, target) => authorizeIntakeSubject("contact", contactId, "credentials.secrets", target),
 };
 
@@ -105,18 +105,24 @@ export class CredentialIntakeCommands {
 
   @Command({
     name: "request",
-    description: "Send a private Slack button to add an API credential; accepts metadata only",
+    description:
+      "Ask a person to add an API credential privately (Slack modal or one-time Console link); accepts metadata only",
     helpAfter: `
 Targets: env:<allowlisted secret key>, connection:<provider>:<connection>,
 or remote:<registered destination>:<KEY>. Remote destinations are registered
 by an operator with credentials destinations register. Remote requests only
 add an absent key, bind the displayed destination and current file version,
 and never copy a local .env or restart the remote application.
-Runs in the current Slack conversation. The recipient needs
+Runs in the current conversation. The recipient needs
 mutate:credentials.secrets:<target>; the caller needs
 mutate:credentials.requests:<target>. No permission is granted by this command.
-The recipient clicks the private button and submits a token in a native modal.
-Only direct Socket Mode is supported. Passwords and long-lived OAuth tokens
+In Slack (direct Socket Mode accounts only; a gateway account is refused) the
+recipient (--user) clicks a private button and submits the value in a native
+modal. In any other channel the command answers a one-time Console link (10
+min) and a key fingerprint; --user is not used: the link is created only in
+the installation owner's own private conversation, for them, and the page
+encrypts the value in the browser for this installation. Remote destinations
+stay Slack-only. Passwords and long-lived OAuth tokens
 belong in a native OAuth flow or a separately secured private intake.
 Environment scope is the host; a connection is provider-scoped. This does not
 create agent/session isolation, grant credential use, rotate an existing target,
@@ -139,7 +145,7 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
   async request(
     @Arg("target", { description: "env:<key>, connection:<provider>:<connection> or remote:<destination>:<KEY>" })
     target: string,
-    @Option({ flags: "--user <id>", description: "Slack user who will provide the credential privately" })
+    @Option({ flags: "--user <id>", description: "Slack user who will provide the credential privately (Slack only)" })
     user?: string,
     @Option({ flags: "--reason <text>", description: "Why the credential is needed (never include a secret)" })
     reason?: string,
@@ -294,6 +300,8 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
       const messages: Record<string, string> = {
         INTAKE_RECIPIENT_UNLINKED:
           "Quem vai digitar a credencial ainda não ligou esta conversa à conta do Console: rode `ravi link` nesta conversa e peça de novo.",
+        INTAKE_RECIPIENT_NOT_OWNER:
+          "Por link, só o dono desta instalação (a conta do `ravi login`) recebe o pedido. Peça na conversa privada com ele.",
         INTAKE_LINK_UNAVAILABLE:
           "O Console desta instalação ainda não aceita pedidos de credencial por link, ou a instalação não está logada (`ravi login`).",
       };
@@ -331,18 +339,19 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
       failIntake("INTAKE_TRANSPORT_UNSUPPORTED", "Remote destinations are requested from Slack only.", asJson, 3);
     }
     if (!input.reason?.trim()) failIntake("INTAKE_METADATA_INVALID", "Provide a non-secret --reason.", asJson, 2);
-    const principal = input.context.metadata?.actorPrincipal;
-    const recipientContactId =
-      typeof principal === "string" && principal.startsWith("contact:") ? principal.slice("contact:".length) : "";
-    if (!recipientContactId) {
-      failIntake(
-        "INTAKE_RECIPIENT_DENIED",
-        "A credential link goes only to the verified person of this conversation.",
-        asJson,
-        3,
-      );
+    // The same classifier as connectors and `ravi pages read`: only the
+    // installation owner's own turn, written by them in their private
+    // conversation, opens a link. A relay, a forwarded request, a routine or
+    // another person's turn does not.
+    let turn: ConnectorTurnResult | null;
+    try {
+      turn = (this.deps.classifyTurn ?? defaults.classifyTurn!)();
+    } catch {
+      // no-cause: a turn that cannot be classified is not the owner's own; it is refused with a fixed code.
+      turn = null;
     }
-    if (!(this.deps.isPrivateChat ?? defaults.isPrivateChat!)(input.source)) {
+    const conversation = !turn ? undefined : turn.ok ? turn.turn.conversation : turn.candidate?.conversation;
+    if (conversation === "group") {
       failIntake(
         "INTAKE_PRIVATE_CHAT_REQUIRED",
         "A credential link is sent only in a private conversation with the person who will type it.",
@@ -350,9 +359,23 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
         3,
       );
     }
+    const recipientContactId =
+      turn?.ok && turn.turn.speaker.kind === "owner" && turn.turn.conversation === "dm"
+        ? (turn.turn.speaker.contactId ?? "")
+        : "";
+    if (!recipientContactId) {
+      failIntake(
+        "INTAKE_RECIPIENT_DENIED",
+        "A credential link is created only in the installation owner's own private conversation, written by them.",
+        asJson,
+        3,
+      );
+    }
     if (!(this.deps.authorizeContact ?? defaults.authorizeContact!)(recipientContactId, target)) {
       failIntake("INTAKE_RECIPIENT_DENIED", "The recipient cannot set this credential target.", asJson, 3);
     }
+    // Linked and owner, checked before any request row exists.
+    (this.deps.linkRecipient ?? linkIntakeRecipient)(recipientContactId);
     const metadata = intakeMetadataSchema.parse({
       target,
       delivery: "link",
@@ -381,25 +404,33 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
       );
     }
     const request = this.deps.create(metadata);
-    const link = await (this.deps.openLink ?? openLinkIntake)(request);
+    let link: Awaited<ReturnType<typeof openLinkIntake>>;
+    try {
+      link = await (this.deps.openLink ?? openLinkIntake)(request);
+    } catch (error) {
+      // no-cause: the request never reached the Console; it is closed here and the error is mapped by the caller.
+      (this.deps.closeLink ?? closeLinkIntakeRequest)(request.id, { status: "cancelled" });
+      throw error;
+    }
     const result = {
       requestId: request.id,
       target: request.target,
       expiresAt: request.expiresAt,
       delivery: "link" as const,
       url: link.url,
+      keyFingerprint: link.keyFingerprint,
     };
     if (asJson) console.log(JSON.stringify(result));
     else
       console.log(
-        `Link de uso único criado (10 min): ${link.url}. A pessoa abre, entra no Console e digita o valor lá; ele nunca passa por esta conversa.`,
+        `Link de uso único criado (10 min): ${link.url}. A pessoa abre, entra no Console e digita o valor lá; ele nunca passa por esta conversa. Na página, a impressão da chave tem de ser ${link.keyFingerprint}; se for outra, não digite nada.`,
       );
     return result;
   }
 
   @Command({
     name: "request-status",
-    description: "Reconcile a remote credential request without reading or resubmitting its secret",
+    description: "Read the outcome of a remote or link credential request without reading or resubmitting its secret",
   })
   @CommandAccess({
     kind: "mutate",

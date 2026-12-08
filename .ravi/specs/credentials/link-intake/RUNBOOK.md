@@ -1,7 +1,8 @@
 # Request a credential by link
 
 From a private conversation that is not Slack (WhatsApp DM, for example), with
-the person who will type the value as the verified sender of the turn. The agent
+the owner of this installation (the account of `ravi login`) as the verified
+sender of the turn. The agent
 needs `mutate:credentials.requests:<target>`; that person needs
 `mutate:credentials.secrets:<target>` and a Console account linked to this
 conversation (`ravi link`). The command never grants permission.
@@ -11,8 +12,9 @@ ravi credentials request connection:omie:convit-pedidos --reason "Ler pedidos do
 ravi credentials request connection:omie:convit-pedidos --reason "Ler pedidos do Omie" --label "Convit pedidos" --backend keychain --json --execute
 ```
 
-The answer has `delivery: "link"` and a `url`. Send the link in the reply and
-never ask for the value. After the person says they sent it:
+The answer has `delivery: "link"`, a `url` and a `keyFingerprint`. Send the link
+and the fingerprint in the reply (the page shows the same one; if it differs,
+the person types nothing) and never ask for the value. After the person says they sent it:
 
 ```bash
 ravi credentials request-status connection:omie:convit-pedidos <requestId> --json
@@ -25,7 +27,9 @@ minutes (ask again).
 ## Refusals
 
 - `INTAKE_PRIVATE_CHAT_REQUIRED`: the turn is in a group. Ask in a private conversation.
-- `INTAKE_RECIPIENT_DENIED`: no verified person in the turn, or that person lacks the secrets capability.
+- `INTAKE_RECIPIENT_DENIED`: the turn is not the owner's own (another person, a relay, a forwarded request, a routine), or the owner or the agent lacks the capability, also when it was revoked before the value was stored. Nothing is stored; ask again after fixing the permission.
+- `INTAKE_EXPIRED`: the value was read after the ten minutes. Ask again.
+- `INTAKE_RECIPIENT_NOT_OWNER`: the person is not the owner of this installation. Only the owner receives a link.
 - `INTAKE_RECIPIENT_UNLINKED`: the person has no Console account linked; run `ravi link` in this conversation.
-- `INTAKE_LINK_UNAVAILABLE`: the Console does not offer credential links yet, or the installation is not logged in (`ravi login`).
+- `INTAKE_LINK_UNAVAILABLE`: the Console does not offer credential links yet, the installation is not logged in (`ravi login`), or the Console reported a different key fingerprint.
 - `INTAKE_TARGET_EXISTS`: the target already has a value; rotation is a separate step.

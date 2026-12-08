@@ -12522,6 +12522,7 @@ export type CredentialsRequestInput = {
 export type CredentialsRequestReturn = {
   delivery: "ephemeral" | "link";
   expiresAt: number;
+  keyFingerprint?: string;
   requestId: string;
   target: string;
   url?: string;

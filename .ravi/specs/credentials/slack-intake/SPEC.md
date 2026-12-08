@@ -23,8 +23,11 @@ normative: true
 ## Contract
 
 The request is core and channel-neutral (`credentials/link-intake`): a Slack
-turn on a direct Socket Mode account uses this modal; any other conversation
-uses the one-time link. `ravi credentials request <target>` accepts metadata only. The caller MUST hold
+turn on a direct Socket Mode account uses this modal; a Slack turn on any other
+Slack account (gateway, disabled) is refused; a conversation in any other channel
+uses the one-time link. The live authority check at submission is the shared
+`authorizeIntakeHandoff` (agent `credentials.requests`, person
+`credentials.secrets`), the same one the remote and link paths run. `ravi credentials request <target>` accepts metadata only. The caller MUST hold
 `mutate:credentials.requests:<target>`. The human receiving, opening and submitting
 the modal MUST resolve to a canonical contact in the receiving Slack instance and
 hold `mutate:credentials.secrets:<target>`. Request authority MUST NOT imply write,
