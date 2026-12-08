@@ -161,10 +161,12 @@ The canonical failure value is a `ContractError` and its envelope:
   redactor update, not a claim that a finite pattern set detects every secret.
 - Agent-turn text (the readable form of a read that `--json` returns whole) is
   not diagnostic egress: its reader is the same agent that receives the same
-  bytes through `--json`. It redacts context keys, context ids, API tokens,
-  `Authorization` and `Proxy-Authorization` values and bearer tokens of 16+
-  characters with a digit (`src/cli/redaction.ts`, `redactSecretsInText`) as
-  defense in depth. An `Authorization` value is redacted whole whatever its
+  bytes through `--json`. It redacts context keys, context ids, API keys
+  shaped `sk-`, `rk-` or `pk-` followed by 12+ characters, `Authorization`
+  and `Proxy-Authorization` values and bearer tokens of 16+ characters with a
+  digit (`src/cli/redaction.ts`, `redactSecretsInText`) as defense in depth.
+  Other token shapes (Slack `xox?-`, GitHub `ghp_`, AWS `AKIA…`, a bare
+  `password=` or cookie value) are not recognized and pass as written. An `Authorization` value is redacted whole whatever its
   scheme, in the listed forms only: a quoted value (JSON, single quotes) up
   to its closing quote on the same line; every item of a list on the same
   line, separators and the fields after the list kept; a header line
@@ -321,8 +323,8 @@ details and policy outcome:
   for), trace payloads and blobs, or process bundle paths from a structured
   field, even when the JSON carries them; free text (a message, a log line, a
   trace preview, an error or reason) has context keys, context ids, bearer
-  tokens and API tokens redacted after control characters are removed, each
-  one replaced by a visible `[REDACTED…]` marker, and prose that only names a
+  tokens and the `sk-`/`rk-`/`pk-` API keys above redacted after control
+  characters are removed, each one replaced by a visible `[REDACTED…]` marker, and prose that only names a
   bearer token stays as written. A one-line value someone else wrote (a
   display name, a thread title, a cron name, a trace preview) is printed
   between JSON quotes, so it MUST NOT close them, and NEL and the other C1
