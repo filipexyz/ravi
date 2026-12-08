@@ -12,7 +12,10 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./test/ravi-s
  * channel presence consumer step, the Slack assistant-status adapter and the Slack Web API client, and the
  * test compares the exact `assistant.threads.setStatus` requests (event being handled, channel, thread_ts,
  * set or clear). The expected lists are the output of `dev` (69e74cbbf) for the same sequence, except the
- * lines marked `changed`, which are the ones this rule changes on purpose.
+ * lines marked `changed`, which are the ones this rule changes on purpose, and the rows marked `#1387`: the
+ * channel presence consumer's stop now clears the session's earlier anchors once more (recent-anchor sweep,
+ * PR #1387, merged after this table was recorded), so a stop that follows a moved indicator sends one extra
+ * clear of the anchor already turned off. Redundant for the person (the anchor is off), never a new set.
  *
  * `PRESENCE_DIFF_OUT=<file>` writes the observed lists instead of asserting, so the same file can be run
  * against another tree to compare (the differential used for PR #1384).
@@ -96,6 +99,7 @@ const SCENARIOS: Scenario[] = [
       ["received A", "DA", "100.001", "set"],
       ["published B", "DA", "100.001", "clear"],
       ["published B", "DA", "100.002", "set"],
+      ["complete B", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B", "DA", "100.002", "clear"],
     ],
   },
@@ -115,6 +119,7 @@ const SCENARIOS: Scenario[] = [
       ["received A", "DA", "100.001", "set"],
       ["published B@DB", "DA", "100.001", "clear"],
       ["published B@DB", "DB", "100.002", "set"],
+      ["complete B@DB", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B@DB", "DB", "100.002", "clear"],
     ],
   },
@@ -125,6 +130,7 @@ const SCENARIOS: Scenario[] = [
       ["received A", "DA", "100.001", "set"],
       ["published B@DB", "DA", "100.001", "clear"],
       ["published B@DB", "DB", "100.002", "set"],
+      ["complete B@DB", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B@DB", "DB", "100.002", "clear"],
     ],
   },
@@ -135,6 +141,7 @@ const SCENARIOS: Scenario[] = [
       ["received A", "DA", "100.001", "set"],
       ["published B@DB", "DA", "100.001", "clear"],
       ["published B@DB", "DB", "100.002", "set"],
+      ["complete B@DB", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B@DB", "DB", "100.002", "clear"],
     ],
   },
@@ -301,6 +308,7 @@ const SCENARIOS: Scenario[] = [
       ["received A", "DA", "100.001", "set"],
       ["received B", "DA", "100.001", "clear"],
       ["received B", "DA", "100.002", "set"],
+      ["complete B", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B", "DA", "100.002", "clear"],
     ],
   },
@@ -352,6 +360,7 @@ const SCENARIOS: Scenario[] = [
       ["received A", "DA", "100.001", "set"],
       ["published B@DB", "DA", "100.001", "clear"],
       ["published B@DB", "DB", "100.002", "set"],
+      ["complete B@DB", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B@DB", "DB", "100.002", "clear"],
     ],
   },
@@ -415,6 +424,7 @@ const SCENARIOS: Scenario[] = [
       ["received B", "DA", "100.001", "clear"],
       ["received B", "DA", "100.002", "set"],
       ["complete C", "DA", "100.002", "clear"],
+      ["complete C", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete C", "DA", "100.003", "clear"],
     ],
   },
@@ -433,6 +443,7 @@ const SCENARIOS: Scenario[] = [
       ["received A (thread)", "DA", "100.001", "set"],
       ["received B", "DA", "100.001", "clear"],
       ["received B", "DA", "100.002", "set"],
+      ["complete B", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete B", "DA", "100.002", "clear"],
     ],
   },
@@ -464,6 +475,7 @@ const SCENARIOS: Scenario[] = [
       ["after renewals", "DA", "100.050", "set"],
       ["after renewals", "DA", "100.001", "clear"],
       ["after renewals", "DA", "100.050", "set"],
+      ["complete A", "DA", "100.001", "clear"], // #1387: the stop clears the earlier anchor once more (recent-anchor sweep)
       ["complete A", "DA", "100.050", "clear"],
     ],
   },
