@@ -213,8 +213,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   removes power: nothing a person could not do before becomes possible.
 - Reads and writes for that person use one predicate
   (`confinedToSessionWorkspace`) in Claude's tool hook, the runtime host
-  services of the other providers and the CLI. File reads are the same
-  allowlist as writes, without the
+  services of the other providers and the CLI. Writes and reads have the same
+  allowlist, without the
   shared temp directory: the session workspace and the session's own temp
   directory, symlinks resolved, the always-refused roots above included
   (`providerFileReadDenial`). It covers the file tools of every provider,

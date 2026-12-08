@@ -198,6 +198,14 @@ describe("a confined person's file tools, by provider", () => {
     expect(fileWriteToolTargets("Edit", { file_path: "a.md", old_string: "/old", new_string: "~/new" })).toEqual([
       "a.md",
     ]);
+    // Edit tools of other providers name the text otherwise: still text, never a path.
+    expect(fileWriteToolTargets("edit", { path: "src/a.ts", oldText: "foo", newText: "// new comment" })).toEqual([
+      "src/a.ts",
+    ]);
+    expect(fileWriteToolTargets("edit", { path: "src/a.ts", oldText: "/** a */", newText: "/** doc */" })).toEqual([
+      "src/a.ts",
+    ]);
+    expect(fileWriteToolTargets("WriteFile", { path: "out.txt", data: "/etc/passwd is prose" })).toEqual(["out.txt"]);
   });
 
   test("a read with no session workspace is refused, not checked against the daemon's directory", () => {

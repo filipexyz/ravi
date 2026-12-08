@@ -63,6 +63,7 @@ import {
   fileWriteToolTargets,
   isFileWriteTool,
   providerConfigWriteDenial,
+  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
 import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import {
@@ -1026,6 +1027,7 @@ async function authorizeRuntimeToolUse(
         targets: writeTargets,
         cwd: options.cwd,
         restrictToWorkspace,
+        sessionTempRoot: sessionTempRoot(options.context.sessionKey),
       });
   if (configWriteDenial) {
     emitRuntimePolicyDenied(options, {

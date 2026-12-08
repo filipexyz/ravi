@@ -42,6 +42,7 @@ import {
   confinedToolDenial,
   fileWriteToolTargets,
   providerConfigWriteDenial,
+  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
 import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import {
@@ -1028,7 +1029,10 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
           agentId: ctx.agentId,
           targets: [write.target],
           cwd,
+          // Defense in depth: a confined turn's shell is refused before this check, and its two exceptions carry no
+          // redirect; kept so a future exception still cannot write outside the workspace.
           restrictToWorkspace: confinedToSessionWorkspace(ctx),
+          sessionTempRoot: sessionTempRoot(ctx.sessionKey),
         }),
       ),
     )
@@ -1558,6 +1562,7 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       targets: fileWriteToolTargets(toolName, input.tool_input),
       cwd: input.cwd,
       restrictToWorkspace: confinedToSessionWorkspace(bashContext),
+      sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
     });
     if (configWriteDenial) {
       log.warn("Tool blocked: provider settings write", { agentId, tool: toolName });

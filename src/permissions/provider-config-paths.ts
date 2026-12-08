@@ -243,6 +243,11 @@ const WRITTEN_TEXT_KEYS = new Set([
   "input",
   "description",
   "message",
+  "oldtext",
+  "newtext",
+  "data",
+  "body",
+  "replacement",
 ]);
 /** Keys a content search matches against text: never opened as files. */
 const CONTENT_SEARCH_KEYS = new Set(["pattern", "regex", "query"]);
@@ -421,18 +426,22 @@ export function providerConfigWriteDenial(input: {
   targets: string[];
   cwd?: string;
   /**
-   * A person's turn held below the agent's break-glass: file writes become an
-   * allowlist (the session workspace and the temp directory). Operator config
-   * (`~/.ravi/.env`, the installed bundle, shell rc, launch agents) turns into
-   * code at the next boot, which is what `execute:executable:*` guards.
+   * A person confined to the session workspace (the confined predicate of `source/hold.ts`): file writes become an allowlist, the
+   * same as reads: the session workspace and the session's own temp directory, never the shared temp directory
+   * (other sessions and the operator read what lands there). Operator config (`~/.ravi/.env`, the installed bundle,
+   * shell rc, launch agents) turns into code at the next boot, which is what `execute:executable:*` guards.
    */
   restrictToWorkspace?: boolean;
+  /** The temp directory of the session the turn was issued for (`sessionTempRoot`). */
+  sessionTempRoot?: string | null;
 }): string | undefined {
   const breakGlass = input.can("admin", "system", "*") || input.can("execute", "executable", "*");
   if (input.restrictToWorkspace && !breakGlass) {
-    const outside = input.targets.filter((target) => !isWorkspaceOrTempPath(target, input.cwd));
+    const outside = input.targets.filter(
+      (target) => !isWorkspaceOrSessionTempPath(target, input.cwd, input.sessionTempRoot),
+    );
     if (outside.length > 0) {
-      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write outside the session workspace for the person who asked (${outside.join(", ")}); writing there needs execute:executable:* or admin:system:*`;
+      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write outside the session workspace for the person who asked (${outside.join(", ")}); writing there needs execute:executable:* or admin:system:*. The shared temp directory is not writable either: put the file in the session workspace${input.sessionTempRoot ? ` or ${input.sessionTempRoot}` : ""}`;
     }
   }
   const appTargets = input.targets.filter((target) => isAppStatePath(target, input.cwd));
@@ -505,14 +514,6 @@ export function sessionTempRoot(sessionKey: string | undefined | null): string |
     canonicalCase(base),
     `ravi-session-${createHash("sha256").update(sessionKey).digest("hex").slice(0, 16)}`,
   );
-}
-
-function tempRoots(): string[] {
-  const roots = [tmpdir(), "/tmp", "/private/tmp"];
-  return roots.flatMap((root) => {
-    const physical = physicalPathForPermissionCheck(root);
-    return physical ? [canonicalCase(physical)] : [];
-  });
 }
 
 function isUnder(path: string, root: string): boolean {
@@ -606,21 +607,4 @@ function isWorkspaceOrSessionTempPath(target: string, cwd?: string, sessionTemp?
     return true;
   }
   return Boolean(sessionTemp) && isUnder(physical, sessionTemp as string);
-}
-
-/** The physical target is inside the session workspace or a temp directory (symlinks followed). */
-function isWorkspaceOrTempPath(target: string, cwd?: string): boolean {
-  if (!target) return false;
-  const expanded = target.replace(/^~(?=\/|$)/, homedir());
-  const resolved = physicalPathForPermissionCheck(expanded, cwd);
-  if (!resolved) return false;
-  const physical = canonicalCase(resolved);
-  if (isHardlinkedFile(physical)) return false;
-  if (alwaysDeniedRoots().some((root) => isUnder(physical, root))) return false;
-  const workspaceResolved = physicalPathForPermissionCheck(cwd ?? process.cwd());
-  const workspace = workspaceResolved ? canonicalCase(workspaceResolved) : null;
-  if (workspace && workspace !== parse(workspace).root && workspace !== homedir() && isUnder(physical, workspace)) {
-    return true;
-  }
-  return tempRoots().some((root) => isUnder(physical, root));
 }

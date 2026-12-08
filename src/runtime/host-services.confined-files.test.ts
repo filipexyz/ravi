@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { dbCreateAgent, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -84,6 +84,12 @@ describe("runtime host services: a confined person's file tools", () => {
         input: { file_path: join(outside, "planted.txt"), content: "x" },
       });
       expect(outsideWrite.approved).toBe(false);
+      // The shared temp directory is not the person's either: other sessions and the operator read what lands there.
+      const sharedTemp = await services.authorizeToolUse({
+        toolName: "Write",
+        input: { file_path: join(tmpdir(), "ravi-confined-planted.txt"), content: "x" },
+      });
+      expect(sharedTemp.approved).toBe(false);
       const insideWrite = await services.authorizeToolUse({
         toolName: "Write",
         input: { file_path: join(workspace, "out.txt"), content: "x" },

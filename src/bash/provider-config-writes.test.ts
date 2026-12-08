@@ -9,6 +9,7 @@ import {
   isHardlinkedFile,
   isProviderConfigPath,
   providerConfigWriteDenial,
+  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
 import type { ContextCapability } from "../router/router-db.js";
 import { dbCreateAgent } from "../router/router-db.js";
@@ -288,6 +289,7 @@ describe("file writes for a person held below the agent's break-glass", () => {
     rmSync(outside, { recursive: true, force: true });
   });
 
+  const sessionTemp = sessionTempRoot("agent:full-agent:dm:person");
   const deniedFor = (target: string, cwd = workspace) =>
     providerConfigWriteDenial({
       can: denyAll,
@@ -295,6 +297,7 @@ describe("file writes for a person held below the agent's break-glass", () => {
       targets: [target],
       cwd,
       restrictToWorkspace: true,
+      sessionTempRoot: sessionTemp,
     });
 
   it("refuses operator config and boot-time files: ~/.ravi/.env, installed bundle, shell rc, launch agents", () => {
@@ -370,10 +373,12 @@ describe("file writes for a person held below the agent's break-glass", () => {
     expect(deniedFor(join(workspace, "escape", "payload.sh"))).toContain("outside the session workspace");
   });
 
-  it("allows the session workspace and the temp directory", () => {
+  it("allows the session workspace and the session's own temp directory, not the shared temp directory", () => {
     expect(deniedFor(join(workspace, "notes.md"))).toBeUndefined();
     expect(deniedFor("relative/file.txt")).toBeUndefined();
-    expect(deniedFor(join(tmpdir(), "scratch.txt"))).toBeUndefined();
+    expect(deniedFor(join(sessionTemp!, "scratch.txt"))).toBeUndefined();
+    // Other sessions and the operator read what lands in the shared temp directory.
+    expect(deniedFor(join(tmpdir(), "scratch.txt"))).toContain("outside the session workspace");
   });
 
   it("does not restrict turns without the limit or principals with break-glass", () => {

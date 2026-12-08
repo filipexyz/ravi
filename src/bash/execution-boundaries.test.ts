@@ -153,6 +153,40 @@ describe("Bash execution authority boundaries", () => {
     expect(JSON.stringify(auditEvents)).not.toContain("PRIVATE_COMMAND_SENTINEL");
   });
 
+  it.each([
+    { actorResolution: "resolved", actorAuthorizationMode: "user-overlay" },
+    { actorResolution: "resolved", actorBreakGlassWithheld: ["use:tool:Bash"] },
+  ])("refuses a confined person's shell at once and asks nobody: %j", async (metadata) => {
+    dbUpdateAgent(agentId, { defaults: { runtimePermissions: { profile: "full-access" } } });
+    // A held turn carries the withheld denies in its capabilities, as turn-power issues it.
+    const held = "actorBreakGlassWithheld" in metadata;
+    const context = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId,
+      capabilities: held
+        ? [
+            ...restricted,
+            { permission: "deny_admin", objectType: "system", objectId: "*" },
+            { permission: "deny_execute", objectType: "executable", objectId: "*" },
+            { permission: "deny_use", objectType: "tool", objectId: "Bash" },
+          ]
+        : restricted,
+      metadata: { authorityMode: "agent-identity", ...metadata },
+    });
+    const authorize = spyOn(approvalService, "authorizeRuntimeContext");
+    const beforeExternalApproval = mock(() => {});
+    try {
+      const decision = await host(context).authorizeCommandExecution({ command: "printf ok", beforeExternalApproval });
+      expect(decision.approved).toBe(false);
+      expect(decision.reason).toContain("não roda comandos de shell");
+      // No executable grant would change it, so no approval is offered to anyone.
+      expect(authorize).not.toHaveBeenCalled();
+      expect(beforeExternalApproval).not.toHaveBeenCalled();
+    } finally {
+      authorize.mockRestore();
+    }
+  });
+
   it.each(["printf ok | xargs sh -c id", "python3 -c 'print(1)'", "bash -c 'printf ok'", "printf 'unterminated"])(
     "denies SDK syntax and never requests native approval: %s",
     async (command) => {

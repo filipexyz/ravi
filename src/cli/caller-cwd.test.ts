@@ -144,6 +144,7 @@ describe("resolveCallerPath file authority", () => {
   });
 
   it("imports rules into the caller's workspace and refuses a limited turn writing them anywhere else", async () => {
+    const stateDir = await createIsolatedRaviState("caller-cwd-rules-");
     const workspace = mkdtempSync(join(tmpdir(), "ravi-rules-caller-"));
     const outside = join(homedir(), `ravi-rules-outside-${process.pid}`);
     try {
@@ -151,7 +152,15 @@ describe("resolveCallerPath file authority", () => {
         mkdirSync(join(root, ".claude", "rules"), { recursive: true });
         writeFileSync(join(root, ".claude", "rules", "testing.md"), "Run focused tests.\n");
       }
-      const limited: ToolContext = { ...agentContext("use:tool:Write", "deny_execute:executable:*"), cwd: workspace };
+      // The limited turn writes in its session's workspace (the shared temp directory is not writable for it).
+      dbCreateAgent({ id: "reporter", cwd: workspace });
+      getOrCreateSession("agent:reporter:rules", "reporter", workspace, { name: "rules" });
+      const base = agentContext("use:tool:Write", "deny_execute:executable:*");
+      const limited: ToolContext = {
+        ...base,
+        cwd: workspace,
+        context: { ...base.context!, sessionKey: "agent:reporter:rules" },
+      };
       const silent = console.log;
       console.log = () => {};
       try {
@@ -169,6 +178,7 @@ describe("resolveCallerPath file authority", () => {
     } finally {
       rmSync(workspace, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+      await cleanupIsolatedRaviState(stateDir);
     }
   });
 
