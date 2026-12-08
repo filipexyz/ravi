@@ -9,6 +9,7 @@ import {
   getIntakeRequest,
   normalizeIntakeTarget,
   storeIntakeSecret,
+  slackIntakeCoordinates,
   IntakeError,
   type IntakeRequest,
   type IntakeReceipt,
@@ -366,6 +367,8 @@ export async function handleCredentialIntakeEnvelope(input: {
     if (!requestId || !teamId || !userId) throw new IntakeDenied("missing_interaction_fields");
     const authorizeRequest = (request: IntakeRequest | null): string => {
       if (!request || request.id !== requestId) throw new IntakeDenied("request_unknown");
+      // A link request is not a Slack request, whatever ids an interaction carries.
+      if (request.delivery !== "slack") throw new IntakeDenied("request_unknown");
       if (request.accountId !== input.accountId) throw new IntakeDenied("request_account_mismatch");
       if (request.teamId !== teamId || request.userId !== userId)
         throw new IntakeDenied("request_team_or_user_mismatch");
@@ -476,8 +479,8 @@ export async function handleCredentialIntakeEnvelope(input: {
     if (!displayed && input.client.postEphemeral) {
       await input.client
         .postEphemeral({
-          channel: request.channelId,
-          user: request.userId,
+          channel: slackIntakeCoordinates(request).channelId,
+          user: slackIntakeCoordinates(request).userId,
           threadTs: request.threadTs,
           text: `Credencial salva. ${receipt.receiptKind === "opaque" ? "Recibo" : "Fingerprint"}: ${receipt.fingerprint.slice(0, 12)}.${receipt.daemonReloadRequired ? " O servidor precisa recarregar a configuração." : ""}${receipt.activationRequired ? " A aplicação ainda precisa carregar a nova configuração." : ""}`,
         })
@@ -529,7 +532,12 @@ export async function handleCredentialIntakeEnvelope(input: {
         // no-cause: Failure-view delivery is best effort; keep raw Slack diagnostics outside the intake response.
       });
     }
-    if (kind === "block_actions" && feedbackRequest && input.client.postEphemeral) {
+    if (
+      kind === "block_actions" &&
+      feedbackRequest?.channelId &&
+      feedbackRequest.userId &&
+      input.client.postEphemeral
+    ) {
       await input.client
         .postEphemeral({
           channel: feedbackRequest.channelId,

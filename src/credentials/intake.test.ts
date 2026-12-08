@@ -30,13 +30,15 @@ import {
   storeIntakeSecret,
   type IntakeBinding,
   type IntakeMetadata,
+  type SlackIntakeMetadata,
   type IntakeRequest,
 } from "./intake.js";
 
 const TOKEN = "intake-test-token-cdbb62e2c3474e48962d7880235c5ff1";
 const NOW = 1_800_000_000_000;
-const metadata: IntakeMetadata = {
+const metadata: SlackIntakeMetadata = {
   target: "env:ANTHROPIC_API_KEY",
+  delivery: "slack",
   accountId: "slack-test",
   teamId: "T12345",
   userId: "U12345",

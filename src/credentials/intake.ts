@@ -30,7 +30,9 @@ export type IntakeErrorCode =
   | "INTAKE_SECRET_INVALID"
   | "INTAKE_REMOTE_CONFLICT"
   | "INTAKE_STORE_FAILED"
-  | "INTAKE_RECONCILIATION_REQUIRED";
+  | "INTAKE_RECONCILIATION_REQUIRED"
+  | "INTAKE_LINK_UNAVAILABLE"
+  | "INTAKE_RECIPIENT_UNLINKED";
 
 /** Never retain a cause: backend/parser errors may contain the secret. */
 export class IntakeError extends Error {
@@ -45,17 +47,38 @@ const identifier = z
   .min(1)
   .max(160)
   .regex(/^[A-Za-z0-9_:@./-]+$/);
+/**
+ * How the secret reaches the store. The request itself is channel-neutral:
+ * "slack" is the private modal of a direct Socket Mode account; "link" is a
+ * one-time Console page that encrypts the value in the browser to a key only
+ * this installation holds. Slack coordinates exist only on Slack requests.
+ */
+export const INTAKE_DELIVERIES = ["slack", "link"] as const;
+export type IntakeDelivery = (typeof INTAKE_DELIVERIES)[number];
+
 export const intakeMetadataSchema = z
   .object({
     target: z.string().min(1).max(250),
-    accountId: identifier,
-    teamId: z.string().regex(/^T[A-Z0-9]+$/),
-    userId: z.string().regex(/^[UW][A-Z0-9]+$/),
-    channelId: z.string().regex(/^[CDG][A-Z0-9]+$/),
+    delivery: z.enum(INTAKE_DELIVERIES),
+    accountId: identifier.optional(),
+    teamId: z
+      .string()
+      .regex(/^T[A-Z0-9]+$/)
+      .optional(),
+    userId: z
+      .string()
+      .regex(/^[UW][A-Z0-9]+$/)
+      .optional(),
+    channelId: z
+      .string()
+      .regex(/^[CDG][A-Z0-9]+$/)
+      .optional(),
     threadTs: z
       .string()
       .regex(/^\d+\.\d+$/)
       .optional(),
+    /** Link delivery: the verified contact who must open the page. */
+    recipientContactId: identifier.optional(),
     issuerContextId: identifier.optional(),
     issuerAgentId: identifier.optional(),
     issuerSessionKey: z.string().min(1).max(512).optional(),
@@ -77,6 +100,29 @@ export const intakeMetadataSchema = z
   .strict();
 
 export type IntakeMetadata = z.infer<typeof intakeMetadataSchema>;
+/** A Slack request: the coordinates the modal is bound to are present. */
+export type SlackIntakeMetadata = IntakeMetadata & {
+  delivery: "slack";
+  accountId: string;
+  teamId: string;
+  userId: string;
+  channelId: string;
+};
+/** The Slack coordinates of a Slack request; anything else is not a Slack request. */
+export function slackIntakeCoordinates(request: IntakeMetadata): {
+  accountId: string;
+  teamId: string;
+  userId: string;
+  channelId: string;
+  threadTs?: string;
+} {
+  const { delivery, accountId, teamId, userId, channelId, threadTs } = request;
+  if (delivery !== "slack" || !accountId || !teamId || !userId || !channelId) {
+    throw new IntakeError("INTAKE_BINDING_MISMATCH");
+  }
+  return { accountId, teamId, userId, channelId, ...(threadTs ? { threadTs } : {}) };
+}
+
 export type IntakeStatus = "open" | "pending" | "stored" | "failed" | "cancelled";
 export type IntakeRequest = IntakeMetadata & {
   id: string;
@@ -206,7 +252,17 @@ export function createIntakeRequest(input: IntakeMetadata, options: { now?: numb
   }
   if (target.kind === "connection" && !parsed.data.backend) throw new IntakeError("INTAKE_METADATA_INVALID");
   if ((target.kind === "remote") !== Boolean(parsed.data.remote)) throw new IntakeError("INTAKE_METADATA_INVALID");
-  const metadata: IntakeMetadata = { ...parsed.data, target: target.target };
+  const data = parsed.data;
+  const slackCoordinates = [data.accountId, data.teamId, data.userId, data.channelId];
+  if (data.delivery === "slack") {
+    if (slackCoordinates.some((value) => !value) || data.recipientContactId) {
+      throw new IntakeError("INTAKE_METADATA_INVALID");
+    }
+  } else if (!data.recipientContactId || slackCoordinates.some(Boolean) || data.threadTs || data.remote) {
+    // A link request carries no chat coordinate and no remote destination.
+    throw new IntakeError("INTAKE_METADATA_INVALID");
+  }
+  const metadata: IntakeMetadata = { ...data, target: target.target };
   const now = options.now ?? Date.now();
   const request: IntakeRequest = {
     ...metadata,
@@ -236,6 +292,7 @@ export function getIntakeRequest(id: string): IntakeRequest | null {
 function assertBinding(request: IntakeRequest, binding: IntakeBinding): void {
   if (
     !binding.actorContactId ||
+    request.delivery !== "slack" ||
     request.accountId !== binding.accountId ||
     request.teamId !== binding.teamId ||
     request.userId !== binding.userId ||
@@ -300,6 +357,43 @@ export function claimIntakeRequest(id: string, binding: IntakeBinding, options: 
   })();
 }
 
+/**
+ * Claim a link request for the contact the Console verified opened it. The
+ * caller has already decrypted nothing: the claim happens before the secret
+ * is read, so a second page submission cannot reach the store.
+ */
+export function claimLinkIntakeRequest(
+  id: string,
+  recipientContactId: string,
+  options: { now?: number } = {},
+): IntakeRequest {
+  const now = options.now ?? Date.now();
+  return getDb().transaction(() => {
+    const request = getIntakeRequest(id);
+    if (!request) throw new IntakeError("INTAKE_NOT_AVAILABLE");
+    if (request.delivery !== "link" || !recipientContactId || request.recipientContactId !== recipientContactId) {
+      throw new IntakeError("INTAKE_BINDING_MISMATCH");
+    }
+    if (request.status !== "open") throw new IntakeError("INTAKE_ALREADY_USED");
+    if (request.expiresAt <= now) throw new IntakeError("INTAKE_EXPIRED");
+    if (
+      getDb()
+        .prepare("SELECT id FROM credential_intake_requests WHERE target = ? AND status = 'pending'")
+        .get(request.target)
+    ) {
+      throw new IntakeError("INTAKE_TARGET_BUSY");
+    }
+    getDb()
+      .prepare(
+        "UPDATE credential_intake_requests SET status = 'pending', actor_contact_id = ? WHERE id = ? AND status = 'open'",
+      )
+      .run(recipientContactId, id);
+    const claimed: IntakeRequest = { ...request, status: "pending", actorContactId: recipientContactId };
+    audit(claimed, "accepted", now);
+    return claimed;
+  })();
+}
+
 export function completeIntakeRequest(
   id: string,
   result: { status: "stored"; fingerprint: string } | { status: "failed"; errorCode: IntakeErrorCode },
@@ -350,9 +444,11 @@ function audit(request: IntakeRequest, outcome: string, now: number): void {
       randomUUID(),
       request.id,
       request.actorContactId ?? null,
-      request.accountId,
-      request.teamId,
-      request.userId,
+      // Audit columns predate link delivery: a link row names its delivery
+      // and its recipient contact instead of Slack coordinates.
+      request.delivery === "link" ? "delivery:link" : (request.accountId ?? ""),
+      request.delivery === "link" ? "" : (request.teamId ?? ""),
+      request.delivery === "link" ? `contact:${request.recipientContactId ?? ""}` : (request.userId ?? ""),
       request.target,
       target.scope,
       request.issuerContextId ?? null,

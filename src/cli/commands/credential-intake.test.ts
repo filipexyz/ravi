@@ -158,6 +158,7 @@ describe("credential request CLI", () => {
     const r: IntakeRequest = {
       id: "intake-request",
       target: "remote:billing:API_TOKEN",
+      delivery: "slack",
       accountId: "slack-test",
       teamId: "T123ABC",
       userId: "U123ABC",
@@ -202,7 +203,7 @@ describe("credential request CLI", () => {
       runWithContext(f.ctx, () =>
         f.command.request(target, "U123ABC", "Read workspace", undefined, undefined, undefined, true, true),
       ),
-    ).rejects.toMatchObject({ code: "INTAKE_SLACK_CONTEXT_REQUIRED" });
+    ).rejects.toMatchObject({ code: "INTAKE_CONTEXT_REQUIRED" });
     // The current shape: the borrowed origin is metadata only.
     const g = fixture();
     const borrowed = g.ctx.context!.source;
@@ -212,7 +213,7 @@ describe("credential request CLI", () => {
       runWithContext(g.ctx, () =>
         g.command.request(target, "U123ABC", "Read workspace", undefined, undefined, undefined, true, true),
       ),
-    ).rejects.toMatchObject({ code: "INTAKE_SLACK_CONTEXT_REQUIRED" });
+    ).rejects.toMatchObject({ code: "INTAKE_CONTEXT_REQUIRED" });
     expect(f.calls).toEqual([]);
     expect(g.calls).toEqual([]);
   });
@@ -223,7 +224,7 @@ describe("credential request CLI", () => {
       runWithContext(f.ctx, () =>
         f.command.request(target, "U123ABC", "Read workspace", undefined, undefined, undefined, true, true),
       ),
-    ).rejects.toMatchObject({ code: "INTAKE_SLACK_CONTEXT_REQUIRED" });
+    ).rejects.toMatchObject({ code: "INTAKE_CONTEXT_REQUIRED" });
     expect(f.calls).toEqual([]);
   });
 
@@ -340,5 +341,106 @@ describe("credential request gateway boundary", () => {
       attempt(context([{ permission: "execute", objectType: "group", objectId: "credentials" }]), target).allowed,
     ).toBe(false);
     expect(attempt(context(), target, { ...request.access!, resource: "credentials.secrets" }).allowed).toBe(false);
+  });
+});
+
+describe("credential request CLI from a conversation without a Slack modal", () => {
+  const omieTarget = "connection:omie:convit-pedidos";
+  function whatsappFixture(input: { privateChat?: boolean; principal?: string | null; allowed?: boolean } = {}) {
+    const f = fixture();
+    const source = { channel: "whatsapp", accountId: "hana", chatId: "5511999999999@s.whatsapp.net" };
+    f.ctx.context!.source = source;
+    f.ctx.source = source;
+    f.ctx.context!.metadata = {
+      authorityMode: "delegated",
+      ...(input.principal === null ? {} : { actorPrincipal: input.principal ?? "contact:contact-luis" }),
+    };
+    const opened: string[] = [];
+    f.deps.isPrivateChat = () => input.privateChat ?? true;
+    f.deps.authorizeContact = (contactId, target) => {
+      opened.push(`authorize:${contactId}:${target}`);
+      return input.allowed ?? true;
+    };
+    f.deps.openLink = async (request) => {
+      opened.push(`link:${request.id}`);
+      return { url: "https://console.ravi.bot/credential/tok", expiresAt: new Date(request.expiresAt).toISOString() };
+    };
+    return { ...f, opened };
+  }
+  const run = (f: ReturnType<typeof whatsappFixture>, target = omieTarget, execute = true) =>
+    runWithContext(f.ctx, () =>
+      f.command.request(target, undefined, "Ler pedidos do Omie", "Convit", "keychain", undefined, true, execute),
+    );
+
+  it("creates a link request for the verified person of a private conversation and returns only the link", async () => {
+    const f = whatsappFixture();
+    const result = await run(f);
+    expect(result).toMatchObject({ delivery: "link", url: "https://console.ravi.bot/credential/tok" });
+    const created = f.calls.find((call) => typeof call === "object" && call && "delivery" in call) as Record<
+      string,
+      unknown
+    >;
+    expect(created).toMatchObject({ delivery: "link", recipientContactId: "contact-luis", backend: "keychain" });
+    expect(created).not.toHaveProperty("accountId");
+    expect(f.calls).not.toContain("client");
+    expect(f.opened).toEqual([`authorize:contact-luis:${omieTarget}`, "link:request-test"]);
+  });
+
+  it("never sends a link into a group", async () => {
+    const f = whatsappFixture({ privateChat: false });
+    await expect(run(f)).rejects.toMatchObject({ code: "INTAKE_PRIVATE_CHAT_REQUIRED" });
+    expect(f.calls).toEqual([]);
+  });
+
+  it("needs a verified person in the turn and that person's authority over the target", async () => {
+    await expect(run(whatsappFixture({ principal: null }))).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
+    await expect(run(whatsappFixture({ principal: "agent:other" }))).rejects.toMatchObject({
+      code: "INTAKE_RECIPIENT_DENIED",
+    });
+    const denied = whatsappFixture({ allowed: false });
+    await expect(run(denied)).rejects.toMatchObject({ code: "INTAKE_RECIPIENT_DENIED" });
+    expect(denied.calls).toEqual([]);
+  });
+
+  it("dry-run validates without creating anything", async () => {
+    const f = whatsappFixture();
+    await expect(run(f, omieTarget, false)).rejects.toMatchObject({ exitCode: 3 });
+    expect(f.calls).toEqual([]);
+    expect(f.opened.filter((entry) => entry.startsWith("link:"))).toEqual([]);
+  });
+
+  it("keeps remote destinations on Slack", async () => {
+    const f = whatsappFixture();
+    await expect(run(f, "remote:billing:API_TOKEN")).rejects.toMatchObject({ code: "INTAKE_TRANSPORT_UNSUPPORTED" });
+  });
+
+  it("reads a link request's outcome only from the turn that issued it", async () => {
+    const f = whatsappFixture();
+    const request = {
+      id: "link-request",
+      target: omieTarget,
+      delivery: "link",
+      recipientContactId: "contact-luis",
+      issuerAgentId: "intake-test",
+      issuerSessionKey: "another-session",
+      reason: "Ler pedidos do Omie",
+      status: "open",
+      createdAt: 1,
+      expiresAt: 2,
+    } as IntakeRequest;
+    let reconciled = 0;
+    f.deps.get = () => request;
+    f.deps.reconcileLink = async () => {
+      reconciled++;
+      return { status: "stored", fingerprint: "d".repeat(64) };
+    };
+    await expect(
+      runWithContext(f.ctx, () => f.command.requestStatus(omieTarget, "link-request", true)),
+    ).rejects.toMatchObject({ code: "INTAKE_NOT_AVAILABLE" });
+    expect(reconciled).toBe(0);
+    request.issuerSessionKey = "intake-session";
+    await expect(
+      runWithContext(f.ctx, () => f.command.requestStatus(omieTarget, "link-request", true)),
+    ).resolves.toMatchObject({ status: "stored", receipt: "dddddddddddd" });
   });
 });
