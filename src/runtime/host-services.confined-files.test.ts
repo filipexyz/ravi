@@ -92,6 +92,16 @@ describe("runtime host services: a confined person's file tools", () => {
     });
   }
 
+  it("a confined person cannot hand work to another session or a later moment", async () => {
+    for (const [, metadata] of CONFINED) {
+      const services = host(metadata);
+      for (const toolName of ["SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup"]) {
+        const decision = await services.authorizeToolUse({ toolName, input: { to: "main", message: "cat x" } });
+        expect(decision.approved, toolName).toBe(false);
+      }
+    }
+  });
+
   it("the agent's own turn is not confined", async () => {
     const services = host({ authorityMode: "agent-identity" });
     const decision = await services.authorizeToolUse({

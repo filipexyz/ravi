@@ -227,9 +227,13 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   at all, and under any other field when it has a path form (absolute, `~`,
   `file://`, `..`); a Glob reads the fixed prefix of each brace alternative.
   Writes take their paths the same way. A tool whose effect on files is not
-  known (a name no table lists) is refused for a confined person
-  (`confinedToolDenial`), so a provider that retries under another name gets
-  the same answer. Paths are checked as written, whether or not they exist.
+  known (a name no table lists), a tool that runs commands outside the shell
+  tool, and a tool that hands work to another session or a later moment
+  (`SendMessage`, `CronCreate`, `ScheduleWakeup`...) are refused for a
+  confined person: only tools proven confined stay. In Codex, `view_image` is
+  switched off for that person (`confinedCodexToolConfig`). The refusal of an
+  unknown name (`confinedToolDenial`) means a provider that retries under
+  another name gets the same answer. Paths are checked as written, whether or not they exist.
   The CLI's own file reads use the same predicate. Break-glass lifts it.
 - A relay or thread opened from such a turn is held too (`relayNarrowing`),
   so it carries the same withheld shell and the same confinement.

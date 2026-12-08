@@ -83,21 +83,34 @@ describe("a confined person's file tools, by provider", () => {
     }
   });
 
-  test("Claude's built-in tools that touch no file stay usable; the ones that run commands stay refused", () => {
-    for (const tool of [
-      "TaskCreate",
-      "TaskUpdate",
-      "TaskList",
-      "TaskGet",
-      "ScheduleWakeup",
-      "CronCreate",
-      "Workflow",
-    ]) {
+  test("Claude's built-in tools that stay in this turn and touch no file stay usable; the others are refused", () => {
+    for (const tool of ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite", "WebSearch"]) {
       expect(held(tool, {}), tool).toBeUndefined();
     }
-    for (const tool of ["Monitor", "EnterWorktree", "ExitWorktree"]) {
-      expect(held(tool, { command: "cat x" }), tool).toBeString();
+    // Commands outside the shell tool, and work handed to another session or to a later moment.
+    for (const tool of [
+      "Monitor",
+      "EnterWorktree",
+      "ExitWorktree",
+      "SendMessage",
+      "ListAgents",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "ScheduleWakeup",
+      "RemoteTrigger",
+      "TeamCreate",
+      "TeamDelete",
+      "Workflow",
+    ]) {
+      expect(held(tool, { to: "main", message: "cat x" }), tool).toBeString();
     }
+  });
+
+  test("a glob that climbs with .. after a wildcard reads as the root", () => {
+    expect(held("Glob", { pattern: "*/../../../etc/*" })).toBeString();
+    expect(held("Glob", { pattern: "src/**/../../x" })).toBeString();
+    expect(held("Glob", { pattern: "src/*/x.ts" })).toBeUndefined();
   });
 
   test("a tool no provider table lists is refused for a confined person", () => {

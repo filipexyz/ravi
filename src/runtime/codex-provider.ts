@@ -298,6 +298,15 @@ export function resolveCodexTurnSecurity(
 }
 
 /**
+ * Codex tools that read files without asking the host, switched off for a person confined to the session workspace
+ * (the held mark the daemon sets for a person held below the agent, or narrowed to chat grants without break-glass),
+ * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read.
+ */
+export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" ? { "tools.view_image": false } : {};
+}
+
+/**
  * Whether this codex turn runs in the contact sandbox. Only a held turn (a person below the agent) of
  * an agent whose `contactSandbox` is explicitly "restricted" does; by default the contact turn runs in
  * the agent's own sandbox and approval policy, so a chat grant never moves a person into a sandbox
@@ -2549,6 +2558,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       model_reasoning_effort: effort,
       ...security.config,
       ...(input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY.config : {}),
+      ...confinedCodexToolConfig(input.env),
     };
     if (input.allowedSkills?.length || input.hiddenSkills?.length) {
       const inventory = await sendRequest("skills/list", { cwds: [input.cwd], forceReload: true });

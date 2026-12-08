@@ -177,8 +177,10 @@ const SHELL_TOOL_KEYS = new Set([
   "execute",
 ]);
 /**
- * Tools that touch no file of the host. Tools that run commands outside the shell tool (`Monitor`, `EnterWorktree`,
- * `ExitWorktree`) are not listed: they stay unknown, so a confined person cannot use them.
+ * Tools that touch no file of the host and stay in this turn. A confined person has only tools proven confined: the
+ * ones that run commands outside the shell tool (`Monitor`, `EnterWorktree`, `ExitWorktree`) and the ones that hand
+ * work to another session or to a later moment (`SendMessage`, `ListAgents`, `CronCreate`, `ScheduleWakeup`,
+ * `RemoteTrigger`, `TeamCreate`, `Workflow`) are not listed: they stay unknown, so a confined person cannot use them.
  */
 const NON_FILE_TOOL_KEYS = new Set([
   "websearch",
@@ -192,9 +194,6 @@ const NON_FILE_TOOL_KEYS = new Set([
   "exitplanmode",
   "toolsearch",
   "skill",
-  "sendmessage",
-  "teamcreate",
-  "teamdelete",
   "agent",
   "bashoutput",
   "killshell",
@@ -204,14 +203,7 @@ const NON_FILE_TOOL_KEYS = new Set([
   "taskupdate",
   "tasklist",
   "taskget",
-  "schedulewakeup",
-  "croncreate",
-  "crondelete",
-  "cronlist",
   "pushnotification",
-  "remotetrigger",
-  "listagents",
-  "workflow",
 ]);
 
 export type FileToolKind = "read" | "write" | "shell" | "none" | "mcp" | "unknown";
@@ -346,6 +338,9 @@ function globTargets(pattern: string): string[] {
   return alternatives.map((alternative) => {
     const segments = alternative.split(/[\\/]/);
     const cut = segments.findIndex((segment) => GLOB_CHARS.test(segment));
+    // A `..` after a wildcard climbs out of the fixed prefix: read as the root (fail closed, whatever the provider's
+    // matcher does with it).
+    if (cut !== -1 && segments.slice(cut).includes("..")) return "/";
     const prefix = (cut === -1 ? segments : segments.slice(0, cut)).join("/");
     return prefix === "" ? (alternative.startsWith("/") ? "/" : ".") : prefix;
   });

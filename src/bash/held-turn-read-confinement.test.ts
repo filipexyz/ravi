@@ -365,6 +365,15 @@ describe("a confined person's file tools write only in the session workspace", (
     expect(await toolDecision({}, "Read", { file_path: join(outsideDir, "secret.json") })).toBe("allow");
   });
 
+  test("Claude's tool hook refuses a confined person the tools that hand work to another session or a later moment", async () => {
+    for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
+      for (const tool of ["SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup"]) {
+        expect(await toolDecision(metadata, tool, { to: "main", message: "cat x" }), tool).toBe("deny");
+      }
+    }
+    expect(await toolDecision({}, "SendMessage", { to: "main", message: "hi" })).toBe("allow");
+  });
+
   test("the agent's own turn writes where its tools allow", async () => {
     expect(await writeDecision({}, outsideWrite())).toBe("allow");
   });

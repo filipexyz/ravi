@@ -17,6 +17,7 @@ import {
   isCodexRestrictedRuntimeProfile,
   quotedNames,
   resolveCodexHeldBelowAgent,
+  confinedCodexToolConfig,
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
   resolveCodexTurnSecurity,
@@ -4436,6 +4437,13 @@ describe("Codex thread security (Knowledge parity)", () => {
       config: {},
       restricted: false,
     });
+  });
+
+  it("switches view_image off for a confined person whatever sandbox the agent picks", () => {
+    // view_image opens any path the agent's user can read without asking the host.
+    expect(confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" })).toEqual({ "tools.view_image": false });
+    expect(confinedCodexToolConfig({})).toEqual({});
+    expect(confinedCodexToolConfig(undefined)).toEqual({});
   });
 
   it("runs a contact turn in the agent's own sandbox unless the agent sets contactSandbox restricted", () => {
