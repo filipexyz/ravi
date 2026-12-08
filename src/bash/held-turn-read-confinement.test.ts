@@ -8,6 +8,7 @@ import { USER_OVERLAY_AUTHORIZATION_MODE } from "../permissions/contact-policy-p
 import { fileReadToolTargets, isFileReadTool, providerFileReadDenial } from "../permissions/provider-config-paths.js";
 import { bootstrapCapabilitiesFor } from "../permissions/runtime-bootstrap-provider.js";
 import { breakGlassDeniesForContact, withholdFromTurn } from "../permissions/actor-break-glass.js";
+import { canWithCapabilities } from "../permissions/provider-runtime.js";
 
 // A person's turn in an agent that holds only the bootstrap floor (no break-glass), as
 // turn-power builds it: the floor plus the denies for what the person does not hold.
@@ -57,32 +58,25 @@ afterAll(() => {
   rmSync(join(workspace, ".."), { recursive: true, force: true });
 });
 
-describe("person turn below the agent: arbitrary-code interpreters", () => {
-  test("bun and node are withheld from a person who does not hold them", () => {
+describe("a person's turn has no shell", () => {
+  test("the shell tool is withheld like break-glass, and marks the turn as held", () => {
     const withheld = denies.map((d) => `${d.permission}:${d.objectType}:${d.objectId}`);
-    expect(withheld).toContain("deny_execute:executable:bun");
-    expect(withheld).toContain("deny_execute:executable:node");
+    expect(withheld).toContain("deny_use:tool:Bash");
+    expect(canWithCapabilities(withholdFromTurn(floor, denies), "use", "tool", "Bash")).toBe(false);
+    // Every other tool of the agent stays.
+    expect(canWithCapabilities(withholdFromTurn(floor, denies), "use", "tool", "Read")).toBe(true);
   });
 
-  test("a person holding bun keeps it", () => {
+  test("a person who holds the shell keeps it", () => {
     const own = breakGlassDeniesForContact(floor, "c-person", [
-      { permission: "execute", objectType: "executable", objectId: "bun", source: "test" },
+      { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
     ]);
-    expect(own.map((d) => d.objectId)).not.toContain("bun");
+    expect(own.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("tool:Bash");
   });
 
-  test("the held turn cannot run a script with bun or node", () => {
-    expect(evaluateBashPermission("bun s.ts", heldCtx()).allowed).toBe(false);
-    expect(evaluateBashPermission("node s.js", heldCtx()).allowed).toBe(false);
-  });
-
-  test("the agent's own turn keeps its interpreters", () => {
-    expect(evaluateBashPermission("bun s.ts", agentCtx()).allowed).toBe(true);
-  });
-});
-
-describe("person turn below the agent: reads stay in the session workspace", () => {
-  const refused = [
+  // Every command of the earlier rounds of this change: what read or ran outside the workspace, and the everyday
+  // reads that used to be allowed. With no shell, none runs for the person.
+  const commands = [
     "cat OUTSIDE/secret.json",
     "cat OUTSIDE/.env",
     "sed -n 1,5p OUTSIDE/credentials.json",
@@ -207,13 +201,6 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "tail +3",
     "ravi tasks create -fOUTSIDE/secret.json",
     "ravi video analyze x -o/OUTSIDE/x",
-  ];
-  test.each(refused.map((cmd) => [cmd]))("refuses %s", (cmd) => {
-    const decision = evaluateBashPermission(cmd.replaceAll("OUTSIDE", outsideDir), heldCtx());
-    expect(decision.allowed).toBe(false);
-  });
-
-  const allowed = [
     "cat notes.txt",
     "sed -n 's/ok/OK/p' notes.txt",
     "rg ok .",
@@ -249,68 +236,57 @@ describe("person turn below the agent: reads stay in the session workspace", () 
     "cat < ./notes.txt",
     "ravi pages read https://example.ravi.page/x",
   ];
-  test.each(allowed.map((cmd) => [cmd]))("allows %s", (cmd) => {
-    const decision = evaluateBashPermission(cmd, heldCtx());
-    if (!decision.allowed) console.log(cmd, decision);
-    expect(decision.allowed).toBe(true);
+  test.each(commands.map((cmd) => [cmd]))("refuses %s", (cmd) => {
+    const decision = evaluateBashPermission(cmd.replaceAll("OUTSIDE", outsideDir), heldCtx());
+    expect(decision.allowed).toBe(false);
+    expect(decision.reason).toContain("não roda comandos de shell");
   });
 
-  test("a working directory inside the operator's state reads nothing", () => {
-    const previous = process.env.RAVI_STATE_DIR;
-    process.env.RAVI_STATE_DIR = outsideDir;
-    try {
-      expect(evaluateBashPermission("cat secret.json", heldCtx({ cwd: outsideDir })).allowed).toBe(false);
-      // A ravi word with no path form is a command word or an id, not a file.
-      expect(evaluateBashPermission("ravi apps show sample", heldCtx({ cwd: outsideDir })).allowed).toBe(true);
-      expect(
-        evaluateBashPermission("ravi bases rows add --body-file ./secret.json", heldCtx({ cwd: outsideDir })).allowed,
-      ).toBe(false);
-    } finally {
-      if (previous === undefined) delete process.env.RAVI_STATE_DIR;
-      else process.env.RAVI_STATE_DIR = previous;
+  test("the refusal is one sentence in Portuguese with the reason and what to use", () => {
+    const decision = evaluateBashPermission("cat notes.txt", heldCtx());
+    expect(decision.reason).toBe(
+      "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo, que leem e escrevem só no workspace.",
+    );
+  });
+
+  test("a person narrowed to chat grants has no shell either, whatever executables the chat grants", () => {
+    const ctx = {
+      agentId: "probe-agent",
+      kind: "agent-runtime",
+      capabilities: [
+        ...floor,
+        { permission: "execute", objectType: "executable", objectId: "cd" },
+        { permission: "execute", objectType: "executable", objectId: "python3" },
+      ],
+      metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+      cwd: workspace,
+    } as never;
+    for (const cmd of ["cat notes.txt", `cat ${join(outsideDir, ".env")}`, "cd sub && cat leak", "python3 -c 1"]) {
+      expect(evaluateBashPermission(cmd, ctx).allowed, cmd).toBe(false);
     }
   });
 
-  test("the agent's own turn is not confined by this rule", () => {
-    expect(evaluateBashPermission(`cat ${join(outsideDir, "secret.json")}`, agentCtx()).allowed).toBe(true);
+  test("break-glass lifts it", () => {
+    const ctx = {
+      agentId: "probe-agent",
+      kind: "agent-runtime",
+      capabilities: [...floor, { permission: "execute", objectType: "executable", objectId: "*" }],
+      metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+      cwd: workspace,
+    } as never;
+    expect(evaluateBashPermission("cat notes.txt", ctx).allowed).toBe(true);
+  });
+
+  test("the agent's own turn keeps its shell", () => {
+    for (const cmd of ["cat notes.txt", "bun s.ts", "node s.js", `cat ${join(outsideDir, "secret.json")}`]) {
+      expect(evaluateBashPermission(cmd, agentCtx()).allowed, cmd).toBe(true);
+    }
   });
 });
 
 describe("a person narrowed to chat grants reads like a held person", () => {
   test("the mode name matches the provider's", () => {
     expect(CHAT_GRANTS_AUTHORIZATION_MODE).toBe(USER_OVERLAY_AUTHORIZATION_MODE);
-  });
-
-  test("a chat grant to cat does not reach the operator's files", () => {
-    const ctx = {
-      agentId: "probe-agent",
-      kind: "agent-runtime",
-      capabilities: floor,
-      metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
-      cwd: workspace,
-    } as never;
-    expect(evaluateBashPermission(`cat ${join(outsideDir, ".env")}`, ctx).allowed).toBe(false);
-    expect(evaluateBashPermission("cat notes.txt", ctx).allowed).toBe(true);
-  });
-
-  test("after a granted cd, relative words are read from every directory the command may be in", () => {
-    const ctx = {
-      agentId: "probe-agent",
-      kind: "agent-runtime",
-      capabilities: [...floor, { permission: "execute", objectType: "executable", objectId: "cd" }],
-      metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
-      cwd: workspace,
-    } as never;
-    for (const cmd of [
-      "cd sub && cat leak",
-      "cd sub; head -n 1 leak",
-      "cd sub && cat < leak",
-      "cd sub && cd .. && cat link.json",
-    ]) {
-      expect(evaluateBashPermission(cmd, ctx).allowed, cmd).toBe(false);
-    }
-    expect(evaluateBashPermission("cd sub && cat in.txt", ctx).allowed).toBe(true);
-    expect(evaluateBashPermission("cd sub && cat notes.txt", ctx).allowed).toBe(true);
   });
 });
 
@@ -345,23 +321,6 @@ describe("file-reading tools of a held person", () => {
   });
 });
 
-describe("program runners the agent holds by name are withheld from a person", () => {
-  test("python granted to the agent is withheld; a contact holding it keeps it", () => {
-    const agent = [...floor, { permission: "execute", objectType: "executable", objectId: "python3", source: "test" }];
-    expect(breakGlassDeniesForContact(agent, "c-person", []).map((d) => d.objectId)).toContain("python3");
-    const own = breakGlassDeniesForContact(agent, "c-person", [
-      { permission: "execute", objectType: "executable", objectId: "python3", source: "test" },
-    ]);
-    expect(own.map((d) => d.objectId)).not.toContain("python3");
-  });
-
-  test("git and xargs are withheld from the floor", () => {
-    const withheld = denies.map((d) => d.objectId);
-    expect(withheld).toContain("git");
-    expect(withheld).toContain("xargs");
-  });
-});
-
 describe("a Glob whose first segment is a brace cannot hide an absolute path", () => {
   test("refused", () => {
     const deny = providerFileReadDenial({
@@ -373,39 +332,5 @@ describe("a Glob whose first segment is a brace cannot hide an absolute path", (
       sessionTempRoot: null,
     });
     expect(deny).toBeString();
-  });
-});
-
-describe("a held person runs only the tools on the list", () => {
-  test("an executable the agent holds by name but that is not on the list is refused", () => {
-    const ctx = heldCtx({
-      capabilities: withholdFromTurn(
-        [...floor, { permission: "execute", objectType: "executable", objectId: "curl", source: "test" }],
-        denies,
-      ),
-    });
-    expect(evaluateBashPermission("curl https://example.com", ctx).allowed).toBe(false);
-    // The agent's own turn keeps it.
-    expect(
-      evaluateBashPermission("curl https://example.com", {
-        agentId: "probe-agent",
-        kind: "agent-runtime",
-        capabilities: [...floor, { permission: "execute", objectType: "executable", objectId: "curl", source: "test" }],
-        cwd: workspace,
-      } as never).allowed,
-    ).toBe(true);
-  });
-});
-
-describe("cd, when the owner grants it, stays in the workspace", () => {
-  test("refused outside, allowed inside", () => {
-    const ctx = heldCtx({
-      capabilities: withholdFromTurn(
-        [...floor, { permission: "execute", objectType: "executable", objectId: "cd", source: "test" }],
-        denies,
-      ),
-    });
-    expect(evaluateBashPermission(`cd ${outsideDir} && cat secret.json`, ctx).allowed).toBe(false);
-    expect(evaluateBashPermission("cd . && cat notes.txt", ctx).allowed).toBe(true);
   });
 });

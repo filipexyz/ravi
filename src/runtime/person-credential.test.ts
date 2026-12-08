@@ -106,14 +106,7 @@ describe("person credentials", () => {
     expect(canWithCapabilities(turn.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(turn.capabilities, "execute", "executable", "rm")).toBe(false);
     expect(canWithCapabilities(turn.capabilities, "mutate", "image", "generate")).toBe(true);
-    expect(turn.metadata?.actorBreakGlassWithheld).toEqual([
-      "admin:system:*",
-      "execute:executable:*",
-      "execute:executable:bun",
-      "execute:executable:node",
-      "execute:executable:git",
-      "execute:executable:xargs",
-    ]);
+    expect(turn.metadata?.actorBreakGlassWithheld).toEqual(["admin:system:*", "execute:executable:*", "use:tool:Bash"]);
     // Held: automation guards refuse what this turn would write with the agent's power.
     expect(isActorBreakGlassLimitedContext(turn)).toBe(true);
     // Never the operator: no owner connectors and no operator relay (the person

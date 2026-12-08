@@ -86,17 +86,14 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   chat is ungoverned, the turn keeps everything of the agent identity, including
   what the `admin:system:*` shortcut grants (images, web, tools), but carries a
   `deny_<permission>` entry for each break-glass power the agent holds and the
-  contact does not: `admin:system:*` and `execute:executable:*`, and every
-  program that runs other programs the agent holds by name: the floor's `bun`,
-  `node`, `git` (its repository configuration names programs it runs) and
-  `xargs` (`ARBITRARY_CODE_EXECUTABLES`), plus any interpreter, shell or
-  launcher found by kind (`runsOtherPrograms`, e.g. a `python3` the operator
-  granted the agent). They reach everything the agent's operating-system user
-  reaches, so they are the same power. For one the agent holds by name the
-  named entry is dropped from the turn as well (`withholdFromTurn`), since the
-  matcher lets an exact entry outrank its deny. A person keeps one only when
-  their own capabilities hold it. Because of them, a person's turn in an
-  agent without break-glass is held below the agent too. The snapshot
+  contact does not: `admin:system:*` and `execute:executable:*`, and the shell
+  tool (`use:tool:Bash`, `SHELL_TOOL_CAPABILITY`): a shell there runs on the
+  agent's operating-system user and reaches every file that user reaches, so
+  no check of the command can keep it in the workspace. The named entry is
+  dropped from the turn as well (`withholdFromTurn`), since the matcher lets
+  an exact entry outrank its deny. A person keeps the shell only when their own
+  capabilities hold it. Because of it, a person's turn in an agent without
+  break-glass is held below the agent too. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
   non-wildcard capability for the exact object still allows it), and the Bash
   PreToolUse hook honors it before the live executor ceiling, so the person gets
@@ -195,84 +192,41 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   config and shell startup files are always refused for the limited person,
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
-- The shell of a person held below the agent is an allowlist of read-only
-  tools, each with its own option list (`held-shell-policy.ts`): `cat`,
-  `head`, `tail`, `nl`, `wc`, `ls`, `pwd`, `date` (format only), `sort`,
-  `uniq`, `find` (tests and printing only), `rg` and `sed` (print, delete,
-  substitute; no command or flag that reads, writes or runs another file or
-  program), the `ravi` CLI and, when the agent holds them, the inert builtins
-  `echo`, `printf`, `true`, `false`, `test`/`[` and `pwd` (other builtins such as
-  `export`, `exit` or `cd` need the owner to grant them). A tool, option or sed command
-  off the list is refused, not guessed; so is an argument the shell resolves at
-  run time (variable, glob, substitution, `~user`, `~+`, `~-`), one read at run
-  time (`xargs`), any environment assignment before a command (it can point a
-  tool at a configuration file or helper program, e.g. `RIPGREP_CONFIG_PATH`,
-  `TMPDIR`), link following (`ls -L`, `find -L`, `rg --follow`) and `tail -f`
-  (it never ends). Every operand of a listed tool is checked as a path, the
-  pattern of `rg` and the script operand of `sed` included (a pattern or script
-  that looks like a path outside goes with `-e`), and `rg` with no path checks
-  the working directory. Brace expansion (`{a,b}`, `{1..3}`) without quotes is
-  a run-time expansion in any word, option values included: the shell parser
-  reports such a word as dynamic, so it is refused; a quoted brace is literal
-  and stays allowed (`-e 'a{1,3}'`).
-  The words of `ravi` are checked the same way when they have a path form
-  (separator, leading `~` or `.`, `file://`), or name an entry of the working
-  directory (a link there that points outside is caught); `/reset` as a `ravi`
-  argument is refused like any other path outside. The environment and path
-  rules apply to a person narrowed to chat grants as well: a chat grant to run
-  a tool does not grant setting its environment. No `ls` letter takes a value
-  (`-I` and `-D` differ between BSD and GNU and could swallow a path operand);
-  every value-taking letter and long option of the listed tools requires its
-  value on both, or is invalid on one (tested against both manuals); a long
-  option whose value is optional on either (`--color[=WHEN]`) takes it only
-  after `=`, and the next word is an operand, checked as a path. Options the
-  two implementations read differently are off the list (`tail -b`). After
-  the first operand BSD tools stop reading options, so an option word and its
-  separate value there are checked as paths too. A generated matrix (each
-  option with no value, a required or an optional value × before or after a
-  file × literal, braces, `~`, glob) runs every row on the real binaries, the
-  platform's and GNU's when installed (`held-shell-oracle.test.ts`). Input
-  redirects are read as the whole shell word, decoded like an argument; no word
-  is exempted for looking like a URL (a tool that does not fetch URLs reads it
-  as a path); after a granted `cd`, relative words are checked from every
-  directory the command may be in. Words of a
-  `ravi` command that look like paths are checked too, values glued with `=`
-  included: the CLI reads file arguments as the agent's user.
-  A person narrowed to chat grants keeps the executables granted there, but
-  the listed tools still follow their option lists.
+- A person held below the agent, or narrowed to chat grants, has no shell
+  (`confinedShellDenial`, `readsConfinedToWorkspace`): every shell command of
+  every provider is refused with one sentence in Portuguese that gives the
+  reason and says to use the file tools. A chat grant of executables does not
+  bring the shell back; break-glass does. The one exception is the existing
+  literal `ravi apps run|show` call of an operator-trusted app
+  (`authorizeRestrictedAppCommand`), which never grants shell authority. This
+  only removes power: nothing a person could not do before becomes possible.
 - File reads for that person are the same allowlist as writes, without the
   shared temp directory: the session workspace and the session's own temp
   directory, symlinks resolved, the always-refused roots above included
-  (`providerFileReadDenial`, `readsConfinedToWorkspace`). It covers the file
-  tools of every provider, recognized by what they do under every name a
-  provider uses (`fileToolKind`: `Read`, `read_file`, `ReadFile`,
-  `ListDir`, `list_directory`, `view_image`, `ls`, `find`, `grep`...; every
-  string of the input is read at any depth: under a path key, singular or
-  plural (`path`, `paths`, `locations[].path`), as a path, and under any other
-  key when it has a path form (absolute, `~`, `file://`, `..`), by its glob
-  prefix; a content search pattern is text; a Glob whose first segment is a
-  brace reads as the root). The CLI's own file reads use the same predicate
-  (`readsConfinedToWorkspace`), so a person narrowed to chat grants is
-  confined there too. A tool whose effect on files is not known (a name no
-  table lists) is refused for a confined person (`confinedToolDenial`), so a
-  provider that retries under another name cannot get around the check. Shell
-  tools go through the shell rules, MCP tools through their own authorization and every word the listed
-  tools take as a file, glued option values and `file://` included, and input
-  redirects. Paths are checked as written, whether or not they exist, so the
-  check does not tell the person which paths exist outside. A person narrowed
-  to chat grants reads under the same rule: a grant to run `cat` does not
-  cover the operator's files. Break-glass lifts it. Known false positives:
-  globs in arguments (`ls *.txt`) are refused even inside the workspace.
+  (`providerFileReadDenial`). It covers the file tools of every provider,
+  recognized by what they do under every name a provider uses
+  (`fileToolKind`: `Read`, `read_file`, `ReadFile`, `ListDir`,
+  `list_directory`, `view_image`, `ls`, `find`, `grep`...). Paths come from
+  the input by its shape: every string at any depth, under a path field
+  (singular or plural: `path`, `paths`, `target_directories`,
+  `locations[].path`) as a path, under a field of written or searched text not
+  at all, and under any other field when it has a path form (absolute, `~`,
+  `file://`, `..`); a Glob reads the fixed prefix of each brace alternative.
+  Writes take their paths the same way. A tool whose effect on files is not
+  known (a name no table lists) is refused for a confined person
+  (`confinedToolDenial`), so a provider that retries under another name gets
+  the same answer. Paths are checked as written, whether or not they exist.
+  The CLI's own file reads use the same predicate. Break-glass lifts it.
 - A relay or thread opened from such a turn is held too (`relayNarrowing`),
-  so it carries the same withheld programs and the same confinement.
+  so it carries the same withheld shell and the same confinement.
 - Derived contexts inherit the hold through `inheritedTurnLimits`
   (`permissions/source/lineage.ts`): the `deny_*` capabilities and the
   `actorBreakGlassWithheld` and `actorAuthorizationMode` metadata.
-- Known residual risk: this is a policy over what the agent's tools are asked
-  to do, not an operating-system boundary. Turns with no person (cron,
-  trigger, heartbeat) and the operator's own turns keep their interpreters and
-  unconfined reads, so content those turns read can still steer them. Isolating
-  the agent's process from the operator's files is the follow-up that closes it.
+- Known residual risk: this is a policy over the tools a person's turn may
+  use, not an operating-system boundary. Turns with no person (cron, trigger,
+  heartbeat) and the operator's own turns keep their shell and unconfined
+  reads, so content those turns read can still steer them. Isolating the
+  agent's process from the operator's files is the follow-up that closes it.
 - The limit is read from the capabilities as well as the metadata
   (`isActorBreakGlassLimitedContext`), so derived contexts that inherit the
   `deny_*` keep every guard.

@@ -25,36 +25,19 @@
   "keeps the owner's break-glass"; `runtime-request-context.test.ts`,
   "never lets a person's turn in an ungoverned chat inherit the agent's
   break-glass").
-- A contact turn in an ungoverned chat MUST NOT run a program that runs other
-  programs (`bun`, `node`, `git`, `xargs`, or an interpreter, shell or launcher
-  the agent holds by name) unless the contact holds it, even when the agent
-  has no break-glass; the agent's own turn keeps them
-  (`held-turn-read-confinement.test.ts`).
-- A person held below the agent MUST run only the listed tools with their
-  listed options; an option that starts or writes another program or file
-  (`rg --pre`, `sort --compress-program`/`-o`, `find -exec`/`-fprint`/`-delete`,
-  a sed `r`/`R`/`w`/`W`/`e` command or `w`/`e` flag) and a tool off the list
-  MUST be refused (`held-turn-read-confinement.test.ts`). Every listed tool
-  MUST have an option allowlist, and the options of its manual that start or
-  write another program or file, read a list of files or follow links MUST be
-  in the refused table of `held-shell-policy.test.ts`.
-- A person held below the agent, or narrowed to chat grants, MUST read only the
-  session workspace and the session's own temp directory, through Bash and the
-  file tools; a dynamic argument, run-time path list or followed link MUST be
-  refused, and the agent's own turn MUST NOT be confined by this rule
-  (`held-turn-read-confinement.test.ts`). Brace expansion without quotes in
-  any word, option values included, MUST be refused; a long option whose value
-  is optional on BSD or GNU MUST NOT take the next word; an option after a
-  file MUST have its words checked as paths; every long option with a value
-  MUST be in the arity table (`held-shell-policy.test.ts`), and no row of the
-  generated option matrix that the hook allows MAY read outside on the real
-  binaries (`held-shell-oracle.test.ts`). The CLI's own file reads MUST use the
-  same predicate (`caller-cwd.test.ts`).
-- Every provider's file-reading tools, under each name the provider uses, MUST
-  be confined for a confined person, and a tool whose effect on files is not
-  known MUST be refused for them; Grok asking under several names MUST NOT get
-  an outside read approved; a path under a key no table names (plural, nested
-  or path-like text) MUST still be checked (`confined-tool.test.ts`).
+- A contact turn in an ungoverned chat MUST NOT hold the shell tool unless the
+  contact holds it, even when the agent has no break-glass, and a person held
+  below the agent or narrowed to chat grants MUST have every shell command
+  refused, every command of the earlier rounds of this rule included, with the
+  Portuguese reason; break-glass lifts it and the agent's own turn keeps its
+  shell (`held-turn-read-confinement.test.ts`).
+- Every provider's file tools, under each name the provider uses, MUST read
+  only the session workspace and the session's own temp directory for such a
+  person; a tool whose effect on files is not known MUST be refused for them;
+  a path under any field shape (plural, nested, path-like text) MUST be
+  checked, for reads and writes; Grok asking under several names MUST NOT get
+  an outside read approved (`confined-tool.test.ts`). The CLI's own file reads
+  MUST use the same predicate (`caller-cwd.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
   contact grant (`permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary

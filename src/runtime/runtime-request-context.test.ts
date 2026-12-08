@@ -385,7 +385,8 @@ describe("runtime request context authority", () => {
     expect(runtimeContext.metadata?.effectiveCapabilityCount).toBeGreaterThan(0);
     expect(canWithCapabilities(runtimeContext.capabilities, "read", "context", "codex-bash-hook")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "execute", "group", "sessions")).toBe(true);
-    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A person with no grant of the shell does not get the agent's: it reaches the operator's files (spec agent-identity).
+    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(false);
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(runtimeContext.capabilities, "access", "session", "main")).toBe(false);
   });
@@ -844,7 +845,8 @@ describe("runtime request context authority", () => {
       },
     });
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Read")).toBe(true);
-    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A person with no grant of the shell does not get the agent's: it reaches the operator's files (spec agent-identity).
+    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(false);
 
     const initialContextId = runtimeContext.contextId;
     const nextPrompt = promptForContact("ana", "run");
@@ -887,7 +889,8 @@ describe("runtime request context authority", () => {
         groupName: "Ravi Dev",
       },
     });
-    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A person with no grant of the shell does not get the agent's: it reaches the operator's files (spec agent-identity).
+    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(false);
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Read")).toBe(true);
   });
 
@@ -1807,7 +1810,8 @@ describe("runtime request context authority", () => {
       surfacePrincipal: "chat:chat_group_1",
       agentIdentityPrincipal: "agent_identity:provider-agent:chat:chat_group_1",
     });
-    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A person with no grant of the shell does not get the agent's: it reaches the operator's files (spec agent-identity).
+    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(false);
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Read")).toBe(true);
   });
 
@@ -1832,7 +1836,8 @@ describe("runtime request context authority", () => {
       authorityMode: "agent-identity",
       agentIdentityPrincipal: "agent_identity:provider-agent:chat:chat_group_1",
     });
-    expect(canWithCapabilities(denied.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A person with no grant of the shell does not get the agent's: it reaches the operator's files (spec agent-identity).
+    expect(canWithCapabilities(denied.capabilities, "use", "tool", "Bash")).toBe(false);
     expect(canWithCapabilities(denied.capabilities, "access", "session", "restricted")).toBe(false);
   });
 
@@ -2430,12 +2435,12 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(chained.capabilities).toEqual([]);
     expect(chained.metadata).toMatchObject({ relayNarrowing: true, relayCallerContactId: ana.id });
 
-    // Ana's turn in the ungoverned chat holds the agent minus its interpreters, so her relay is narrowed to
-    // that: the other executables stay, bun does not.
+    // Ana's turn in the ungoverned chat holds the agent minus its shell, so her relay is narrowed to that:
+    // the executables stay, the shell does not.
     const plain = relayFor(plainCaller);
     expect(plain.metadata?.relayNarrowing).toBe(true);
     expect(canWithCapabilities(plain.capabilities, "execute", "executable", "curl")).toBe(true);
-    expect(canWithCapabilities(plain.capabilities, "execute", "executable", "bun")).toBe(false);
+    expect(canWithCapabilities(plain.capabilities, "use", "tool", "Bash")).toBe(false);
     expect(dbGetContext(plainCaller.contextId)?.metadata?.permissionProfileRevokedAt).toBeUndefined();
   });
 
@@ -2644,8 +2649,7 @@ describe("runtime request context chat-scoped user overlay", () => {
 
     const strangerTurn = contextFor(stranger.id, chat);
     expect(strangerTurn.metadata?.ownerAuthority).toBeUndefined();
-    // git runs programs its repository configuration names: withheld from a person who does not hold it.
-    expect(canWithCapabilities(strangerTurn.capabilities, "execute", "executable", "git")).toBe(false);
+    expect(canWithCapabilities(strangerTurn.capabilities, "execute", "executable", "git")).toBe(true);
     expect(canWithCapabilities(strangerTurn.capabilities, "execute", "executable", "codex")).toBe(false);
     expect(canWithCapabilities(strangerTurn.capabilities, "admin", "system", "*")).toBe(false);
     expect(canWithCapabilities(strangerTurn.capabilities, "use", "tool", "WebSearch")).toBe(false);
@@ -2736,10 +2740,7 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(strangerContext.metadata?.actorBreakGlassWithheld).toEqual([
       "admin:system:*",
       "execute:executable:*",
-      "execute:executable:bun",
-      "execute:executable:node",
-      "execute:executable:git",
-      "execute:executable:xargs",
+      "use:tool:Bash",
     ]);
 
     const ownerContext = contextFor(owner.id, chat);
@@ -2756,10 +2757,7 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(relayed.metadata?.actorBreakGlassWithheld).toEqual([
       "admin:system:*",
       "execute:executable:*",
-      "execute:executable:bun",
-      "execute:executable:node",
-      "execute:executable:git",
-      "execute:executable:xargs",
+      "use:tool:Bash",
     ]);
     // Even an inform relay (not a work handoff) is capped at the caller's positive authority.
     expect(relayed.metadata?.relayNarrowing).toBe(true);
@@ -2941,7 +2939,8 @@ describe("runtime request context chat-scoped user overlay", () => {
     });
     expect(context.metadata?.userOverlayGrants).toBeUndefined();
     expect(canWithCapabilities(context.capabilities, "execute", "executable", "curl")).toBe(true);
-    expect(canWithCapabilities(context.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A person with no grant of the shell does not get the agent's: it reaches the operator's files (spec agent-identity).
+    expect(canWithCapabilities(context.capabilities, "use", "tool", "Bash")).toBe(false);
   });
 
   it("gives senders without a grant no tool capabilities in a governed chat", () => {
@@ -3117,23 +3116,14 @@ describe("verified human work handoffs", () => {
     sequence = 0;
     dbCreateAgent(originAgent);
     dbCreateAgent(workerAgent);
-    // The requester holds the agent's interpreters, so a person's turn here carries the agent's
-    // whole authority unless a test narrows it: these tests are about lineage, not about the floor.
+    // The requester holds the agent's shell, so a person's turn here carries the agent's whole authority unless a
+    // test narrows it: these tests are about lineage, not about the shell.
     dbCreateTagDefinition({
-      slug: "permission-interpreters",
-      label: "Interpreters",
+      slug: "permission-shell",
+      label: "Shell",
       kind: "system",
       source: "permissions",
-      metadata: {
-        permissions: {
-          capabilities: [
-            "execute:executable:bun",
-            "execute:executable:node",
-            "execute:executable:git",
-            "execute:executable:xargs",
-          ],
-        },
-      },
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
     });
   });
   afterEach(async () => {
@@ -3158,7 +3148,7 @@ describe("verified human work handoffs", () => {
   }
 
   function humanTurn(phone = "5511900098001") {
-    const contact = createContact({ phone, name: "Requester", tags: ["permission-interpreters"], status: "allowed" });
+    const contact = createContact({ phone, name: "Requester", tags: ["permission-shell"], status: "allowed" });
     const prompt = promptForContact(contact.id, "Read the project database in a new work thread");
     const caller = runtimeFor(prompt);
     return { contact, caller, prompt };
@@ -3391,10 +3381,7 @@ describe("verified human work handoffs", () => {
     expect(strangerTurn.metadata?.actorBreakGlassWithheld).toEqual([
       "admin:system:*",
       "execute:executable:*",
-      "execute:executable:bun",
-      "execute:executable:node",
-      "execute:executable:git",
-      "execute:executable:xargs",
+      "use:tool:Bash",
     ]);
     const strangerThread = handoff(strangerTurn, "session.bootstrap", {}, originAgent);
     const heldBack = handoff(strangerThread, "session.return", {}, originAgent);

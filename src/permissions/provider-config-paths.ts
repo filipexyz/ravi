@@ -385,6 +385,17 @@ export function confinedToolDenial(input: {
   });
 }
 
+/**
+ * Why a confined person's turn may not run a shell command, or undefined: the shell runs on the agent's
+ * operating-system user and reaches every file that user reaches, so a person whose reads stay in the session
+ * workspace (`readsConfinedToWorkspace`, checked by the caller) has no shell. Break-glass lifts it. One sentence in
+ * Portuguese, with the reason and what to use instead.
+ */
+export function confinedShellDenial(input: { can: CanCheck }): string | undefined {
+  if (input.can("admin", "system", "*") || input.can("execute", "executable", "*")) return undefined;
+  return "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo, que leem e escrevem só no workspace.";
+}
+
 export function contextCan(context: CapabilityContextLike | undefined): CanCheck {
   return (permission, objectType, objectId) =>
     !context || canWithCapabilityContext(context, permission, objectType, objectId);

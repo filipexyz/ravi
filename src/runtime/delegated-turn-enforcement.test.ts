@@ -133,7 +133,9 @@ describe("delegated turn enforcement (end-to-end)", () => {
 
   it("does not leak resolved actor state to the next unresolved speaker", () => {
     const trusted = turnContext(contactPrompt("luis"));
-    expect(runWithContext(trusted, () => agentCan(agent.id, "use", "tool", "Bash"))).toBe(true);
+    // A resolved person keeps the agent's ordinary tools; the shell is withheld from a person who does not hold it.
+    expect(runWithContext(trusted, () => agentCan(agent.id, "use", "tool", "Read"))).toBe(true);
+    expect(runWithContext(trusted, () => agentCan(agent.id, "use", "tool", "Bash"))).toBe(false);
 
     // Next turn, same session/surface, but actor identity resolution failed.
     const untrusted = turnContext(unknownPrompt());
@@ -227,10 +229,7 @@ describe("delegated turn enforcement (end-to-end)", () => {
     expect(ctx.context?.metadata?.actorBreakGlassWithheld).toEqual([
       "admin:system:*",
       "execute:executable:*",
-      "execute:executable:bun",
-      "execute:executable:node",
-      "execute:executable:git",
-      "execute:executable:xargs",
+      "use:tool:Bash",
     ]);
   });
 

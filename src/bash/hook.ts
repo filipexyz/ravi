@@ -13,20 +13,16 @@
  * enforceScopeCheck() in the CLI process, not here.
  */
 
-import { lstatSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
 import {
   analyzeBashCommand,
   checkDangerousPatterns,
   analyzeOutputRedirects,
-  decodeShellWord,
   parseBashCommand,
   stripShellQuoting,
   UNCONDITIONAL_BLOCKS,
   type ShellOutputRedirect,
 } from "./parser.js";
 import { collectShellLevels, type ShellLevel } from "./shell-structure.js";
-import type { AnalyzedCommand } from "./types.js";
 import { checkExecutablePath, isInterpreterName, isShellName } from "./executable-path.js";
 import { logger } from "../utils/logger.js";
 import { getScopeContext } from "../permissions/scope.js";
@@ -42,18 +38,12 @@ import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
 import {
+  confinedShellDenial,
   confinedToolDenial,
   fileWriteToolTargets,
   providerConfigWriteDenial,
-  providerFileReadDenial,
-  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
-import {
-  isActorBreakGlassLimitedContext,
-  isTurnHeldBelowAgent,
-  readsConfinedToWorkspace,
-} from "../permissions/source/hold.js";
-import { HELD_SHELL_TOOL_NAMES, heldShellCheck } from "./held-shell-policy.js";
+import { isActorBreakGlassLimitedContext, readsConfinedToWorkspace } from "../permissions/source/hold.js";
 import {
   carriesOwnerAuthority,
   hasTurnCapabilityNarrowing,
@@ -1069,7 +1059,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
   }
 
   if (blocked.length > 0) {
-    const allowedHere = heldShellNames(ctx, allowedExecutables(ctx));
+    const allowedHere = allowedExecutables(ctx);
     return {
       allowed: false,
       reason:
@@ -1084,161 +1074,7 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
     };
   }
 
-  // A person's turn held below the agent reads like it writes: only the session workspace and the session's own temp
-  // directory. The agent's operating-system user reaches the operator's files; the person who asked does not.
-  if (readsConfinedToWorkspace(ctx)) {
-    const readDenial = heldTurnShellDenial(commands, levels, ctx, parsed.assignments ?? []);
-    if (readDenial) {
-      return {
-        allowed: false,
-        reason: readDenial,
-        blockType: "bash_held_read_outside_workspace",
-        deniedCapabilities: [{ relation: "execute", objectType: "executable", objectId: "*" }],
-      };
-    }
-  }
-
   return { allowed: true };
-}
-
-/** What a held person may run of what the context allows: the listed tools only (a chat-grant turn keeps all). */
-function heldShellNames(ctx: BashPermissionContext, allowed: string[]): string[] {
-  if (!isTurnHeldBelowAgent(ctx)) return allowed;
-  return allowed.filter((name) => HELD_SHELL_TOOL_NAMES.includes(name));
-}
-
-const FILE_URL = /^file:\/\//i;
-const DEVICE_READS = new Set(["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/zero", "/dev/urandom"]);
-
-/**
- * Input redirections (`< file`, `0< file`) of one shell level. Here-documents and
- * here-strings (`<<`, `<<<`), process substitutions (`<(`) and duplications (`<&`) are
- * not file reads. A target the analyzer cannot read literally is reported as `null`.
- */
-function inputRedirectTargets(text: string): Array<string | null> {
-  const targets: Array<string | null> = [];
-  // The whole shell word after `<`: quoted and unquoted parts together (`"."/../x` is one word, `./../x`).
-  const pattern = /(?:^|[^<>&\d])\d*<(?![<(&>])\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;&|()<>"'\\])+)/g;
-  for (const match of text.matchAll(pattern)) targets.push(decodeShellWord(match[1] ?? ""));
-  return targets;
-}
-
-/**
- * The files a decoded word can name: the word itself, always (a word shaped like a URL is a path to a tool that does
- * not fetch URLs, `https:` can be a directory), and for `file://` also the path it names.
- */
-function filesOfWord(word: string): string[] {
-  if (!FILE_URL.test(word)) return [word];
-  const raw = word.replace(FILE_URL, "");
-  // An invalid escape stays as written.
-  const decoded = /%(?![0-9a-f]{2})/i.test(raw) ? raw : decodeURIComponent(raw);
-  return [word, decoded || "/"];
-}
-
-/**
- * Why a held person's command would run something off the list or read outside the session workspace, or undefined.
- * The tools and their options are an allowlist (`held-shell-policy.ts`); every word they take as a file, and every
- * input redirect, must be inside the session workspace or the session's own temp directory.
- */
-/** Whether a plain word names an entry of the working directory (an unreadable one counts: fail closed). */
-function entryExistsInWorkingDirectory(word: string, cwd: string | undefined): boolean {
-  try {
-    lstatSync(join(cwd ?? process.cwd(), word));
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code !== "ENOENT" && code !== "ENOTDIR";
-  }
-}
-
-function heldTurnShellDenial(
-  commands: AnalyzedCommand[],
-  levels: ShellLevel[],
-  ctx: BashPermissionContext,
-  assignments: readonly string[],
-): string | undefined {
-  const who = `Permission denied: agent:${ctx.agentId ?? "unknown"}`;
-  // An environment variable can point a listed tool at a configuration file or a helper program
-  // (RIPGREP_CONFIG_PATH, TMPDIR, PAGER, LESSOPEN, LD_*, ...): none is set in a confined turn.
-  if (assignments.length > 0) {
-    return `${who} cannot set environment variables (${[...new Set(assignments)].join(", ")}) for the person who asked: they change how the tools run`;
-  }
-  const tempRoot = sessionTempRoot(ctx.sessionKey);
-  const strict = isTurnHeldBelowAgent(ctx);
-  const can = (permission: string, objectType: string, objectId: string) =>
-    canWithBashContext(ctx, permission, objectType, objectId);
-  // Paths are checked as written, whether or not they exist: a check that skipped missing paths would tell the
-  // person which paths exist outside the workspace.
-  // The directories the command may be running in: the session's, and every directory a `cd` before may have moved
-  // to (a `cd` may fail, run in a subshell or sit behind `||`, so each one is kept, not replaced).
-  const bases: string[] = ctx.cwd ? [ctx.cwd] : [];
-  const outside = (word: string): string | undefined => {
-    if (!ctx.cwd) {
-      return `${who} cannot read ${word} for the person who asked: the turn has no session workspace to keep the read in`;
-    }
-    for (const target of filesOfWord(word)) {
-      if (DEVICE_READS.has(target)) continue;
-      if (/^~(?!\/|$)/.test(target)) {
-        return `${who} cannot read ${target} for the person who asked: ~user, ~+ and ~- name directories outside the session workspace`;
-      }
-      const resolved =
-        isAbsolute(target) || target.startsWith("~") ? [target] : bases.map((base) => join(base, target));
-      const denial = providerFileReadDenial({
-        can,
-        agentId: ctx.agentId,
-        targets: resolved,
-        cwd: ctx.cwd,
-        restrictToWorkspace: true,
-        sessionTempRoot: tempRoot,
-      });
-      if (denial) return denial;
-    }
-    return undefined;
-  };
-  for (const analyzed of commands) {
-    if (analyzed.openArgs) {
-      return `${who} cannot run ${analyzed.launcher ?? analyzed.name} with arguments read at run time for the person who asked`;
-    }
-    if (analyzed.name === "cd" || analyzed.name === "pushd") {
-      const target = analyzed.argv.find((word) => word === null || !word.startsWith("-"));
-      if (target === undefined || target === null) {
-        return `${who} cannot change to a directory the shell resolves at run time, or home, for the person who asked`;
-      }
-      const denial = outside(target);
-      if (denial) return denial;
-      for (const base of [...bases]) {
-        const next = resolve(base, target);
-        if (!bases.includes(next)) bases.push(next);
-      }
-      continue;
-    }
-    if (analyzed.name === "popd") return `${who} cannot popd for the person who asked`;
-    const check = heldShellCheck(analyzed, strict, heldShellNames(ctx, allowedExecutables(ctx)));
-    if (check.denial) return `${who}: ${check.denial}`;
-    for (const word of check.pathsIfPresent ?? []) {
-      if (!bases.some((base) => entryExistsInWorkingDirectory(word, base))) continue;
-      const denial = outside(word);
-      if (denial) return denial;
-    }
-    for (const path of check.paths) {
-      const denial = outside(path);
-      if (denial) {
-        return analyzed.name === "rg" || analyzed.name === "sed"
-          ? `${denial}. Every operand is read as a path; give a pattern or script that starts with / or ~ with -e`
-          : denial;
-      }
-    }
-  }
-  for (const level of levels) {
-    for (const target of inputRedirectTargets(level.text)) {
-      if (target === null) {
-        return `${who} cannot read through an input redirect the shell expands at run time for the person who asked; write the path literally, inside the session workspace`;
-      }
-      const denial = outside(target);
-      if (denial) return denial;
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -1447,6 +1283,27 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       denialType: "terminal_only",
       blockType: "bash_terminal_only",
     };
+  }
+
+  // A person whose reads stay in the session workspace has no shell: it runs on the agent's operating-system user and
+  // reaches every file that user reaches. The one exception is a literal `ravi apps run|show` of an operator-trusted
+  // app, which never grants shell authority (`authorizeRestrictedAppCommand`).
+  if (readsConfinedToWorkspace(ctx)) {
+    const shellDenial = confinedShellDenial({
+      can: (permission, objectType, objectId) => canWithBashContext(ctx, permission, objectType, objectId),
+    });
+    if (
+      shellDenial &&
+      !(ctx.context && authorizeRestrictedAppCommand(command, ctx.context, { cwd: ctx.cwd }).approved)
+    ) {
+      return {
+        allowed: false,
+        reason: shellDenial,
+        denialType: "executable",
+        blockType: "bash_confined_person_shell",
+        deniedCapabilities: [{ relation: "use", objectType: "tool", objectId: "Bash" }],
+      };
+    }
   }
 
   const isSuperadmin = isSuperadminContext(ctx);

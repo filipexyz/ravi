@@ -2,28 +2,16 @@
   "relay-of-a-person-in-an-ungoverned-chat": {
     "capabilities": [
       {
-        "permission": "deny_execute",
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "execute",
         "objectType": "executable",
         "objectId": "bun",
-        "source": "actor-break-glass"
-      },
-      {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "git",
-        "source": "actor-break-glass"
-      },
-      {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "node",
-        "source": "actor-break-glass"
-      },
-      {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "xargs",
-        "source": "actor-break-glass"
+        "source": "effective"
       },
       {
         "permission": "execute",
@@ -52,6 +40,12 @@
       {
         "permission": "execute",
         "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
         "objectId": "head",
         "source": "effective"
       },
@@ -65,6 +59,12 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
         "source": "effective"
       },
       {
@@ -113,6 +113,12 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
         "source": "effective"
       },
       {
@@ -371,14 +377,11 @@
       "agentIdentityCompartment": "workspace:default",
       "agentIdentityCapabilityCount": 50,
       "actorBreakGlassWithheld": [
-        "execute:executable:bun",
-        "execute:executable:node",
-        "execute:executable:git",
-        "execute:executable:xargs"
+        "use:tool:Bash"
       ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
-      "turnCapabilityCount": 46,
+      "turnCapabilityCount": 50,
       "turnCapabilities": [
         {
           "permission": "use",
@@ -557,6 +560,18 @@
         {
           "permission": "execute",
           "objectType": "executable",
+          "objectId": "bun",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "node",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
           "objectId": "cat",
           "source": "effective"
         },
@@ -570,6 +585,12 @@
           "permission": "execute",
           "objectType": "executable",
           "objectId": "find",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "git",
           "source": "effective"
         },
         {
@@ -639,6 +660,12 @@
           "source": "effective"
         },
         {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "xargs",
+          "source": "effective"
+        },
+        {
           "permission": "read_own_contacts",
           "objectType": "system",
           "objectId": "*",
@@ -659,7 +686,7 @@
       ],
       "relayNarrowing": true,
       "relayCallerContactId": "<contact>",
-      "effectiveCapabilityCount": 46,
+      "effectiveCapabilityCount": 50,
       "approvalSource": {
         "channel": "whatsapp",
         "accountId": "main",
@@ -2144,33 +2171,21 @@
         "source": "actor-break-glass"
       },
       {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "bun",
-        "source": "actor-break-glass"
-      },
-      {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "git",
-        "source": "actor-break-glass"
-      },
-      {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "node",
-        "source": "actor-break-glass"
-      },
-      {
-        "permission": "deny_execute",
-        "objectType": "executable",
-        "objectId": "xargs",
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
         "source": "actor-break-glass"
       },
       {
         "permission": "execute",
         "objectType": "executable",
         "objectId": "*",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "bun",
         "source": "effective"
       },
       {
@@ -2194,6 +2209,12 @@
       {
         "permission": "execute",
         "objectType": "executable",
+        "objectId": "git",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
         "objectId": "head",
         "source": "effective"
       },
@@ -2207,6 +2228,12 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "nl",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "node",
         "source": "effective"
       },
       {
@@ -2255,6 +2282,12 @@
         "permission": "execute",
         "objectType": "executable",
         "objectId": "wc",
+        "source": "effective"
+      },
+      {
+        "permission": "execute",
+        "objectType": "executable",
+        "objectId": "xargs",
         "source": "effective"
       },
       {
@@ -2515,14 +2548,11 @@
       "actorBreakGlassWithheld": [
         "admin:system:*",
         "execute:executable:*",
-        "execute:executable:bun",
-        "execute:executable:node",
-        "execute:executable:git",
-        "execute:executable:xargs"
+        "use:tool:Bash"
       ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
-      "turnCapabilityCount": 47,
+      "turnCapabilityCount": 51,
       "turnCapabilities": [
         {
           "permission": "use",
@@ -2701,6 +2731,18 @@
         {
           "permission": "execute",
           "objectType": "executable",
+          "objectId": "bun",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "node",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
           "objectId": "cat",
           "source": "effective"
         },
@@ -2714,6 +2756,12 @@
           "permission": "execute",
           "objectType": "executable",
           "objectId": "find",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "git",
           "source": "effective"
         },
         {
@@ -2780,6 +2828,12 @@
           "permission": "execute",
           "objectType": "executable",
           "objectId": "wc",
+          "source": "effective"
+        },
+        {
+          "permission": "execute",
+          "objectType": "executable",
+          "objectId": "xargs",
           "source": "effective"
         },
         {
