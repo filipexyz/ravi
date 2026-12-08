@@ -47,6 +47,10 @@ const claudeEnvCredential = credential({
       secretRef: "env:FIXTURE_CLAUDE_TOKEN",
       sensitive: true,
       remoteForward: false,
+      id: "rcbind_fixture",
+      credentialId: "rcred_claude",
+      createdAt: 0,
+      updatedAt: 0,
     },
   ],
 });
@@ -65,12 +69,12 @@ beforeEach(() => clearRuntimeCredentialLiveStatusCache());
 
 describe("codex live status", () => {
   it("maps the account and the exhausted weekly window from the app-server", async () => {
-    let seenEnv: Record<string, string> | null = null;
+    const seen: { env?: Record<string, string> } = {};
     const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
       now: () => NOW,
       env: { PATH: "/usr/bin", HOME: "/home/fixture", OPENAI_API_KEY: "must-not-leak" },
       readCodexAccount: async ({ env }) => {
-        seenEnv = env;
+        seen.env = env;
         return {
           account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
           rateLimits: {
@@ -96,7 +100,7 @@ describe("codex live status", () => {
     expect(status.usageAllowed).toBe(false);
     expect(status.limitReached).toBe("rate_limit_reached");
     // Only the profile home, PATH and HOME reach the child: no other secret from the daemon env.
-    expect(seenEnv).toEqual({ CODEX_HOME: "/fixture/codex-home", PATH: "/usr/bin", HOME: "/home/fixture" });
+    expect(seen.env).toEqual({ CODEX_HOME: "/fixture/codex-home", PATH: "/usr/bin", HOME: "/home/fixture" });
     expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
   });
 
@@ -198,6 +202,26 @@ describe("claude live status", () => {
       fetchClaudeUsage,
     });
     expect(missing.error?.code).toBe("secret_unavailable");
+  });
+
+  it("reports an inference-only token as unsupported, not as a rejected token", async () => {
+    const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({
+        status: 403,
+        retryAfterSeconds: null,
+        body: {
+          type: "error",
+          error: {
+            type: "permission_error",
+            details: { required_scopes: ["user:profile"], error_code: "oauth_scope_insufficient" },
+          },
+        },
+      }),
+    });
+    expect(status.error?.code).toBe("unsupported");
+    expect(status.error?.retryable).toBe(false);
   });
 
   it("maps a rejected token to provider_auth_rejected", async () => {

@@ -8675,11 +8675,13 @@ export class RaviClient {
         });
       },
       /** Show credential health and provider health */
-      status: async (id?: string): Promise<RuntimeCredentialsStatusReturn> => {
+      status: async (id?: string, options?: {
+        live?: boolean;
+      }): Promise<RuntimeCredentialsStatusReturn> => {
         return this.transport.call({
           groupSegments: ["runtime","credentials"],
           command: "status",
-          body: { id },
+          body: { id, ...(options ?? {}) },
         });
       }
     },

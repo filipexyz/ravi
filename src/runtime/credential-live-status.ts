@@ -275,6 +275,18 @@ export function mapClaudeUsage(
       retryAfterMs,
     );
   }
+  if (response.status === 403 && claudeErrorCode(response.body) === "oauth_scope_insufficient") {
+    // Long-lived tokens from `claude setup-token` carry only the inference scope;
+    // the usage endpoint needs the profile scope. Not a broken token: the account
+    // simply cannot be read this way, so the pool's last reset time is all we have.
+    return errorStatus(
+      credential,
+      checkedAt,
+      "unsupported",
+      "this token only allows inference and cannot read account usage; the pool's last recorded reset is the only source",
+      false,
+    );
+  }
   if (response.status === 401 || response.status === 403) {
     return errorStatus(credential, checkedAt, "provider_auth_rejected", "the provider rejected the token", false);
   }
@@ -309,6 +321,11 @@ export function mapClaudeUsage(
   };
 }
 
+function claudeErrorCode(body: unknown): string | null {
+  const error = asRecord(asRecord(body)?.error);
+  return asString(asRecord(error?.details)?.error_code);
+}
+
 async function fetchClaudeUsageFromApi(input: { token: string; timeoutMs: number }): Promise<ProviderHttpResult> {
   const response = await fetch(CLAUDE_USAGE_URL, {
     headers: {
@@ -322,6 +339,7 @@ async function fetchClaudeUsageFromApi(input: { token: string; timeoutMs: number
   try {
     body = await response.json();
   } catch {
+    // no-cause: a non-JSON body is reported through the HTTP status that mapClaudeUsage turns into an error state.
     body = null;
   }
   return { status: response.status, body, retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : null };
@@ -342,6 +360,7 @@ async function readCodexAccountFromAppServer(input: {
     try {
       message = asRecord(JSON.parse(line));
     } catch {
+      // no-cause: the app-server also prints non-JSON log lines; skipping one is not an error.
       return;
     }
     const id = typeof message?.id === "number" ? message.id : null;

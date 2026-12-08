@@ -20722,6 +20722,7 @@ export type RuntimeCredentialsSelectReturn = {
 /** Input shape for `runtime.credentials.status`. */
 export type RuntimeCredentialsStatusInput = {
   id?: string;
+  live?: boolean;
 };
 
 /** Return shape for `runtime.credentials.status`. */
@@ -20729,6 +20730,37 @@ export type RuntimeCredentialsStatusReturn = {
   credential?: Record<string, unknown>;
   credentials?: Array<Record<string, unknown>>;
   health?: (Record<string, unknown>) | null;
+  live?: Array<{
+    account: ({
+      email: string | null;
+      type: string | null;
+    }) | null;
+    checkedAt: number;
+    credentialId: string;
+    credits: ({
+      balance: string | null;
+      hasCredits: boolean;
+      unlimited: boolean;
+    }) | null;
+    error: ({
+      code: "unsupported" | "secret_unavailable" | "provider_rate_limited" | "provider_auth_rejected" | "provider_error" | "timeout";
+      message: string;
+      retryAfterMs: number | null;
+      retryable: boolean;
+    }) | null;
+    label: string;
+    limitReached: string | null;
+    plan: string | null;
+    provider: string;
+    source: "provider-live";
+    usageAllowed: boolean | null;
+    windows: Array<{
+      name: string;
+      resetAt: number | null;
+      usedPercent: number | null;
+      windowMinutes: number | null;
+    }>;
+  }>;
   pagination?: {
     hasMore: boolean;
     limit: number;
