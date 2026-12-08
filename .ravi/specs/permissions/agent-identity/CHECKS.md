@@ -63,9 +63,11 @@
 - In Codex, a confined person's turn MUST have `view_image` and every feature
   of `CONFINED_CODEX_FEATURES_OFF` off (goals included), MUST be refused when
   the running Codex has a feature outside the review or its list cannot be
-  read, MUST start a fresh thread (never `thread/resume`), and its thread MUST
+  read in full, MUST start a fresh thread (never `thread/resume`), and its thread MUST
   NOT become the session's thread to resume nor be reopened by a turn of other
-  power (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
+  power; it MUST NOT fork, and in a forked session its terminal, completed or
+  failed, MUST NOT report the parent's thread (or any) as the session's
+  (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
   in the agent's own sandbox,
   `approvalPolicy: untrusted`, whatever sandbox the agent picks
   (`codex-provider.test.ts`).

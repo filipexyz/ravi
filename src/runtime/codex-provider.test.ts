@@ -1201,7 +1201,11 @@ rl.on("line", (line) => {
   }, 20_000);
 
   /** How the fake app-server answers `experimentalFeature/list`, and which turns (1-based, across respawns) fail. */
-  type SandboxServerOptions = { features?: "reviewed" | "unknown" | "empty" | "error" | "paged"; failTurns?: number[] };
+  type SandboxServerOptions = {
+    features?: "reviewed" | "unknown" | "empty" | "error" | "paged" | "endless";
+    failTurns?: number[];
+    interruptTurns?: number[];
+  };
   const writeSandboxRecordingServer = (
     cwd: string,
     requestsPath: string,
@@ -1233,6 +1237,7 @@ rl.on("line", (line) => {
     if (mode === "error") { send({ id: message.id, error: { code: -32601, message: "method not found" } }); return; }
     if (mode === "empty") { send({ id: message.id, result: { data: [], nextCursor: null } }); return; }
     if (mode === "unknown") { send({ id: message.id, result: { data: [...reviewed, ...unknown], nextCursor: null } }); return; }
+    if (mode === "endless") { send({ id: message.id, result: { data: reviewed, nextCursor: "page_" + recorded("experimentalFeature/list") } }); return; }
     if (mode === "paged") {
       send({ id: message.id, result: message.params.cursor ? { data: unknown, nextCursor: null } : { data: reviewed, nextCursor: "page_2" } });
       return;
@@ -1266,6 +1271,7 @@ rl.on("line", (line) => {
     send({ id: message.id, result: { turn } });
     send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: thread, turn } });
     const failed = (options.failTurns ?? []).includes(recorded("turn/start"));
+    const interrupted = (options.interruptTurns ?? []).includes(recorded("turn/start"));
     send({
       jsonrpc: "2.0",
       method: "turn/completed",
@@ -1273,7 +1279,9 @@ rl.on("line", (line) => {
         threadId: thread,
         turn: failed
           ? { id: turn.id, status: "failed", error: { message: "provider overloaded" } }
-          : { id: turn.id, status: "completed" },
+          : interrupted
+            ? { id: turn.id, status: "interrupted" }
+            : { id: turn.id, status: "completed" },
       },
     });
   }
@@ -1413,6 +1421,8 @@ rl.on("line", (line) => {
     ["paged", "brand_new_agent_tool"],
     ["empty", "não foi possível ler"],
     ["error", "não foi possível ler"],
+    // Still unfinished after the last page the check reads: an incomplete list is one that could not be read.
+    ["endless", "não foi possível ler"],
   ] as const) {
     it(`refuses a confined turn on a Codex whose features are not all reviewed (${features}), before any thread opens`, async () => {
       const requests = await runSandboxTurns([true], "main", { features });
@@ -1423,9 +1433,9 @@ rl.on("line", (line) => {
       expect(
         requests.filter((request) => request.method.startsWith("thread/") || request.method === "turn/start"),
       ).toEqual([]);
-      if (features === "paged") {
-        expect(requests.filter((request) => request.method === "experimentalFeature/list")).toHaveLength(2);
-      }
+      const listed = requests.filter((request) => request.method === "experimentalFeature/list");
+      if (features === "paged") expect(listed).toHaveLength(2);
+      if (features === "endless") expect(listed).toHaveLength(50);
     }, 30_000);
   }
 
@@ -1436,9 +1446,40 @@ rl.on("line", (line) => {
       ["thread/start", null],
       ["thread/fork", "parent_thread"],
     ]);
-    // The forked session gets a thread of its own, never the parent's.
-    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete");
-    expect((completed[1] as { providerSessionId?: string }).providerSessionId).toBe("fork_1");
+    // The forked session gets a thread of its own, never the parent's. While the fork waits, the confined turn
+    // reports no thread at all: the host persists what a terminal reports, and a parent's id stored as the session's
+    // would make the next stream resume the parent's thread instead of forking (runtime-session-continuity).
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete") as Array<{
+      providerSessionId?: string;
+      session?: unknown;
+    }>;
+    expect(completed[0]?.providerSessionId).toBeUndefined();
+    expect(completed[0]?.session).toBeUndefined();
+    expect(completed[1]?.providerSessionId).toBe("fork_1");
+  }, 30_000);
+
+  it("a forked session's confined turns, completed or failed, never report the parent's thread as the session's", async () => {
+    await runSandboxTurns([true, true], "main", { forkFrom: "parent_thread", failTurns: [2] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.complete" || event.type === "turn.failed",
+    ) as Array<{ type: string; providerSessionId?: string; session?: unknown }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null, event.session ?? null])).toEqual([
+      ["turn.complete", null, null],
+      ["turn.failed", null, null],
+    ]);
+  }, 30_000);
+
+  it("a turn of other power after a confined one goes back to the last unmarked thread, even an interrupted one's", async () => {
+    // The unmarked first turn opens thread_1 and is interrupted (no terminal names its thread); the confined turn
+    // opens its own; the next unmarked turn resumes thread_1, never the confined thread nor a new one.
+    const requests = await runSandboxTurns([false, true, false], "main", { interruptTurns: [1] });
+    expect(lastSandboxEvents.filter((event) => event.type === "turn.interrupted")).toHaveLength(1);
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/start", null],
+      ["thread/start", null],
+      ["thread/resume", "thread_1"],
+    ]);
   }, 30_000);
 
   it("a confined turn that fails is not kept as the session's thread either", async () => {
