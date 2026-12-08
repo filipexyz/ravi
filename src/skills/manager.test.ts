@@ -165,6 +165,14 @@ describe("skills manager", () => {
     ]);
   });
 
+  it("refuses a git source that git would read as an option, before any clone", () => {
+    for (const input of ["--upload-pack=true", "-c core.fsmonitor=true", "--config=x@main"]) {
+      const error = captureError(() => resolveSkillSource(input));
+      expect(error).toBeInstanceOf(SkillSourceError);
+      expect(error).toMatchObject({ code: "SKILL_SOURCE_INVALID", publicMessage: "Invalid git skill source." });
+    }
+  });
+
   it("raises typed, path-free errors for source and selection failures", () => {
     const root = createTempRoot();
     const missing = join(root, "SENTINEL_MISSING_DIR");
