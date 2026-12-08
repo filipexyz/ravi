@@ -94,20 +94,25 @@ export function formatDuration(seconds?: number | null): string {
   return `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
+/** One pass, so `&amp;lt;` stays the literal text `&lt;` instead of being decoded twice. */
 function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
+  const entities: Record<string, string> = {
+    "&amp;": "&",
+    "&lt;": "<",
+    "&gt;": ">",
+    "&quot;": '"',
+    "&#39;": "'",
+    "&nbsp;": " ",
+  };
+  return text.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (entity) => entities[entity] ?? entity);
 }
 
+/**
+ * Cue markup (`<c>`, `<00:00:01.000>`) is removed before entities are decoded:
+ * a `<` that the cue escaped as `&lt;` is text, not markup, and stays.
+ */
 function cleanVttText(line: string): string {
-  return decodeHtmlEntities(line)
-    .replace(/<\d{2}:\d{2}:\d{2}\.\d{3}>/g, "")
-    .replace(/<[^>]+>/g, "")
+  return decodeHtmlEntities(line.replace(/<[^>]*>/g, ""))
     .replace(/\s+/g, " ")
     .trim();
 }

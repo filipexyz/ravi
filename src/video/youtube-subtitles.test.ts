@@ -20,6 +20,22 @@ ao Ravi
     expect(parseVttTranscript(vtt)).toBe("Olá & bem-vindo\nao Ravi");
   });
 
+  it("keeps escaped text as text and decodes each entity once", () => {
+    const vtt = `WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+<c>use &lt;b&gt; para negrito</c>
+
+00:00:02.000 --> 00:00:04.000
+escreva &amp;lt; literal
+
+00:00:04.000 --> 00:00:06.000
+a &lt;&lt;script&gt;script&gt; b
+`;
+
+    expect(parseVttTranscript(vtt)).toBe("use <b> para negrito\nescreva &lt; literal\na <<script>script> b");
+  });
+
   it("selects subtitles by preferred language before falling back to prefixes", () => {
     expect(
       selectSubtitleLanguage({
