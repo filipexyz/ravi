@@ -7,7 +7,17 @@ import {
   type SDKAssistantMessageError,
   type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -135,6 +145,7 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
         },
         systemPrompt: {
           mode: "append",
+          readsProjectInstructions: (env) => claudeCodeReadsProjectInstructionsHere(env),
         },
         terminalEvents: {
           guarantee: "adapter",
@@ -698,6 +709,82 @@ export function resolveClaudeCodeExecutable(env: Record<string, string | undefin
   }
 
   return resolveExecutableFromPath("claude", env);
+}
+
+/**
+ * Native Claude Code package versions whose loading of `CLAUDE.md` (the Ravi bridge importing AGENTS.md) was proved on
+ * the effective prompt: main call and subagents got the file once (05/12, research/2026-12-05-c1-prova-prompt-efetivo.md
+ * in the main workspace). Another version, or an executable chosen by env or found on PATH, is not proof: Ravi keeps
+ * its own copy. Add a version here only after repeating that capture on it.
+ */
+export const CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS: ReadonlySet<string> = new Set(["0.3.323"]);
+
+/**
+ * The `CLAUDE*` variables proved, on the package versions above, to leave the loading of the project's instruction
+ * file as it is (07/12: effective prompt captured with each one set, CLAUDE_CONFIG_DIR naming a settings file that
+ * excludes AGENTS.md). Claude Code reads hundreds of `CLAUDE_CODE_*` switches and some turn that loading off
+ * (`CLAUDE_CODE_SIMPLE` and `CLAUDE_CODE_SAFE_MODE` did: zero copies), so any other one is no proof and Ravi keeps
+ * its copy. These are the ones Ravi itself sets (file mentions off, agent teams, `CLAUDECODE` cleared by
+ * `prepareSession`), the daemon carries, or a credential brings (OAuth token, profile directory), so a credential
+ * rotated between turns cannot switch the reading off either. A name maps to the values proved, or `"any"` when the
+ * capture varied it; `CLAUDECODE` was proved only empty, as `prepareSession` sends it.
+ */
+export const CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS: ReadonlyMap<string, "any" | readonly string[]> = new Map<
+  string,
+  "any" | readonly string[]
+>([
+  ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "any"],
+  ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "any"],
+  ["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "any"],
+  ["CLAUDE_CODE_OAUTH_TOKEN", "any"],
+  ["CLAUDE_AGENT_SDK_VERSION", "any"],
+  ["CLAUDE_CONFIG_DIR", "any"],
+  ["CLAUDECODE", [""]],
+]);
+
+/**
+ * Whether a query started with this environment runs a Claude Code proved to load the project's instruction file
+ * (see above): the proved native package, no executable chosen by env, and no `CLAUDE*` variable outside the proved
+ * set. `env` is the request's environment, the one Claude Code gets, not the daemon's.
+ */
+export function claudeCodeReadsProjectInstructionsHere(
+  env: Readonly<Record<string, string | undefined>>,
+  nativePackageVersion: string | null = resolveNativeClaudeCodePackageVersion() ?? null,
+): boolean {
+  if (CLAUDE_CODE_EXECUTABLE_ENV_KEYS.some((key) => env[key]?.trim())) return false;
+  const queryEnv = applyClaudeRequiredPromptEnv({ ...env });
+  for (const [key, value] of Object.entries(queryEnv)) {
+    if (value === undefined || !key.startsWith("CLAUDE")) continue;
+    const proved = CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS.get(key);
+    if (proved === undefined || (proved !== "any" && !proved.includes(value))) return false;
+  }
+  return (
+    nativePackageVersion !== null && CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS.has(nativePackageVersion)
+  );
+}
+
+let nativePackageVersionMemo: { version: string | undefined } | undefined;
+
+/** The version of the native package whose executable {@link resolveNativeClaudeCodeExecutable} picks. */
+function resolveNativeClaudeCodePackageVersion(): string | undefined {
+  if (nativePackageVersionMemo) return nativePackageVersionMemo.version;
+  const executableName = process.platform === "win32" ? "claude.exe" : "claude";
+  let version: string | undefined;
+  for (const packageName of getNativePackagePreference()) {
+    try {
+      const candidate = nodeRequire.resolve(`${packageName}/${executableName}`);
+      if (!ensureExecutable(candidate)) continue;
+      const manifest = JSON.parse(readFileSync(nodeRequire.resolve(`${packageName}/package.json`), "utf8")) as {
+        version?: unknown;
+      };
+      version = typeof manifest.version === "string" ? manifest.version : undefined;
+      break;
+    } catch {
+      // no-cause: optional native packages are platform dependent; no version means no proof.
+    }
+  }
+  nativePackageVersionMemo = { version };
+  return version;
 }
 
 function resolveNativeClaudeCodeExecutable(): string | undefined {

@@ -6398,6 +6398,14 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "prune", body: requestBody, as: SessionsPruneReturn.self)
   }
 
+  public func queue(_ session: String? = nil) async throws -> SessionsQueueReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let session {
+      requestBody["session"] = try RaviJSON.fromEncodable(session)
+    }
+    return try await transport.call(groupSegments: ["sessions"], command: "queue", body: requestBody, as: SessionsQueueReturn.self)
+  }
+
   public func read(_ nameOrKey: String? = nil, _ options: SessionsReadOptions = .init()) async throws -> SessionsReadReturn {
     var requestBody: [String: RaviJSON] = [:]
     if let nameOrKey {
