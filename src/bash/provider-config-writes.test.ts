@@ -8,6 +8,7 @@ import {
   fileWriteToolTargets,
   isHardlinkedFile,
   isProviderConfigPath,
+  ensureSessionScratchDir,
   providerConfigWriteDenial,
   sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
@@ -374,7 +375,41 @@ describe("file writes for a person held below the agent's break-glass", () => {
     expect(deniedFor(join(workspace, "escape", "payload.sh"))).toContain("writes only in");
   });
 
+  it("the scratch directory's own guards: no link or hardlink in it reaches elsewhere, and it must be private", () => {
+    rmSync(sessionTemp!, { recursive: true, force: true });
+    const scratch = ensureSessionScratchDir("agent:full-agent:dm:person")!;
+    expect(scratch).toBe(sessionTemp!);
+    writeFileSync(join(workspace, "AGENTS.md"), "# instructions\n");
+    // A hardlink in the scratch directory is the workspace file under another name.
+    linkSync(join(workspace, "AGENTS.md"), join(scratch, "hard.md"));
+    expect(deniedFor(join(scratch, "hard.md"))).toContain("writes only in");
+    // A link in the scratch directory that points into the workspace, to a file or to a folder.
+    symlinkSync(join(workspace, "AGENTS.md"), join(scratch, "soft.md"));
+    expect(deniedFor(join(scratch, "soft.md"))).toContain("writes only in");
+    symlinkSync(workspace, join(scratch, "ws"));
+    expect(deniedFor(join(scratch, "ws", "notes.md"))).toContain("writes only in");
+    // A scratch directory that is not private is no scratch directory; ensuring it makes it private again.
+    chmodSync(scratch, 0o755);
+    expect(deniedFor(join(scratch, "ok.md"))).toContain("writes only in");
+    expect(ensureSessionScratchDir("agent:full-agent:dm:person")).toBe(scratch);
+    expect(deniedFor(join(scratch, "ok.md"))).toBeUndefined();
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  it("a scratch path taken by a file or a link is no scratch directory", () => {
+    const key = "agent:full-agent:dm:taken";
+    const taken = sessionTempRoot(key)!;
+    rmSync(taken, { recursive: true, force: true });
+    writeFileSync(taken, "x");
+    expect(ensureSessionScratchDir(key)).toBeNull();
+    rmSync(taken, { force: true });
+    symlinkSync(workspace, taken);
+    expect(ensureSessionScratchDir(key)).toBeNull();
+    rmSync(taken, { force: true });
+  });
+
   it("allows only the session's scratch directory: not the workspace, not the shared temp directory", () => {
+    ensureSessionScratchDir("agent:full-agent:dm:person");
     expect(deniedFor(join(sessionTemp!, "scratch.txt"))).toBeUndefined();
     expect(deniedFor(join(sessionTemp!, "report", "out.md"))).toBeUndefined();
     // Later turns read files of the workspace (instructions, rules, the heartbeat list, anything the agent reads).

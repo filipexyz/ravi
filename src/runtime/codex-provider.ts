@@ -1,4 +1,5 @@
 import { filterAgentRuntimeBaseEnv } from "./agent-env-policy.js";
+import { CONFINED_CODEX_FEATURES_OFF } from "./codex-confined-features.js";
 import type { RuntimeGoal, RuntimeGoalStatus } from "./types.js";
 import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
 import { basename, dirname, join, resolve } from "node:path";
@@ -301,13 +302,16 @@ export function resolveCodexTurnSecurity(
  * Codex tools that read files without asking the host, switched off for a person confined to the session workspace
  * (the held mark the daemon sets for a person held below the agent, or narrowed to chat grants without break-glass),
  * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read, and
- * native subagents run apart from the turn.
+ * the native features that outlive the turn (goals, memories, subagents, plugins, automations...) are off.
  */
 export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
-  // Native subagents (`multi_agent`) run apart from the turn and skip the host's tool checks: off, like Claude's Agent.
-  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1"
-    ? { "tools.view_image": false, "features.multi_agent": false }
-    : {};
+  if (env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return {};
+  // Every native feature that outlives the turn or acts outside the host's checks is off: goals, memories, subagents,
+  // plugins, apps, automations, browser and computer use... (`CONFINED_CODEX_FEATURES_OFF`).
+  return {
+    "tools.view_image": false,
+    ...Object.fromEntries(CONFINED_CODEX_FEATURES_OFF.map((feature) => [`features.${feature}`, false])),
+  };
 }
 
 /**

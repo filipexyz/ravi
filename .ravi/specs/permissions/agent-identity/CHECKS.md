@@ -60,8 +60,10 @@
 - A glob that climbs with `..` after a wildcard MUST read as the root, and
   written or searched text (`content`, `newText`, `data`, `body`...) MUST
   NOT be read as a path (`confined-tool.test.ts`).
-- In Codex, a confined person's turn MUST have `view_image` and
-  `features.multi_agent` off and, in the agent's own sandbox,
+- In Codex, a confined person's turn MUST have `view_image` and every feature
+  of `CONFINED_CODEX_FEATURES_OFF` off (goals included), every feature of the
+  installed Codex MUST be classified (`codex-confined-features.test.ts`), and,
+  in the agent's own sandbox,
   `approvalPolicy: untrusted`, whatever sandbox the agent picks
   (`codex-provider.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
@@ -114,9 +116,10 @@
 - An app command resolving to anything but Ravi MUST be refused in a turn
   that withholds `execute:executable:*` (`turn-executable.test.ts`); observer
   rules written from such a turn MUST be refused (`automation-store-guard.test.ts`).
-- A limited person's file write outside the session workspace and temp
-  (`~/.ravi/.env`, installed bundle, `~/.zshrc`, LaunchAgents, a symlink
-  escaping the workspace) MUST be refused (`provider-config-writes.test.ts`).
+- A limited person's file write anywhere but the session's scratch directory
+  (the workspace, `~/.ravi/.env`, installed bundle, `~/.zshrc`, LaunchAgents,
+  a link or hardlink in the scratch directory that points elsewhere, a scratch
+  directory that is not private) MUST be refused (`provider-config-writes.test.ts`).
 - With the session workspace set to the Ravi state dir or `~/.ravi`, a limited
   person's write to `.env` MUST still be refused (`provider-config-writes.test.ts`);
   moving an agent's `cwd` or creating an agent in a limited turn MUST be refused,
@@ -134,8 +137,9 @@
   other stored change is refused (`automation-store-guard.test.ts`,
   `observation-plane.test.ts`).
 - A limited person's CLI write boundary MUST be the authenticated session's
-  workspace (`expandHome(session.agentCwd)` from the context's `sessionKey`),
-  never the cwd the caller declares; a context with no session keeps only temp
-  writable (`caller-cwd.test.ts`). A leading `~` in a CLI path MUST be read as
+  workspace for reads (`expandHome(session.agentCwd)` from the context's
+  `sessionKey`) and the session's scratch directory for writes, never the cwd
+  the caller declares; a context with no session has nowhere writable
+  (`caller-cwd.test.ts`). A leading `~` in a CLI path MUST be read as
   the home directory before the check, so the path handed to a worker is the
   one checked.

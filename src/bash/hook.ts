@@ -41,6 +41,7 @@ import {
   confinedShellDenial,
   confinedToolDenial,
   fileWriteToolTargets,
+  isFileWriteTool,
   providerConfigWriteDenial,
   sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
@@ -1556,14 +1557,27 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       };
     }
 
-    const configWriteDenial = providerConfigWriteDenial({
-      can: (permission, objectType, objectId) => canWithBashContext(bashContext, permission, objectType, objectId),
-      agentId,
-      targets: fileWriteToolTargets(toolName, input.tool_input),
-      cwd: input.cwd,
-      confined: confinedToSessionWorkspace(bashContext),
-      sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
-    });
+    const writeTargets = fileWriteToolTargets(toolName, input.tool_input);
+    const confinedWriter = confinedToSessionWorkspace(bashContext);
+    const can = (permission: string, objectType: string, objectId: string) =>
+      canWithBashContext(bashContext, permission, objectType, objectId);
+    // A write whose path the input does not name cannot be checked: refused for a confined person, as in the runtime
+    // host services.
+    const configWriteDenial =
+      confinedWriter &&
+      writeTargets.length === 0 &&
+      isFileWriteTool(toolName) &&
+      !can("execute", "executable", "*") &&
+      !can("admin", "system", "*")
+        ? `Permission denied: agent:${agentId} cannot write a file whose path the tool call does not name for the person who asked`
+        : providerConfigWriteDenial({
+            can,
+            agentId,
+            targets: writeTargets,
+            cwd: input.cwd,
+            confined: confinedWriter,
+            sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
+          });
     if (configWriteDenial) {
       log.warn("Tool blocked: provider settings write", { agentId, tool: toolName });
       emitPermissionDeniedAudit({

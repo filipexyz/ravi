@@ -10,7 +10,7 @@ import { RulesCommands } from "./commands/rules.js";
 import { WidgetsCommands } from "./commands/widgets.js";
 import { runWithContext, type ToolContext } from "./context.js";
 import { CHAT_GRANTS_AUTHORIZATION_MODE } from "../permissions/source/hold.js";
-import { sessionTempRoot } from "../permissions/provider-config-paths.js";
+import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
 
 describe("parseCallerCwd", () => {
   it("accepts absolute paths and ignores missing values", () => {
@@ -95,7 +95,7 @@ describe("resolveCallerPath file authority", () => {
       };
       // A confined person writes only in the session's scratch directory: no file of the workspace.
       expect(() => runWithContext(limited(workspace), () => resolveCallerPath("notes.md", "write"))).toThrow(denied);
-      const ownTemp = join(sessionTempRoot("agent:reporter:limited")!, "draft.md");
+      const ownTemp = join(ensureSessionScratchDir("agent:reporter:limited")!, "draft.md");
       expect(runWithContext(limited(workspace), () => resolveCallerPath(ownTemp, "write"))).toBe(ownTemp);
       expect(() =>
         runWithContext(limited(workspace), () => resolveCallerPath(join(tmpdir(), "shared-draft.md"), "write")),

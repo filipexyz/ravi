@@ -7,7 +7,7 @@ import { dbCreateAgent, dbUpdateAgent, type ContextRecord } from "../router/rout
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createRuntimeContext } from "./context-registry.js";
 import { createRuntimeHostServices } from "./host-services.js";
-import { sessionTempRoot } from "../permissions/provider-config-paths.js";
+import { ensureSessionScratchDir, sessionTempRoot } from "../permissions/provider-config-paths.js";
 
 /**
  * The file tools of Codex, Pi and Grok go through `authorizeToolUse` of the runtime host services: for a person
@@ -35,6 +35,8 @@ beforeEach(async () => {
   dbCreateAgent({ id: agentId, cwd: workspace });
   dbUpdateAgent(agentId, { defaults: { runtimePermissions: { profile: "full-access" } } });
   getOrCreateSession(SESSION_KEY, agentId, workspace, { name: "confined-files" });
+  // The runtime creates it when a confined turn starts.
+  ensureSessionScratchDir(SESSION_KEY);
 });
 
 afterEach(async () => {

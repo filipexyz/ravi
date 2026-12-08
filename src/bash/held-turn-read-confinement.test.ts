@@ -10,6 +10,7 @@ import { USER_OVERLAY_AUTHORIZATION_MODE } from "../permissions/contact-policy-p
 import {
   fileReadToolTargets,
   isFileReadTool,
+  ensureSessionScratchDir,
   providerFileReadDenial,
   sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
@@ -318,7 +319,9 @@ describe("a person's turn has no shell", () => {
 
 const CONFINED_SESSION_KEY = "agent:probe-agent:dm:c-person";
 
-describe("a confined person's file tools write only in the session workspace", () => {
+describe("a confined person's file tools write only in the session's scratch directory", () => {
+  // The runtime creates it when a confined turn starts (`runtime-request-context`).
+  beforeAll(() => ensureSessionScratchDir(CONFINED_SESSION_KEY));
   // Outside the temp roots (writes may use the shared temp directory); nothing is created: the hook only decides.
   const outsideWrite = () => join(homedir(), "ravi-confined-write-probe-not-created", "x.txt");
   async function writeDecision(metadata: Record<string, unknown>, filePath: string) {
@@ -420,6 +423,15 @@ describe("a confined person's file tools write only in the session workspace", (
           "deny",
         );
       }
+    }
+  });
+
+  test("a confined person's write whose path the tool call does not name is refused", async () => {
+    for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
+      expect(await toolDecision(metadata, "Write", { content: "x" })).toBe("deny");
+      expect(await toolDecision(metadata, "Write", { filename: join(workspace, "AGENTS.md"), content: "x" })).toBe(
+        "deny",
+      );
     }
   });
 

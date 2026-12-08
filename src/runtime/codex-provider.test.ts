@@ -1309,11 +1309,13 @@ rl.on("line", (line) => {
     const turnStarts = requests.filter((request) => request.method === "turn/start");
     expect(threadOpens.map((request) => request.params.sandbox)).toEqual(["danger-full-access", "danger-full-access"]);
     expect(threadOpens.map((request) => request.params.config?.["tools.view_image"] ?? null)).toEqual([null, false]);
-    // Native subagents run apart from the turn: off for the confined person.
-    expect(threadOpens.map((request) => request.params.config?.["features.multi_agent"] ?? null)).toEqual([
-      null,
-      false,
-    ]);
+    // Native features that outlive the turn (goals, subagents...) are off for the confined person.
+    for (const feature of ["multi_agent", "goals"]) {
+      expect(threadOpens.map((request) => request.params.config?.[`features.${feature}`] ?? null)).toEqual([
+        null,
+        false,
+      ]);
+    }
     // In the agent's own sandbox every apply_patch and command of the confined turn asks the host first.
     expect(threadOpens.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
     expect(turnStarts.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
@@ -4590,10 +4592,21 @@ describe("Codex thread security (Knowledge parity)", () => {
 
   it("switches view_image off for a confined person whatever sandbox the agent picks", () => {
     // view_image opens any path the agent's user can read without asking the host.
-    expect(confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" })).toEqual({
-      "tools.view_image": false,
-      "features.multi_agent": false,
-    });
+    const confined = confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" });
+    expect(confined["tools.view_image"]).toBe(false);
+    for (const feature of [
+      "goals",
+      "memories",
+      "multi_agent",
+      "plugins",
+      "apps",
+      "in_app_local_automation",
+      "computer_use",
+    ]) {
+      expect(confined[`features.${feature}`], feature).toBe(false);
+    }
+    // The hooks Ravi itself relies on stay on.
+    expect(confined["features.hooks"]).toBeUndefined();
     expect(confinedCodexToolConfig({})).toEqual({});
     expect(confinedCodexToolConfig(undefined)).toEqual({});
   });

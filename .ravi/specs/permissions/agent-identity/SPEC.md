@@ -183,12 +183,12 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `execute:executable:*` cannot spawn anything but Ravi itself. Observer rules
   and task automation updates are guarded at the store too; pausing a session
   followup stays allowed, re-enabling it is guarded.
-- File writes for that person are an allowlist: the session workspace and
-  the temp directory, symlinks resolved; the workspace never counts when it is
-  the filesystem root or the home directory. Operator config the daemon turns
-  into code at boot (`~/.ravi/.env`, the installed bundle, shell rc, launch
-  agents) is refused without `execute:executable:*` or `admin:system:*`
-  (`providerConfigWriteDenial` with `restrictToWorkspace`).
+- File writes for that person are an allowlist of one place: the session's
+  scratch directory, symlinks and hardlinks resolved, never the workspace
+  (detailed below). Operator config the daemon turns into code at boot
+  (`~/.ravi/.env`, the installed bundle, shell rc, launch agents) is refused
+  without `execute:executable:*` or `admin:system:*`
+  (`providerConfigWriteDenial` with `confined`).
 - The workspace is configuration an agent can change, so it is not the only
   boundary: the Ravi state dir, `~/.bun`, launch agents, systemd and fish
   config and shell startup files are always refused for the limited person,
@@ -245,9 +245,14 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   host first; Codex's Bash hook refuses the rest. Codex's file-change
   approval names no path (`FileChangeRequestApprovalParams`), so the
   provider refuses a confined person's `apply_patch` outright
-  (`confinedCodexFileChangeDenial`): in Codex that person changes no file. `view_image` and native
-  subagents (`features.multi_agent`) are off for that person
-  (`confinedCodexToolConfig`). The refusal of an unknown name
+  (`confinedCodexFileChangeDenial`): in Codex that person changes no file. `view_image` and every native Codex feature that outlives the turn or acts
+  outside the host's checks are off for that person (`confinedCodexToolConfig`,
+  `CONFINED_CODEX_FEATURES_OFF`: goals, memories, subagents and agent
+  messages, plugins, apps, installed dependencies, local automations,
+  artifacts, browser and computer use, image generation, the guardian
+  reviewer), reviewed against the full feature list of Codex 0.174; where a
+  Codex binary is installed, a feature it adds later fails
+  `codex-confined-features.test.ts` until it is classified. The refusal of an unknown name
   (`confinedToolDenial`) means a provider that retries under another name
   gets the same answer. Paths are checked as written, whether or not they
   exist. The CLI's own file reads and writes use the same predicate.
@@ -265,6 +270,10 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
 - The limit is read from the capabilities as well as the metadata
   (`isActorBreakGlassLimitedContext`), so derived contexts that inherit the
   `deny_*` keep every guard.
+- Known residual risk: skills stay usable by a confined person (they are the
+  operator's, and that person writes no skill); a skill whose text runs shell
+  blocks when loaded would run them outside the Bash hook. No installed skill
+  does; a skill that needs one belongs behind break-glass.
 - Closed: a confined person no longer edits files of the agent's workspace
   (AGENTS.md, MEMORY.md, skills, HEARTBEAT.md, any other) that later turns
   read as instructions: their writes go only to the session's scratch

@@ -1495,12 +1495,13 @@ function buildRaviRuntimeEnv(options: {
   // Read by the provider in the daemon (never from the agent's process): a turn of a
   // person held below the agent runs without execution power the provider would grant.
   if (turnRunsBelowAgentExecution(runtimeContext)) raviEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] = "1";
-  // A confined person writes only in the session's scratch directory: it exists before the first write.
-  if (confinedToSessionWorkspace(runtimeContext)) ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
   // The owner acts with their own power, so the provider does not apply the agent profile's sandbox.
   else if (carriesOwnerAuthority(runtimeContext.metadata)) {
     raviEnv[RAVI_TURN_OWNER_AUTHORITY_ENV] = "1";
   }
+
+  // A confined person writes only in the session's scratch directory: it exists before the first write.
+  if (confinedToSessionWorkspace(runtimeContext)) ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
 
   Object.assign(raviEnv, buildTaskRuntimeEnv(sessionName, sessionCwd, prompt.taskBarrierTaskId));
   return raviEnv;

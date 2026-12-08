@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readlinkSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readlinkSync, type Stats, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { normalizeRuntimeBuiltinToolName } from "../cli/tool-registry.js";
@@ -221,7 +221,7 @@ export function isFileReadTool(toolName: string): boolean {
 
 const READ_PATH_KEYS = /(?:path|file|dir|directory|directories|folder|target|uri|location|root|cwd)(?:e?s)?$/i;
 const WRITE_PATH_KEYS =
-  /(?:path|file|dir|directory|directories|folder|target|uri|location|destination|source)(?:e?s)?$/i;
+  /(?:path|file|filename|name|dir|directory|directories|folder|target|uri|location|destination|source)(?:e?s)?$/i;
 /** Keys whose text is written into a file or matched against content: never a file the tool opens. */
 const WRITTEN_TEXT_KEYS = new Set([
   "content",
@@ -501,19 +501,43 @@ export function providerFileReadDenial(input: {
 }
 
 /**
- * The per-session temp directory a held turn may read: `<tmpdir>/ravi-session-<hash of the session key>`. The name is
- * derived from the authenticated session, never from anything the caller declares.
- */
-/**
- * Creates the session's scratch directory (private to the user) for a confined turn, so the one place that person may
- * write exists before their first write. Returns it, or null when the turn names no session.
+ * Creates the session's scratch directory for a confined turn, so the one place that person may write exists before
+ * their first write, and makes an existing one private again. Returns it when it is private to this process's user
+ * (`isPrivateScratchDir`), or null: a scratch directory that cannot be made private is not one, and writes to it are
+ * refused (the turn itself still runs).
  */
 export function ensureSessionScratchDir(sessionKey: string | undefined | null): string | null {
   const scratch = sessionTempRoot(sessionKey);
-  if (scratch) mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  return scratch;
+  if (!scratch) return null;
+  const existing = lstatOrNull(scratch);
+  try {
+    if (!existing) mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    else if (existing.isDirectory() && existing.uid === process.getuid?.()) chmodSync(scratch, 0o700);
+  } catch (error) {
+    // no-cause: a scratch directory that cannot be created is no scratch directory; the person's writes are refused.
+    void error;
+    return null;
+  }
+  return isPrivateScratchDir(scratch) ? scratch : null;
 }
 
+/** A directory (not a link) owned by this process's user, with no access for anyone else. */
+function isPrivateScratchDir(path: string): boolean {
+  const info = lstatOrNull(path);
+  if (!info?.isDirectory()) return false;
+  const uid = process.getuid?.();
+  return (uid === undefined || info.uid === uid) && (info.mode & 0o077) === 0;
+}
+
+function lstatOrNull(path: string): Stats | null {
+  return lstatSync(path, { throwIfNoEntry: false }) ?? null;
+}
+
+/**
+ * The per-session temp directory a held turn may read, and the scratch directory a confined person writes in:
+ * `<tmpdir>/ravi-session-<hash of the session key>`. The name is derived from the authenticated session, never from
+ * anything the caller declares.
+ */
 export function sessionTempRoot(sessionKey: string | undefined | null): string | null {
   if (!sessionKey) return null;
   const base = physicalPathForPermissionCheck(tmpdir());
@@ -602,7 +626,7 @@ export function isHardlinkedFile(path: string): boolean {
 
 /** The physical target is inside the session's scratch directory (symlinks followed; hardlinks and protected roots never). */
 function isSessionScratchPath(target: string, cwd?: string, scratch?: string | null): boolean {
-  if (!target || !scratch) return false;
+  if (!target || !scratch || !isPrivateScratchDir(scratch)) return false;
   const resolved = physicalPathForPermissionCheck(target.replace(/^~(?=\/|$)/, homedir()), cwd);
   if (!resolved) return false;
   const physical = canonicalCase(resolved);
