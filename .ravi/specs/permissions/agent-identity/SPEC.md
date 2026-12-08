@@ -255,7 +255,11 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   features (`experimentalFeature/list`): a feature outside the review, or a
   list that cannot be read, refuses the turn with a Portuguese sentence (fail
   closed), so an upgraded Codex never hands a confined person an unreviewed
-  tool. Codex keeps the native tools of the config a thread was opened with,
+  feature. The check is by feature name: a native tool Codex adds without a
+  feature switch, or a changed behavior of a kept feature, is not caught by
+  it (residual risk; the fresh thread and the confined config still apply). A
+  person narrowed to chat grants that include break-glass is not confined
+  anywhere (break-glass lifts every check), so Codex leaves them unmarked too. Codex keeps the native tools of the config a thread was opened with,
   so a confined turn never reopens a thread: it always starts a fresh one
   with the confined config, its thread is never kept as the session's thread
   to resume, and a later turn of other power goes back to the last thread

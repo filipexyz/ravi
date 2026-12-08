@@ -948,7 +948,9 @@ async function* normalizeCodexEvents(
         dynamicTools: undefined,
         handleRuntimeToolCall: undefined,
       });
-      forkFromSessionId = undefined;
+      // A confined turn never forks (it starts its own thread): the fork stays pending for the next turn of other power,
+      // so a session forked from another keeps its own thread instead of falling back to the parent's.
+      if (!isConfinedCodexTurn(input.env)) forkFromSessionId = undefined;
 
       state.activeTurn = turn;
 
@@ -1473,9 +1475,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let forcedKillTimer: ReturnType<typeof setTimeout> | null = null;
   let nextRequestId = 1;
   let currentThreadId: string | undefined;
-  // Whether the thread in use was opened by a confined turn, and the last thread opened without the mark.
+  // Whether the thread in use was opened by a confined turn.
   let currentThreadConfined = false;
-  let unconfinedThreadId: string | undefined;
 
   /** Refuses a confined turn on a Codex whose feature list this review does not cover (fail closed). */
   const assertConfinedCodexFeaturesReviewed = async (): Promise<void> => {
@@ -2808,11 +2809,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           const reusable = confined
             ? null
             : currentThreadConfined
-              ? (unconfinedThreadId ?? input.resume ?? null)
+              ? // The session's thread is never a confined one (`turn.complete`/`turn.failed` keep the last unmarked one).
+                (input.resume ?? null)
               : (currentThreadId ?? input.resume ?? null);
           await bootstrapThread(input, reusable, confined ? null : (input.forkFrom ?? null));
           currentThreadConfined = confined;
-          if (!confined) unconfinedThreadId = currentThreadId;
         }
       } finally {
         bootstrapPromise = null;

@@ -1200,7 +1200,13 @@ rl.on("line", (line) => {
     expect(requests.slice(1).map((request) => request.params.model)).toEqual([null, "gpt-5.4-mini", null, "gpt-5.5"]);
   }, 20_000);
 
-  const writeSandboxRecordingServer = (cwd: string, requestsPath: string): string => {
+  /** How the fake app-server answers `experimentalFeature/list`, and which turns (1-based, across respawns) fail. */
+  type SandboxServerOptions = { features?: "reviewed" | "unknown" | "empty" | "error" | "paged"; failTurns?: number[] };
+  const writeSandboxRecordingServer = (
+    cwd: string,
+    requestsPath: string,
+    options: SandboxServerOptions = {},
+  ): string => {
     const command = join(cwd, "fake-codex-app-server.mjs");
     writeFileSync(
       command,
@@ -1209,6 +1215,10 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const requestsPath = ${JSON.stringify(requestsPath)};
+const options = ${JSON.stringify(options)};
+const reviewed = ${REVIEWED_CODEX_FEATURES_JSON};
+const unknown = [{ name: "brand_new_agent_tool" }];
+const recorded = (method) => readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"' + method + '"')).length;
 const rl = createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 let turns = 0;
@@ -1219,7 +1229,21 @@ rl.on("line", (line) => {
   if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "experimentalFeature/list") {
     appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
-    process.stdout.write(JSON.stringify({ id: message.id, result: { data: ${REVIEWED_CODEX_FEATURES_JSON}, nextCursor: null } }) + "\\n");
+    const mode = options.features ?? "reviewed";
+    if (mode === "error") { send({ id: message.id, error: { code: -32601, message: "method not found" } }); return; }
+    if (mode === "empty") { send({ id: message.id, result: { data: [], nextCursor: null } }); return; }
+    if (mode === "unknown") { send({ id: message.id, result: { data: [...reviewed, ...unknown], nextCursor: null } }); return; }
+    if (mode === "paged") {
+      send({ id: message.id, result: message.params.cursor ? { data: unknown, nextCursor: null } : { data: reviewed, nextCursor: "page_2" } });
+      return;
+    }
+    send({ id: message.id, result: { data: reviewed, nextCursor: null } });
+    return;
+  }
+  if (message.id && message.method === "thread/fork") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    thread = "fork_" + recorded("thread/fork");
+    send({ id: message.id, result: { thread: { id: thread, turns: [] }, model: "gpt-5", modelProvider: "openai" } });
     return;
   }
   if (message.id && message.method === "initialize") {
@@ -1241,10 +1265,16 @@ rl.on("line", (line) => {
     const turn = { id: "turn_" + turns, status: "inProgress" };
     send({ id: message.id, result: { turn } });
     send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: thread, turn } });
+    const failed = (options.failTurns ?? []).includes(recorded("turn/start"));
     send({
       jsonrpc: "2.0",
       method: "turn/completed",
-      params: { threadId: thread, turn: { id: turn.id, status: "completed" } },
+      params: {
+        threadId: thread,
+        turn: failed
+          ? { id: turn.id, status: "failed", error: { message: "provider overloaded" } }
+          : { id: turn.id, status: "completed" },
+      },
     });
   }
 });
@@ -1255,10 +1285,16 @@ rl.on("line", (line) => {
   };
 
   let lastSandboxEvents: RuntimeEvent[] = [];
-  const runSandboxTurns = async (heldPerTurn: boolean[], agentId?: string) => {
+  let lastSandboxError: unknown;
+  const runSandboxTurns = async (
+    heldPerTurn: boolean[],
+    agentId?: string,
+    options: SandboxServerOptions & { forkFrom?: string } = {},
+  ) => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-sandbox-"));
     const requestsPath = join(cwd, "requests.jsonl");
-    const command = writeSandboxRecordingServer(cwd, requestsPath);
+    writeFileSync(requestsPath, "");
+    const command = writeSandboxRecordingServer(cwd, requestsPath, options);
     // The daemon refreshes this env object before each turn (runtime-request-context).
     const env: Record<string, string> = { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" };
     const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
@@ -1267,6 +1303,7 @@ rl.on("line", (line) => {
         cwd,
         env,
         ...(agentId ? { agentId } : {}),
+        ...(options.forkFrom ? { resume: options.forkFrom, forkSession: true } : {}),
         prompt: (async function* () {
           for (const [index, held] of heldPerTurn.entries()) {
             if (held) env.RAVI_TURN_HELD_BELOW_AGENT = "1";
@@ -1281,10 +1318,16 @@ rl.on("line", (line) => {
         })(),
       }),
     );
-    lastSandboxEvents = await collectEvents(session.events);
+    lastSandboxError = undefined;
+    try {
+      lastSandboxEvents = await collectEvents(session.events);
+    } catch (error) {
+      lastSandboxError = error;
+    }
     return readFileSync(requestsPath, "utf8")
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line));
   };
 
@@ -1364,6 +1407,47 @@ rl.on("line", (line) => {
       completed.map((event) => (event as { metadata?: { thread?: { id?: string } } }).metadata?.thread?.id),
     ).toEqual(["thread_1", "thread_2"]);
   }, 20_000);
+
+  for (const [features, expected] of [
+    ["unknown", "brand_new_agent_tool"],
+    ["paged", "brand_new_agent_tool"],
+    ["empty", "não foi possível ler"],
+    ["error", "não foi possível ler"],
+  ] as const) {
+    it(`refuses a confined turn on a Codex whose features are not all reviewed (${features}), before any thread opens`, async () => {
+      const requests = await runSandboxTurns([true], "main", { features });
+      const failure = String((lastSandboxError as Error | undefined)?.message ?? "");
+      expect(failure).toStartWith("Permissão negada");
+      expect(failure).toContain(expected);
+      // The turn is refused before any thread opens for it.
+      expect(
+        requests.filter((request) => request.method.startsWith("thread/") || request.method === "turn/start"),
+      ).toEqual([]);
+      if (features === "paged") {
+        expect(requests.filter((request) => request.method === "experimentalFeature/list")).toHaveLength(2);
+      }
+    }, 30_000);
+  }
+
+  it("a confined turn never forks; the fork waits for the next turn of other power", async () => {
+    const requests = await runSandboxTurns([true, false], "main", { forkFrom: "parent_thread" });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+    ]);
+    // The forked session gets a thread of its own, never the parent's.
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete");
+    expect((completed[1] as { providerSessionId?: string }).providerSessionId).toBe("fork_1");
+  }, 30_000);
+
+  it("a confined turn that fails is not kept as the session's thread either", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", { failTurns: [2] });
+    const failed = lastSandboxEvents.filter((event) => event.type === "turn.failed");
+    expect(failed.map((event) => (event as { providerSessionId?: string }).providerSessionId)).toEqual(["thread_1"]);
+    const resumed = requests.filter((request) => request.method === "thread/resume");
+    expect(resumed.map((request) => request.params.threadId)).toEqual(["thread_1"]);
+  }, 30_000);
 
   it("opens the thread read-only when its first turn is held below the agent", async () => {
     // The first request is the confined turn's check of the running Codex's features.
