@@ -23,6 +23,7 @@ import {
   type ShellOutputRedirect,
 } from "./parser.js";
 import { collectShellLevels, type ShellLevel } from "./shell-structure.js";
+import { matchRaviCall, raviMatchRefusal } from "./ravi-match-bound.js";
 import { checkExecutablePath, isInterpreterName, isShellName } from "./executable-path.js";
 import { logger } from "../utils/logger.js";
 import { getScopeContext } from "../permissions/scope.js";
@@ -170,10 +171,11 @@ interface HookCallbackMatcher {
  *      "ravi daemon restart ..." → "daemon_restart"
  *      "ravi agents list" → "agents_list"
  *
- * Returns null if not a ravi command or can't parse.
+ * Returns null if not a ravi command or can't parse. Throws on a line
+ * raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
 function extractRaviToolName(command: string): string | null {
-  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/);
+  const match = matchRaviCall(command, /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/);
   if (match) {
     return `${match[1]}_${match[2]}`;
   }
@@ -185,9 +187,11 @@ function extractRaviToolName(command: string): string | null {
  * e.g. "ravi sessions send main 'msg'" → "main"
  *      "ravi sessions list" → null
  *      "ravi sessions read my-session" → "my-session"
+ * Throws on a line raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
-function extractRaviTarget(command: string): string | null {
-  const match = command.match(
+export function extractRaviTarget(command: string): string | null {
+  const match = matchRaviCall(
+    command,
     /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
   );
   return match?.[1] ?? null;
@@ -1111,7 +1115,10 @@ const ANSWER_VALUE_OPTIONS = new Set(["--channel", "--to", "--barrier"]);
  * come before the target, with or without a value. Null when the line cannot be read.
  */
 function extractAnswerTarget(command: string): string | null {
-  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s);
+  const match = matchRaviCall(
+    command,
+    /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s,
+  );
   if (!match) return null;
   const tokens = match[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
   for (let index = 0; index < tokens.length; index++) {
@@ -1302,6 +1309,11 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       deniedCapabilities: execResult.deniedCapabilities,
     };
   }
+
+  // The expressions that read the ravi call backtrack; a line whose estimated work is too
+  // large is refused before they run, never read some other way (src/bash/ravi-match-bound.ts).
+  const raviRefusal = raviMatchRefusal(command);
+  if (raviRefusal) return unknownParseDenial(raviRefusal);
 
   const toolName = extractRaviToolName(command);
   const scopeResult = checkScopePermissionForContext(command, toolName, ctx);
