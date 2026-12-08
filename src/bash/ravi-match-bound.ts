@@ -155,7 +155,7 @@ export function raviMatchRefusal(line: string): string | null {
   }
   const cost = raviMatchCost(line);
   if (cost > RAVI_MATCH_COST_BUDGET) {
-    return "the line has too many blanks, `x=y` words or `;`/`&&` around its ravi call to read it in bounded time";
+    return "the line has too many blanks, `x=y` words or `;`/`&&` around its ravi call to read it in bounded time; split the command, or write long file content with the Write tool instead of a here-document";
   }
   return null;
 }
@@ -169,12 +169,14 @@ export class RaviMatchRefusedError extends Error {
 }
 
 /**
- * Run one of the hook's `ravi` expressions on `line`: no match without `ravi`,
- * a throw (which the hook turns into a refusal) when the line is refused.
+ * Whether the hook may run its `ravi` expressions on `line`: false without `ravi`
+ * (they cannot match it, and are not run), true when the line is within the
+ * bound, and a throw (which the hook turns into a refusal) when it is refused.
+ * The hook calls it right before each expression, which stays as it was.
  */
-export function matchRaviCall(line: string, expression: RegExp): RegExpMatchArray | null {
-  if (!line.includes("ravi")) return null;
+export function mayReadRaviCall(line: string): boolean {
+  if (!line.includes("ravi")) return false;
   const refusal = raviMatchRefusal(line);
   if (refusal) throw new RaviMatchRefusedError(refusal);
-  return line.match(expression);
+  return true;
 }

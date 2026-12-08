@@ -23,7 +23,7 @@ import {
   type ShellOutputRedirect,
 } from "./parser.js";
 import { collectShellLevels, type ShellLevel } from "./shell-structure.js";
-import { matchRaviCall, raviMatchRefusal } from "./ravi-match-bound.js";
+import { mayReadRaviCall, raviMatchRefusal } from "./ravi-match-bound.js";
 import { checkExecutablePath, isInterpreterName, isShellName } from "./executable-path.js";
 import { logger } from "../utils/logger.js";
 import { getScopeContext } from "../permissions/scope.js";
@@ -174,8 +174,9 @@ interface HookCallbackMatcher {
  * Returns null if not a ravi command or can't parse. Throws on a line
  * raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
-function extractRaviToolName(command: string): string | null {
-  const match = matchRaviCall(command, /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/);
+export function extractRaviToolName(command: string): string | null {
+  if (!mayReadRaviCall(command)) return null;
+  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/);
   if (match) {
     return `${match[1]}_${match[2]}`;
   }
@@ -190,8 +191,8 @@ function extractRaviToolName(command: string): string | null {
  * Throws on a line raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
 export function extractRaviTarget(command: string): string | null {
-  const match = matchRaviCall(
-    command,
+  if (!mayReadRaviCall(command)) return null;
+  const match = command.match(
     /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
   );
   return match?.[1] ?? null;
@@ -1113,12 +1114,11 @@ const ANSWER_VALUE_OPTIONS = new Set(["--channel", "--to", "--barrier"]);
 /**
  * The asker named by `ravi sessions answer`, read the way the CLI reads it: options may
  * come before the target, with or without a value. Null when the line cannot be read.
+ * Throws on a line raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
-function extractAnswerTarget(command: string): string | null {
-  const match = matchRaviCall(
-    command,
-    /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s,
-  );
+export function extractAnswerTarget(command: string): string | null {
+  if (!mayReadRaviCall(command)) return null;
+  const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s);
   if (!match) return null;
   const tokens = match[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
   for (let index = 0; index < tokens.length; index++) {

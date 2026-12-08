@@ -1,21 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { dbCreateAgent, dbUpdateAgent } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { evaluateBashPermission, extractRaviTarget } from "./hook.js";
+import { evaluateBashPermission, extractAnswerTarget, extractRaviTarget, extractRaviToolName } from "./hook.js";
 import {
-  matchRaviCall,
+  mayReadRaviCall,
   RAVI_MATCH_COST_BUDGET,
   RAVI_MATCH_MAX_LENGTH,
   raviMatchCost,
   raviMatchRefusal,
 } from "./ravi-match-bound.js";
 
-// The hook's expressions, copied as they are in src/bash/hook.ts. They backtrack:
-// only ever run here on lines raviMatchRefusal lets through.
-const TOOL = /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/;
-const TARGET =
-  /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/;
-const ANSWER = /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s;
+// The hook's expressions, read from data (no regular-expression literal of them lives in
+// the tests) and checked below to be the ones src/bash/hook.ts runs. They backtrack: only
+// ever run here on lines raviMatchRefusal lets through.
+type Expression = { source: string; flags: string };
+const EXPRESSIONS = JSON.parse(
+  readFileSync(new URL("./ravi-match-bound.expressions.json", import.meta.url), "utf8"),
+) as Record<"tool" | "target" | "answer", Expression>;
+const build = (expression: Expression): RegExp => new RegExp(expression.source, expression.flags);
+const TOOL = build(EXPRESSIONS.tool);
+const TARGET = build(EXPRESSIONS.target);
+const ANSWER = build(EXPRESSIONS.answer);
+
+/** The guard each hook extractor runs, then the expression, as the extractors do. */
+function guardedMatch(line: string, expression: RegExp): RegExpMatchArray | null {
+  return mayReadRaviCall(line) ? line.match(expression) : null;
+}
 
 /** Lines that must cost more than the budget; each took seconds or more before the bound. */
 const EXPLOSIVE = [
@@ -109,11 +120,22 @@ function generatedLines(count: number): string[] {
 }
 
 describe("bound on the ravi call expressions", () => {
+  it("tests the expressions src/bash/hook.ts runs", () => {
+    const hook = readFileSync(new URL("./hook.ts", import.meta.url), "utf8");
+    for (const expression of [EXPRESSIONS.tool, EXPRESSIONS.target, EXPRESSIONS.answer]) {
+      // `/source/flags`, written as a literal in the hook.
+      expect(hook).toContain(String(build(expression)));
+    }
+  });
+
   it("never refuses a line without ravi, and runs no expression on it", () => {
     for (const line of [`${"a==b ".repeat(40)}x`, " ".repeat(200_000), `${"/;".repeat(100_000)}x`]) {
       expect(raviMatchRefusal(line)).toBeNull();
+      expect(mayReadRaviCall(line)).toBe(false);
       const started = performance.now();
-      expect(matchRaviCall(line, TOOL)).toBeNull();
+      expect(extractRaviToolName(line)).toBeNull();
+      expect(extractRaviTarget(line)).toBeNull();
+      expect(extractAnswerTarget(line)).toBeNull();
       expect(performance.now() - started).toBeLessThan(50);
     }
   });
@@ -122,9 +144,32 @@ describe("bound on the ravi call expressions", () => {
     for (const line of EXPLOSIVE) {
       const started = performance.now();
       expect(raviMatchRefusal(line)).not.toBeNull();
-      expect(() => matchRaviCall(line, TOOL)).toThrow(/ravi call not read/);
+      expect(() => mayReadRaviCall(line)).toThrow(/ravi call not read/);
       expect(performance.now() - started).toBeLessThan(50);
     }
+  });
+
+  it("makes each hook extractor throw on a refused line, even where its expression would match at once", () => {
+    // Every assignment word before the call is read again from each blank: quadratic, refused.
+    // At position 0 the expressions match immediately, so an extractor that skipped the guard
+    // would return a reading here instead of throwing.
+    const line = `${"a=b ".repeat(10_000)}ravi sessions answer other asker 'ok'`;
+    expect(raviMatchRefusal(line)).not.toBeNull();
+    expect(line.match(TOOL)?.slice(1)).toEqual(["sessions", "answer"]);
+    const readers: Array<(command: string) => string | null> = [
+      extractRaviToolName,
+      extractRaviTarget,
+      extractAnswerTarget,
+    ];
+    for (const read of readers) {
+      const started = performance.now();
+      expect(() => read(line)).toThrow(/ravi call not read/);
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
+
+  it("refuses with a way out the agent can take", () => {
+    expect(raviMatchRefusal(EXPLOSIVE[0])).toContain("write long file content with the Write tool");
   });
 
   it("refuses lines longer than the limit", () => {
@@ -147,9 +192,9 @@ describe("bound on the ravi call expressions", () => {
     for (const line of lines) {
       if (raviMatchRefusal(line) !== null) continue;
       compared++;
-      expect(matchRaviCall(line, TOOL)).toEqual(line.match(TOOL));
-      expect(matchRaviCall(line, TARGET)).toEqual(line.match(TARGET));
-      expect(matchRaviCall(line, ANSWER)).toEqual(line.match(ANSWER));
+      expect(guardedMatch(line, TOOL)).toEqual(line.match(TOOL));
+      expect(guardedMatch(line, TARGET)).toEqual(line.match(TARGET));
+      expect(guardedMatch(line, ANSWER)).toEqual(line.match(ANSWER));
     }
     // Short lines are never refused: the whole corpus is compared.
     expect(compared).toBe(lines.length);
