@@ -15,6 +15,18 @@ mock.module("../context.js", () => ({
   },
 }));
 
+// Wrap the live reader to see what the command passes it; behavior stays the real one.
+const actualLiveStatusModule = await import("../../runtime/credential-live-status.js");
+const originalReadLiveStatuses = actualLiveStatusModule.readRuntimeCredentialLiveStatuses;
+const liveReadCalls: Array<{ count: number; deadlineAt: number | undefined }> = [];
+mock.module("../../runtime/credential-live-status.js", () => ({
+  ...actualLiveStatusModule,
+  readRuntimeCredentialLiveStatuses: (...args: Parameters<typeof originalReadLiveStatuses>) => {
+    liveReadCalls.push({ count: args[0].length, deadlineAt: args[1]?.deadlineAt });
+    return originalReadLiveStatuses(...args);
+  },
+}));
+
 const { RuntimeCredentialsCommands } = await import("./runtime-credentials.js");
 const { ContractError } = await import("../agent-contract.js");
 
@@ -151,6 +163,41 @@ describe("RuntimeCredentialsCommands", () => {
     expect(plain instanceof Promise).toBe(false);
     expect(Object.keys(plain).sort()).toEqual(["credential", "health"]);
   });
+  it("bounds usage: a probe budget, the gateway wait, and at most 500 credentials per call", async () => {
+    const { getCommandsMetadata } = await import("../decorators.js");
+    const usageMeta = getCommandsMetadata(RuntimeCredentialsCommands).find((item) => item.name === "usage");
+    expect(usageMeta?.remoteTimeoutMs).toBe(120_000);
+    const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
+    for (let i = 0; i < 501; i += 1) {
+      createRuntimeCredential({
+        runtimeProvider: "codex",
+        label: `Bound fixture ${i}`,
+        sourceKind: "env",
+        bindings: [
+          {
+            sourceKind: "env",
+            targetKind: "env",
+            targetName: "TEST_API_KEY",
+            secretRef: "env:TEST_API_KEY",
+            sensitive: true,
+            remoteForward: false,
+          },
+        ],
+      });
+    }
+    liveReadCalls.length = 0;
+    const before = Date.now();
+    const result = (await captureConsoleAsync(() => new RuntimeCredentialsCommands().usage(undefined, true)))
+      .result as { total: number; truncated: boolean; usage: unknown[] };
+    expect(result.total).toBe(501);
+    expect(result.truncated).toBe(true);
+    expect(result.usage).toHaveLength(500);
+    expect(liveReadCalls).toHaveLength(1);
+    expect(liveReadCalls[0].count).toBe(500);
+    const deadline = liveReadCalls[0].deadlineAt ?? Number.NaN;
+    expect(deadline).toBeGreaterThanOrEqual(before + 90_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 90_000);
+  });
   it("does not let a status-only grant reach the provider through usage", async () => {
     const { getCommandAccessMetadata } = await import("../decorators.js");
     const { enforceCliCommandAuthorization } = await import("../command-access.js");
@@ -191,6 +238,11 @@ describe("RuntimeCredentialsCommands", () => {
     expect(authorize(readAll, "usage").allowed).toBe(false);
     const usageGrant = [{ permission: "mutate", objectType: "runtime.credentials", objectId: "usage" }];
     expect(authorize(usageGrant, "usage").allowed).toBe(true);
+    // The legacy group grant already allows every mutation of this group (add, import, refresh),
+    // so it reaches usage too: no one gains power that they did not already hold.
+    const legacyGroup = [{ permission: "execute", objectType: "group", objectId: "runtime.credentials" }];
+    expect(authorize(legacyGroup, "refresh").allowed).toBe(true);
+    expect(authorize(legacyGroup, "usage").allowed).toBe(true);
   });
   it("adds and lists credential pools as redacted JSON", () => {
     const commands = new RuntimeCredentialsCommands();

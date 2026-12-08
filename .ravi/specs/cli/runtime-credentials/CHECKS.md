@@ -39,8 +39,16 @@
   app-server's group alive (SIGTERM, then SIGKILL when TERM is ignored).
 - `bun test src/cli/commands/runtime-credentials.test.ts` MUST show that a
   `read:runtime.credentials:status` or `read:runtime.credentials:*` grant is
-  denied on `usage`, that `mutate:runtime.credentials:usage` is allowed, and
-  that `status` returns only `{credential, health}` or the listing.
+  denied on `usage`, that `mutate:runtime.credentials:usage` is allowed, that
+  the legacy group grant reaches `usage` exactly as it reaches `refresh`, that
+  `status` returns only `{credential, health}` or the listing, and that
+  `usage` passes a 90 s probe budget, declares a 120 s gateway wait and
+  answers at most 500 credentials with `truncated`.
+- The reader tests MUST also cover: a refused `initialize` and a refused
+  `account/read` reported with their JSON-RPC code; a provider-returned
+  `unsupported` served from cache on the second read; `Retry-After` missing,
+  empty or an HTTP date as null; redaction of bearer values, JWTs and long
+  opaque tokens.
 - Each guard above has a mutant that turns a test red (removing the group
   kill, the SIGKILL escalation, `detached`, the unknown-shape branches, the
   allowlist, the disabled check, the cache key, the deadline, the exit

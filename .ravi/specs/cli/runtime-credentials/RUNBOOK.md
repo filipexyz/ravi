@@ -29,8 +29,9 @@
      read it as "nothing used".
    - `timeout` / `provider_error`: retry later; a Codex child left running
      after a timeout is a bug (look for `codex app-server` without a parent).
-   Otherwise `windows[].resetAt` is the reset time and `usageAllowed` the
-   provider's own answer (null = it did not say).
+   Otherwise `windows[].resetAt` is the reset time. `usageAllowed` is the
+   backend's own answer for Codex (null = it did not say) and is derived from
+   the windows for Claude (whose endpoint does not say).
 
 ## Validation
 

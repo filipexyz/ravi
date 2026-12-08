@@ -108,8 +108,12 @@ const KILL_GRACE_MS = 2_000;
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 /** Claude usage windows this reader knows. Any other key in the answer is ignored, never counted. */
 const CLAUDE_WINDOW_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
-/** Error states decided locally, without calling the provider: cheap to recompute, never cached. */
-const LOCAL_ERROR_CODES = new Set<RuntimeCredentialLiveErrorCode>(["unsupported", "disabled", "secret_unavailable"]);
+/**
+ * Error states decided before any provider call (no reader, wrong secret shape,
+ * unset variable): cheap to recompute and never cached, so fixing the cause
+ * shows at once. An error the provider itself returned is cached like any answer.
+ */
+const decidedLocally = new WeakSet<RuntimeCredentialLiveStatus>();
 
 const cache = new Map<string, { value: RuntimeCredentialLiveStatus; expiresAt: number }>();
 
@@ -153,7 +157,7 @@ export async function readRuntimeCredentialLiveStatus(
     controller.abort();
   }
 
-  if (value.error && LOCAL_ERROR_CODES.has(value.error.code)) return value;
+  if (decidedLocally.has(value)) return value;
   const ttl =
     value.error?.code === "provider_rate_limited" && value.error.retryAfterMs
       ? Math.min(Math.max(value.error.retryAfterMs, CACHE_TTL_MS), MAX_RATE_LIMIT_CACHE_MS)
@@ -203,7 +207,7 @@ async function probe(
   const env = deps.env ?? process.env;
   if (credential.runtimeProvider === "codex") return probeCodex(credential, deps, env, now, timeoutMs, signal);
   if (credential.runtimeProvider === "claude") return probeClaude(credential, deps, env, now, timeoutMs, signal);
-  return errorStatus(
+  return localErrorStatus(
     credential,
     now(),
     "unsupported",
@@ -222,7 +226,7 @@ async function probeCodex(
 ): Promise<RuntimeCredentialLiveStatus> {
   const profileEnv = buildRuntimeCredentialProfileEnv("codex", credential);
   if (!profileEnv?.CODEX_HOME) {
-    return errorStatus(
+    return localErrorStatus(
       credential,
       now(),
       "unsupported",
@@ -368,7 +372,7 @@ async function probeClaude(
 ): Promise<RuntimeCredentialLiveStatus> {
   const envBinding = claudeTokenBinding(credential);
   if (!envBinding) {
-    return errorStatus(
+    return localErrorStatus(
       credential,
       now(),
       "unsupported",
@@ -378,7 +382,7 @@ async function probeClaude(
   }
   const token = env[envBinding.secretRef.slice("env:".length)]?.trim();
   if (!token) {
-    return errorStatus(
+    return localErrorStatus(
       credential,
       now(),
       "secret_unavailable",
@@ -387,7 +391,7 @@ async function probeClaude(
     );
   }
   if (classifyAnthropicSecretShape(token) !== "oauth") {
-    return errorStatus(
+    return localErrorStatus(
       credential,
       now(),
       "unsupported",
@@ -469,6 +473,7 @@ export function mapClaudeUsage(
   return {
     ...baseStatus(credential, checkedAt),
     windows,
+    // Claude does not say whether use is allowed: this is derived from the windows.
     // One exhausted window blocks use; one window we cannot read makes the answer unknown, not allowed.
     usageAllowed: exhausted ? false : unknown ? null : true,
     limitReached: exhausted ? "rate_limit_reached" : null,
@@ -492,7 +497,7 @@ async function fetchClaudeUsageFromApi(input: {
     },
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]),
   });
-  const retryAfter = Number(response.headers.get("retry-after"));
+  const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"));
   let body: unknown = null;
   try {
     body = await response.json();
@@ -500,7 +505,18 @@ async function fetchClaudeUsageFromApi(input: {
     // no-cause: a non-JSON body maps to an error state (status or unknown_shape) in mapClaudeUsage.
     body = null;
   }
-  return { status: response.status, body, retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : null };
+  return { status: response.status, body, retryAfterSeconds };
+}
+
+/**
+ * `Retry-After` in seconds, or null when the header is missing, empty or not a
+ * number of seconds (an HTTP date is left to the default cache). A missing
+ * header must not read as "retry now".
+ */
+export function parseRetryAfterSeconds(header: string | null): number | null {
+  const value = header?.trim();
+  if (!value || !/^\d+$/.test(value)) return null;
+  return Number(value);
 }
 
 /**
@@ -632,6 +648,18 @@ function errorStatus(
   return { ...baseStatus(credential, checkedAt), error: { code, message, retryable, retryAfterMs } };
 }
 
+function localErrorStatus(
+  credential: RuntimeCredentialRecord,
+  checkedAt: number,
+  code: RuntimeCredentialLiveErrorCode,
+  message: string,
+  retryable: boolean,
+): RuntimeCredentialLiveStatus {
+  const status = errorStatus(credential, checkedAt, code, message, retryable);
+  decidedLocally.add(status);
+  return status;
+}
+
 async function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<T>((resolve) => {
@@ -652,8 +680,17 @@ export function maskEmail(value: string | null): string | null {
   return `${value.slice(0, Math.min(2, at))}***${value.slice(at)}`;
 }
 
-function redact(message: string): string {
-  return message.replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]").slice(0, 300);
+/**
+ * Removes anything shaped like a credential from text that leaves this module:
+ * provider keys (`sk-…`), bearer values, JWTs and long opaque tokens.
+ */
+export function redact(message: string): string {
+  return message
+    .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[redacted]")
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/\b[A-Za-z0-9_\-+/=]{40,}/g, "[redacted]")
+    .slice(0, 300);
 }
 
 function describeError(error: unknown): string {

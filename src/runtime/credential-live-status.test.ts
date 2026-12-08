@@ -5,7 +5,9 @@ import { join } from "node:path";
 import {
   clearRuntimeCredentialLiveStatusCache,
   maskEmail,
+  parseRetryAfterSeconds,
   readCodexAccountFromAppServer,
+  redact,
   readRuntimeCredentialLiveStatus,
   readRuntimeCredentialLiveStatuses,
 } from "./credential-live-status.js";
@@ -285,6 +287,31 @@ describe("codex app-server child", () => {
     expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
   });
 
+  it("reports a refused initialize as a provider error with its code", async () => {
+    const fake = fakeCodex(
+      ['read l; echo \'{"id":1,"error":{"code":-32001,"message":"not signed in"}}\'', "exec sleep 300"].join("\n"),
+    );
+    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
+    expect(status.error?.code).toBe("provider_error");
+    expect(status.error?.message).toContain("code -32001");
+    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
+  });
+
+  it("reports a refused account read, with no usage snapshot, as a provider error with its code", async () => {
+    const fake = fakeCodex(
+      [
+        'read l; echo \'{"id":1,"result":{}}\'',
+        'read l; read l; echo \'{"id":2,"error":{"code":-32002,"message":"account unavailable"}}\'',
+        'read l; echo \'{"id":3,"result":{}}\'',
+        "exec sleep 300",
+      ].join("\n"),
+    );
+    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
+    expect(status.error?.code).toBe("provider_error");
+    expect(status.error?.message).toContain("account read (code -32002)");
+    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
+  });
+
   it("passes a JSON-RPC error through as a provider error and stops the child after answering", async () => {
     const fake = fakeCodex(
       [
@@ -473,6 +500,40 @@ describe("claude live status", () => {
     expect(status.error?.retryable).toBe(false);
   });
 
+  it("caches an inference-only answer from the provider instead of asking again", async () => {
+    let calls = 0;
+    const deps = {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => {
+        calls += 1;
+        return {
+          status: 403,
+          retryAfterSeconds: null,
+          body: { error: { details: { error_code: "oauth_scope_insufficient" } } },
+        };
+      },
+    };
+    expect((await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps)).error?.code).toBe("unsupported");
+    expect((await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps)).error?.code).toBe("unsupported");
+    expect(calls).toBe(1);
+  });
+
+  it("keeps retry-after unknown when the provider does not send it", async () => {
+    expect(parseRetryAfterSeconds(null)).toBeNull();
+    expect(parseRetryAfterSeconds("")).toBeNull();
+    expect(parseRetryAfterSeconds("Wed, 21 Oct 2026 07:28:00 GMT")).toBeNull();
+    expect(parseRetryAfterSeconds(" 120 ")).toBe(120);
+    expect(parseRetryAfterSeconds("0")).toBe(0);
+    const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({ status: 429, retryAfterSeconds: null, body: null }),
+    });
+    expect(status.error?.code).toBe("provider_rate_limited");
+    expect(status.error?.retryAfterMs).toBeNull();
+  });
+
   it("maps a rejected token to provider_auth_rejected", async () => {
     const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
       now: () => NOW,
@@ -597,6 +658,20 @@ describe("live status shell", () => {
       ["rcred_grok", "unsupported"],
       ["rcred_pi", "unsupported"],
     ]);
+  });
+
+  it("redacts bearer values, JWTs and long opaque tokens, not only provider keys", () => {
+    const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJmaXh0dXJlIn0", "c2lnbmF0dXJlZml4dHVyZQ"].join(".");
+    const opaque = "A".repeat(20) + "b1".repeat(15);
+    const text = redact(`Authorization: Bearer abc.def-123 token=${jwt} raw ${opaque} key ${OAUTH} ok`);
+    expect(text).not.toContain("abc.def-123");
+    expect(text).not.toContain(jwt);
+    expect(text).not.toContain(opaque);
+    expect(text).not.toContain(OAUTH);
+    expect(text).toContain("ok");
+    expect(redact("the Codex app-server exited before answering (exit 3)")).toBe(
+      "the Codex app-server exited before answering (exit 3)",
+    );
   });
 
   it("masks e-mail addresses", () => {
