@@ -94,22 +94,45 @@ export function formatDuration(seconds?: number | null): string {
   return `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
-}
+const HTML_ENTITIES: ReadonlyArray<readonly [string, string]> = [
+  ["&amp;", "&"],
+  ["&lt;", "<"],
+  ["&gt;", ">"],
+  ["&quot;", '"'],
+  ["&#39;", "'"],
+  ["&nbsp;", " "],
+];
 
+/**
+ * Cue text to plain text in a single left-to-right pass: cue markup
+ * (`<c>`, `<00:00:01.000>`, `</c>`) is dropped and each entity is decoded
+ * once. What a step produces is never read again, so `&lt;b&gt;` stays the
+ * text `<b>` and `&amp;lt;` stays the text `&lt;`. A `<` with no closing `>`,
+ * and an empty `<>`, are text. The result is plain text, never HTML.
+ */
 function cleanVttText(line: string): string {
-  return decodeHtmlEntities(line)
-    .replace(/<\d{2}:\d{2}:\d{2}\.\d{3}>/g, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === "<") {
+      const close = line.indexOf(">", i + 1);
+      if (close > i + 1) {
+        i = close + 1;
+        continue;
+      }
+    } else if (ch === "&") {
+      const entity = HTML_ENTITIES.find(([name]) => line.startsWith(name, i));
+      if (entity) {
+        out += entity[1];
+        i += entity[0].length;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 export function parseVttTranscript(vtt: string): string {
