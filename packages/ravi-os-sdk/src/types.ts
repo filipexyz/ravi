@@ -9162,7 +9162,7 @@ export type CloudKeyStatusReturn = {
 /** Input shape for `cloud.projects.create`. */
 export type CloudProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;
@@ -20027,7 +20027,7 @@ export type PrPublishReturn = {
 /** Input shape for `projects.create`. */
 export type ProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;
