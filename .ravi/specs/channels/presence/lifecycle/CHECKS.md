@@ -19,6 +19,21 @@
 - Account-name active target plus instance-id runtime source for the same Omni
   instance MUST renew/stop the existing heartbeat without fallback
   `typing=true` or duplicate pause.
+- `src/gateway-presence-differential.test.ts` MUST pass. Each row is one event
+  sequence through the gateway, the presence consumer step, the Slack status adapter
+  and the Slack Web API client, with the exact `setStatus` requests expected.
+- Rows without `changed` record the behavior that predates the notice rule; to see what a
+  change alters, record two trees with `PRESENCE_DIFF_OUT=<file>` and compare. The opt-in
+  generated matrix (`PRESENCE_MATRIX_OUT=<file>`) records every combination of persons,
+  anchors, notices, notice placement and ends, and turn orders for the same comparison.
+- The table covers: quiet turn; two messages in the same DM; two chats in one session;
+  notices before, during and after the turn; a notice between two messages; the earlier
+  turn's tool during the next turn; merged batches; interruptions; a refused
+  `setStatus`; a reply during the turn; the known limit of a second notice behind the
+  person.
+- `src/gateway-session-trace.test.ts` covers the notice rule with and without a message
+  id, queued, bounded by the deadline, the batch end, the id collision and the silent
+  answer.
 - Presence transitions MUST be queryable with
   `ravi sessions trace <session> --only presence`.
 - Presence transitions MUST be replayable from `ravi.presence.typing`.
