@@ -9028,6 +9028,19 @@ class SessionsNamespace {
     );
   }
 
+  Future<SessionsQueueReturn> queue([String? session]) async {
+    final requestBody = <String, RaviJson>{};
+    if (session != null) {
+      requestBody["session"] = RaviJson.from(session);
+    }
+    return _transport.callJson(
+      groupSegments: const ["sessions"],
+      command: "queue",
+      body: requestBody,
+      decode: sessionsQueueReturnFromJson,
+    );
+  }
+
   Future<SessionsReadReturn> read([String? nameOrKey, SessionsReadOptions options = const SessionsReadOptions()]) async {
     final requestBody = <String, RaviJson>{};
     if (nameOrKey != null) {

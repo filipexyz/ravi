@@ -62,6 +62,7 @@ import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { reportRuntimePromptIntakeFailure } from "./intake-failure.js";
 import { isSessionRelayTurn } from "./turn-origin.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
+import { mintRuntimeTree, type RuntimeTreeMark } from "./runtime-tree.js";
 
 const log = logger.child("runtime:session-launcher");
 
@@ -406,6 +407,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const abortController = new AbortController();
   let runtimeCredentialAttempt: Awaited<ReturnType<typeof buildRuntimeStartRequest>>["runtimeCredentialAttempt"];
   let modelBrokerPlanHandedToBuilder = false;
+  // Liveness mark for the commands this runtime's tools start (runtime-tree.ts):
+  // released when the runtime ends, so the jobs wrapper ends its tool calls.
+  let runtimeTree: RuntimeTreeMark | null = null;
 
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
@@ -512,7 +516,9 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       crashRecovery,
       safeEmit,
     };
+    runtimeTree = mintRuntimeTree({ sessionName, provider: runtimeProviderId });
     const builtRuntimeRequest = await buildRuntimeStartRequest({
+      ...(runtimeTree ? { runtimeTreeToken: runtimeTree.token } : {}),
       runId,
       sessionName,
       prompt,
@@ -596,6 +602,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         // The loop clears this at the end of its cleanup; a loop that threw
         // before reaching it must not keep sweepers off a dead session.
         streamingSession.eventLoopActive = false;
+        // The runtime is over: its tool calls still running are ended by their watchdogs.
+        runtimeTree?.release("runtime_ended");
       });
   } catch (err) {
     if (modelBrokerPlanClaim && !modelBrokerPlanHandedToBuilder) {
@@ -603,6 +611,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         () => undefined,
       );
     }
+    runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
     await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
     const credentialHold = isRuntimeCredentialUnavailableError(err)

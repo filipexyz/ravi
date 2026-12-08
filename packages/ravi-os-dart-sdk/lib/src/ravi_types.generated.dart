@@ -8603,7 +8603,7 @@ class CloudProjectsCreateOptions {
   const CloudProjectsCreateOptions({this.console, this.defaultPageSite, this.description, this.execute, this.name, this.visibility});
 
   final String? console;
-  final String? defaultPageSite;
+  final RaviJson? defaultPageSite;
   final String? description;
   final bool? execute;
   final String? name;
@@ -23061,7 +23061,7 @@ class ProjectsCreateOptions {
   const ProjectsCreateOptions({this.console, this.defaultPageSite, this.description, this.execute, this.name, this.visibility});
 
   final String? console;
-  final String? defaultPageSite;
+  final RaviJson? defaultPageSite;
   final String? description;
   final bool? execute;
   final String? name;
@@ -27006,6 +27006,38 @@ class SessionsPruneOptions {
 typedef SessionsPruneReturn = Map<String, RaviJson>;
 
 SessionsPruneReturn sessionsPruneReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
+
+class SessionsQueueReturn {
+  const SessionsQueueReturn({required this.coverage, required this.focus, required this.hiddenSessions, required this.live, required this.observedAt, required this.readAt, required this.retained, required this.sessions});
+
+  final RaviJson coverage;
+  final RaviJson focus;
+  final double hiddenSessions;
+  final RaviJson live;
+  final RaviJson observedAt;
+  final double readAt;
+  final RaviJson retained;
+  final List<RaviJson> sessions;
+
+  factory SessionsQueueReturn.fromJson(Map<String, Object?> json) {
+    return SessionsQueueReturn(
+      coverage: RaviJson.from(json["coverage"]),
+      focus: RaviJson.from(json["focus"]),
+      hiddenSessions: raviJsonAsDouble(json["hiddenSessions"]),
+      live: RaviJson.from(json["live"]),
+      observedAt: RaviJson.from(json["observedAt"]),
+      readAt: raviJsonAsDouble(json["readAt"]),
+      retained: RaviJson.from(json["retained"]),
+      sessions: raviJsonAsList(json["sessions"], RaviJson.from),
+    );
+  }
+
+  static SessionsQueueReturn fromJsonValue(Object? json) {
+    return SessionsQueueReturn.fromJson(raviJsonObject(json, "SessionsQueueReturn"));
+  }
+}
+
+SessionsQueueReturn sessionsQueueReturnFromJson(Object? json) => SessionsQueueReturn.fromJsonValue(json);
 
 class SessionsReadOptions {
   const SessionsReadOptions({this.count, this.messageId, this.visibility, this.workspace});

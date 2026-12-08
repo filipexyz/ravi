@@ -694,6 +694,7 @@ import type {
   SessionsObserveReturn,
   SessionsObservingReturn,
   SessionsPruneReturn,
+  SessionsQueueReturn,
   SessionsReadReturn,
   SessionsRecapReturn,
   SessionsRenameReturn,
@@ -3531,7 +3532,7 @@ export class RaviClient {
       /** Create a project in Console */
       create: async (slug: string, options?: {
         console?: string;
-        defaultPageSite?: string;
+        defaultPageSite?: string | true;
         description?: string;
         execute?: boolean;
         name?: string;
@@ -8167,7 +8168,7 @@ export class RaviClient {
     /** Create a project in Console */
     create: async (slug: string, options?: {
       console?: string;
-      defaultPageSite?: string;
+      defaultPageSite?: string | true;
       description?: string;
       execute?: boolean;
       name?: string;
@@ -9568,6 +9569,14 @@ export class RaviClient {
         groupSegments: ["sessions"],
         command: "prune",
         body: { ...(options ?? {}) },
+      });
+    },
+    /** Show the runtime pool and every session that is running, queued (no slot, no credential, behind its own turn) or waiting (CI, review, decision, parent). Read-only */
+    queue: async (session?: string): Promise<SessionsQueueReturn> => {
+      return this.transport.call({
+        groupSegments: ["sessions"],
+        command: "queue",
+        body: { session },
       });
     },
     /** Read message history of a session (normalized) */

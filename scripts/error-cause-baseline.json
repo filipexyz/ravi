@@ -5295,18 +5295,11 @@
       "count": 1
     },
     {
-      "id": "src/transcribe/chunker.ts:1b23258ff4a320f1f9167d0a",
-      "file": "src/transcribe/chunker.ts",
-      "boundary": "transcription",
-      "rule": "rejection-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/transcribe/chunker.ts:aca0077aeefd3dbe8605d4a2",
       "file": "src/transcribe/chunker.ts",
       "boundary": "transcription",
       "rule": "rejection-without-binding",
-      "count": 2
+      "count": 1
     },
     {
       "id": "src/transcripts.ts:357dcea2cb58a902af73a0a2",
@@ -5625,7 +5618,7 @@
     }
   ],
   "totals": {
-    "violations": 842,
+    "violations": 840,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5707,7 +5700,7 @@
       "src/tags": 5,
       "src/tasks": 16,
       "src/threads": 3,
-      "src/transcribe": 3,
+      "src/transcribe": 1,
       "src/triggers": 5,
       "src/tui": 2,
       "src/tui/hooks": 5,

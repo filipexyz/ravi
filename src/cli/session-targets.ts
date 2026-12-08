@@ -17,6 +17,17 @@ export function isBridgeSessionTarget(ref: string): boolean {
   return Boolean(session && isBridgeSession(session));
 }
 
+/**
+ * True when a session named or keyed `ref` may appear on a generic listing surface (`sessions list`,
+ * `sessions queue`, the thread queue column): the same rule as `visible`, for a bare reference. The
+ * reserved bridge namespace is excluded even for local/admin callers; a Console invocation sees only
+ * its own delegated session.
+ */
+export function isListableSessionRef(ref: string): boolean {
+  if (currentConsoleInvocation()) return Boolean(consoleSessionTarget(ref));
+  return !isBridgeSessionTarget(ref);
+}
+
 export function resolveSession(ref: string): SessionEntry | null {
   if (currentConsoleInvocation()) {
     const key = consoleSessionTarget(ref);
