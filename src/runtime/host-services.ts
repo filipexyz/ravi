@@ -575,7 +575,9 @@ async function authorizeRuntimeCommandExecution(
     !preliminary.allowed &&
     (preliminary.denialType === "env_spoofing" ||
       preliminary.denialType === "shell_syntax" ||
-      preliminary.denialType === "terminal_only")
+      preliminary.denialType === "terminal_only" ||
+      // A confined person has no shell: no executable grant would change that, so nobody is asked.
+      preliminary.blockType === "bash_confined_person_shell")
   ) {
     emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());
     return { approved: false, reason: preliminary.reason ?? "Command denied by Ravi policy." };

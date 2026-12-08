@@ -5,7 +5,7 @@ import { canWithCapabilities, materializeSubjectCapabilities } from "./provider-
 /**
  * The shell tool. A person's turn runs on the agent's operating-system user, so a shell there reaches every file that
  * user reaches, whatever the command; no per-command check closes that. The shell is withheld from a person's turn
- * like break-glass unless the person holds it, and its deny is what marks the turn as held below the agent, so the
+ * like break-glass unless the person holds break-glass, and its deny is what marks the turn as held below the agent, so the
  * file tools of that turn stay in the session workspace (spec permissions/agent-identity).
  */
 export const SHELL_TOOL_CAPABILITY = { permission: "use", objectType: "tool", objectId: "Bash" } as const;
@@ -33,10 +33,18 @@ export function breakGlassDeniesForContact(
   contactId: string,
   contactCapabilities: ContextCapability[] = materializeSubjectCapabilities("contact", contactId),
 ): ContextCapability[] {
+  // The shell stays with a person only together with break-glass: a grant of the shell alone would reach the
+  // operator's files through it, which is what break-glass means.
+  const holds = (target: Pick<ContextCapability, "permission" | "objectType" | "objectId">) =>
+    canWithCapabilities(contactCapabilities, target.permission, target.objectType, target.objectId);
+  const contactHolds = (target: Pick<ContextCapability, "permission" | "objectType" | "objectId">) =>
+    target === SHELL_TOOL_CAPABILITY
+      ? BREAK_GLASS_TARGETS.some((other) => other !== SHELL_TOOL_CAPABILITY && holds(other))
+      : holds(target);
   return BREAK_GLASS_TARGETS.filter(
     (target) =>
       canWithCapabilities(agentCapabilities, target.permission, target.objectType, target.objectId) &&
-      !canWithCapabilities(contactCapabilities, target.permission, target.objectType, target.objectId),
+      !contactHolds(target),
   ).map((target) => ({
     permission: `deny_${target.permission}`,
     objectType: target.objectType,

@@ -92,7 +92,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   no check of the command can keep it in the workspace. The named entry is
   dropped from the turn as well (`withholdFromTurn`), since the matcher lets
   an exact entry outrank its deny. A person keeps the shell only when their own
-  capabilities hold it. Because of it, a person's turn in an agent without
+  capabilities hold break-glass: a grant of the shell alone does not bring it
+  back. Because of it, a person's turn in an agent without
   break-glass is held below the agent too. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
   non-wildcard capability for the exact object still allows it), and the Bash
@@ -196,10 +197,15 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   (`confinedShellDenial`, `readsConfinedToWorkspace`): every shell command of
   every provider is refused with one sentence in Portuguese that gives the
   reason and says to use the file tools. A chat grant of executables does not
-  bring the shell back; break-glass does. The one exception is the existing
-  literal `ravi apps run|show` call of an operator-trusted app
-  (`authorizeRestrictedAppCommand`), which never grants shell authority. This
-  only removes power: nothing a person could not do before becomes possible.
+  bring the shell back; break-glass does. The exceptions are the escalations a
+  held turn already had, which never grant shell authority
+  (`isConfinedShellException`): one literal `ravi apps run|show` of an
+  operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call
+  to the host's own Ravi CLI (`restrictedRaviCliArgv`), which the daemon
+  authorizes as that person and whose file reads stay in the session
+  workspace. In Claude's tool hook only the trusted app call crosses, as
+  before. The owner's own turns are not held and keep the shell. This only
+  removes power: nothing a person could not do before becomes possible.
 - File reads for that person are the same allowlist as writes, without the
   shared temp directory: the session workspace and the session's own temp
   directory, symlinks resolved, the always-refused roots above included

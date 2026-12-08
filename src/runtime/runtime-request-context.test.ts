@@ -3,7 +3,12 @@ import "../permissions/source/owner-check.js";
 import { existsSync } from "node:fs";
 import { sessionCloneSeedPublisher } from "../cli/commands/sessions.js";
 import { buildSessionCloneSeedTurn } from "../sessions/clone-seed-turn.js";
-import { isActorBreakGlassLimitedContext, isRelayHeldBelowAgent } from "../permissions/source/hold.js";
+import {
+  isActorBreakGlassLimitedContext,
+  isRelayHeldBelowAgent,
+  readsConfinedToWorkspace,
+} from "../permissions/source/hold.js";
+import { evaluateBashPermission } from "../bash/hook.js";
 import {
   assertAutomationStoreWrite,
   assertNoUserOverlayAutomationWrite,
@@ -1246,7 +1251,8 @@ describe("runtime request context authority", () => {
     expect(Number(runtimeContext.metadata?.effectiveCapabilityCount)).toBeGreaterThanOrEqual(7);
     expect(canWithCapabilities(runtimeContext.capabilities, "mutate", "image", "generate")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "image_generate")).toBe(true);
-    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    // A profile that grants the shell without break-glass does not keep it: the shell reaches the operator's files.
+    expect(canWithCapabilities(runtimeContext.capabilities, "use", "tool", "Bash")).toBe(false);
     expect(canWithCapabilities(runtimeContext.capabilities, "execute", "executable", "ravi")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "read", "skills", "show")).toBe(true);
     expect(canWithCapabilities(runtimeContext.capabilities, "admin", "system", "*")).toBe(false);
@@ -2747,6 +2753,10 @@ describe("runtime request context chat-scoped user overlay", () => {
     expect(canWithCapabilities(ownerContext.capabilities, "admin", "system", "*")).toBe(true);
     expect(canWithCapabilities(ownerContext.capabilities, "execute", "executable", "rm")).toBe(true);
     expect(ownerContext.metadata?.actorBreakGlassWithheld).toBeUndefined();
+    // The owner keeps the shell in the same chat: their turn is not held, and their reads are not confined.
+    expect(canWithCapabilities(ownerContext.capabilities, "use", "tool", "Bash")).toBe(true);
+    expect(readsConfinedToWorkspace(ownerContext)).toBe(false);
+    expect(evaluateBashPermission("cat notes.txt", { ...ownerContext, cwd: "/tmp" }).allowed).toBe(true);
 
     // A turn relayed from the person's turn keeps the agent minus break-glass:
     // the denies travel as denies, never as a positive narrowing that would zero it.
@@ -3116,14 +3126,14 @@ describe("verified human work handoffs", () => {
     sequence = 0;
     dbCreateAgent(originAgent);
     dbCreateAgent(workerAgent);
-    // The requester holds the agent's shell, so a person's turn here carries the agent's whole authority unless a
-    // test narrows it: these tests are about lineage, not about the shell.
+    // The requester holds break-glass (the shell stays only with it), so a person's turn here carries the agent's
+    // whole authority unless a test narrows it: these tests are about lineage, not about the shell.
     dbCreateTagDefinition({
       slug: "permission-shell",
       label: "Shell",
       kind: "system",
       source: "permissions",
-      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:*"] } },
     });
   });
   afterEach(async () => {

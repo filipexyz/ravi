@@ -1335,7 +1335,11 @@ describe("turn-runtime executor ceiling", () => {
       { actorAuthorizationMode: "user-overlay", userOverlay: "active" },
     );
 
-    expect(evaluateBashPermission("git status", overlayTurn).allowed).toBe(true);
+    // A chat grant of the shell and an executable, without break-glass, does not give the person a shell: it would
+    // reach the operator's files (spec permissions/agent-identity).
+    const granted = evaluateBashPermission("git status", overlayTurn);
+    expect(granted.allowed).toBe(false);
+    expect(granted.reason).toContain("não roda comandos de shell");
     expect(evaluateBashPermission("ssh host uptime", overlayTurn).allowed).toBe(false);
   });
 
@@ -1376,7 +1380,8 @@ describe("turn-runtime executor ceiling", () => {
     dbUpdateAgent(agentId, {
       defaults: { runtimePermissions: { capabilities: ["execute:executable:*"] } },
     });
-    const overlayTurn = whatsappTurn([{ permission: "execute", objectType: "executable", objectId: "ssh" }], {
+    // The chat grants break-glass (a person without it has no shell at all); the live ceiling still bounds it.
+    const overlayTurn = whatsappTurn([{ permission: "execute", objectType: "executable", objectId: "*" }], {
       actorAuthorizationMode: "user-overlay",
       userOverlay: "active",
     });

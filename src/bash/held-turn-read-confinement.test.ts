@@ -67,11 +67,16 @@ describe("a person's turn has no shell", () => {
     expect(canWithCapabilities(withholdFromTurn(floor, denies), "use", "tool", "Read")).toBe(true);
   });
 
-  test("a person who holds the shell keeps it", () => {
-    const own = breakGlassDeniesForContact(floor, "c-person", [
+  test("a grant of the shell alone does not keep it; a person holding break-glass does", () => {
+    const shellOnly = breakGlassDeniesForContact(floor, "c-person", [
       { permission: "use", objectType: "tool", objectId: "Bash", source: "test" },
     ]);
-    expect(own.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("tool:Bash");
+    expect(shellOnly.map((d) => `${d.objectType}:${d.objectId}`)).toContain("tool:Bash");
+    expect(canWithCapabilities(withholdFromTurn(floor, shellOnly), "use", "tool", "Bash")).toBe(false);
+    const breakGlass = breakGlassDeniesForContact(floor, "c-person", [
+      { permission: "execute", objectType: "executable", objectId: "*", source: "test" },
+    ]);
+    expect(breakGlass.map((d) => `${d.objectType}:${d.objectId}`)).not.toContain("tool:Bash");
   });
 
   // Every command of the earlier rounds of this change: what read or ran outside the workspace, and the everyday

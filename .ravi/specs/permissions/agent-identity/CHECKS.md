@@ -26,11 +26,14 @@
   "never lets a person's turn in an ungoverned chat inherit the agent's
   break-glass").
 - A contact turn in an ungoverned chat MUST NOT hold the shell tool unless the
-  contact holds it, even when the agent has no break-glass, and a person held
+  contact holds break-glass, even when the agent has no break-glass, and a person held
   below the agent or narrowed to chat grants MUST have every shell command
   refused, every command of the earlier rounds of this rule included, with the
   Portuguese reason; break-glass lifts it and the agent's own turn keeps its
-  shell (`held-turn-read-confinement.test.ts`).
+  shell (`held-turn-read-confinement.test.ts`). The held turn's escalations
+  (a trusted app call, one literal host Ravi CLI call) MUST keep working for
+  that person (`restricted-turn.test.ts`), and the owner MUST keep the shell in
+  the same chat (`runtime-request-context.test.ts`).
 - Every provider's file tools, under each name the provider uses, MUST read
   only the session workspace and the session's own temp directory for such a
   person; a tool whose effect on files is not known MUST be refused for them;
