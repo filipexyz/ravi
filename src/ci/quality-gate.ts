@@ -484,6 +484,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-services.approval.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
     "src/runtime/assistant-transcript.test.ts",
+    // Runtime tree marks: a Bash call's leftovers end with the runtime that started them.
+    "src/runtime/runtime-tree.test.ts",
   ],
   "src/jobs/": [
     "src/jobs/jobs.test.ts",
@@ -492,6 +494,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // setsid, registro, exit code, kill) e o kill entregando desfecho.
     "src/jobs/detach.test.ts",
     "src/jobs/detach-wrapper.test.ts",
+    // Leftovers of a tool call: deadline, runtime end, holder proof, fate race, redacted record.
+    "src/jobs/detach-leftovers.test.ts",
   ],
   "src/watch/": [
     // Contrato: o que o connector declara suportado localmente é o que o poller
