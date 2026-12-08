@@ -49897,8 +49897,16 @@ public enum RaviSchemas {
         "type": "string"
       },
       "defaultPageSite": {
-        "description": "Also create a default Ravi Pages site; uses the project slug when omitted",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "const": true,
+            "type": "boolean"
+          }
+        ],
+        "description": "Also create a default Ravi Pages site; uses the project slug when omitted"
       },
       "description": {
         "description": "Project description",
@@ -106747,8 +106755,16 @@ public enum RaviSchemas {
         "type": "string"
       },
       "defaultPageSite": {
-        "description": "Also create a default Ravi Pages site; uses the project slug when omitted",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "const": true,
+            "type": "boolean"
+          }
+        ],
+        "description": "Also create a default Ravi Pages site; uses the project slug when omitted"
       },
       "description": {
         "description": "Project description",
