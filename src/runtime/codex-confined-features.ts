@@ -253,3 +253,17 @@ export const CODEX_FEATURES_KEPT_FOR_CONFINED: readonly string[] = [
 
 /** The Codex version these lists were reviewed against. */
 export const CODEX_FEATURES_REVIEWED_VERSION = "0.174.0";
+
+const REVIEWED = new Set([...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED]);
+
+/** Feature names the running Codex knows that this review does not: a confined turn is refused while there is any. */
+export function unreviewedCodexFeatures(names: readonly string[]): string[] {
+  return names.filter((name) => !REVIEWED.has(name));
+}
+
+/** The refusal of a confined turn on a Codex this review does not cover (Portuguese, with the reason and what to do). */
+export function unreviewedCodexRefusal(unreviewed: readonly string[] | null): string {
+  return unreviewed === null
+    ? `Permissão negada: o turno de quem pediu não roda neste Codex porque não foi possível ler os recursos dele para confirmar que estão revisados; o operador precisa conferir a instalação do Codex (revisada: ${CODEX_FEATURES_REVIEWED_VERSION}).`
+    : `Permissão negada: o turno de quem pediu não roda neste Codex porque ele tem recursos que o Ravi ainda não revisou para quem não é o dono (${unreviewed.join(", ")}); o operador precisa atualizar o Ravi ou voltar ao Codex ${CODEX_FEATURES_REVIEWED_VERSION}.`;
+}

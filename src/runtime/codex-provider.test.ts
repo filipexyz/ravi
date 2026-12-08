@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGeneratedAgentsBridge } from "./agent-instructions.js";
+import { CODEX_FEATURES_KEPT_FOR_CONFINED, CONFINED_CODEX_FEATURES_OFF } from "./codex-confined-features.js";
 import { logger } from "../utils/logger.js";
 import {
   buildCodexDisabledSkillConfig,
@@ -111,6 +112,11 @@ function makeReplayPromptGenerator(
     };
   })();
 }
+
+/** What a fake app-server answers to `experimentalFeature/list`: the reviewed Codex features (a confined turn checks them). */
+const REVIEWED_CODEX_FEATURES_JSON = JSON.stringify(
+  [...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED].map((name) => ({ name })),
+);
 
 function makeStartRequest(messages: string[], overrides: Partial<RuntimeStartRequest> = {}): RuntimeStartRequest {
   return {
@@ -1199,17 +1205,23 @@ rl.on("line", (line) => {
     writeFileSync(
       command,
       `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const requestsPath = ${JSON.stringify(requestsPath)};
 const rl = createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 let turns = 0;
+let thread = "";
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "experimentalFeature/list") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    process.stdout.write(JSON.stringify({ id: message.id, result: { data: ${REVIEWED_CODEX_FEATURES_JSON}, nextCursor: null } }) + "\\n");
+    return;
+  }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
     return;
@@ -1217,7 +1229,10 @@ rl.on("line", (line) => {
   if (message.method === "initialized") return;
   if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
     appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
-    send({ id: message.id, result: { thread: { id: "thread_sandbox", turns: [] }, model: message.params.model, modelProvider: "openai" } });
+    // Numbered across app-server respawns (each respawn is a new process): count the starts already recorded.
+    const starts = readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"thread/start"')).length;
+    thread = message.params.threadId ?? "thread_" + starts;
+    send({ id: message.id, result: { thread: { id: thread, turns: [] }, model: message.params.model, modelProvider: "openai" } });
     return;
   }
   if (message.id && message.method === "turn/start") {
@@ -1225,11 +1240,11 @@ rl.on("line", (line) => {
     turns += 1;
     const turn = { id: "turn_" + turns, status: "inProgress" };
     send({ id: message.id, result: { turn } });
-    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_sandbox", turn } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: thread, turn } });
     send({
       jsonrpc: "2.0",
       method: "turn/completed",
-      params: { threadId: "thread_sandbox", turn: { id: turn.id, status: "completed" } },
+      params: { threadId: thread, turn: { id: turn.id, status: "completed" } },
     });
   }
 });
@@ -1239,6 +1254,7 @@ rl.on("line", (line) => {
     return command;
   };
 
+  let lastSandboxEvents: RuntimeEvent[] = [];
   const runSandboxTurns = async (heldPerTurn: boolean[], agentId?: string) => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-sandbox-"));
     const requestsPath = join(cwd, "requests.jsonl");
@@ -1265,7 +1281,7 @@ rl.on("line", (line) => {
         })(),
       }),
     );
-    await collectEvents(session.events);
+    lastSandboxEvents = await collectEvents(session.events);
     return readFileSync(requestsPath, "utf8")
       .trim()
       .split("\n")
@@ -1274,8 +1290,19 @@ rl.on("line", (line) => {
 
   it("runs a turn of a person held below the agent in the read-only sandbox, per turn", async () => {
     const requests = await runSandboxTurns([false, true, false]);
+    // The confined turn reads the running Codex's features before opening its thread (and refuses unreviewed ones).
+    expect(requests.map((request) => request.method)).toEqual([
+      "thread/start",
+      "turn/start",
+      "experimentalFeature/list",
+      "thread/start",
+      "turn/start",
+      "thread/resume",
+      "turn/start",
+    ]);
     const turnStarts = requests.filter((request) => request.method === "turn/start");
-    const threadOpens = requests.filter((request) => request.method !== "turn/start");
+    const threadOpens = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(turnStarts.map((request) => request.params.threadId)).toEqual(["thread_1", "thread_2", "thread_1"]);
 
     // Sent on every turn: an app-server override sticks to later turns.
     expect(turnStarts.map((request) => request.params.sandboxPolicy)).toEqual([
@@ -1283,11 +1310,15 @@ rl.on("line", (line) => {
       { type: "readOnly" },
       { type: "dangerFullAccess" },
     ]);
-    // A changed turn env respawns the app-server; the thread reopens in the turn's sandbox.
-    expect(threadOpens.map((request) => [request.method, request.params.sandbox])).toEqual([
-      ["thread/start", "danger-full-access"],
-      ["thread/resume", "read-only"],
-      ["thread/resume", "danger-full-access"],
+    // A confined turn never reopens a thread (Codex keeps the native tools of the config a thread was opened with):
+    // it starts a fresh one. The next turn of other power goes back to the thread opened without the mark, never the
+    // confined one.
+    expect(
+      threadOpens.map((request) => [request.method, request.params.sandbox, request.params.threadId ?? null]),
+    ).toEqual([
+      ["thread/start", "danger-full-access", null],
+      ["thread/start", "read-only", null],
+      ["thread/resume", "danger-full-access", "thread_1"],
     ]);
     // web_search and view_image run outside the sandbox: off for the held turn only.
     expect(
@@ -1305,7 +1336,7 @@ rl.on("line", (line) => {
   it("switches view_image off for a confined person even in the agent's own sandbox", async () => {
     // The default agent keeps contact turns in its own sandbox: only the confined switch closes view_image.
     const requests = await runSandboxTurns([false, true], "main");
-    const threadOpens = requests.filter((request) => request.method !== "turn/start");
+    const threadOpens = requests.filter((request) => request.method.startsWith("thread/"));
     const turnStarts = requests.filter((request) => request.method === "turn/start");
     expect(threadOpens.map((request) => request.params.sandbox)).toEqual(["danger-full-access", "danger-full-access"]);
     expect(threadOpens.map((request) => request.params.config?.["tools.view_image"] ?? null)).toEqual([null, false]);
@@ -1321,8 +1352,23 @@ rl.on("line", (line) => {
     expect(turnStarts.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
   }, 20_000);
 
+  it("never keeps a confined turn's thread as the session's thread to resume", async () => {
+    await runSandboxTurns([false, true]);
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete");
+    // The confined turn ran on its own thread, but the session keeps resuming the one opened without the mark.
+    expect(completed.map((event) => (event as { providerSessionId?: string }).providerSessionId)).toEqual([
+      "thread_1",
+      "thread_1",
+    ]);
+    expect(
+      completed.map((event) => (event as { metadata?: { thread?: { id?: string } } }).metadata?.thread?.id),
+    ).toEqual(["thread_1", "thread_2"]);
+  }, 20_000);
+
   it("opens the thread read-only when its first turn is held below the agent", async () => {
-    const requests = await runSandboxTurns([true]);
+    // The first request is the confined turn's check of the running Codex's features.
+    const [featureCheck, ...requests] = await runSandboxTurns([true]);
+    expect(featureCheck?.method).toBe("experimentalFeature/list");
 
     expect(requests[0]?.params.sandbox).toBe("read-only");
     expect(requests[0]?.params.config).toMatchObject({
@@ -3731,6 +3777,7 @@ const finishIfReady = () => {
 rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "experimentalFeature/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: ${REVIEWED_CODEX_FEATURES_JSON}, nextCursor: null } }) + "\\n"); return; }
   if (message.id && !message.method) {
     responses[message.id] = message.result;
     finishIfReady();

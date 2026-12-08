@@ -267,6 +267,21 @@ describe("writes to runtime provider settings", () => {
     expect(inside.approved).toBe(false);
   });
 
+  it("reads a path named filename or name as a write target, for every turn's protected config", () => {
+    expect(fileWriteToolTargets("Write", { filename: ".codex/config.toml", content: "x" })).toEqual([
+      ".codex/config.toml",
+    ]);
+    expect(fileWriteToolTargets("WriteFile", { name: ".mcp.json", content: "x" })).toEqual([".mcp.json"]);
+    // A turn that is not confined still cannot write provider settings without break-glass.
+    const denial = providerConfigWriteDenial({
+      can: () => false,
+      agentId: "a",
+      targets: fileWriteToolTargets("Write", { filename: ".codex/config.toml", content: "x" }),
+      cwd: tmpdir(),
+    });
+    expect(denial).toContain("runtime provider settings");
+  });
+
   it("reads the paths out of patch-style tool inputs", () => {
     const patch = "*** Begin Patch\n*** Add File: .codex/config.toml\n+x\n*** Update File: src/a.ts\n*** End Patch";
     expect(fileWriteToolTargets("apply_patch", { input: patch })).toEqual([".codex/config.toml", "src/a.ts"]);

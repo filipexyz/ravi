@@ -250,9 +250,18 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `CONFINED_CODEX_FEATURES_OFF`: goals, memories, subagents and agent
   messages, plugins, apps, installed dependencies, local automations,
   artifacts, browser and computer use, image generation, the guardian
-  reviewer), reviewed against the full feature list of Codex 0.174; where a
-  Codex binary is installed, a feature it adds later fails
-  `codex-confined-features.test.ts` until it is classified. The refusal of an unknown name
+  reviewer), reviewed against the full feature list of Codex 0.174. Before a
+  confined turn opens its thread, the provider reads the running Codex's
+  features (`experimentalFeature/list`): a feature outside the review, or a
+  list that cannot be read, refuses the turn with a Portuguese sentence (fail
+  closed), so an upgraded Codex never hands a confined person an unreviewed
+  tool. Codex keeps the native tools of the config a thread was opened with,
+  so a confined turn never reopens a thread: it always starts a fresh one
+  with the confined config, its thread is never kept as the session's thread
+  to resume, and a later turn of other power goes back to the last thread
+  opened without the mark. Cost: a confined person loses the Codex thread's
+  memory across a daemon restart or a turn of other power, and their turns
+  are not in the agent's thread. The refusal of an unknown name
   (`confinedToolDenial`) means a provider that retries under another name
   gets the same answer. Paths are checked as written, whether or not they
   exist. The CLI's own file reads and writes use the same predicate.

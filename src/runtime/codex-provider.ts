@@ -1,5 +1,9 @@
 import { filterAgentRuntimeBaseEnv } from "./agent-env-policy.js";
-import { CONFINED_CODEX_FEATURES_OFF } from "./codex-confined-features.js";
+import {
+  CONFINED_CODEX_FEATURES_OFF,
+  unreviewedCodexFeatures,
+  unreviewedCodexRefusal,
+} from "./codex-confined-features.js";
 import type { RuntimeGoal, RuntimeGoalStatus } from "./types.js";
 import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
 import { basename, dirname, join, resolve } from "node:path";
@@ -304,8 +308,13 @@ export function resolveCodexTurnSecurity(
  * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read, and
  * the native features that outlive the turn (goals, memories, subagents, plugins, automations...) are off.
  */
+/** Whether this Codex turn is a person's confined to the session workspace (the held mark the daemon sets). */
+export function isConfinedCodexTurn(env: Record<string, string | undefined> | undefined): boolean {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
+}
+
 export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
-  if (env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return {};
+  if (!isConfinedCodexTurn(env)) return {};
   // Every native feature that outlives the turn or acts outside the host's checks is off: goals, memories, subagents,
   // plugins, apps, automations, browser and computer use... (`CONFINED_CODEX_FEATURES_OFF`).
   return {
@@ -1152,7 +1161,8 @@ async function* normalizeCodexEvents(
           }
 
           if (event.type === "turn.failed") {
-            previousSessionId = metadata.thread?.id ?? turnSessionId;
+            // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
+            if (!isConfinedCodexTurn(input.env)) previousSessionId = metadata.thread?.id ?? turnSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.failed",
               providerSessionId: previousSessionId,
@@ -1176,7 +1186,8 @@ async function* normalizeCodexEvents(
           }
 
           if (event.type === "turn.completed") {
-            previousSessionId = metadata.thread?.id ?? turnSessionId;
+            // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
+            if (!isConfinedCodexTurn(input.env)) previousSessionId = metadata.thread?.id ?? turnSessionId;
             const skillVisibility = markLoadedFromInstructionSources(
               buildCodexSkillVisibilitySnapshot(syncedSkillNames),
               stringArray(event.instruction_sources),
@@ -1462,6 +1473,32 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let forcedKillTimer: ReturnType<typeof setTimeout> | null = null;
   let nextRequestId = 1;
   let currentThreadId: string | undefined;
+  // Whether the thread in use was opened by a confined turn, and the last thread opened without the mark.
+  let currentThreadConfined = false;
+  let unconfinedThreadId: string | undefined;
+
+  /** Refuses a confined turn on a Codex whose feature list this review does not cover (fail closed). */
+  const assertConfinedCodexFeaturesReviewed = async (): Promise<void> => {
+    const names: string[] = [];
+    let cursor: string | null = null;
+    try {
+      for (let page = 0; page < 50; page++) {
+        const response = await sendRequest("experimentalFeature/list", { cursor, limit: 500 }, { timeoutMs: 10_000 });
+        const data = Array.isArray(response.data) ? response.data : [];
+        for (const item of data) {
+          const name = firstString(asRecord(item)?.name);
+          if (name) names.push(name);
+        }
+        cursor = firstString(response.nextCursor) ?? null;
+        if (!cursor) break;
+      }
+    } catch (error) {
+      throw new Error(unreviewedCodexRefusal(null), { cause: error });
+    }
+    if (names.length === 0) throw new Error(unreviewedCodexRefusal(null));
+    const unreviewed = unreviewedCodexFeatures(names);
+    if (unreviewed.length > 0) throw new Error(unreviewedCodexRefusal(unreviewed));
+  };
   // The security of the thread this transport opened; the control thread.fork reuses it.
   let currentSecurity: CodexThreadSecurity = UNRESTRICTED_CODEX_THREAD_SECURITY;
   let currentInstructionSources: string[] = [];
@@ -2762,7 +2799,21 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         });
 
         if (controlOnly) currentThreadId = input.resume;
-        else await bootstrapThread(input, currentThreadId ?? input.resume ?? null, input.forkFrom ?? null);
+        else {
+          // A confined turn never reopens a thread: Codex keeps native tools of the config a thread was opened with,
+          // so it always starts a fresh one with the confined config. A turn of other power never reopens a thread a
+          // confined turn opened: it goes back to the last thread opened without the mark.
+          const confined = isConfinedCodexTurn(input.env);
+          if (confined) await assertConfinedCodexFeaturesReviewed();
+          const reusable = confined
+            ? null
+            : currentThreadConfined
+              ? (unconfinedThreadId ?? input.resume ?? null)
+              : (currentThreadId ?? input.resume ?? null);
+          await bootstrapThread(input, reusable, confined ? null : (input.forkFrom ?? null));
+          currentThreadConfined = confined;
+          if (!confined) unconfinedThreadId = currentThreadId;
+        }
       } finally {
         bootstrapPromise = null;
       }

@@ -4,6 +4,8 @@ import {
   CODEX_FEATURES_KEPT_FOR_CONFINED,
   CODEX_FEATURES_REVIEWED_VERSION,
   CONFINED_CODEX_FEATURES_OFF,
+  unreviewedCodexFeatures,
+  unreviewedCodexRefusal,
 } from "./codex-confined-features.js";
 
 const reviewed = new Set([...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED]);
@@ -19,6 +21,14 @@ describe("Codex features for a confined person", () => {
     }
     // Ravi's own hooks are what refuses the confined shell: never switched off.
     expect(CODEX_FEATURES_KEPT_FOR_CONFINED).toContain("hooks");
+  });
+
+  test("a confined turn on a Codex with a feature nobody reviewed is refused in Portuguese, with the names", () => {
+    expect(unreviewedCodexFeatures(["goals", "hooks"])).toEqual([]);
+    expect(unreviewedCodexFeatures(["goals", "brand_new_agent_tool"])).toEqual(["brand_new_agent_tool"]);
+    expect(unreviewedCodexRefusal(["brand_new_agent_tool"])).toContain("brand_new_agent_tool");
+    expect(unreviewedCodexRefusal(["brand_new_agent_tool"])).toStartWith("Permissão negada");
+    expect(unreviewedCodexRefusal(null)).toContain("não foi possível ler");
   });
 
   // Where a Codex binary is installed, every feature it knows must be reviewed: a new one fails here until classified.

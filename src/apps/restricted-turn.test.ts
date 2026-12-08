@@ -25,7 +25,11 @@ import { logger } from "../utils/logger.js";
 import { createCodexRuntimeProvider } from "../runtime/codex-provider.js";
 import { ContractError } from "../cli/agent-contract.js";
 import { restrictedCodexApprovalCommand, restrictedCodexApprovalPolicy } from "../runtime/codex-provider.js";
+import { CODEX_FEATURES_KEPT_FOR_CONFINED, CONFINED_CODEX_FEATURES_OFF } from "../runtime/codex-confined-features.js";
 
+const REVIEWED_CODEX_FEATURES_JSON = JSON.stringify(
+  [...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED].map((name) => ({ name })),
+);
 let dir: string;
 let context: ContextRecord;
 let manifestPath: string;
@@ -577,6 +581,7 @@ createInterface({input:process.stdin}).on('line', line => {
  const m = JSON.parse(line);
  if (m.method === 'initialize') return send({id:m.id,result:{}});
  if (m.method === 'mcpServerStatus/list') return send({id:m.id,result:{data:[],nextCursor:null}});
+ if (m.method === 'experimentalFeature/list') return send({id:m.id,result:{data:${REVIEWED_CODEX_FEATURES_JSON},nextCursor:null}});
  if (m.method === 'thread/start') { opened=m.params; return send({id:m.id,result:{thread:{id:'t',turns:[]}}}); }
  if (m.method === 'turn/start') {
   started=m.params; send({id:m.id,result:{turn:{id:'u',status:'inProgress'}}});
