@@ -263,7 +263,7 @@ Runtime working presence MUST be represented natively by publishing `ravi.channe
 
 The default working reaction is `hourglass_flowing_sand`.
 
-The adapter MUST remove the working indicator when the running turn reaches its own terminal presence event. A terminal event that names an earlier message while a newer one runs (a message pushed into the live session behind a turn still running) MUST NOT remove the newer turn's indicator; a terminal event with no message, or naming a message the runtime was never seen taking, ends the running turn. An indicator kept on this way MUST be stopped after `RUNNING_TURN_SILENCE_STOP_MS` (5 minutes) with no runtime activity if the running turn's own end never arrives.
+The adapter MUST remove the working indicator when the running turn reaches its own terminal presence event. A terminal event that names an earlier message while a newer one runs (a message pushed into the live session behind a turn still running) MUST NOT remove the newer turn's indicator; a terminal event with no message, or naming a message the runtime was never seen taking, ends the running turn. An indicator kept on this way MUST be stopped after `RUNNING_TURN_SILENCE_STOP_MS` (5 minutes) with no runtime activity if the running turn's own end never arrives. The end of a background notice follows the rule in `channels/presence/lifecycle`.
 
 When the assistant thread status is available, the working indicator is `assistant.threads.setStatus` on the person's message; the platform clears it whenever the app posts in the conversation, and the gateway lights it again shortly after each post while the turn runs.
 
