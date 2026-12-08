@@ -1198,6 +1198,261 @@ describe("Gateway session trace instrumentation", () => {
     ]);
   });
 
+  describe("a background notice's end while the person's turn is on", () => {
+    // 2026-12-05 11:30:17Z, session main: a thread notice (presence suppressed, NO message id) was
+    // running; Luís's message reached the live runtime (indicator set at .795); the runtime interrupted
+    // the notice to take it and the notice's `turn.interrupted` stopped the indicator at .823 (28 ms).
+    // The restarted runtime then answered him for 30 s with no indicator.
+    function setup() {
+      const { sessionName } = seedSession();
+      const target = makeSlackTarget();
+      delete target.threadId;
+      const noticeTarget = { ...target, suppressPresence: true };
+      delete (noticeTarget as { sourceMessageId?: string }).sourceMessageId;
+      const personTarget = { ...target, sourceMessageId: "1796470217.468839" };
+      const gateway = makeGateway(
+        mock(async () => ({ messageId: "outbound-1" })),
+        {
+          renewActiveTarget: mock(async () => false),
+          clearActiveTarget: mock(async () => {}),
+        },
+      );
+      const internals = gateway as unknown as {
+        presenceRenewedAt: Map<string, number>;
+        nativeStatusRefreshMs: number;
+        runningTurnSilenceMs: number;
+        queuedPromptGraceMs: number;
+      };
+      return { sessionName, target, noticeTarget, personTarget, gateway, internals };
+    }
+    const presenceCalls = () =>
+      emitted
+        .filter(([topic]) => topic === "ravi.channel.presence.slack")
+        .map(([, payload]) => (payload.active ? "set" : "clear"));
+
+    for (const withId of [false, true]) {
+      it(`keeps the indicator when the notice (${withId ? "with" : "without"} a message id) is interrupted to take the person's message`, async () => {
+        const { sessionName, noticeTarget: bareNotice, personTarget, gateway, internals } = setup();
+        const noticeTarget = withId ? { ...bareNotice, sourceMessageId: "1796269565.683289" } : bareNotice;
+        await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+        await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personTarget });
+        await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+        expect(presenceCalls()).toContain("set");
+        emitted.length = 0;
+        await handleRuntimePresence(gateway, sessionName, { type: "turn.interrupted", _source: noticeTarget });
+        expect(presenceCalls()).not.toContain("clear");
+
+        // The restarted runtime works on the person's message: its activity renews the indicator.
+        internals.presenceRenewedAt.set(sessionName, Date.now() - 5_000);
+        internals.nativeStatusRefreshMs = 0;
+        await handleRuntimePresence(gateway, sessionName, { type: "tool.started", _source: personTarget });
+        expect(presenceCalls()).toContain("set");
+        expect(presenceCalls()).not.toContain("clear");
+
+        // The person's own end stops it.
+        emitted.length = 0;
+        await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: personTarget });
+        expect(presenceCalls()).toContain("clear");
+      });
+    }
+
+    it("keeps the indicator when a notice with no message id completes behind the person's turn", async () => {
+      const { sessionName, noticeTarget, personTarget, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      emitted.length = 0;
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      expect(presenceCalls()).not.toContain("clear");
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: personTarget });
+      expect(presenceCalls()).toContain("clear");
+    });
+
+    it("keeps the queued message's indicator when the notice is interrupted before pickup, then bounds it", async () => {
+      const { sessionName, noticeTarget, personTarget, gateway, internals } = setup();
+      internals.queuedPromptGraceMs = 60;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personTarget });
+      emitted.length = 0;
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.interrupted", _source: noticeTarget });
+      expect(presenceCalls()).not.toContain("clear");
+      await wait(300);
+      expect(presenceCalls()).toContain("clear");
+    });
+
+    it("bounds the kept indicator by the running turn's silence deadline", async () => {
+      const { sessionName, noticeTarget, personTarget, gateway, internals } = setup();
+      internals.runningTurnSilenceMs = 40;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personTarget });
+      emitted.length = 0;
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.interrupted", _source: noticeTarget });
+      expect(presenceCalls()).not.toContain("clear");
+      await wait(400);
+      expect(presenceCalls()).toContain("clear");
+    });
+
+    it("still stops a notice's end when no person's turn is on", async () => {
+      const { sessionName, noticeTarget, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.interrupted", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      expect(presenceCalls()).not.toContain("set");
+      const state = gateway as unknown as {
+        terminalRuntimeSessions: Set<string>;
+        runningTurnSilenceStops: Map<string, unknown>;
+      };
+      expect(state.terminalRuntimeSessions.has(sessionName)).toBe(true);
+      expect(state.runningTurnSilenceStops.has(sessionName)).toBe(false);
+    });
+  });
+
+  it("forgets a notice's session state once the notice ends with nobody else on", async () => {
+    // Review of 0b213ef (Codex N7): a session that only runs notices kept its key forever.
+    const { sessionName } = seedSession();
+    const target = makeSlackTarget();
+    delete target.threadId;
+    const noticeTarget = { ...target, suppressPresence: true };
+    delete (noticeTarget as { sourceMessageId?: string }).sourceMessageId;
+    const gateway = makeGateway(
+      mock(async () => ({ messageId: "outbound-1" })),
+      {
+        renewActiveTarget: mock(async () => false),
+        clearActiveTarget: mock(async () => {}),
+      },
+    );
+    await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+    await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+    const state = gateway as unknown as { noticeBehindPersonTurn: Set<string>; noticeKeptSilenceStop: Set<string> };
+    expect(state.noticeBehindPersonTurn.has(sessionName)).toBe(false);
+    expect(state.noticeKeptSilenceStop.has(sessionName)).toBe(false);
+  });
+
+  describe("a background notice never moves or stretches the person's indicator", () => {
+    function setup() {
+      const { sessionName } = seedSession();
+      const target = makeSlackTarget();
+      delete target.threadId;
+      const noticeTarget = { ...target, suppressPresence: true };
+      delete (noticeTarget as { sourceMessageId?: string }).sourceMessageId;
+      const personA = { ...target, chatId: "DA", sourceMessageId: "100.001" };
+      const personB = { ...target, chatId: "DB", sourceMessageId: "100.002" };
+      const gateway = makeGateway(
+        mock(async () => ({ messageId: "outbound-1" })),
+        { renewActiveTarget: mock(async () => false), clearActiveTarget: mock(async () => {}) },
+      );
+      return { sessionName, target, noticeTarget, personA, personB, gateway };
+    }
+    const calls = (chatId: string, active: boolean) =>
+      emitted.filter(
+        ([topic, payload]) =>
+          topic === "ravi.channel.presence.slack" &&
+          payload.active === active &&
+          (payload.target as { chatId?: string } | undefined)?.chatId === chatId,
+      ).length;
+
+    it("lights a second chat of the same session at once, with a notice in between", async () => {
+      // Review of 8b3911b (Codex B1): with a notice between A and B, B got no set for its whole turn.
+      const { sessionName, noticeTarget, personA, personB, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personB });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personB });
+      expect(calls("DB", true)).toBeGreaterThan(0);
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: personA });
+      expect(calls("DB", false)).toBe(0);
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: personB });
+      expect(calls("DB", false)).toBeGreaterThan(0);
+    });
+
+    it("keeps a fixed deadline when a notice keeps ending over a silent person's turn", async () => {
+      // Review of 8b3911b (Codex B2, security N1): each notice end re-armed a full deadline.
+      const { sessionName, noticeTarget, personA, gateway } = setup();
+      (gateway as unknown as { runningTurnSilenceMs: number }).runningTurnSilenceMs = 150;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      for (let i = 0; i < 8; i += 1) {
+        await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+        await wait(50);
+      }
+      // 400 ms of person silence, well past the 150 ms deadline: it stopped while notices kept ending.
+      expect(calls("DA", false)).toBeGreaterThan(0);
+    });
+
+    it("arms the kept deadline once: a later notice end keeps the same timer", async () => {
+      // Review of 0b213ef (Sonnet N2): the "armed once" property, proved without wall-clock timing.
+      const { sessionName, noticeTarget, personA, gateway } = setup();
+      const state = gateway as unknown as { runningTurnSilenceStops: Map<string, unknown> };
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      const first = state.runningTurnSilenceStops.get(sessionName);
+      expect(first).toBeDefined();
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.interrupted", _source: noticeTarget });
+      expect(state.runningTurnSilenceStops.get(sessionName)).toBe(first);
+    });
+
+    it("gives up a silent kept turn but keeps a queued person's indicator, bounded by the queue deadline", async () => {
+      // Matrix (orphan person turn with a person queued): the kept deadline used to clear the queued person too.
+      const { sessionName, noticeTarget, personA, personB, gateway } = setup();
+      const internals = gateway as unknown as {
+        runningTurnSilenceMs: number;
+        queuedPromptGraceMs: number;
+        queuedPromptMessages: Map<string, Set<string>>;
+        runningPromptTurns: Map<string, string | null>;
+      };
+      internals.runningTurnSilenceMs = 40;
+      internals.queuedPromptGraceMs = 5_000;
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personB });
+      await wait(300);
+      expect(calls("DA", false)).toBe(0);
+      expect(internals.runningPromptTurns.has(sessionName)).toBe(false);
+      expect(internals.queuedPromptMessages.get(sessionName)?.has("100.002")).toBe(true);
+      // The queue deadline now bounds the queued person's indicator; the pickup cancels it.
+      expect(
+        (gateway as unknown as { queuedPromptStops: Map<string, unknown> }).queuedPromptStops.has(sessionName),
+      ).toBe(true);
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personB });
+      expect(
+        (gateway as unknown as { queuedPromptStops: Map<string, unknown> }).queuedPromptStops.has(sessionName),
+      ).toBe(false);
+    });
+
+    it("ends the person's indicator when a notice taken in behind the person ends their batch", async () => {
+      // Security N2: a batch [person, notice] ends with the last message's source (the notice).
+      const { sessionName, noticeTarget, personA, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "turn.complete", _source: noticeTarget });
+      expect(calls("DA", false)).toBeGreaterThan(0);
+    });
+
+    it("does not drop a queued person's message when a notice ends under the same id", async () => {
+      // Codex N2: a notice may inherit a message id; its end removed the person's queued message.
+      const { sessionName, noticeTarget, personA, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.published", _source: personA });
+      await handleRuntimePresence(gateway, sessionName, {
+        type: "turn.complete",
+        _source: { ...noticeTarget, sourceMessageId: personA.sourceMessageId },
+      });
+      expect(calls("DA", false)).toBe(0);
+      const state = gateway as unknown as { queuedPromptMessages: Map<string, Set<string>> };
+      expect(state.queuedPromptMessages.get(sessionName)?.has("100.001")).toBe(true);
+    });
+
+    it("does not stop the person's indicator on a notice's silent answer", async () => {
+      // Codex N1: a silent response with the notice's target stopped the person's indicator.
+      const { sessionName, noticeTarget, personA, gateway } = setup();
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: noticeTarget });
+      await handleRuntimePresence(gateway, sessionName, { type: "prompt.received", _source: personA });
+      await handleResponse(gateway, sessionName, makeResponse({ response: SILENT_TOKEN, target: noticeTarget }));
+      expect(calls("DA", false)).toBe(0);
+    });
+  });
+
   describe("a running turn kept on after an earlier turn's end", () => {
     function setup() {
       const { sessionName } = seedSession();

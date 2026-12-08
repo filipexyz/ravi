@@ -60,6 +60,7 @@ const {
   buildClaudeCodeEnvironment,
   buildClaudeQueryOptions,
   checkClaudeInitMcpServers,
+  claudeCodeReadsProjectInstructionsHere,
   CLAUDE_STREAM_ACTIVITY_INTERVAL_MS,
   createClaudeRuntimeProvider,
   normalizeClaudeEvents,
@@ -1308,6 +1309,80 @@ describe("registered-only MCP loading", () => {
     expect((chosen.settings as Record<string, unknown>).autoMemoryEnabled).toBe(false);
     const normal = buildClaudeQueryOptions(makeStartRequest(oneTurn(), { settingSources: ["project"] }), {}, {});
     expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
+  });
+
+  it("claims Claude Code reads the project's instruction file only for a proved native package and no override", () => {
+    expect(claudeCodeReadsProjectInstructionsHere({}, "0.3.323")).toBe(true);
+    // Another version, no native package, or an executable chosen by env: no proof, Ravi keeps its copy.
+    expect(claudeCodeReadsProjectInstructionsHere({}, "0.3.999")).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({}, null)).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({ CLAUDE_CODE_EXECUTABLE: "/opt/claude" }, "0.3.323")).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({ RAVI_CLAUDE_CODE_EXECUTABLE: "/opt/claude" }, "0.3.323")).toBe(
+      false,
+    );
+    expect(typeof createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions).toBe(
+      "function",
+    );
+  });
+
+  it("claims it for the environment a real request gets: prepareSession's env through buildRuntimeRequestEnv", async () => {
+    const { buildRuntimeRequestEnv } = await import("./runtime-request-context.js");
+    // A daemon started from a Claude Code session inherits CLAUDE* names; the production daemon carries none of those.
+    const inherited = Object.keys(process.env).filter((key) => key.startsWith("CLAUDE"));
+    const saved = Object.fromEntries(inherited.map((key) => [key, process.env[key]]));
+    for (const key of inherited) delete process.env[key];
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-claude-prepare-"));
+    try {
+      const provider = createClaudeRuntimeProvider();
+      const prepared = await provider.prepareSession?.({ agentId: "main", cwd });
+      // Ravi clears CLAUDECODE on every request: proved only with that empty value.
+      expect(prepared?.env).toMatchObject({ CLAUDECODE: "" });
+      const requestEnv = (providerEnv: Record<string, string>) =>
+        buildRuntimeRequestEnv({
+          raviEnv: {},
+          providerEnv,
+          runtimeCapabilities: provider.getCapabilities(),
+          runtimeProviderId: "claude",
+        });
+      const env = requestEnv({ ...prepared?.env, CLAUDE_CODE_OAUTH_TOKEN: "fixture" });
+      expect(claudeCodeReadsProjectInstructionsHere(env, "0.3.323")).toBe(true);
+      expect(claudeCodeReadsProjectInstructionsHere(requestEnv({ ...prepared?.env, CLAUDECODE: "1" }), "0.3.323")).toBe(
+        false,
+      );
+      expect(
+        claudeCodeReadsProjectInstructionsHere(requestEnv({ ...prepared?.env, CLAUDE_CODE_SIMPLE: "1" }), "0.3.323"),
+      ).toBe(false);
+      // The capability is that same function with the bundled package's version.
+      expect(provider.getCapabilities().systemPrompt.readsProjectInstructions?.(env)).toBe(
+        claudeCodeReadsProjectInstructionsHere(env),
+      );
+    } finally {
+      Object.assign(process.env, saved);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("claims it only for an environment whose every CLAUDE* variable was proved to keep the reading", () => {
+    // What the daemon carries, what Ravi sets and what a credential brings: proved on the effective prompt.
+    const proved = {
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1",
+      CLAUDE_CODE_OAUTH_TOKEN: "fixture",
+      CLAUDE_AGENT_SDK_VERSION: "0.3.323",
+      CLAUDE_CONFIG_DIR: "/tmp/profile",
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+      PATH: "/usr/bin",
+    };
+    expect(claudeCodeReadsProjectInstructionsHere(proved, "0.3.323")).toBe(true);
+    // Simple and safe modes load no CLAUDE.md (zero copies on the effective prompt); any other switch is no proof.
+    for (const key of ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_X"]) {
+      expect(claudeCodeReadsProjectInstructionsHere({ ...proved, [key]: "1" }, "0.3.323")).toBe(false);
+    }
+    // The capability answers for the environment it is given, not for the daemon's.
+    const reads = createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions;
+    expect(reads?.({ CLAUDE_CODE_SIMPLE: "1" })).toBe(false);
+    expect(reads?.({ CLAUDE_CODE_EXECUTABLE: "/opt/claude" })).toBe(false);
   });
 
   it("passes the three settings on every query of a session", async () => {
