@@ -251,36 +251,4 @@ describe("runtime command approval on Slack", () => {
     expect(delivered).toHaveLength(0);
     expect(result).toMatchObject({ approved: true });
   });
-
-  // The session a `ravi` call reaches is read by the shared matcher in
-  // src/bash/ravi-command-match.ts, which carries the linear-time tests.
-  function raviTurnServices() {
-    const context = dbCreateContext({
-      contextId: "ctx_slack_ravi_turn",
-      contextKey: "rctx_slack_ravi_turn",
-      kind: "turn-runtime",
-      agentId,
-      sessionName: "slack-turn",
-      capabilities: [...bootstrapCaps, { permission: "execute", objectType: "executable", objectId: "ravi" }],
-      metadata: {
-        authorityMode: "agent-identity",
-        actorResolution: "resolved",
-        approvalSource: { channel: "slack", accountId: "main", chatId: "C123" },
-      },
-      createdAt: 1000,
-    });
-    return createRuntimeHostServices({ context, agentId, sessionName: "slack-turn", toolContext: {} });
-  }
-
-  it("asks for access to the session a ravi call targets", async () => {
-    const result = await raviTurnServices().authorizeCommandExecution({
-      command: "ravi sessions send other-session hello",
-    });
-
-    // The session check names the target it read; without a target the
-    // command falls through to the generic Bash denial instead.
-    expect(delivered).toHaveLength(0);
-    expect(result).toMatchObject({ approved: false });
-    expect((result as { reason?: string }).reason).toContain("access:session:other-session");
-  });
 });

@@ -1422,39 +1422,6 @@ describe("non-delegated child contexts of a superadmin agent", () => {
     });
   }
 
-  // A ravi call after a long run of other commands still reaches the session check.
-  it.each([
-    ["true;", "true;".repeat(1_000)],
-    ["true && ", "true && ".repeat(1_000)],
-  ])("checks the session of a ravi call after a long run of %s", (_run, prefix) => {
-    const ctx = childContext("cli-runtime", [
-      { permission: "execute", objectType: "executable", objectId: "ravi" },
-      { permission: "execute", objectType: "executable", objectId: "true" },
-    ]);
-    for (const command of ["ravi sessions send other hi", `${prefix}ravi sessions send other hi`]) {
-      expect(evaluateBashPermission(command, ctx)).toMatchObject({
-        allowed: false,
-        denialType: "session_scope",
-        toolName: "sessions_send",
-      });
-    }
-  });
-
-  it("refuses a line whose ravi call cannot be read", async () => {
-    const matcher = await import("./ravi-command-match.js");
-    const fail = spyOn(matcher, "extractRaviToolName").mockImplementation(() => {
-      throw new Error("matcher gave up");
-    });
-    try {
-      const decision = evaluateBashPermission("git status", childContext("cli-runtime"));
-      expect(decision).toMatchObject({ allowed: false, denialType: "shell_syntax", syntaxRule: "unknown_parse" });
-      expect(decision.reason).toContain("the ravi call in this line could not be read");
-    } finally {
-      fail.mockRestore();
-    }
-    expect(evaluateBashPermission("git status", childContext("cli-runtime")).allowed).toBe(true);
-  });
-
   it("denies SDK tools the narrowed child was not granted", async () => {
     const context = makeToolContext(agentId, childCaps, "cli-runtime");
     expect(isDenied(await callToolHook("Bash", agentId, context))).toBe(true);

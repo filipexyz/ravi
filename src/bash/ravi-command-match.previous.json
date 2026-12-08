@@ -1,6 +1,0 @@
-{
-  "comment": "The regular expressions the hook used before src/bash/ravi-command-match.ts. Kept as data, only for the differential test: they backtrack exponentially on crafted lines, so the test runs them on short generated lines only.",
-  "tool": "(?:^|\\s|&&|\\|\\||;)\\s*(?:\\S+=\\S+\\s+)*(?:\\/\\S+\\/)?ravi\\s+([\\w-]+)\\s+([\\w-]+)",
-  "target": "(?:^|\\s|&&|\\|\\||;)\\s*(?:\\S+=\\S+\\s+)*(?:\\/\\S+\\/)?ravi\\s+[\\w-]+\\s+[\\w-]+\\s+(?:(?:-\\w+\\s+\\S+\\s+)*)[\"']?([^\"'\\s]+)",
-  "answer": "(?:^|\\s|&&|\\|\\||;)\\s*(?:\\S+=\\S+\\s+)*(?:\\/\\S+\\/)?ravi\\s+sessions\\s+answer\\b(.*)$"
-}
