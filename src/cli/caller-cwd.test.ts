@@ -151,7 +151,7 @@ describe("resolveCallerPath file authority", () => {
     }
   });
 
-  it("imports rules into the caller's workspace and refuses a limited turn writing them anywhere else", async () => {
+  it("refuses a limited turn writing rules, in its workspace or anywhere else", async () => {
     const stateDir = await createIsolatedRaviState("caller-cwd-rules-");
     const workspace = mkdtempSync(join(tmpdir(), "ravi-rules-caller-"));
     const outside = join(homedir(), `ravi-rules-outside-${process.pid}`);
@@ -172,15 +172,18 @@ describe("resolveCallerPath file authority", () => {
       const silent = console.log;
       console.log = () => {};
       try {
-        // Relative --cwd is the caller's, not the daemon's.
-        await runWithContext(limited, () => new RulesCommands().importRules("claude", ".", false, true, false, true));
+        // Rules are loaded as authoritative instructions in every later turn: a confined person writes none of them,
+        // in the workspace or anywhere else.
+        await expect(
+          runWithContext(limited, () => new RulesCommands().importRules("claude", ".", false, true, false, true)),
+        ).rejects.toThrow(denied);
         await expect(
           runWithContext(limited, () => new RulesCommands().importRules("claude", outside, false, true, false, true)),
         ).rejects.toThrow(denied);
       } finally {
         console.log = silent;
       }
-      expect(existsSync(join(workspace, ".ravi", "rules", "imported", "claude", "project", "testing.md"))).toBe(true);
+      expect(existsSync(join(workspace, ".ravi", "rules", "imported", "claude", "project", "testing.md"))).toBe(false);
       // Rules are loaded as authoritative instructions: nothing lands outside.
       expect(existsSync(join(outside, ".ravi"))).toBe(false);
     } finally {

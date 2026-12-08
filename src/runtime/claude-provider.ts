@@ -7,6 +7,7 @@ import {
   type SDKAssistantMessageError,
   type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
+import { WORKSPACE_INSTRUCTION_FILE_NAMES } from "./workspace-instruction-files.js";
 import {
   accessSync,
   chmodSync,
@@ -484,10 +485,7 @@ export function mergeClaudeMcpServers(
  * still apply; only the memory files are excluded, and the project's auto-memory is turned off.
  */
 export const CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES = [
-  "**/CLAUDE.md",
-  "**/CLAUDE.local.md",
-  "**/AGENTS.md",
-  "**/MEMORY.md",
+  ...WORKSPACE_INSTRUCTION_FILE_NAMES.map((name) => `**/${name}`),
   "**/.claude/rules/**",
 ];
 

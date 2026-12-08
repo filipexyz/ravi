@@ -7,6 +7,10 @@ import type { CapabilityContextLike } from "./capability-context.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { canWithCapabilityContext } from "./provider-runtime.js";
 import { safeRealpathSync } from "../fs/safe-realpath.js";
+import {
+  WORKSPACE_INSTRUCTION_DIR_SEGMENTS,
+  WORKSPACE_INSTRUCTION_FILE_NAMES,
+} from "../runtime/workspace-instruction-files.js";
 
 /**
  * Runtime providers load their own settings from these places (Claude Code's
@@ -66,15 +70,21 @@ export function physicalPathForPermissionCheck(path: string, cwd = process.cwd()
   return current;
 }
 
-/** Files a provider loads as the agent's instructions in every turn (any directory: providers read nested ones too). */
-const AGENT_INSTRUCTION_FILES = new Set(["agents.md", "agents.override.md", "claude.md", "claude.local.md"]);
+const INSTRUCTION_FILE_NAMES = new Set(WORKSPACE_INSTRUCTION_FILE_NAMES.map((name) => name.toLowerCase()));
 
-/** Whether a path names an agent instruction file, as written or after following links. */
+/** Whether a path (as written or after following links) is one the runtimes load as instructions in later turns. */
 function isAgentInstructionFile(path: string, cwd?: string): boolean {
   if (!path) return false;
-  if (AGENT_INSTRUCTION_FILES.has(basename(path).toLowerCase())) return true;
   const physical = physicalPathForPermissionCheck(path.replace(/^~(?=\/|$)/, homedir()), cwd);
-  return physical !== null && AGENT_INSTRUCTION_FILES.has(basename(physical).toLowerCase());
+  return [path, ...(physical ? [physical] : [])].some((candidate) => namesInstructionFile(candidate));
+}
+
+function namesInstructionFile(path: string): boolean {
+  if (INSTRUCTION_FILE_NAMES.has(basename(path).toLowerCase())) return true;
+  const segments = path.toLowerCase().split(/[\\/]+/);
+  return WORKSPACE_INSTRUCTION_DIR_SEGMENTS.some((dir) =>
+    segments.some((_, at) => dir.every((part, offset) => segments[at + offset] === part.toLowerCase())),
+  );
 }
 
 export function isProviderConfigPath(path: string, cwd?: string): boolean {
@@ -451,7 +461,7 @@ export function providerConfigWriteDenial(input: {
     }
     const instructions = input.targets.filter((target) => isAgentInstructionFile(target, input.cwd));
     if (instructions.length > 0) {
-      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write agent instruction files for the person who asked (${instructions.join(", ")}): every later turn of the agent, the operator's included, reads them as instructions`;
+      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write the agent's instruction, rule, memory or skill files for the person who asked (${instructions.join(", ")}): every later turn of the agent, the operator's included, reads them as instructions`;
     }
   }
   const appTargets = input.targets.filter((target) => isAppStatePath(target, input.cwd));

@@ -51,15 +51,19 @@
   `host-services.confined-files.test.ts`).
 - A confined person's writes MUST stay in the session workspace and the
   session's own temp directory, never the shared temp directory, and MUST NOT
-  create or change agent instruction files (`AGENTS.md`, `CLAUDE.md` and their
-  variants) that every later turn reads, in each caller
+  create or change any file of the runtimes' instruction list
+  (`workspace-instruction-files.ts`: instruction, rule, memory and skill files
+  and folders, as written or behind a link) that later turns read, in each
+  caller, Codex's `apply_patch` included
   (`provider-config-writes.test.ts`, `held-turn-read-confinement.test.ts`,
   `host-services.confined-files.test.ts`, `caller-cwd.test.ts`).
 - A glob that climbs with `..` after a wildcard MUST read as the root, and
   written or searched text (`content`, `newText`, `data`, `body`...) MUST
   NOT be read as a path (`confined-tool.test.ts`).
-- In Codex, `view_image` MUST be off in the thread config of a confined
-  person's turn whatever sandbox the agent picks (`codex-provider.test.ts`).
+- In Codex, a confined person's turn MUST have `view_image` and
+  `features.multi_agent` off and, in the agent's own sandbox,
+  `approvalPolicy: untrusted`, whatever sandbox the agent picks
+  (`codex-provider.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
   contact grant (`permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary

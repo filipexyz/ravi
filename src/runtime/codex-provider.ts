@@ -300,10 +300,14 @@ export function resolveCodexTurnSecurity(
 /**
  * Codex tools that read files without asking the host, switched off for a person confined to the session workspace
  * (the held mark the daemon sets for a person held below the agent, or narrowed to chat grants without break-glass),
- * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read.
+ * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read, and
+ * native subagents run apart from the turn.
  */
 export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
-  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" ? { "tools.view_image": false } : {};
+  // Native subagents (`multi_agent`) run apart from the turn and skip the host's tool checks: off, like Claude's Agent.
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1"
+    ? { "tools.view_image": false, "features.multi_agent": false }
+    : {};
 }
 
 /**
@@ -4677,12 +4681,19 @@ export function restrictedCodexApprovalShell(value: unknown): { path: string; lo
   return { path: argv[0], login: argv[1] === "-lc" };
 }
 
+/**
+ * The approval policy of one turn. A person confined to the session workspace whose turn runs in the agent's own
+ * sandbox (the default `contactSandbox`) gets `untrusted`: every `apply_patch` and every command that is not
+ * known-safe asks the host first, so the workspace and instruction-file checks of `authorizeCodexFileChange` and the
+ * shell refusal see it. The contact sandbox (`held`) keeps its own policy: the sandbox already stops its writes.
+ */
 export function restrictedCodexApprovalPolicy(
   held: boolean | undefined,
   env: NodeJS.ProcessEnv,
   cwd: string,
-): "never" | "on-request" {
-  if (!held || !env.RAVI_CONTEXT_KEY) return "never";
+): "never" | "on-request" | "untrusted" {
+  if (!held) return env[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" ? "untrusted" : "never";
+  if (!env.RAVI_CONTEXT_KEY) return "never";
   const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
   return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
     ? "on-request"

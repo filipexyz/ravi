@@ -16,6 +16,10 @@ import {
 import { bootstrapCapabilitiesFor } from "../permissions/runtime-bootstrap-provider.js";
 import { breakGlassDeniesForContact, withholdFromTurn } from "../permissions/actor-break-glass.js";
 import { canWithCapabilities } from "../permissions/provider-runtime.js";
+import {
+  WORKSPACE_INSTRUCTION_DIR_SEGMENTS,
+  WORKSPACE_INSTRUCTION_FILE_NAMES,
+} from "../runtime/workspace-instruction-files.js";
 
 // A person's turn in an agent that holds only the bootstrap floor (no break-glass), as
 // turn-power builds it: the floor plus the denies for what the person does not hold.
@@ -59,6 +63,8 @@ beforeAll(() => {
   writeFileSync(join(workspace, "sub", "in.txt"), "ok\n");
   symlinkSync(join(outsideDir, "secret.json"), join(workspace, "sub", "leak"));
   symlinkSync(join(outsideDir, "secret.json"), join(workspace, "+3"));
+  writeFileSync(join(workspace, "AGENTS.md"), "# instructions\n");
+  symlinkSync(join(workspace, "AGENTS.md"), join(workspace, "linked-notes.md"));
 });
 
 afterAll(() => {
@@ -386,10 +392,30 @@ describe("a confined person's file tools write only in the session workspace", (
     const own = sessionTempRoot(CONFINED_SESSION_KEY)!;
     for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
       expect(await writeDecision(metadata, join(own, "draft.txt"))).toBe("allow");
-      // Every later turn of the agent, the operator's included, reads these as instructions.
-      for (const name of ["AGENTS.md", "CLAUDE.md", "sub/AGENTS.md", "claude.local.md"]) {
+      // Every later turn of the agent, the operator's included, reads these as instructions, rules, memory or skills:
+      // each name the runtimes load, at the root and nested, and each folder they load from.
+      const names = [
+        // Named here so that dropping one from the shared list fails this test.
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "MEMORY.md",
+        ".ravi/rules/team.md",
+        ".claude/rules/team.md",
+        ".agents/skills/deploy/SKILL.md",
+        // And whatever else the list holds.
+        ...WORKSPACE_INSTRUCTION_FILE_NAMES,
+        ...WORKSPACE_INSTRUCTION_FILE_NAMES.map((name) => `sub/${name}`),
+        "claude.local.md",
+        ...WORKSPACE_INSTRUCTION_DIR_SEGMENTS.map((dir) => `${dir.join("/")}/x/SKILL.md`),
+        ".ravi/rules/imported/claude/project/testing.md",
+      ];
+      for (const name of names) {
         expect(await writeDecision(metadata, join(workspace, name)), name).toBe("deny");
       }
+      // A link in the workspace that points to an instruction file is refused too.
+      expect(await writeDecision(metadata, join(workspace, "linked-notes.md"))).toBe("deny");
     }
     expect(await writeDecision({}, join(workspace, "AGENTS.md"))).toBe("allow");
   });

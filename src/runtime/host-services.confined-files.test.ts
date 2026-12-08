@@ -119,6 +119,26 @@ describe("runtime host services: a confined person's file tools", () => {
     }
   });
 
+  it("Codex's apply_patch of a confined person writes only the workspace and no instruction file", async () => {
+    for (const [, metadata] of CONFINED) {
+      const services = host(metadata);
+      const patch = (path: string) => `*** Begin Patch\n*** Add File: ${path}\n+x\n*** End Patch\n`;
+      const inside = await services.authorizeToolUse({
+        toolName: "apply_patch",
+        input: { patch: patch(join(workspace, "notes.md")) },
+      });
+      expect(inside.approved).toBe(true);
+      for (const path of [
+        join(outside, "planted.md"),
+        join(workspace, "AGENTS.md"),
+        join(workspace, ".ravi/rules/x.md"),
+      ]) {
+        const decision = await services.authorizeToolUse({ toolName: "apply_patch", input: { patch: patch(path) } });
+        expect(decision.approved, path).toBe(false);
+      }
+    }
+  });
+
   it("a confined person cannot start subagents, which can outlive the turn", async () => {
     for (const [, metadata] of CONFINED) {
       const services = host(metadata);

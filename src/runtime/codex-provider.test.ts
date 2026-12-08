@@ -1306,8 +1306,17 @@ rl.on("line", (line) => {
     // The default agent keeps contact turns in its own sandbox: only the confined switch closes view_image.
     const requests = await runSandboxTurns([false, true], "main");
     const threadOpens = requests.filter((request) => request.method !== "turn/start");
+    const turnStarts = requests.filter((request) => request.method === "turn/start");
     expect(threadOpens.map((request) => request.params.sandbox)).toEqual(["danger-full-access", "danger-full-access"]);
     expect(threadOpens.map((request) => request.params.config?.["tools.view_image"] ?? null)).toEqual([null, false]);
+    // Native subagents run apart from the turn: off for the confined person.
+    expect(threadOpens.map((request) => request.params.config?.["features.multi_agent"] ?? null)).toEqual([
+      null,
+      false,
+    ]);
+    // In the agent's own sandbox every apply_patch and command of the confined turn asks the host first.
+    expect(threadOpens.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
+    expect(turnStarts.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
   }, 20_000);
 
   it("opens the thread read-only when its first turn is held below the agent", async () => {
@@ -4450,7 +4459,10 @@ describe("Codex thread security (Knowledge parity)", () => {
 
   it("switches view_image off for a confined person whatever sandbox the agent picks", () => {
     // view_image opens any path the agent's user can read without asking the host.
-    expect(confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" })).toEqual({ "tools.view_image": false });
+    expect(confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" })).toEqual({
+      "tools.view_image": false,
+      "features.multi_agent": false,
+    });
     expect(confinedCodexToolConfig({})).toEqual({});
     expect(confinedCodexToolConfig(undefined)).toEqual({});
   });

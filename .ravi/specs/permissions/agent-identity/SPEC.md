@@ -233,8 +233,15 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   background-work tools (`Agent`, `Task` and their output and stop tools),
   which can outlive the turn and report back into a turn with the agent's
   power, are refused for a confined person: only tools proven confined stay,
-  and nothing that outlives the turn. Writes of agent instruction files
-  (`AGENTS.md`, `CLAUDE.md`), which every later turn reads, are refused too. In Codex, `view_image` is
+  and nothing that outlives the turn. Writes of the files the runtimes load
+  as instructions, rules, memory or skills in later turns are refused too:
+  one list shared by the loaders and the guard
+  (`runtime/workspace-instruction-files.ts`: `AGENTS.md`,
+  `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `MEMORY.md`,
+  `.ravi/rules/`, `.claude/rules/`, `.agents/skills/`), as written or behind a
+  link. In Codex, a confined turn in the agent's own sandbox runs with
+  `approvalPolicy: untrusted`, so every `apply_patch` and command asks the
+  host first, and native subagents (`features.multi_agent`) are off. In Codex, `view_image` is
   switched off for that person (`confinedCodexToolConfig`). The refusal of an
   unknown name (`confinedToolDenial`) means a provider that retries under
   another name gets the same answer. Paths are checked as written, whether or not they exist.
