@@ -1187,6 +1187,30 @@ describe("fatia 2: reviews of 4da0a75", () => {
       throw new Error(`${small.toFixed(2)} ms at ${N}, ${large.toFixed(2)} ms at ${N * FACTOR} (${ratio.toFixed(1)}x)`);
   }, 120_000);
 
+  it("N3 (security review of 45e8a3f): the source URL redaction grows linearly on runs of scheme characters", () => {
+    const failures: string[] = [];
+    for (const [label, unit] of [
+      ["a.", "a."],
+      ["a+", "a+"],
+      ["a-", "a-"],
+      ["a://", "a://"],
+      ["a://b@", "a://b@"],
+    ] as const) {
+      const { small, large, ratio } = growth((n) => {
+        const payload = { ...skillsList, source: unit.repeat(Math.floor(n / unit.length)) };
+        return () => {
+          render("skills list", payload);
+        };
+      });
+      // The `\b` start retried at every dot and plus: 3.6 s for 32 thousand characters of `a.`.
+      if (ratio >= MAX_GROWTH)
+        failures.push(
+          `${label}: ${small.toFixed(2)} ms at ${N}, ${large.toFixed(2)} ms at ${N * FACTOR} (${ratio.toFixed(1)}x)`,
+        );
+    }
+    expect(failures).toEqual([]);
+  }, 120_000);
+
   it("B1 (security): sequences still go whole and lone controls alone after the rewrite", () => {
     expect(one("a\u009b31mb\u009b0m")).toBe("ab");
     expect(one("a\u009d0;title\u0007b")).toBe("ab");
@@ -1541,5 +1565,14 @@ describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
     expect(plain).toContain("mais: ravi skills list --offset 20");
     const show = render("skills show", { ...skillShow, skill: { ...skillShow.skill, source: url } }, { name: "x" });
     expect(show).not.toContain("pw@");
+  });
+
+  it("N4 (security review of 45e8a3f): a password with a raw @ is hidden up to the last @ before the host", () => {
+    const list = render("skills list", { ...skillsList, source: "https://u:p@ss@example.com/r" });
+    expect(list).toContain("fonte https://[REDACTED]@example.com/r");
+    expect(list).not.toContain("ss@");
+    // An @ in the path is not user info.
+    const pathAt = render("skills list", { ...skillsList, source: "https://example.com/@org/repo" });
+    expect(pathAt).toContain("fonte https://example.com/@org/repo");
   });
 });

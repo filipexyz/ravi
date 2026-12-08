@@ -454,9 +454,14 @@ function skillShowCall(skillName: string, input: Rec): string | null {
   return ref ? `ravi skills show ${ref}` : null;
 }
 
-/** A URL with user info (`scheme://user:pass@host`) printed without it. */
+/**
+ * A URL with user info (`scheme://user:pass@host`) printed without it. The scheme starts where no scheme character
+ * precedes it, so a long run of `a.` is tried once and not at every dot (quadratic; security review of 45e8a3f, N3), and
+ * the user info runs to the LAST `@` before the path, as URL parsers and git read it, so `u:p@ss@host` hides all of
+ * `u:p@ss` (N4).
+ */
 function withoutUrlCredentials(value: string): string {
-  return value.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*@/gi, "$1[REDACTED]@");
+  return value.replace(/(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, "$1[REDACTED]@");
 }
 
 const SKILL_NAME_MAX = 200;
