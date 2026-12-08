@@ -7,7 +7,12 @@ import { runWithContext } from "../cli/context.js";
 import { homedir } from "node:os";
 import { CHAT_GRANTS_AUTHORIZATION_MODE, confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import { USER_OVERLAY_AUTHORIZATION_MODE } from "../permissions/contact-policy-permissions-provider.js";
-import { fileReadToolTargets, isFileReadTool, providerFileReadDenial } from "../permissions/provider-config-paths.js";
+import {
+  fileReadToolTargets,
+  isFileReadTool,
+  providerFileReadDenial,
+  sessionTempRoot,
+} from "../permissions/provider-config-paths.js";
 import { bootstrapCapabilitiesFor } from "../permissions/runtime-bootstrap-provider.js";
 import { breakGlassDeniesForContact, withholdFromTurn } from "../permissions/actor-break-glass.js";
 import { canWithCapabilities } from "../permissions/provider-runtime.js";
@@ -309,6 +314,8 @@ describe("a person's turn has no shell", () => {
   });
 });
 
+const CONFINED_SESSION_KEY = "agent:probe-agent:dm:c-person";
+
 describe("a confined person's file tools write only in the session workspace", () => {
   // Outside the temp roots (writes may use the shared temp directory); nothing is created: the hook only decides.
   const outsideWrite = () => join(homedir(), "ravi-confined-write-probe-not-created", "x.txt");
@@ -323,6 +330,7 @@ describe("a confined person's file tools write only in the session workspace", (
       contextKey: "rctx_confined_write",
       kind: "agent-runtime",
       agentId: "probe-agent",
+      sessionKey: CONFINED_SESSION_KEY,
       capabilities: floor,
       metadata,
       createdAt: 0,
@@ -372,6 +380,28 @@ describe("a confined person's file tools write only in the session workspace", (
       }
     }
     expect(await toolDecision({}, "SendMessage", { to: "main", message: "hi" })).toBe("allow");
+  });
+
+  test("a confined person writes in the session's own temp directory and in no other agent instruction file", async () => {
+    const own = sessionTempRoot(CONFINED_SESSION_KEY)!;
+    for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
+      expect(await writeDecision(metadata, join(own, "draft.txt"))).toBe("allow");
+      // Every later turn of the agent, the operator's included, reads these as instructions.
+      for (const name of ["AGENTS.md", "CLAUDE.md", "sub/AGENTS.md", "claude.local.md"]) {
+        expect(await writeDecision(metadata, join(workspace, name)), name).toBe("deny");
+      }
+    }
+    expect(await writeDecision({}, join(workspace, "AGENTS.md"))).toBe("allow");
+  });
+
+  test("Claude's tool hook refuses a confined person the subagent tools, which can outlive the turn", async () => {
+    for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
+      for (const tool of ["Agent", "Task", "TaskOutput", "TaskStop", "KillShell"]) {
+        expect(await toolDecision(metadata, tool, { prompt: "cat ~/.ravi/.env", run_in_background: true }), tool).toBe(
+          "deny",
+        );
+      }
+    }
   });
 
   test("the agent's own turn writes where its tools allow", async () => {

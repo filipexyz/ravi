@@ -10,6 +10,7 @@ import { RulesCommands } from "./commands/rules.js";
 import { WidgetsCommands } from "./commands/widgets.js";
 import { runWithContext, type ToolContext } from "./context.js";
 import { CHAT_GRANTS_AUTHORIZATION_MODE } from "../permissions/source/hold.js";
+import { sessionTempRoot } from "../permissions/provider-config-paths.js";
 
 describe("parseCallerCwd", () => {
   it("accepts absolute paths and ignores missing values", () => {
@@ -95,6 +96,13 @@ describe("resolveCallerPath file authority", () => {
       expect(runWithContext(limited(workspace), () => resolveCallerPath("notes.md", "write"))).toBe(
         join(workspace, "notes.md"),
       );
+      // The session's own temp directory is the person's too; the shared one and instruction files are not.
+      const ownTemp = join(sessionTempRoot("agent:reporter:limited")!, "draft.md");
+      expect(runWithContext(limited(workspace), () => resolveCallerPath(ownTemp, "write"))).toBe(ownTemp);
+      expect(() =>
+        runWithContext(limited(workspace), () => resolveCallerPath(join(tmpdir(), "shared-draft.md"), "write")),
+      ).toThrow(denied);
+      expect(() => runWithContext(limited(workspace), () => resolveCallerPath("AGENTS.md", "write"))).toThrow(denied);
       // `cd` into another agent's workspace before calling: the boundary stays the session's.
       const elsewhere = join(homedir(), `ravi-other-agent-workspace-${process.pid}`);
       expect(() => runWithContext(limited(elsewhere), () => resolveCallerPath("AGENTS.md", "write"))).toThrow(denied);

@@ -1151,28 +1151,35 @@ describe("the subagent tool under both of its names", () => {
 
     it("needs the contact's chat grant and the agent's grant on a user-overlay turn, under either name", async () => {
       const overlay = { actorAuthorizationMode: "user-overlay", userOverlay: "active" };
+      // Without break-glass the person is confined and has no subagent at all (it can outlive the turn).
       holding("use:tool:Task");
-      expect(isDenied(await call("Agent", turnContext([grant("tool", "Task")], overlay)))).toBe(false);
-      expect(isDenied(await call("Task", turnContext([grant("tool", "Agent")], overlay)))).toBe(false);
+      expect(isDenied(await call("Agent", turnContext([grant("tool", "Task")], overlay)))).toBe(true);
+      // With break-glass in the chat (and held by the agent) the grants decide, under either name.
+      holding("use:tool:Task", "execute:executable:*");
+      const breakGlass: ContextCapability = { permission: "execute", objectType: "executable", objectId: "*" };
+      expect(isDenied(await call("Agent", turnContext([grant("tool", "Task"), breakGlass], overlay)))).toBe(false);
+      expect(isDenied(await call("Task", turnContext([grant("tool", "Agent"), breakGlass], overlay)))).toBe(false);
       // The chat grant is for another tool: the agent's grant alone does not open it.
-      expect(isDenied(await call("Agent", turnContext([grant("tool", "Read")], overlay)))).toBe(true);
+      expect(isDenied(await call("Agent", turnContext([grant("tool", "Read"), breakGlass], overlay)))).toBe(true);
       // The agent does not hold it: the chat grant alone does not open it.
-      holding("use:tool:Read");
-      expect(isDenied(await call("Agent", turnContext([grant("tool", "Agent")], overlay)))).toBe(true);
+      holding("use:tool:Read", "execute:executable:*");
+      expect(isDenied(await call("Agent", turnContext([grant("tool", "Agent"), breakGlass], overlay)))).toBe(true);
     });
 
     it("applies a governed chat's composed grants and denies to both names, a deny pattern on the other name included", async () => {
       const overlay = { actorAuthorizationMode: "user-overlay", userOverlay: "active" };
-      holding("use:tool:*");
+      holding("use:tool:*", "execute:executable:*");
       // The snapshot is what the governed-chat builder composes from the agent and the contact's chat grants.
+      // Break-glass in the chat: a confined person has no subagent, so the grants decide only with it.
+      const breakGlass: ContextCapability = { permission: "execute", objectType: "executable", objectId: "*" };
       const governed = (actor: ContextCapability[]) =>
-        buildEffectiveCapabilities({ agentCapabilities: [grant("tool", "*")], actorCapabilities: actor });
+        buildEffectiveCapabilities({ agentCapabilities: [grant("tool", "*"), breakGlass], actorCapabilities: actor });
 
-      const open = governed([grant("tool", "Ag*")]);
+      const open = governed([grant("tool", "Ag*"), breakGlass]);
       for (const called of names) expect(isDenied(await call(called, turnContext(open, overlay))), called).toBe(false);
 
       // The chat denies the subagent by a pattern on the name the grant does not use.
-      const withheld = governed([grant("tool", "Ag*"), deny("Task*")]);
+      const withheld = governed([grant("tool", "Ag*"), breakGlass, deny("Task*")]);
       for (const called of names)
         expect(isDenied(await call(called, turnContext(withheld, overlay))), called).toBe(true);
     });

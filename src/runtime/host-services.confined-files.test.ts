@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { getOrCreateSession } from "../router/index.js";
 import { dbCreateAgent, dbUpdateAgent, type ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createRuntimeContext } from "./context-registry.js";
 import { createRuntimeHostServices } from "./host-services.js";
+import { sessionTempRoot } from "../permissions/provider-config-paths.js";
 
 /**
  * The file tools of Codex, Pi and Grok go through `authorizeToolUse` of the runtime host services: for a person
@@ -13,6 +15,7 @@ import { createRuntimeHostServices } from "./host-services.js";
  * outside it are refused there, as in Claude's tool hook (spec permissions/agent-identity).
  */
 const agentId = "confined-files";
+const SESSION_KEY = "agent:confined-files:dm:person";
 let stateDir: string;
 let base: string;
 let workspace: string;
@@ -31,6 +34,7 @@ beforeEach(async () => {
   writeFileSync(join(outside, "secret.env"), "S=1\n");
   dbCreateAgent({ id: agentId, cwd: workspace });
   dbUpdateAgent(agentId, { defaults: { runtimePermissions: { profile: "full-access" } } });
+  getOrCreateSession(SESSION_KEY, agentId, workspace, { name: "confined-files" });
 });
 
 afterEach(async () => {
@@ -49,6 +53,7 @@ function host(metadata: Record<string, unknown>) {
   const context: ContextRecord = createRuntimeContext({
     kind: "turn-runtime",
     agentId,
+    sessionKey: SESSION_KEY,
     capabilities: tools,
     metadata,
   });
@@ -97,6 +102,32 @@ describe("runtime host services: a confined person's file tools", () => {
       expect(insideWrite.approved).toBe(true);
     });
   }
+
+  it("a confined person writes in the session's own temp directory, not in agent instruction files", async () => {
+    for (const [, metadata] of CONFINED) {
+      const services = host(metadata);
+      const own = await services.authorizeToolUse({
+        toolName: "Write",
+        input: { file_path: join(sessionTempRoot(SESSION_KEY)!, "draft.txt"), content: "x" },
+      });
+      expect(own.approved).toBe(true);
+      const instructions = await services.authorizeToolUse({
+        toolName: "Write",
+        input: { file_path: join(workspace, "AGENTS.md"), content: "x" },
+      });
+      expect(instructions.approved).toBe(false);
+    }
+  });
+
+  it("a confined person cannot start subagents, which can outlive the turn", async () => {
+    for (const [, metadata] of CONFINED) {
+      const services = host(metadata);
+      for (const toolName of ["Agent", "Task"]) {
+        const decision = await services.authorizeToolUse({ toolName, input: { prompt: "x", run_in_background: true } });
+        expect(decision.approved, toolName).toBe(false);
+      }
+    }
+  });
 
   it("a confined person cannot hand work to another session or a later moment", async () => {
     for (const [, metadata] of CONFINED) {

@@ -66,6 +66,17 @@ export function physicalPathForPermissionCheck(path: string, cwd = process.cwd()
   return current;
 }
 
+/** Files a provider loads as the agent's instructions in every turn (any directory: providers read nested ones too). */
+const AGENT_INSTRUCTION_FILES = new Set(["agents.md", "agents.override.md", "claude.md", "claude.local.md"]);
+
+/** Whether a path names an agent instruction file, as written or after following links. */
+function isAgentInstructionFile(path: string, cwd?: string): boolean {
+  if (!path) return false;
+  if (AGENT_INSTRUCTION_FILES.has(basename(path).toLowerCase())) return true;
+  const physical = physicalPathForPermissionCheck(path.replace(/^~(?=\/|$)/, homedir()), cwd);
+  return physical !== null && AGENT_INSTRUCTION_FILES.has(basename(physical).toLowerCase());
+}
+
 export function isProviderConfigPath(path: string, cwd?: string): boolean {
   // Whitespace is part of a filesystem name, including a symlink's name.
   const raw = path;
@@ -177,27 +188,22 @@ const SHELL_TOOL_KEYS = new Set([
   "execute",
 ]);
 /**
- * Tools that touch no file of the host and stay in this turn. A confined person has only tools proven confined: the
- * ones that run commands outside the shell tool (`Monitor`, `EnterWorktree`, `ExitWorktree`) and the ones that hand
- * work to another session or to a later moment (`SendMessage`, `ListAgents`, `CronCreate`, `ScheduleWakeup`,
- * `RemoteTrigger`, `TeamCreate`, `Workflow`) are not listed: they stay unknown, so a confined person cannot use them.
+ * Tools that touch no file of the host and stay in this turn. A confined person has only tools proven confined, and
+ * nothing that outlives the turn: the ones that run commands outside the shell tool (`Monitor`, `EnterWorktree`,
+ * `ExitWorktree`), the ones that start or reach work running apart from the turn (`Agent`/`Task` subagents, which can
+ * run in the background, and their output and stop tools; background shells), and the ones that hand work to another
+ * session or a later moment (`SendMessage`, `ListAgents`, `CronCreate`, `ScheduleWakeup`, `RemoteTrigger`,
+ * `TeamCreate`, `Workflow`) are not listed: they stay unknown, so a confined person cannot use them.
  */
 const NON_FILE_TOOL_KEYS = new Set([
   "websearch",
   "webfetch",
-  "task",
-  "taskoutput",
-  "taskstop",
   "todowrite",
   "askuserquestion",
   "enterplanmode",
   "exitplanmode",
   "toolsearch",
   "skill",
-  "agent",
-  "bashoutput",
-  "killshell",
-  "killbash",
   "updateplan",
   "taskcreate",
   "taskupdate",
@@ -442,6 +448,10 @@ export function providerConfigWriteDenial(input: {
     );
     if (outside.length > 0) {
       return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write outside the session workspace for the person who asked (${outside.join(", ")}); writing there needs execute:executable:* or admin:system:*. The shared temp directory is not writable either: put the file in the session workspace${input.sessionTempRoot ? ` or ${input.sessionTempRoot}` : ""}`;
+    }
+    const instructions = input.targets.filter((target) => isAgentInstructionFile(target, input.cwd));
+    if (instructions.length > 0) {
+      return `Permission denied: agent:${input.agentId ?? "unknown"} cannot write agent instruction files for the person who asked (${instructions.join(", ")}): every later turn of the agent, the operator's included, reads them as instructions`;
     }
   }
   const appTargets = input.targets.filter((target) => isAppStatePath(target, input.cwd));

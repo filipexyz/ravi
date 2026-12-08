@@ -41,6 +41,25 @@
   checked, for reads and writes; Grok asking under several names MUST NOT get
   an outside read approved (`confined-tool.test.ts`). The CLI's own file reads
   MUST use the same predicate (`caller-cwd.test.ts`).
+- A confined person MUST have only tools proven confined: tools that run
+  commands outside the shell tool, start subagents or reach background work
+  (`Agent`, `Task`, `TaskOutput`, `TaskStop`, background shells), or hand work
+  to another session or a later moment (`SendMessage`, `ListAgents`,
+  `CronCreate`, `ScheduleWakeup`, `RemoteTrigger`, `TeamCreate`, `Workflow`)
+  MUST be refused, through Claude's tool hook and the runtime host services
+  (`confined-tool.test.ts`, `held-turn-read-confinement.test.ts`,
+  `host-services.confined-files.test.ts`).
+- A confined person's writes MUST stay in the session workspace and the
+  session's own temp directory, never the shared temp directory, and MUST NOT
+  create or change agent instruction files (`AGENTS.md`, `CLAUDE.md` and their
+  variants) that every later turn reads, in each caller
+  (`provider-config-writes.test.ts`, `held-turn-read-confinement.test.ts`,
+  `host-services.confined-files.test.ts`, `caller-cwd.test.ts`).
+- A glob that climbs with `..` after a wildcard MUST read as the root, and
+  written or searched text (`content`, `newText`, `data`, `body`...) MUST
+  NOT be read as a path (`confined-tool.test.ts`).
+- In Codex, `view_image` MUST be off in the thread config of a confined
+  person's turn whatever sandbox the agent picks (`codex-provider.test.ts`).
 - A denial carrying `actorBreakGlassWithheld` MUST resolve to a chat-scoped
   contact grant (`permissions.test.ts`, "withheld break-glass denial").
 - A turn relayed from a person's ungoverned-chat turn MUST keep ordinary

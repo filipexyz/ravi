@@ -84,7 +84,7 @@ describe("a confined person's file tools, by provider", () => {
   });
 
   test("Claude's built-in tools that stay in this turn and touch no file stay usable; the others are refused", () => {
-    for (const tool of ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite", "WebSearch"]) {
+    for (const tool of ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite", "WebSearch", "Skill"]) {
       expect(held(tool, {}), tool).toBeUndefined();
     }
     // Commands outside the shell tool, and work handed to another session or to a later moment.
@@ -102,6 +102,13 @@ describe("a confined person's file tools, by provider", () => {
       "TeamCreate",
       "TeamDelete",
       "Workflow",
+      // Subagents can run in the background and outlive the turn; so can background shells.
+      "Agent",
+      "Task",
+      "TaskOutput",
+      "TaskStop",
+      "BashOutput",
+      "KillShell",
     ]) {
       expect(held(tool, { to: "main", message: "cat x" }), tool).toBeString();
     }
@@ -206,6 +213,8 @@ describe("a confined person's file tools, by provider", () => {
       "src/a.ts",
     ]);
     expect(fileWriteToolTargets("WriteFile", { path: "out.txt", data: "/etc/passwd is prose" })).toEqual(["out.txt"]);
+    expect(fileWriteToolTargets("WriteFile", { path: "out.txt", body: "/etc/x is prose" })).toEqual(["out.txt"]);
+    expect(fileWriteToolTargets("edit", { path: "out.txt", replacement: "~/x" })).toEqual(["out.txt"]);
   });
 
   test("a read with no session workspace is refused, not checked against the daemon's directory", () => {

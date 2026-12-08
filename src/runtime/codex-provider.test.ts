@@ -1239,7 +1239,7 @@ rl.on("line", (line) => {
     return command;
   };
 
-  const runSandboxTurns = async (heldPerTurn: boolean[]) => {
+  const runSandboxTurns = async (heldPerTurn: boolean[], agentId?: string) => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-sandbox-"));
     const requestsPath = join(cwd, "requests.jsonl");
     const command = writeSandboxRecordingServer(cwd, requestsPath);
@@ -1250,6 +1250,7 @@ rl.on("line", (line) => {
       makeStartRequest([], {
         cwd,
         env,
+        ...(agentId ? { agentId } : {}),
         prompt: (async function* () {
           for (const [index, held] of heldPerTurn.entries()) {
             if (held) env.RAVI_TURN_HELD_BELOW_AGENT = "1";
@@ -1299,6 +1300,14 @@ rl.on("line", (line) => {
       ["disabled", false],
       [null, null],
     ]);
+  }, 20_000);
+
+  it("switches view_image off for a confined person even in the agent's own sandbox", async () => {
+    // The default agent keeps contact turns in its own sandbox: only the confined switch closes view_image.
+    const requests = await runSandboxTurns([false, true], "main");
+    const threadOpens = requests.filter((request) => request.method !== "turn/start");
+    expect(threadOpens.map((request) => request.params.sandbox)).toEqual(["danger-full-access", "danger-full-access"]);
+    expect(threadOpens.map((request) => request.params.config?.["tools.view_image"] ?? null)).toEqual([null, false]);
   }, 20_000);
 
   it("opens the thread read-only when its first turn is held below the agent", async () => {

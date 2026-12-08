@@ -229,8 +229,12 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   Writes take their paths the same way. A tool whose effect on files is not
   known (a name no table lists), a tool that runs commands outside the shell
   tool, and a tool that hands work to another session or a later moment
-  (`SendMessage`, `CronCreate`, `ScheduleWakeup`...) are refused for a
-  confined person: only tools proven confined stay. In Codex, `view_image` is
+  (`SendMessage`, `CronCreate`, `ScheduleWakeup`...), and the subagent and
+  background-work tools (`Agent`, `Task` and their output and stop tools),
+  which can outlive the turn and report back into a turn with the agent's
+  power, are refused for a confined person: only tools proven confined stay,
+  and nothing that outlives the turn. Writes of agent instruction files
+  (`AGENTS.md`, `CLAUDE.md`), which every later turn reads, are refused too. In Codex, `view_image` is
   switched off for that person (`confinedCodexToolConfig`). The refusal of an
   unknown name (`confinedToolDenial`) means a provider that retries under
   another name gets the same answer. Paths are checked as written, whether or not they exist.
