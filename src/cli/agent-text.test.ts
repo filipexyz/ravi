@@ -742,6 +742,13 @@ describe("sessions queue agent text", () => {
     expect(both).toContain("1 visible running");
   });
 
+  it("ends with the read footer, never the write one (correctness review of 8f5dee6, N4)", () => {
+    const text = renderAgentSuccessText("sessions queue", JSON.stringify(payload))!;
+    expect(text).toContain("repita com --json");
+    expect(text).not.toContain("muda estado");
+    expect(text).not.toContain("pode ter mudado estado");
+  });
+
   it("says the live state is unknown, never that nothing runs", () => {
     const text = renderAgentSuccessText(
       "sessions queue",

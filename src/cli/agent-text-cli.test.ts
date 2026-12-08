@@ -457,7 +457,7 @@ describe("fatia 2 through the real CLI", () => {
     expect(json.stdout).toBe(`${JSON.stringify(ensured, null, 2)}\n`);
   }, 60_000);
 
-  it("Codex B10: skills show --source suggests the next file with the same --source; --json is unchanged", async () => {
+  it("Codex B10, superseded on 8f5dee6 (N2): skills show --source keeps the JSON, as --json does", async () => {
     const shown = {
       skill: { name: "exemplo", source: "source", path: "/s/exemplo", content: "# Principal" },
       files: ["SKILL.md", "refs/guia.md"],
@@ -466,7 +466,7 @@ describe("fatia 2 through the real CLI", () => {
     const dir = join(stateDir, "skills locais");
     const text = await runCli(["skills", "show", "exemplo", "--source", dir], socket);
     expect(text.status).toBe(0);
-    expect(text.stdout).toContain(`abra um: ravi skills show exemplo --source '${dir}' --file <caminho>`);
+    expect(text.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
     const json = await runCli(["skills", "show", "exemplo", "--source", dir, "--json"], socket);
     expect(json.stdout).toBe(`${JSON.stringify(shown, null, 2)}\n`);
   }, 60_000);

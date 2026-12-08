@@ -349,7 +349,12 @@ test identity and platform evidence, not only totals.
   trace footer naming the flags that load prompts and blobs, `sessions read` naming a chat or metadata fallback, the
   daemon state not claimed without PM2, the PM2 exit warning of `daemon logs`, the inventory warnings, the
   unavailable history line, a skill name kept whole, and the tag and partial visibility of `cron list`. After the
-  reviews of `980298c`: every item of an `Authorization` list redacted (quoted or bare, separators and later fields
-  kept, linear in the number of items), a quoted value that never crosses a line break even after a backslash, the
+  reviews of `980298c`: every item of an `Authorization` list redacted (quoted, or bare under a `key=` or JSON key:
+  separators and later fields kept; on an `Authorization:` header line the value is redacted to the end of the line,
+  list or not; linear in the number of items), a quoted value that never crosses a line break even after a backslash, the
   `Authorization` value redacted whole when it holds a context key or id, and no PM2 alignment or infrastructure
-  default printed as a reading when PM2 is unavailable.
+  default printed as a reading when PM2 is unavailable. After the reviews of `8f5dee6`: `sessions threads` at its
+  50-thread cap says the count is the newest page, `sessions read --workspace` keeps the JSON even with an empty
+  history, `skills show` with `--source`, `--installed` or `--project` keeps the JSON, a skill source URL is printed
+  without its user info and a next command that would repeat it is left out, and the `sessions queue` text ends with
+  the read footer.

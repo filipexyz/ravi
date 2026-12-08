@@ -936,25 +936,30 @@ describe("fatia 2: Codex re-read of 2da658d", () => {
     expect(text.trimEnd().split("\n").at(-1)).toBe(APP_RUN_FOOTER);
   });
 
-  it("B10: a suggestion to open another file keeps the source that selected the skill", () => {
+  it("B10: a skill selected by --source, --installed or --project keeps the JSON; a catalog skill suggests its own call", () => {
     const local = {
       skill: { ...skillShow.skill, name: "exemplo", pluginName: undefined },
       files: ["SKILL.md", "refs/guia.md"],
     };
-    const text = render("skills show", local, { name: "exemplo", source: "/tmp/minhas skills" });
-    expect(text).toContain("abra um: ravi skills show exemplo --source '/tmp/minhas skills' --file <caminho>");
+    // Superseded on 8f5dee6 (N2): the loaded-skill detection resolves `# <name>` against the catalog, so a skill
+    // selected outside it is not rendered as text.
+    for (const input of [
+      { name: "exemplo", source: "/tmp/minhas skills" },
+      { name: "exemplo", source: "https://user:pw@example.com/org/repo.git" },
+      { name: "exemplo", installed: true },
+      { name: "p1/exemplo", project: "p1" },
+    ])
+      expect(renderAgentSuccessText("skills show", JSON.stringify(local), input)).toBeNull();
+    const text = render("skills show", local, { name: "exemplo" });
+    expect(text).toContain("abra um: ravi skills show exemplo --file <caminho>");
     const file = render(
       "skills show",
       { ...local, file: { path: "refs/guia.md", content: "# Guia" } },
-      { name: "exemplo", source: "/tmp/s", file: "refs/guia.md" },
+      { name: "exemplo", file: "refs/guia.md" },
     );
-    expect(file).toContain("abra com ravi skills show exemplo --source /tmp/s)");
-    const installed = render("skills show", local, { name: "exemplo", installed: true });
-    expect(installed).toContain("ravi skills show exemplo --installed --file <caminho>");
-    const library = render("skills show", local, { name: "p1/exemplo", project: "p1" });
-    expect(library).toContain("ravi skills show p1/exemplo --project p1 --file <caminho>");
-    // A source that does not fit one shell line: no suggestion at all, never one without the source.
-    const odd = render("skills show", local, { name: "exemplo", source: "/tmp/a\nb" });
+    expect(file).toContain("abra com ravi skills show exemplo)");
+    // A name that does not fit one shell line: no suggestion at all.
+    const odd = render("skills show", local, { name: "exem\nplo" });
     expect(odd).not.toContain("abra um:");
     expect(odd).toContain("arquivos desta skill: SKILL.md, refs/guia.md");
   });
@@ -1482,9 +1487,59 @@ describe("fatia 2: CodeRabbit on 980298c", () => {
       expect(out).not.toContain(SECRET);
       return ms;
     };
+    // Fastest of up to five interleaved runs per size, so one scheduler pause does not decide it (CodeRabbit on
+    // 8f5dee6).
     time(256);
-    const small = Math.max(time(1024), 0.5);
-    const big = time(16384);
-    expect(big / small).toBeLessThan(64);
+    let small = Number.POSITIVE_INFINITY;
+    let big = Number.POSITIVE_INFINITY;
+    for (let rep = 0; rep < 5; rep++) {
+      small = Math.min(small, time(1024));
+      big = Math.min(big, time(16384));
+      if (rep >= 1 && big / Math.max(small, 0.5) < 16) break;
+    }
+    expect(big / Math.max(small, 0.5)).toBeLessThan(64);
+  });
+});
+
+describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
+  it("N1: at the 50-thread cap the count is said to be the newest page, below it the plain count", () => {
+    const base = threads.threads[1];
+    const many = Array.from({ length: 50 }, (_, i) => ({
+      ...base,
+      childSessionName: `main-t-${i}`,
+      requestId: `r${i}`,
+    }));
+    const capped = render("sessions threads", { ...threads, threads: many });
+    expect(capped.split("\n")[0]).toBe(
+      "50 thread(s) abertas de main (as 50 mais recentes: a listagem para em 50, pode haver mais)",
+    );
+    const below = render("sessions threads", { ...threads, threads: many.slice(0, 49) });
+    expect(below.split("\n")[0]).toBe("49 thread(s) abertas de main");
+  });
+
+  it("sessions read --workspace keeps the JSON even with an empty history; an ordinary empty read stays text", () => {
+    const empty = { ...read, messages: [], timeline: [] };
+    expect(renderAgentSuccessText("sessions read", JSON.stringify(empty), { workspace: true })).toBeNull();
+    expect(renderAgentSuccessText("sessions read", JSON.stringify(read), { workspace: true })).toBeNull();
+    expect(render("sessions read", { ...read, messages: [] })).toContain("0 de 29 mensagem(ns) da sessão main");
+  });
+
+  it("a source URL with user info is printed without it, and a next command that repeats it is left out", () => {
+    const url = "https://user:pw@example.com/org/repo.git";
+    const list = render("skills list", {
+      ...skillsList,
+      source: url,
+      pagination: { hasMore: true, nextCommand: `ravi skills list --source ${url} --offset 20` },
+    });
+    expect(list).not.toContain("pw@");
+    expect(list).toContain("fonte https://[REDACTED]@example.com");
+    expect(list).toContain("mais: há mais itens; repita a chamada com o próximo --offset");
+    const plain = render("skills list", {
+      ...skillsList,
+      pagination: { hasMore: true, nextCommand: "ravi skills list --offset 20" },
+    });
+    expect(plain).toContain("mais: ravi skills list --offset 20");
+    const show = render("skills show", { ...skillShow, skill: { ...skillShow.skill, source: url } }, { name: "x" });
+    expect(show).not.toContain("pw@");
   });
 });

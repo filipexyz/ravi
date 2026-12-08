@@ -52,6 +52,9 @@ function runtimeOf(runtime: unknown): string | null {
 
 // ---------------------------------------------------------------------------------------------------- sessions threads
 
+/** `sessions threads` lists at most this many threads (`listSlackThreadLifecyclesByParent` default limit). */
+const THREADS_LIST_CAP = 50;
+
 const renderThreads: Renderer = (p) => {
   if (!Array.isArray(p.threads) || !p.threads.every(isRec)) return null;
   const threads = p.threads as Rec[];
@@ -61,7 +64,12 @@ const renderThreads: Renderer = (p) => {
   const scope = p.includeClosed === true ? "incluindo fechadas" : "abertas";
   if (threads.length === 0) return [`nenhuma thread ${scope}${parent ? ` de ${one(parent, 120)}` : ""}`];
   const now = Date.now();
-  const lines = [`${threads.length} thread(s) ${scope}${parent ? ` de ${one(parent, 120)}` : ""}`];
+  // The listing stops at the newest THREADS_LIST_CAP: at the cap the count is the page, not the total (SPEC "A truncated
+  // listing says so"; CodeRabbit and correctness review of 8f5dee6, N1).
+  const capped = threads.length >= THREADS_LIST_CAP;
+  const lines = [
+    `${threads.length} thread(s) ${scope}${parent ? ` de ${one(parent, 120)}` : ""}${capped ? ` (as ${threads.length} mais recentes: a listagem para em ${THREADS_LIST_CAP}, pode haver mais)` : ""}`,
+  ];
   for (const thread of threads) {
     const name = str(thread.childSessionName) ?? str(thread.requestId)!;
     const parts = [name, one(thread.status, 20)];
@@ -107,7 +115,10 @@ const renderThreads: Renderer = (p) => {
 
 // ------------------------------------------------------------------------------------------------------ sessions read
 
-const renderRead: Renderer = (p) => {
+const renderRead: Renderer = (p, input) => {
+  // `--workspace` answers a workspace object (messages, timeline, history source): it keeps the JSON even when the
+  // history is empty (CodeRabbit on 8f5dee6).
+  if (input.workspace === true) return null;
   if (!Array.isArray(p.messages) || !p.messages.every(isRec)) return null;
   const messages = p.messages as Rec[];
   if (!messages.every((message) => str(message.role) && typeof message.text === "string")) return null;
@@ -437,27 +448,15 @@ function shellWord(value: unknown): string | null {
   return /^[A-Za-z0-9._/:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-/**
- * The `skills show` call that selected this skill, with the same source (`--source`, `--installed`, `--project`), so
- * a suggestion to open another file reads the same skill (review of #1383, B10). Null when the call cannot be
- * rebuilt: then no suggestion is printed.
- */
+/** The `skills show` call for this catalog skill, or null when the name does not fit one shell word. */
 function skillShowCall(skillName: string, input: Rec): string | null {
   const ref = shellWord(typeof input.name === "string" ? input.name : skillName);
-  if (!ref) return null;
-  const parts = ["ravi skills show", ref];
-  if (input.source !== undefined && input.source !== null) {
-    const source = shellWord(input.source);
-    if (!source) return null;
-    parts.push("--source", source);
-  }
-  if (input.installed === true) parts.push("--installed");
-  if (input.project !== undefined && input.project !== null) {
-    const project = shellWord(input.project);
-    if (!project) return null;
-    parts.push("--project", project);
-  }
-  return parts.join(" ");
+  return ref ? `ravi skills show ${ref}` : null;
+}
+
+/** A URL with user info (`scheme://user:pass@host`) printed without it. */
+function withoutUrlCredentials(value: string): string {
+  return value.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*@/gi, "$1[REDACTED]@");
 }
 
 const SKILL_NAME_MAX = 200;
@@ -465,6 +464,15 @@ const SKILL_NAME_MAX = 200;
 const renderSkillShow: Renderer = (p, input) => {
   // `--raw` asked for the bytes of one file (often redirected to a file): no frame around them.
   if (input.raw === true) return null;
+  // A skill selected by `--source`, `--installed` or `--project` keeps the JSON: the loaded-skill detection resolves the
+  // `# <name>` line against the catalog, so a same-named catalog skill would take its place in the evidence, and a
+  // `--source` URL may carry credentials (correctness review and CodeRabbit on 8f5dee6, N2).
+  if (
+    (input.source !== undefined && input.source !== null) ||
+    input.installed === true ||
+    (input.project !== undefined && input.project !== null)
+  )
+    return null;
   const skill = p.skill;
   if (!isRec(skill) || !str(skill.name) || typeof skill.content !== "string") return null;
   // `--file` (and `--raw` with it) asked for one file of the skill: that file is the answer, not the SKILL.md (review B1).
@@ -487,7 +495,7 @@ const renderSkillShow: Renderer = (p, input) => {
   lines.push(
     auxiliary
       ? `arquivo ${one(file.path, 300)} da skill ${label}${library} (o SKILL.md não está abaixo${call ? `; abra com ${call}` : ""})`
-      : `${file ? "SKILL.md da " : ""}skill ${label}${library}${str(skill.source) ? ` · fonte ${one(skill.source, 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
+      : `${file ? "SKILL.md da " : ""}skill ${label}${library}${str(skill.source) ? ` · fonte ${one(withoutUrlCredentials(skill.source as string), 40)}` : ""}${str(skill.skillFilePath) ? ` · ${one(skill.skillFilePath, 300)}` : ""}`,
   );
   // A Library answer from the local cache may not be the published version: same warning as the JSON's `stale`
   // (review of #1383, B11), with or without `--file`.
@@ -510,15 +518,24 @@ const renderSkillsList: Renderer = (p) => {
   const items = p.items as Rec[];
   const total = count(p.total) ?? items.length;
   if (items.length === 0) return [`nenhuma skill (total ${total})`];
-  const lines = [`${items.length} de ${total} skill(s)${str(p.source) ? ` · fonte ${one(p.source, 40)}` : ""}`];
+  const lines = [
+    `${items.length} de ${total} skill(s)${str(p.source) ? ` · fonte ${one(withoutUrlCredentials(p.source as string), 40)}` : ""}`,
+  ];
   for (const item of items) {
     const name = str(item.pluginName) ? `${one(item.pluginName, 60)}:${one(item.name, 80)}` : one(item.name, 80);
     // The first line of the description says what the skill is for; the rest is in `skills show`.
     const description = typeof item.description === "string" ? free(item.description.split("\n")[0], 160) : "";
     lines.push(`- ${name}${description ? ` — ${description}` : ""}`);
   }
-  if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand))
-    lines.push(`mais: ${one(p.pagination.nextCommand, 300)}`);
+  if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand)) {
+    const next = p.pagination.nextCommand as string;
+    // A next command that repeats a credential of the `--source` URL is not printed (CodeRabbit on 8f5dee6).
+    lines.push(
+      withoutUrlCredentials(next) === next
+        ? `mais: ${one(next, 300)}`
+        : "mais: há mais itens; repita a chamada com o próximo --offset (o comando não é mostrado: a fonte leva credencial)",
+    );
+  }
   lines.push("leia uma: ravi skills show <nome>");
   return lines;
 };
@@ -587,8 +604,15 @@ const renderCronList: Renderer = (p) => {
     ].filter(Boolean);
     lines.push(`- ${parts.join(" · ")}`);
   }
-  if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand))
-    lines.push(`mais: ${one(p.pagination.nextCommand, 300)}`);
+  if (isRec(p.pagination) && p.pagination.hasMore === true && str(p.pagination.nextCommand)) {
+    const next = p.pagination.nextCommand as string;
+    // A next command that repeats a credential of the `--source` URL is not printed (CodeRabbit on 8f5dee6).
+    lines.push(
+      withoutUrlCredentials(next) === next
+        ? `mais: ${one(next, 300)}`
+        : "mais: há mais itens; repita a chamada com o próximo --offset (o comando não é mostrado: a fonte leva credencial)",
+    );
+  }
   lines.push("detalhe de um: ravi cron show <id>");
   return lines;
 };

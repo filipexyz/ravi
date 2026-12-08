@@ -242,7 +242,8 @@ violation, not a softer success.
 - A truncated listing says so (`pagination.hasMore`, `total`), never a page
   presented as the whole. `sessions list` and `pages published` do this today.
   Not yet implemented for `sessions threads --json`, which returns at most 50
-  threads with no `pagination` field (follow-up).
+  threads with no `pagination` field (follow-up); its agent-turn text says,
+  at 50, that the count is the newest 50 and there may be more.
 
 Each guard has a test that fails when the guard is removed (mutant check).
 
@@ -344,9 +345,11 @@ details and policy outcome:
   agent as an error envelope; any `apps run` answer that is not a completed one
   keeps the JSON. `skills show --file` prints the requested file, not the
   SKILL.md, under the `# <name>` and `Path:` lines the loaded-skill detection
-  reads; a suggestion to open another file of the skill carries the call's
-  `--source`, `--installed` and `--project` (or is left out when the call
-  cannot be rebuilt), and a Library skill names its ref and version and warns
+  reads; a skill selected by `--source`, `--installed` or `--project` keeps
+  the JSON (that detection resolves the name against the catalog, and a
+  source URL may carry credentials); a suggestion to open another file of a
+  catalog skill is left out when the call cannot be rebuilt; a source URL is
+  printed without its user info; and a Library skill names its ref and version and warns
   when the answer came from the offline cache (`stale`), with or without
   `--file`. `sessions threads` names answers with uncertain delivery and the
   wait deadline. `daemon logs --clear|--path`, `permissions inventory --code`
