@@ -10,6 +10,7 @@
  * `undefined` for them.
  */
 
+import { CliExpectedError } from "../cli/expected-error.js";
 import { errorDiagnostic, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { logger } from "../utils/logger.js";
 import type { ImageProvider } from "./generator.js";
@@ -94,7 +95,12 @@ const COPY: Record<ImageErrorKind, KindCopy> = {
   },
 };
 
-export class ImageProviderError extends Error {
+/**
+ * A classified provider failure. It is a `CliExpectedError`, so `--sync --json` carries the same
+ * verdict in the envelope (`retryable`, `mayHaveRun`, `suggestedAction`) that the owner notice carries
+ * in the async path.
+ */
+export class ImageProviderError extends CliExpectedError {
   readonly kind: ImageErrorKind;
   readonly provider: ImageProvider;
   readonly retryable: boolean;
@@ -118,8 +124,12 @@ export class ImageProviderError extends Error {
     const label = PROVIDER_LABEL[input.provider];
     super(
       `Image provider error (${input.kind}, ${input.provider}${input.status ? `, HTTP ${input.status}` : ""}): ${input.providerMessage}`,
-      input.cause === undefined ? undefined : { cause: input.cause },
+      `IMAGE_PROVIDER_${input.kind.toUpperCase()}`,
+      1,
+      copy.agentNext,
+      { retryable: copy.retryable, mayHaveRun: copy.mayHaveRun },
     );
+    if (input.cause !== undefined) this.cause = input.cause;
     this.name = "ImageProviderError";
     this.kind = input.kind;
     this.provider = input.provider;
@@ -151,6 +161,8 @@ interface Signals {
   status?: number;
   code?: string;
   text: string;
+  /** The provider's own message: the nested one when the SDK dumped a JSON body. */
+  detail: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -182,25 +194,51 @@ function readSignals(error: unknown): Signals {
     (typeof nested?.status === "string" ? (nested.status as string) : undefined) ??
     (typeof nested?.code === "string" ? (nested.code as string) : undefined);
   const nestedMessage = typeof nested?.message === "string" ? (nested.message as string) : "";
+  const nestedStatus = typeof nested?.status === "string" ? `${nested.status as string}: ` : "";
   return {
     ...(status !== undefined ? { status } : {}),
     ...(codeValue ? { code: codeValue } : {}),
     text: `${rawMessage} ${nestedMessage}`.toLowerCase(),
+    detail: nestedMessage ? `${nestedStatus}${nestedMessage}` : rawMessage,
   };
 }
 
 function retryAfterSeconds(text: string): number | undefined {
-  const match = /retry (?:in|after) (\d+(?:\.\d+)?)\s*s/.exec(text) ?? /try again in (\d+(?:\.\d+)?)\s*s/.exec(text);
+  const match =
+    /retry (?:in|after) (\d+(?:\.\d+)?)\s*s/.exec(text) ??
+    /try again in (\d+(?:\.\d+)?)\s*s/.exec(text) ??
+    /retrydelay[^0-9]{0,6}(\d+(?:\.\d+)?)s/.exec(text);
   if (!match?.[1]) return undefined;
   const seconds = Math.ceil(Number(match[1]));
   return Number.isFinite(seconds) && seconds > 0 && seconds <= 3600 ? seconds : undefined;
 }
 
 const BILLING =
-  /billing hard limit|billing_hard_limit|payment required|add a payment method|billing (?:account|is not|not (?:active|enabled))/;
+  /billing hard limit|billing_hard_limit|billing_not_active|payment required|add a payment method|account is not active|enable billing|billing to be enabled|billing (?:account|is not|not (?:active|enabled))/;
 const QUOTA = /exceeded your current quota|insufficient_quota|resource_exhausted/;
+// The Gemini API answers every 429 with RESOURCE_EXHAUSTED, the per-minute ones too: those clear by themselves.
+const PER_MINUTE = /per ?minute|perminute/;
+const PER_DAY = /per ?day|perday/;
 const NETWORK =
   /econnreset|etimedout|enotfound|econnrefused|eai_again|fetch failed|socket hang up|network error|timed out|timeout/;
+const NETWORK_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "EAI_AGAIN",
+  "EPIPE",
+  "ConnectionRefused",
+  "ConnectionClosed",
+  "FailedToOpenSocket",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+const SDK_ERROR_CLASS =
+  /^(?:APIError|ApiError|APIConnectionError|APIConnectionTimeoutError|BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|ClientError|ServerError)$/;
 
 function kindOf(signals: Signals): ImageErrorKind | undefined {
   const { status, code = "", text } = signals;
@@ -208,13 +246,16 @@ function kindOf(signals: Signals): ImageErrorKind | undefined {
   if (status === 402 || BILLING.test(text) || BILLING.test(codeLower)) return "billing";
   if (QUOTA.test(text) || QUOTA.test(codeLower)) {
     // OpenAI reports an exhausted balance as insufficient_quota: nothing to wait for.
+    if (PER_MINUTE.test(text) && !PER_DAY.test(text)) return "rate_limit";
     return "quota";
   }
   if (status === 429 || /rate limit|too many requests/.test(text)) return "rate_limit";
   if (
     status === 401 ||
     status === 403 ||
-    /unauthenticated|permission_denied|invalid api key|incorrect api key/.test(`${text} ${codeLower}`)
+    /unauthenticated|permission_denied|invalid api key|incorrect api key|api key not valid|api_key_invalid|invalid_api_key/.test(
+      `${text} ${codeLower}`,
+    )
   ) {
     return "auth";
   }
@@ -238,6 +279,31 @@ function kindOf(signals: Signals): ImageErrorKind | undefined {
   return undefined;
 }
 
+function networkCode(value: unknown): string | undefined {
+  const code = asRecord(value)?.code;
+  return typeof code === "string" && NETWORK_CODES.has(code) ? code : undefined;
+}
+
+/**
+ * A failure counts as the provider's only when it carries a structural sign of one: an HTTP status, an
+ * SDK error class or a network error code (on the error or on its cause). Text alone never decides:
+ * the model's own answer to a prompt ("this does not exist", "the service is unavailable") is free
+ * text that can contain any of the words the classifier looks for.
+ */
+function errorClassName(error: unknown): string {
+  const record = asRecord(error);
+  return record?.constructor && typeof record.constructor === "function" ? record.constructor.name : "";
+}
+
+function isProviderFailure(error: unknown, signals: Signals): boolean {
+  if (signals.status !== undefined) return true;
+  const record = asRecord(error);
+  const className = errorClassName(error);
+  const name = typeof record?.name === "string" ? record.name : "";
+  if (SDK_ERROR_CLASS.test(className) || SDK_ERROR_CLASS.test(name)) return true;
+  return networkCode(error) !== undefined || networkCode(record?.cause) !== undefined;
+}
+
 /**
  * Classify a provider failure. Returns `undefined` when the error is not a
  * recognizable provider HTTP/network failure, so callers keep the original
@@ -245,16 +311,13 @@ function kindOf(signals: Signals): ImageErrorKind | undefined {
  */
 export function classifyImageProviderError(provider: ImageProvider, error: unknown): ImageProviderError | undefined {
   if (error instanceof ImageProviderError) return error;
-  const record = asRecord(error);
-  // Local filesystem errors carry a string errno code ("ENOENT") and no HTTP status.
-  if (typeof record?.code === "string" && /^E[A-Z]+$/.test(record.code) && !NETWORK.test(record.code.toLowerCase())) {
-    return undefined;
-  }
   const signals = readSignals(error);
-  const kind = kindOf(signals);
+  if (!isProviderFailure(error, signals)) return undefined;
+  // A network failure is unavailable even when its text says nothing ("Connection error.").
+  const unreachable = networkCode(error) !== undefined || networkCode(asRecord(error)?.cause) !== undefined;
+  const kind = kindOf(signals) ?? (unreachable || /Connection/.test(errorClassName(error)) ? "unavailable" : undefined);
   if (!kind) return undefined;
-  const raw = error instanceof Error ? error.message : String(error ?? "");
-  const providerMessage = redactDiagnosticText(raw).replace(/\s+/g, " ").trim().slice(0, MAX_PROVIDER_TEXT);
+  const providerMessage = redactDiagnosticText(signals.detail).replace(/\s+/g, " ").trim().slice(0, MAX_PROVIDER_TEXT);
   const wait = kind === "rate_limit" || kind === "unavailable" ? retryAfterSeconds(signals.text) : undefined;
   return new ImageProviderError({
     kind,

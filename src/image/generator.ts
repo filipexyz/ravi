@@ -268,9 +268,12 @@ function writeImageResult(input: {
   };
 }
 
-async function generateGeminiImage(prompt: string, opts: ResolvedImageOptions): Promise<GeneratedImage[]> {
-  const client = getGeminiClient();
-
+/** `client` is a seam for tests; production always uses the configured client. */
+export async function generateGeminiImage(
+  prompt: string,
+  opts: ResolvedImageOptions,
+  client: GoogleGenAI = getGeminiClient(),
+): Promise<GeneratedImage[]> {
   log.info("Generating image", {
     provider: "gemini",
     model: opts.model,
@@ -290,17 +293,20 @@ async function generateGeminiImage(prompt: string, opts: ResolvedImageOptions): 
 
   parts.push({ text: prompt });
 
-  const response = await client.models.generateContent({
-    model: opts.model,
-    contents: [{ role: "user", parts }],
-    config: {
-      responseModalities: ["TEXT", "IMAGE"],
-      imageConfig: {
-        ...(opts.aspect ? { aspectRatio: opts.aspect } : {}),
-        ...(opts.size ? { imageSize: opts.size } : {}),
+  // Only the provider call is classified: what the model answers in text, and local file errors, stay as they are.
+  const response = await withImageProviderErrors("gemini", () =>
+    client.models.generateContent({
+      model: opts.model,
+      contents: [{ role: "user", parts }],
+      config: {
+        responseModalities: ["TEXT", "IMAGE"],
+        imageConfig: {
+          ...(opts.aspect ? { aspectRatio: opts.aspect } : {}),
+          ...(opts.size ? { imageSize: opts.size } : {}),
+        },
       },
-    },
-  });
+    }),
+  );
 
   const candidate = response.candidates?.[0];
   if (!candidate?.content?.parts) {
@@ -338,9 +344,12 @@ async function generateGeminiImage(prompt: string, opts: ResolvedImageOptions): 
   return results;
 }
 
-async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): Promise<GeneratedImage[]> {
-  const client = getOpenAIClient();
-
+/** `client` is a seam for tests; production always uses the configured client. */
+export async function generateOpenAIImage(
+  prompt: string,
+  opts: ResolvedImageOptions,
+  client: OpenAI = getOpenAIClient(),
+): Promise<GeneratedImage[]> {
   log.info("Generating image", {
     provider: "openai",
     model: opts.model,
@@ -360,12 +369,13 @@ async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): 
     ...(opts.background ? { background: opts.background as never } : {}),
   };
 
-  const response = opts.source
-    ? await client.images.edit({
-        ...common,
-        image: await toFile(readFileSync(opts.source), basename(opts.source), { type: getSourceMime(opts.source) }),
-      })
-    : await client.images.generate(common);
+  const sourceFile = opts.source
+    ? await toFile(readFileSync(opts.source), basename(opts.source), { type: getSourceMime(opts.source) })
+    : undefined;
+  // Only the provider call is classified: local file errors and an empty answer stay as they are.
+  const response = await withImageProviderErrors("openai", () =>
+    sourceFile ? client.images.edit({ ...common, image: sourceFile }) : client.images.generate(common),
+  );
 
   const images = response.data ?? [];
   const timestamp = Date.now();
@@ -399,7 +409,8 @@ async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): 
 
 export async function generateImage(prompt: string, opts: GenerateImageOptions = {}): Promise<GeneratedImage[]> {
   const resolved = resolveImageOptions(opts);
-  return withImageProviderErrors(resolved.provider, () =>
-    resolved.provider === "openai" ? generateOpenAIImage(prompt, resolved) : generateGeminiImage(prompt, resolved),
-  );
+  if (resolved.provider === "openai") {
+    return generateOpenAIImage(prompt, resolved);
+  }
+  return generateGeminiImage(prompt, resolved);
 }

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { expectedErrorToContractError } from "../cli/agent-contract.js";
+import { CliExpectedError } from "../cli/expected-error.js";
 import {
   classifyImageProviderError,
   describeImageFailure,
@@ -68,6 +70,7 @@ describe("classifyImageProviderError", () => {
     const typed = kind("gemini", geminiQuota);
     expect(typed?.kind).toBe("quota");
     expect(typed?.retryable).toBe(false);
+    expect(typed?.retryAfterSeconds).toBeUndefined();
   });
 
   test("a per-minute rate limit is retryable and carries the wait", () => {
@@ -88,7 +91,10 @@ describe("classifyImageProviderError", () => {
     expect(down?.kind).toBe("unavailable");
     expect(down?.retryable).toBe(true);
     expect(down?.mayHaveRun).toBe(true);
-    expect(kind("openai", new Error("fetch failed: ECONNRESET"))?.kind).toBe("unavailable");
+    const refused = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    });
+    expect(kind("openai", refused)?.kind).toBe("unavailable");
   });
 
   test("local failures and unrelated errors are not wrapped", () => {
@@ -174,5 +180,109 @@ describe("describeImageFailure", () => {
     expect(failure.message).not.toContain("FIXTUREKEY1234567890abcdef");
     expect(failure.summary.startsWith("Image generation failed:")).toBe(true);
     expect(failure.ownerNotice).not.toContain("FIXTUREKEY1234567890abcdef");
+  });
+});
+
+describe("text without a structural sign is never a provider failure", () => {
+  test("the model's own words, a thrown string and a local code stay untyped", () => {
+    for (const words of [
+      "The character you described does not exist in public references.",
+      "Image generation is unavailable for this kind of request.",
+      "I can't produce a fake invoice for your billing account.",
+      "Here is a poster about the rate limit of the API.",
+    ]) {
+      expect(kind("gemini", new Error(words))).toBeUndefined();
+    }
+    expect(kind("openai", "429 too many requests")).toBeUndefined();
+    expect(kind("openai", Object.assign(new Error("does not exist"), { code: "ERR_MODULE" }))).toBeUndefined();
+    const eacces = Object.assign(new Error("EACCES: permission denied, open '/x/out.png' (disk unavailable)"), {
+      code: "EACCES",
+    });
+    expect(kind("openai", eacces)).toBeUndefined();
+  });
+
+  test("an SDK error class without a status still counts, and so does a network code on the cause", () => {
+    class RateLimitError extends Error {}
+    expect(kind("openai", new RateLimitError("Rate limit reached for images per minute."))?.kind).toBe("rate_limit");
+    const connection = Object.assign(new Error("Connection error."), { cause: { code: "ENOTFOUND" } });
+    expect(kind("openai", connection)?.kind).toBe("unavailable");
+  });
+});
+
+describe("provider texts seen in production", () => {
+  const gemini = (code: number, status: string, message: string) =>
+    Object.assign(new Error(JSON.stringify({ error: { code, message, status } })), { status: code });
+
+  test("an invalid Gemini key is auth, not a bad request", () => {
+    const typed = kind("gemini", gemini(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key."));
+    expect(typed?.kind).toBe("auth");
+    expect(typed?.ownerMessage).not.toContain("reformular");
+  });
+
+  test("billing that is not active or not enabled is billing", () => {
+    const inactive = Object.assign(new Error("400 Your account is not active, please check your billing details"), {
+      status: 400,
+      code: "billing_not_active",
+    });
+    expect(kind("openai", inactive)?.kind).toBe("billing");
+    expect(kind("gemini", gemini(403, "PERMISSION_DENIED", "This model requires billing to be enabled"))?.kind).toBe(
+      "billing",
+    );
+    expect(
+      kind(
+        "gemini",
+        gemini(400, "FAILED_PRECONDITION", "The free tier is not available in your country. Please enable billing"),
+      )?.kind,
+    ).toBe("billing");
+  });
+
+  test("a per-minute Gemini limit clears by itself; a daily one does not", () => {
+    const minute = kind(
+      "gemini",
+      gemini(
+        429,
+        "RESOURCE_EXHAUSTED",
+        "Quota exceeded for metric generate_content requests, limit: 10 per minute. Please retry in 7s.",
+      ),
+    );
+    expect(minute?.kind).toBe("rate_limit");
+    expect(minute?.retryable).toBe(true);
+    expect(minute?.retryAfterSeconds).toBe(7);
+    const day = kind("gemini", gemini(429, "RESOURCE_EXHAUSTED", "Quota exceeded for metric, limit: 100 per day."));
+    expect(day?.kind).toBe("quota");
+    expect(day?.retryable).toBe(false);
+  });
+
+  test("the cause of a Gemini JSON body stays readable for the agent", () => {
+    const typed = kind("gemini", geminiModelNotFound)!;
+    expect(typed.providerMessage).toContain("models/gpt-image-2 is not found");
+    expect(typed.providerMessage).not.toContain("[redacted");
+  });
+});
+
+describe("the envelope of a synchronous failure", () => {
+  test("a typed failure is an expected error that carries the retry verdict and the next step", () => {
+    const typed = kind("openai", openaiHardLimit)!;
+    expect(typed).toBeInstanceOf(CliExpectedError);
+    const contract = expectedErrorToContractError("image generate", typed)!;
+    const { error } = contract.envelope();
+    expect(error.code).toBe("IMAGE_PROVIDER_BILLING");
+    expect(error.retryable).toBe(false);
+    expect(error.mayHaveRun).toBe(false);
+    expect(error.suggestedAction).toContain("Não repita");
+    const down = expectedErrorToContractError(
+      "image generate",
+      kind("gemini", Object.assign(new Error("503 overloaded"), { status: 503 }))!,
+    )!;
+    expect(down.envelope().error.retryable).toBe(true);
+    expect(down.envelope().error.mayHaveRun).toBe(true);
+  });
+});
+
+describe("status alone decides when the text says nothing", () => {
+  test("a bare 404 is a missing model, a bare 400 is invalid input", () => {
+    expect(kind("openai", Object.assign(new Error("404 Not Found"), { status: 404 }))?.kind).toBe("model_not_found");
+    expect(kind("openai", Object.assign(new Error("400 bad request"), { status: 400 }))?.kind).toBe("invalid_input");
+    expect(kind("openai", Object.assign(new Error("403 forbidden"), { status: 403 }))?.kind).toBe("auth");
   });
 });

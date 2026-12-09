@@ -13,7 +13,7 @@ import { resolveCallerPath } from "../caller-cwd.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { getContext, fail, type ToolContext } from "../context.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
-import { describeImageFailure } from "../../image/errors.js";
+import { recordImageFailure } from "../../image/failure-record.js";
 import { generateImage, normalizeImageProvider, type ImageMode } from "../../image/generator.js";
 import { getAgent } from "../../router/config.js";
 import { dbGetInstance, dbGetInstanceByInstanceId, dbGetSetting } from "../../router/router-db.js";
@@ -680,31 +680,14 @@ export class ImageCommands {
         return artifact;
       });
     } catch (error) {
-      const failure = describeImageFailure(error);
-      const message = failure.message;
-      const failedArtifact = updateArtifact(
-        runningArtifact.id,
-        {
-          status: "failed",
-          summary: failure.summary,
-          durationMs: Date.now() - startedAt,
-          metadata: { error: message, ...(failure.details ? { errorDetails: failure.details } : {}) },
-          metrics: { durationMs: Date.now() - startedAt },
-          output: { error: message, ...(failure.details ? { errorDetails: failure.details } : {}) },
-        },
-        { actor: ctx?.agentId, mergeMetadata: true, mergeMetrics: true },
-      );
-      appendArtifactEvent(failedArtifact.id, {
-        eventType: "failed",
-        status: "failed",
-        message,
-        payload: { error: message, ...(failure.details ? { errorDetails: failure.details } : {}) },
-        source: "ravi.image",
+      recordImageFailure({
+        artifactId: runningArtifact.id,
+        error,
+        startedAt,
         ...(ctx?.agentId ? { actor: ctx.agentId } : {}),
+        asyncWorker,
+        effects: { updateArtifact, appendArtifactEvent, notifyOwnerSession },
       });
-      if (asyncWorker) {
-        notifyOwnerSession(failedArtifact, "failed", failure.ownerNotice);
-      }
       throw error;
     }
 
