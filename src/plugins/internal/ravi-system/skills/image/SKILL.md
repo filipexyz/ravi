@@ -88,7 +88,7 @@ ravi image atlas split /path/to/atlas.png \
 | Flag | Descrição |
 |---|---|
 | `--aspect <ratio>` | `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9` |
-| `--size <size>` | `1K`, `2K`, `4K` ou `LxA` (ex.: `1536x1024`). No OpenAI, `2K`/`4K` viram `auto` e a proporção é aproximada pro tamanho nativo mais próximo (o retorno avisa em `warnings`) |
+| `--size <size>` | `1K`, `2K`, `4K` ou `LxA` (ex.: `1536x1024`, só OpenAI). No OpenAI, `2K`/`4K` viram `auto` e a proporção é aproximada pro tamanho nativo mais próximo (o retorno avisa em `warnings`) |
 | `--source <path>` | Imagem de referência pra edição (PNG/JPEG/WebP/GIF) |
 | `--caption "<texto>"` | Caption ao enviar (default = prompt) |
 | `--quality <level>` | `low`, `medium`, `high`, `auto`. Sem a flag, o padrão segue o `--mode`: `low` no `fast` (padrão) e `high` no `quality`. O Gemini ignora |
@@ -103,7 +103,7 @@ ravi image atlas split /path/to/atlas.png \
 - `auto` é seguro pra maioria dos casos
 
 ### Avisos (`warnings`)
-O retorno de `generate` traz `warnings` (lista de frases) quando o provider não atende o pedido exatamente: qualidade que caiu pro padrão `low`, `2K`/`4K` enviado como `auto`, proporção aproximada pra um tamanho nativo, opção ignorada pelo Gemini (`--quality`, `--format`, `--background`, `--compression`) e modelo padrão de outro provider que foi descartado. Leia os avisos antes de entregar a imagem.
+O retorno de `generate` traz `warnings` (lista de frases) quando o provider não atende o pedido exatamente: qualidade que caiu pro padrão `low`, `2K`/`4K` enviado como `auto`, proporção aproximada pra um tamanho nativo, opção ignorada pelo Gemini (quality, format, background, compression; vale também quando vem de um padrão da instância ou do setting) e modelo padrão de outro provider que foi descartado. Leia os avisos antes de entregar a imagem.
 
 ## Opções avançadas (raras)
 

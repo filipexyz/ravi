@@ -80465,7 +80465,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "size": {
-        "description": "Image size: 1K, 2K, 4K or WxH. On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
+        "description": "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
         "type": "string"
       },
       "source": {

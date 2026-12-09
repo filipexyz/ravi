@@ -132,7 +132,7 @@ There is no built-in default provider. Without one, `ravi image generate` fails 
 ravi settings set image.provider openai     # or gemini
 ```
 
-Ravi picks each value in this order: the command flag, the agent defaults, the instance defaults, the global setting (`image.provider`, `image.model`, `image.mode`, `image.quality`, `image.format`), then the environment (`RAVI_IMAGE_PROVIDER`, `RAVI_IMAGE_MODEL`). If the selected provider fails, the command fails; retry with another `--provider` yourself.
+Ravi picks each value in this order: the command flag, the agent defaults, the instance defaults, the global setting (`image.provider`, `image.model`, `image.mode`, `image.quality`, `image.format`), then the environment (`RAVI_IMAGE_PROVIDER`, `RAVI_IMAGE_MODEL`). A default model (agent, instance, `image.model` or `RAVI_IMAGE_MODEL`) only applies to the provider it belongs to: `gpt-image-*` and `dall-e-*` models run on `openai`, `gemini-*` and `imagen-*` models on `gemini`. A default that clearly belongs to the other provider is skipped with a warning, and the next default is tried; an explicit `--model` is always used as given. If the selected provider fails, the command fails; retry with another `--provider` yourself.
 
 | Provider | Key | Default model | Model override |
 |---|---|---|---|
@@ -187,17 +187,19 @@ When the command runs in a session that belongs to a chat, the image is always s
 |---|---|---|
 | `--provider <provider>` | `openai` or `gemini` | see the order above |
 | `--model <model>` | Provider model | provider default |
-| `--mode <type>` | `fast` or `quality` (picks the Gemini model) | `fast` |
+| `--mode <type>` | `fast` or `quality`. Picks the Gemini model (flash or pro) and, on OpenAI, the default quality: `low` for `fast`, `high` for `quality` | `fast` |
 | `--source <path>` | Image to edit or use as reference | none |
 | `--aspect <ratio>` | `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9` | provider default |
-| `--size <size>` | `1K`, `2K`, `4K` | provider default |
-| `--quality <quality>` | OpenAI: `low`, `medium`, `high`, `auto` | provider default |
-| `--format <format>` | OpenAI: `png`, `jpeg`, `webp` | `png` |
-| `--compression <0-100>` | OpenAI jpeg/webp compression | provider default |
-| `--background <mode>` | OpenAI: `transparent`, `opaque`, `auto` | provider default |
+| `--size <size>` | `1K`, `2K`, `4K`, or `WxH` (OpenAI only). On OpenAI, `2K` and `4K` are sent as `auto` and an aspect ratio is approximated to a native size; the result says so in `warnings` | provider default |
+| `--quality <quality>` | OpenAI: `low`, `medium`, `high`, `auto`. Gemini ignores it | follows `--mode` (`low` for `fast`, `high` for `quality`) |
+| `--format <format>` | OpenAI: `png`, `jpeg`, `webp`. Gemini ignores it | `png` |
+| `--compression <0-100>` | OpenAI jpeg/webp compression. Gemini ignores it | provider default |
+| `--background <mode>` | OpenAI: `transparent`, `opaque`, `auto`. Gemini ignores it | provider default |
 | `-o, --output <path>` | Output directory | system temp directory |
 | `--sync` | Wait for the provider before returning | off |
 | `--send` | Send to the current chat | off (on in a chat session) |
+
+The result carries a `warnings` list when the provider does not honor a request exactly: quality that fell back to `low` because of `--mode fast`, `2K` or `4K` sent as `auto`, an aspect ratio approximated to a native size, an option the Gemini provider ignores, and a default model of the other provider that was skipped. Read it before using the image.
 | `--caption <text>` | Caption when sending | the prompt |
 | `--execute` | Confirm delivery to a chat | off (dry-run) |
 | `--json` | Print the JSON result | off |
