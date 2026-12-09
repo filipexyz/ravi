@@ -27,6 +27,8 @@ let artifactSequence = 0;
 let forbidImageDryRunStateReads = false;
 const imageStateReads: string[] = [];
 const settingValues: Record<string, string> = {};
+const updateArtifactCalls: Array<{ id: string; input: Record<string, unknown> }> = [];
+const storedArtifacts: Record<string, Record<string, unknown>> = {};
 
 mock.module("../decorators.js", () => noopDecorators);
 
@@ -103,8 +105,11 @@ mock.module("../../artifacts/store.js", () => ({
     artifactSequence += 1;
     return { id: `art-${artifactSequence}`, ...input };
   },
-  updateArtifact: (id: string, input: Record<string, unknown>) => ({ id, ...input }),
-  getArtifact: () => null,
+  updateArtifact: (id: string, input: Record<string, unknown>) => {
+    updateArtifactCalls.push({ id, input });
+    return { id, ...(storedArtifacts[id] ?? {}), ...input };
+  },
+  getArtifact: (id: string) => storedArtifacts[id] ?? null,
   appendArtifactEvent: (id: string, input: Record<string, unknown>) => {
     artifactEventCalls.push({ id, ...input });
   },
@@ -162,6 +167,7 @@ interface GenerateOverrides {
   asyncMode?: boolean;
   syncMode?: boolean;
   artifactId?: string;
+  asyncWorker?: boolean;
   send?: boolean;
   asJson?: boolean;
   execute?: boolean;
@@ -189,7 +195,7 @@ function runGenerate(prompt: string, overrides: GenerateOverrides = {}) {
     overrides.asyncMode,
     overrides.syncMode,
     overrides.artifactId,
-    undefined,
+    overrides.asyncWorker,
     overrides.asJson,
     overrides.execute,
   );
@@ -240,6 +246,8 @@ beforeEach(() => {
   forbidImageDryRunStateReads = false;
   imageStateReads.length = 0;
   for (const key of Object.keys(settingValues)) delete settingValues[key];
+  for (const key of Object.keys(storedArtifacts)) delete storedArtifacts[key];
+  updateArtifactCalls.length = 0;
 });
 
 describe("image generate contract", () => {
@@ -483,7 +491,7 @@ describe("image generate truthful options", () => {
 
     expect(generateImageCalls[0]?.model).toBeUndefined();
     expect((result as { warnings?: string[] }).warnings).toContain(
-      'setting image.model "gpt-image-2" is a openai model; ignored for provider gemini',
+      'setting image.model "gpt-image-2" is an openai model; ignored for provider gemini',
     );
   });
 
@@ -562,10 +570,10 @@ describe("image generate truthful options", () => {
     );
 
     expect((result as { warnings?: string[] }).warnings).toEqual([
-      "--quality is ignored by the gemini provider",
-      "--format is ignored by the gemini provider",
-      "--background is ignored by the gemini provider",
-      "--compression is ignored by the gemini provider",
+      "quality is ignored by the gemini provider",
+      "format is ignored by the gemini provider",
+      "background is ignored by the gemini provider",
+      "compression is ignored by the gemini provider",
     ]);
   });
 
@@ -574,12 +582,66 @@ describe("image generate truthful options", () => {
     const { result } = await captureConsole(() => runGenerate("gato", { provider: "gemini", asJson: true }));
 
     expect((result as { warnings?: string[] }).warnings).toContain(
-      'setting image.model "gpt-image-2" is a openai model; ignored for provider gemini',
+      'setting image.model "gpt-image-2" is an openai model; ignored for provider gemini',
     );
     expect((createArtifactCalls[0]?.metadata as { warnings?: string[] } | undefined)?.warnings?.length).toBeGreaterThan(
       0,
     );
     // The worker is started with the model already resolved: no wrong model is forwarded.
     expect(spawnCalls[0]?.args).not.toContain("gpt-image-2");
+  });
+
+  it("keeps the model warning the parent recorded when a background worker finishes the artifact", async () => {
+    const parentWarning =
+      'setting image.model "gemini-3-pro-image-preview" is a gemini model; ignored for provider openai';
+    storedArtifacts["art-parent"] = {
+      id: "art-parent",
+      kind: "image",
+      status: "pending",
+      metadata: { warnings: [parentWarning] },
+    };
+    // The worker is started with the model already resolved, so it cannot rebuild
+    // the parent's model warning; only the quality warning is its own.
+    const { result } = await captureConsole(() =>
+      runGenerate("gato", {
+        provider: "openai",
+        model: "gpt-image-2",
+        artifactId: "art-parent",
+        asyncWorker: true,
+        asJson: true,
+      }),
+    );
+
+    const completed = updateArtifactCalls.find((call) => (call.input as { status?: string }).status === "completed");
+    const warnings = (completed?.input.metadata as { warnings?: string[] } | undefined)?.warnings ?? [];
+    expect(warnings[0]).toBe(parentWarning);
+    expect(warnings.join("\n")).toContain('quality defaulted to "low"');
+    expect((result as { warnings?: string[] }).warnings).toEqual(warnings);
+    const running = updateArtifactCalls.find((call) => (call.input as { status?: string }).status === "running");
+    expect((running?.input.metadata as { warnings?: string[] } | undefined)?.warnings?.[0]).toBe(parentWarning);
+  });
+
+  it("records the warnings on the completed artifact of a synchronous run", async () => {
+    await captureConsole(() => runGenerate("gato", { provider: "openai", syncMode: true, asJson: true }));
+
+    const completed = updateArtifactCalls.find((call) => (call.input as { status?: string }).status === "completed");
+    expect((completed?.input.metadata as { warnings?: string[] } | undefined)?.warnings?.join("\n")).toContain(
+      'quality defaulted to "low"',
+    );
+  });
+
+  it("prints the warnings in the human output of a synchronous run and of a queued run", async () => {
+    const sync = await captureConsole(() => runGenerate("gato", { provider: "openai", syncMode: true }));
+    expect(sync.output).toContain('Warning: quality defaulted to "low"');
+
+    const queued = await captureConsole(() => runGenerate("gato", { provider: "openai" }));
+    expect(queued.output).toContain('Warning: quality defaulted to "low"');
+  });
+
+  it("prints no warning line when there is nothing to warn about", async () => {
+    const { output } = await captureConsole(() =>
+      runGenerate("gato", { provider: "openai", quality: "auto", syncMode: true }),
+    );
+    expect(output).not.toContain("Warning:");
   });
 });

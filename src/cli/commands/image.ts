@@ -27,7 +27,7 @@ import {
 import { sanitizeAtlasCellName, splitImageAtlas, type AtlasSplitFit, type AtlasSplitMode } from "../../image/atlas.js";
 import { resolveMediaSendTarget, sendMediaWithOmniCli, type MediaSendTargetInput } from "../media-send.js";
 import { imageAtlasSplitReturnSchema, imageGenerateReturnSchema } from "./operational-return-schemas.js";
-import { imageOptionWarnings, pickDefaultImageModel } from "../../image/options.js";
+import { imageOptionWarnings, mergeWarnings, pickDefaultImageModel } from "../../image/options.js";
 
 function stringDefault(defaults: Record<string, unknown> | undefined, key: string): string | undefined {
   const value = defaults?.[key];
@@ -264,7 +264,7 @@ export class ImageCommands {
     @Option({
       flags: "--size <size>",
       description:
-        "Image size: 1K, 2K, 4K or WxH. On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
+        "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
     })
     size?: string,
     @Option({
@@ -427,7 +427,7 @@ export class ImageCommands {
       undefined;
 
     const resolvedCompressionValue = parseCompression(compressionDefault);
-    const warnings = [
+    const computedWarnings = [
       ...modelPick.warnings,
       ...imageOptionWarnings({
         provider: normalizedProvider,
@@ -479,7 +479,7 @@ export class ImageCommands {
         sourcePath: sourcePath ?? null,
         async: shouldRunAsync || asyncWorker === true,
         send: shouldSend,
-        ...(warnings.length ? { warnings } : {}),
+        ...(computedWarnings.length ? { warnings: computedWarnings } : {}),
       },
       lineage: {
         source: "ravi image generate",
@@ -550,14 +550,14 @@ export class ImageCommands {
           : {}),
         events: `ravi artifacts events ${artifact.id}`,
         ...(pid ? { workerPid: pid } : {}),
-        ...(warnings.length ? { warnings } : {}),
+        ...(computedWarnings.length ? { warnings: computedWarnings } : {}),
       };
       if (asJson) {
         console.log(JSON.stringify(queuedPayload, null, 2));
       } else {
         console.log(`✓ Image generation queued: ${artifact.id}`);
         console.log(`  Hint: ${asyncHint}`);
-        for (const warning of warnings) console.log(`  Warning: ${warning}`);
+        for (const warning of computedWarnings) console.log(`  Warning: ${warning}`);
         console.log(`  Debug: ravi artifacts show ${artifact.id}`);
       }
       return queuedPayload;
@@ -570,6 +570,9 @@ export class ImageCommands {
           summary: `Image generation pending for ${normalizedProvider}${resolvedModel ? `/${resolvedModel}` : ""}`,
         });
     if (!primaryArtifact) fail(`Artifact not found: ${artifactId}`);
+    // A background worker receives the model the parent already resolved, so it
+    // cannot rebuild the parent's model warning; keep what the parent recorded.
+    const warnings = mergeWarnings(primaryArtifact.metadata?.warnings, computedWarnings);
 
     const runningArtifact = updateArtifact(
       primaryArtifact.id,
@@ -578,7 +581,7 @@ export class ImageCommands {
         summary: `Image generation running for ${normalizedProvider}${resolvedModel ? `/${resolvedModel}` : ""}`,
         provider: normalizedProvider,
         ...(resolvedModel ? { model: resolvedModel } : {}),
-        metadata: baseArtifactInput.metadata,
+        metadata: { ...baseArtifactInput.metadata, ...(warnings.length ? { warnings } : {}) },
         lineage: baseArtifactInput.lineage,
         input: baseArtifactInput.input,
       },

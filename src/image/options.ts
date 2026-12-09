@@ -93,7 +93,9 @@ export function pickDefaultImageModel(
     if (!value) continue;
     const family = imageModelFamily(value);
     if (family && family !== provider) {
-      warnings.push(`${candidate.source} "${value}" is a ${family} model; ignored for provider ${provider}`);
+      warnings.push(
+        `${candidate.source} "${value}" is ${family === "openai" ? "an" : "a"} ${family} model; ignored for provider ${provider}`,
+      );
       continue;
     }
     return { model: value, warnings };
@@ -121,14 +123,19 @@ export function imageOptionWarnings(input: ImageOptionWarningInput): string[] {
   const warnings: string[] = [];
 
   if (input.provider === "gemini") {
+    // These values may come from a flag or from agent/instance/setting defaults.
     const ignored: Array<[string, boolean]> = [
-      ["--quality", Boolean(input.quality)],
-      ["--format", Boolean(input.format)],
-      ["--background", Boolean(input.background)],
-      ["--compression", input.compression !== undefined],
+      ["quality", Boolean(input.quality)],
+      ["format", Boolean(input.format)],
+      ["background", Boolean(input.background)],
+      ["compression", input.compression !== undefined],
     ];
-    for (const [flag, present] of ignored) {
-      if (present) warnings.push(`${flag} is ignored by the gemini provider`);
+    for (const [option, present] of ignored) {
+      if (present) warnings.push(`${option} is ignored by the gemini provider`);
+    }
+    const geminiSize = input.size?.trim();
+    if (geminiSize && /^\d+x\d+$/.test(geminiSize)) {
+      warnings.push(`size ${geminiSize} is an openai pixel size; gemini accepts 1K, 2K or 4K`);
     }
     return warnings;
   }
@@ -164,4 +171,13 @@ export function imageOptionWarnings(input: ImageOptionWarningInput): string[] {
   }
 
   return warnings;
+}
+
+/** Union of two warning lists, order kept, duplicates dropped; ignores anything that is not a string. */
+export function mergeWarnings(existing: unknown, next: string[]): string[] {
+  const merged: string[] = [];
+  for (const item of [...(Array.isArray(existing) ? existing : []), ...next]) {
+    if (typeof item === "string" && !merged.includes(item)) merged.push(item);
+  }
+  return merged;
 }

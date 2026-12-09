@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { normalizeImageProvider, resolveImageOptions, resolveOpenAIImageSize } from "./generator.js";
+import { normalizeImageProvider, resolveImageOptions } from "./generator.js";
+import { resolveOpenAIImageSize } from "./options.js";
 
 describe("image generator options", () => {
   it("normalizes provider aliases", () => {
@@ -51,5 +52,16 @@ describe("image generator options", () => {
 
   it("passes through explicit pixel sizes for OpenAI", () => {
     expect(resolveOpenAIImageSize({ size: "1536x1024" })).toBe("1536x1024");
+  });
+
+  it("still rejects an unknown OpenAI size, directly and through option resolution", () => {
+    expect(() => resolveOpenAIImageSize({ size: "huge" })).toThrow("Invalid OpenAI image size: huge");
+    expect(() => resolveImageOptions({ provider: "openai", size: "huge" })).toThrow("Invalid OpenAI image size: huge");
+  });
+
+  it("accepts the legacy sizes and pixel sizes on the OpenAI path", () => {
+    expect(resolveImageOptions({ provider: "openai", size: "1K" }).size).toBe("1024x1024");
+    expect(resolveImageOptions({ provider: "openai", size: "4k" }).size).toBe("auto");
+    expect(resolveImageOptions({ provider: "openai", size: "1792x1024" }).size).toBe("1792x1024");
   });
 });

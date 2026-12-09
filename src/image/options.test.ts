@@ -1,10 +1,17 @@
 import { describe, expect, it } from "bun:test";
-import { imageModelFamily, imageOptionWarnings, pickDefaultImageModel, resolveOpenAIImageSize } from "./options.js";
+import {
+  imageModelFamily,
+  imageOptionWarnings,
+  mergeWarnings,
+  pickDefaultImageModel,
+  resolveOpenAIImageSize,
+} from "./options.js";
 
 describe("imageModelFamily", () => {
   it("recognizes each provider's model ids", () => {
     expect(imageModelFamily("gpt-image-2")).toBe("openai");
     expect(imageModelFamily("dall-e-3")).toBe("openai");
+    expect(imageModelFamily("chatgpt-image-latest")).toBe("openai");
     expect(imageModelFamily("gemini-3-pro-image-preview")).toBe("gemini");
     expect(imageModelFamily("models/gemini-3.1-flash-image-preview")).toBe("gemini");
     expect(imageModelFamily("imagen-4")).toBe("gemini");
@@ -34,7 +41,7 @@ describe("pickDefaultImageModel", () => {
       ]),
     ).toEqual({
       model: "gemini-3-pro-image-preview",
-      warnings: ['setting image.model "gpt-image-2" is a openai model; ignored for provider gemini'],
+      warnings: ['setting image.model "gpt-image-2" is an openai model; ignored for provider gemini'],
     });
   });
 
@@ -118,17 +125,38 @@ describe("imageOptionWarnings", () => {
         background: "opaque",
       }),
     ).toEqual([
-      "--quality is ignored by the gemini provider",
-      "--format is ignored by the gemini provider",
-      "--background is ignored by the gemini provider",
-      "--compression is ignored by the gemini provider",
+      "quality is ignored by the gemini provider",
+      "format is ignored by the gemini provider",
+      "background is ignored by the gemini provider",
+      "compression is ignored by the gemini provider",
     ]);
     expect(imageOptionWarnings({ ...base, provider: "gemini", format: "png" })).toEqual([
-      "--format is ignored by the gemini provider",
+      "format is ignored by the gemini provider",
     ]);
   });
 
   it("stays quiet on an invalid size so the generator reports its own error", () => {
     expect(imageOptionWarnings({ ...base, provider: "openai", size: "huge" })).toEqual([]);
+  });
+});
+
+describe("gemini pixel sizes", () => {
+  it("warns that a WxH size is an OpenAI size", () => {
+    expect(imageOptionWarnings({ mode: "quality", provider: "gemini", size: "1536x1024" })).toEqual([
+      "size 1536x1024 is an openai pixel size; gemini accepts 1K, 2K or 4K",
+    ]);
+    expect(imageOptionWarnings({ mode: "quality", provider: "gemini", size: "2K" })).toEqual([]);
+  });
+});
+
+describe("mergeWarnings", () => {
+  it("keeps order and drops duplicates", () => {
+    expect(mergeWarnings(["a", "b"], ["b", "c"])).toEqual(["a", "b", "c"]);
+  });
+
+  it("ignores a missing or malformed existing value", () => {
+    expect(mergeWarnings(undefined, ["x"])).toEqual(["x"]);
+    expect(mergeWarnings("nope", ["x"])).toEqual(["x"]);
+    expect(mergeWarnings([1, null, "ok"], ["x"])).toEqual(["ok", "x"]);
   });
 });

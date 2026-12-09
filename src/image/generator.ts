@@ -14,8 +14,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { logger } from "../utils/logger.js";
 import { resolveOpenAIImageSize } from "./options.js";
 
-export { resolveOpenAIImageSize };
-
 const log = logger.child("image");
 
 export const IMAGE_PROVIDERS = ["gemini", "openai"] as const;
