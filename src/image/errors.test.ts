@@ -91,6 +91,11 @@ describe("classifyImageProviderError", () => {
       code: "ENOENT",
     });
     expect(kind("openai", enoent)).toBeUndefined();
+    // A local errno whose text happens to contain a provider word must still be left alone.
+    const eacces = Object.assign(new Error("EACCES: permission denied, open '/x/out.png' (disk unavailable)"), {
+      code: "EACCES",
+    });
+    expect(kind("openai", eacces)).toBeUndefined();
     expect(
       kind("gemini", new Error("Gemini returned no content. The prompt may have been blocked by safety filters.")),
     ).toBeUndefined();
