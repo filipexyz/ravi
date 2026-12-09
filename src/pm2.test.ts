@@ -11,6 +11,9 @@ import {
   mergePathEntries,
   parsePm2Processes,
   pm2RegistrationLauncherMissing,
+  daemonRegistrationNeedsRecreate,
+  removeStaleDaemonRegistration,
+  DAEMON_PM2_INTERPRETER,
   runPm2,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
@@ -325,6 +328,88 @@ describe("PM2 registration launcher", () => {
       const exists = (path: string) => path === "/bin/sh";
       expect(pm2RegistrationLauncherMissing({ interpreter }, exists)).toBe(false);
     }
+  });
+});
+
+describe("daemon registration written by an earlier release", () => {
+  const exists = (path: string) => path === "/bin/sh" || path === "/pkg/.bun/dist/bundle/ravi-pm2-stdin";
+
+  it("keeps only the registration this release writes", () => {
+    expect(DAEMON_PM2_INTERPRETER).toBe("/bin/sh");
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/bin/sh" }, exists)).toBe(false);
+    expect(daemonRegistrationNeedsRecreate({ interpreter: " /bin/sh " }, exists)).toBe(false);
+  });
+
+  it("recreates the earlier wrapper registration even while its launcher still exists", () => {
+    // The wrapper's path contains "bun", so PM2 runs its own Bun container and the guard refuses the daemon.
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin" }, exists)).toBe(true);
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/pkg/dist/bundle/ravi-pm2-stdin" }, () => false)).toBe(true);
+    for (const interpreter of ["bun", "node", "none", "/usr/bin/env"])
+      expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(true);
+  });
+
+  it("does not judge a snapshot without an interpreter", () => {
+    for (const interpreter of ["", null, undefined])
+      expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(false);
+  });
+
+  it("removes a stale registration after offering its identifying fields to the backup", () => {
+    const removed: string[] = [];
+    const backedUp: unknown[] = [];
+    const stale = {
+      name: "ravi",
+      interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin",
+      execPath: "/pkg/.bun/dist/bundle/index.js",
+      args: ["daemon", "run"],
+      cwd: "/pkg",
+      version: "3.260927.5",
+    };
+    const outcome = removeStaleDaemonRegistration({
+      list: () => [{ ...stale, name: "ravi-channels", interpreter: "bun" }, stale],
+      remove: (name) => {
+        removed.push(name);
+        return 0;
+      },
+      backup: (entry) => {
+        backedUp.push(entry);
+        return "/state/backup.json";
+      },
+      exists,
+    });
+    expect(outcome).toEqual({
+      replaced: true,
+      failed: false,
+      interpreter: stale.interpreter,
+      backup: "/state/backup.json",
+    });
+    expect(removed).toEqual(["ravi"]);
+    expect(backedUp).toEqual([stale]);
+  });
+
+  it("leaves the official registration and an absent one alone", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    expect(
+      removeStaleDaemonRegistration({ list: () => [{ name: "ravi", interpreter: "/bin/sh" }], remove, exists }),
+    ).toEqual({
+      replaced: false,
+      failed: false,
+    });
+    expect(removeStaleDaemonRegistration({ list: () => [], remove, exists })).toEqual({
+      replaced: false,
+      failed: false,
+    });
+  });
+
+  it("reports a removal PM2 refused, so nothing starts over the stale registration", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", interpreter: "bun" }],
+        remove: () => 1,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: true, interpreter: "bun", backup: null });
   });
 });
 

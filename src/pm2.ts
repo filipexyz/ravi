@@ -250,6 +250,62 @@ export function pm2RegistrationLauncherMissing(
   return !exists(interpreter);
 }
 
+/**
+ * The interpreter of the daemon registration this release writes (`buildDaemonPm2StartArgs`): PM2
+ * spawns `/bin/sh`, which execs Bun on the bundle with an inert stdin. The path of this interpreter
+ * must never contain "bun": PM2 treats any such interpreter as Bun and runs its own process container,
+ * which makes the bundle no longer the process entry and the state boundary refuses the daemon.
+ */
+export const DAEMON_PM2_INTERPRETER = "/bin/sh";
+
+/**
+ * A `ravi` registration this release did not write, and that therefore has to be recreated, never
+ * restarted or adopted: its launcher is gone, or it names another interpreter. Releases before the
+ * `/bin/sh` launcher registered the package's own `ravi-pm2-stdin` wrapper, whose path contains
+ * `bun`; restarting that registration runs the new bundle inside PM2's Bun container and the daemon
+ * refuses the real state on every start. Recreating it is what `ravi update` already does.
+ */
+export function daemonRegistrationNeedsRecreate(
+  process: Pick<Pm2Process, "interpreter">,
+  exists: (path: string) => boolean = existsSync,
+): boolean {
+  const interpreter = process.interpreter?.trim();
+  // PM2 always records the interpreter; a snapshot without one is not judged, as with the launcher check.
+  if (!interpreter) return false;
+  return pm2RegistrationLauncherMissing(process, exists) || interpreter !== DAEMON_PM2_INTERPRETER;
+}
+
+export type StaleDaemonRegistration = Pick<
+  Pm2Process,
+  "name" | "interpreter" | "execPath" | "args" | "cwd" | "version"
+>;
+
+export type StaleDaemonRegistrationOutcome =
+  | { replaced: false; failed: false }
+  | { replaced: true; failed: false; interpreter: string | null; backup: string | null }
+  | { replaced: false; failed: true; interpreter: string | null; backup: string | null };
+
+/**
+ * Removes the `ravi` registration when this release did not write it (`daemonRegistrationNeedsRecreate`),
+ * so the caller creates the official one in its place. `pm2 start` cannot do it: over an online entry
+ * of the same name PM2 answers "already launched" and keeps the old interpreter. The entry's identifying
+ * fields are offered to `backup` first; its environment never is, because it holds secrets.
+ */
+export function removeStaleDaemonRegistration(host: {
+  list(): StaleDaemonRegistration[];
+  remove(name: string): number;
+  backup?(entry: StaleDaemonRegistration): string | null;
+  exists?(path: string): boolean;
+}): StaleDaemonRegistrationOutcome {
+  const registered = host.list().find((entry) => entry.name === PM2_PROCESS_NAME);
+  if (!registered || !daemonRegistrationNeedsRecreate(registered, host.exists))
+    return { replaced: false, failed: false };
+  const backup = host.backup?.(registered) ?? null;
+  const interpreter = registered.interpreter ?? null;
+  if (host.remove(PM2_PROCESS_NAME) !== 0) return { replaced: false, failed: true, interpreter, backup };
+  return { replaced: true, failed: false, interpreter, backup };
+}
+
 function parsePm2List(strict = false): Pm2Process[] {
   try {
     const raw = execSync("pm2 jlist", {

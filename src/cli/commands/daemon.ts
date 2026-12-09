@@ -78,8 +78,10 @@ import {
   getRaviPid,
   getPm2Processes,
   PM2_PROCESS_NAME,
-  pm2RegistrationLauncherMissing,
+  daemonRegistrationNeedsRecreate,
+  removeStaleDaemonRegistration,
   type Pm2EnvOptions,
+  type Pm2Process,
 } from "../../pm2.js";
 import {
   buildManagedRuntimeIdentity,
@@ -401,6 +403,79 @@ function startDaemonPm2Args(bundlePath: string, options: { force?: boolean } = {
   return args;
 }
 
+/**
+ * Removes a `ravi` registration this release did not write (see `daemonRegistrationNeedsRecreate`),
+ * after keeping a copy of its identifying fields (never its environment, which holds secrets) under
+ * `<state>/pm2-registration-backups/`. Returns whether one was removed, so the caller starts the
+ * official registration in its place. A removal PM2 refuses stops the command: starting over it
+ * would only restart the same registration.
+ */
+/**
+ * Whether the upgrade restart may start this registration as it is. Same bundle is not enough: a
+ * registration whose launcher is gone, or that an earlier release wrote with another interpreter,
+ * cannot start this bundle as the daemon and is recreated (`daemonRegistrationNeedsRecreate`).
+ */
+export function daemonRegistrationOnTarget(
+  process: Pm2Process,
+  targetBundlePath: string,
+  exists?: (path: string) => boolean,
+): boolean {
+  return (
+    normalizeRuntimePath(managedRuntimeBundlePath(process)) === normalizeRuntimePath(targetBundlePath) &&
+    !daemonRegistrationNeedsRecreate(process, exists)
+  );
+}
+
+function replaceStaleDaemonRegistration(asJson: boolean): boolean {
+  const outcome = removeStaleDaemonRegistration({
+    list: () => getPm2Processes(),
+    remove: (name) => (asJson ? runPm2Quiet(["delete", name]) : runPm2(["delete", name])).status,
+    backup: recordReplacedDaemonRegistration,
+  });
+  if (!outcome.replaced && !outcome.failed) return false;
+  const notice =
+    "O registro do daemon no PM2 foi criado por uma versão anterior do Ravi e não consegue iniciar esta versão " +
+    `(interpretador: ${outcome.interpreter ?? "desconhecido"})` +
+    (outcome.backup ? `; cópia do registro antigo em ${outcome.backup}` : "");
+  if (outcome.failed)
+    fail(
+      `${notice}. Não foi possível removê-lo do PM2, então nada foi iniciado.`,
+      "Rode `pm2 delete ravi` e depois `ravi daemon start`.",
+    );
+  const replaced = `${notice}. Ele foi removido e o registro oficial é criado agora.`;
+  if (asJson) console.error(replaced);
+  else console.log(replaced);
+  return true;
+}
+
+function recordReplacedDaemonRegistration(entry: {
+  name: string;
+  execPath?: string | null;
+  interpreter?: string | null;
+  args?: string[];
+  cwd?: string | null;
+  version?: string | null;
+}): string | null {
+  try {
+    const dir = join(getRaviStateDir(), "pm2-registration-backups");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, `ravi-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+    const copy = {
+      name: entry.name,
+      pm_exec_path: entry.execPath ?? null,
+      exec_interpreter: entry.interpreter ?? null,
+      args: entry.args ?? [],
+      cwd: entry.cwd ?? null,
+      version: entry.version ?? null,
+    };
+    writeFileSync(file, `${JSON.stringify(copy, null, 2)}\n`, { mode: 0o600 });
+    return file;
+  } catch {
+    // no-cause: the copy is a courtesy for the operator; the replacement itself does not depend on it.
+    return null;
+  }
+}
+
 function spawnDetachedRestart(args: string[], env: NodeJS.ProcessEnv, cwd: string): void {
   const logPath = daemonRestartLogPath();
   mkdirSync(dirname(logPath), { recursive: true });
@@ -481,7 +556,12 @@ export class DaemonCommands {
     assertRuntimeMaintenanceInactive();
     requirePm2();
 
-    if (isRaviRunning()) {
+    // A registration written by an earlier release is recreated, not restarted: PM2 keeps the old
+    // interpreter on `pm2 start` while it is online, and that interpreter can run this bundle through
+    // PM2's own Bun container, which the state boundary refuses on every start (a crash loop).
+    const replaced = replaceStaleDaemonRegistration(Boolean(asJson));
+
+    if (!replaced && isRaviRunning()) {
       const payload = {
         action: "start" as const,
         changed: false,
@@ -716,10 +796,7 @@ export class DaemonCommands {
             name: process.name,
             pid: process.pid,
             status: process.status,
-            // Same bundle is not enough: a registration whose launcher file is gone cannot start it.
-            onTarget:
-              normalizeRuntimePath(managedRuntimeBundlePath(process)) === normalizeRuntimePath(target.bundlePath) &&
-              !pm2RegistrationLauncherMissing(process),
+            onTarget: daemonRegistrationOnTarget(process, target.bundlePath),
           })),
         stop: (name) => runPm2Status(["stop", name]),
         start: (name) => runPm2Status(["start", name]),

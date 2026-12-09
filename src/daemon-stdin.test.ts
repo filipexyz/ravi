@@ -15,7 +15,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { buildPm2Env, clearedPm2ContextEnv, parsePm2Processes } from "./pm2.js";
+import {
+  buildPm2Env,
+  clearedPm2ContextEnv,
+  daemonRegistrationNeedsRecreate,
+  parsePm2Processes,
+  removeStaleDaemonRegistration,
+} from "./pm2.js";
 import {
   buildChannelsPm2Env,
   buildChannelsPm2StartArgs,
@@ -561,4 +567,146 @@ it.skipIf(!isolatedPm2Executable)(
     }
   },
   45_000,
+);
+
+it.skipIf(!isolatedPm2Executable)(
+  "recreates a daemon registration written by an earlier release instead of restarting it (real PM2)",
+  async () => {
+    const pm2 = isolatedPm2Executable!;
+    // The global install path of a bun-installed package: every file under it has "bun" in its path.
+    // No spaces or quotes here: PM2 rewrites such absolute script paths into a bash command, and the
+    // registrations earlier releases wrote named the bundle by its absolute path.
+    const fixtureRoot = mkdtempSync("/tmp/ravi-legacy-registration-");
+    const packageRoot = join(fixtureRoot, ".bun", "install", "global", "node_modules", "ravi.bot");
+    const bundleDir = join(packageRoot, "dist", "bundle");
+    const bundlePath = join(bundleDir, "index.js");
+    const fixtureHome = join(fixtureRoot, "account");
+    const fixtureDatabase = join(fixtureHome, ".ravi", "ravi.db");
+    mkdirSync(join(fixtureHome, ".ravi"), { recursive: true });
+    const seed = new Database(fixtureDatabase);
+    seed.exec("CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('existing-installation')");
+    seed.close();
+    const report = join(fixtureRoot, "daemon.json");
+    const pm2Home = mkdtempSync("/tmp/ravi-pm2-legacy-");
+    const env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
+    const pm2Command = (args: string[], overrides: Record<string, string> = {}) =>
+      spawnSync(pm2, args, { env: { ...env, ...overrides }, encoding: "utf8", timeout: 20_000 });
+    const jlist = () => parsePm2Processes(pm2Command(["jlist"]).stdout);
+    for (const dir of ["", "db", "utils", "threads"]) mkdirSync(join(packageRoot, "dist", dir), { recursive: true });
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "ravi.bot", type: "module" }));
+    copyFileSync(new URL("./pm2-output.ts", import.meta.url), join(packageRoot, "dist", "pm2-output.ts"));
+    copyFileSync(
+      new URL("./utils/account-home.ts", import.meta.url),
+      join(packageRoot, "dist", "utils", "account-home.ts"),
+    );
+    copyFileSync(
+      new URL("./threads/schema-fence.ts", import.meta.url),
+      join(packageRoot, "dist", "threads", "schema-fence.ts"),
+    );
+    copyFileSync(new URL("./db/schema-lock.ts", import.meta.url), join(packageRoot, "dist", "db", "schema-lock.ts"));
+    copyFileSync(
+      new URL("./db/state-boundary.ts", import.meta.url),
+      join(packageRoot, "dist", "db", "state-boundary.ts"),
+    );
+    copyFileSync(new URL("./db/state-boundary.ts", import.meta.url), join(bundleDir, "state-boundary.ts"));
+    writeFileSync(
+      bundlePath,
+      `import { writeFileSync } from "node:fs";
+       import { openStateDatabase } from "./state-boundary.ts";
+       try {
+         const db = openStateDatabase(${JSON.stringify(fixtureDatabase)}, undefined, { homeDir: ${JSON.stringify(fixtureHome)} });
+         const sentinel = db.query("SELECT value FROM sentinel").get();
+         db.close();
+         writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pid: process.pid, argv: process.argv, sentinel }));
+       } catch (error) {
+         writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pid: process.pid, argv: process.argv, refused: error.code }));
+       }
+       setInterval(() => {}, 1000);`,
+    );
+    // The launcher releases before the /bin/sh registration wrote next to the bundle.
+    const legacyLauncher = join(bundleDir, "ravi-pm2-stdin");
+    writeFileSync(legacyLauncher, '#!/bin/sh\nexec "$@" < /dev/null\n', { mode: 0o755 });
+    const awaitReport = async (previousPid?: number) => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (existsSync(report)) {
+          const seen = JSON.parse(readFileSync(report, "utf8"));
+          if (seen.pid !== previousPid) return seen;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(`no report from the fixture daemon: ${JSON.stringify(jlist())}`);
+    };
+    try {
+      // The registration an earlier release wrote: its wrapper as the interpreter, Bun as the argument.
+      const legacy = pm2Command([
+        "start",
+        bundlePath,
+        "--name",
+        "ravi",
+        "--interpreter",
+        legacyLauncher,
+        "--interpreter-args",
+        process.execPath,
+        "--",
+        "daemon",
+        "run",
+      ]);
+      expect(legacy.status).toBe(0);
+      const refused = await awaitReport();
+      // PM2 saw "bun" in the interpreter path and ran its own Bun container: the bundle is no longer the entry.
+      expect(refused.refused).toBe("REAL_STATE_ACCESS_REFUSED");
+      expect(refused.argv[1]).not.toBe(realpathSync(bundlePath));
+      const [stale] = jlist();
+      expect(stale).toMatchObject({
+        name: "ravi",
+        execPath: bundlePath,
+        interpreter: legacyLauncher,
+        args: ["daemon", "run"],
+      });
+      expect(daemonRegistrationNeedsRecreate(stale)).toBe(true);
+
+      // Starting over it keeps the old interpreter: that is why the registration is removed first.
+      const startArgs = buildDaemonPm2StartArgs({ bundlePath });
+      pm2Command(startArgs, { RAVI_PM2_EXECUTABLE: process.execPath });
+      expect(jlist().find((entry) => entry.name === "ravi")?.interpreter).toBe(legacyLauncher);
+
+      const backups: unknown[] = [];
+      const outcome = removeStaleDaemonRegistration({
+        list: jlist,
+        remove: (name) => pm2Command(["delete", name]).status ?? 1,
+        backup: (entry) => {
+          backups.push(entry);
+          return "backup";
+        },
+      });
+      expect(outcome).toEqual({ replaced: true, failed: false, interpreter: legacyLauncher, backup: "backup" });
+      expect(backups).toHaveLength(1);
+      expect(Object.keys(backups[0] as object)).not.toContain("env");
+      expect(jlist().filter((entry) => entry.name === "ravi")).toEqual([]);
+
+      rmSync(report, { force: true });
+      expect(pm2Command(startArgs, { ...clearedPm2ContextEnv(), RAVI_PM2_EXECUTABLE: process.execPath }).status).toBe(
+        0,
+      );
+      const adopted = await awaitReport(refused.pid);
+      expect(adopted).toMatchObject({
+        argv: [realpathSync(process.execPath), realpathSync(bundlePath), "daemon", "run"],
+        sentinel: { value: "existing-installation" },
+      });
+      const [current] = jlist();
+      expect(current.interpreter).toBe("/bin/sh");
+      expect(daemonRegistrationNeedsRecreate(current)).toBe(false);
+      // Idempotent: the official registration is left alone.
+      expect(removeStaleDaemonRegistration({ list: jlist, remove: () => 1 })).toEqual({
+        replaced: false,
+        failed: false,
+      });
+    } finally {
+      pm2Command(["kill"]);
+      rmSync(pm2Home, { recursive: true, force: true });
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+  },
+  60_000,
 );

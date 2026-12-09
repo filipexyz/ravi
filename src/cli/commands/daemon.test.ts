@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -24,6 +25,7 @@ import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import {
   DaemonCommands,
+  daemonRegistrationOnTarget,
   findSourceProjectRoot,
   isInsideDaemonProcessTree,
   resolveDaemonRuntimeTarget,
@@ -666,6 +668,96 @@ function firstStartFakePm2Script(): string {
     "exit 0",
   ].join("\n");
 }
+
+function registrationFakePm2Script(): string {
+  return [
+    "#!/bin/sh",
+    'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
+    'if [ "$1" = "delete" ]; then : > "$DAEMON_TEST_DELETED"; exit 0; fi',
+    'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; exit 0; fi',
+    'if [ "$1" = "jlist" ]; then',
+    '  if [ -f "$DAEMON_TEST_STARTED" ]; then interpreter="/bin/sh"',
+    '  elif [ -f "$DAEMON_TEST_DELETED" ]; then printf "[]\\n"; exit 0',
+    '  else interpreter="$DAEMON_TEST_INTERPRETER"; fi',
+    `  printf '[{"name":"ravi","pm_id":0,"pid":%s,"pm2_env":{"status":"online","exec_interpreter":"%s","pm_exec_path":"%s","args":["daemon","run"]},"monit":{"cpu":0,"memory":0}}]\\n' "$DAEMON_TEST_LIVE_PID" "$interpreter" "$RAVI_BUNDLE"`,
+    "fi",
+    "exit 0",
+  ].join("\n");
+}
+
+describe("upgrade restart target of a daemon registration", () => {
+  const root = mkdtempSync(join(tmpdir(), "ravi-daemon-on-target-"));
+  tempDirs.push(root);
+  const bundle = join(root, "dist", "bundle", "index.js");
+  const other = join(root, "other", "index.js");
+  const wrapper = join(root, ".bun", "dist", "bundle", "ravi-pm2-stdin");
+  mkdirSync(join(bundle, ".."), { recursive: true });
+  mkdirSync(join(other, ".."), { recursive: true });
+  mkdirSync(join(wrapper, ".."), { recursive: true });
+  for (const file of [bundle, other, wrapper]) writeFileSync(file, "");
+  const entry = (execPath: string, interpreter: string | null) =>
+    ({ name: "ravi", pm_id: 0, pid: 1, status: "online", cpu: 0, memory: 0, execPath, interpreter }) as const;
+
+  it("starts the official registration of the target bundle as it is", () => {
+    expect(daemonRegistrationOnTarget(entry(bundle, "/bin/sh"), bundle)).toBe(true);
+  });
+
+  it("recreates a registration of another bundle or written by an earlier release", () => {
+    expect(daemonRegistrationOnTarget(entry(other, "/bin/sh"), bundle)).toBe(false);
+    // The wrapper file still exists: only its interpreter tells it apart.
+    expect(daemonRegistrationOnTarget(entry(bundle, wrapper), bundle)).toBe(false);
+    expect(daemonRegistrationOnTarget(entry(bundle, join(root, "gone", "ravi-pm2-stdin")), bundle)).toBe(false);
+  });
+});
+
+describe("DaemonCommands start over an earlier release's registration", () => {
+  function startOver(interpreter: string) {
+    const tempRoot = makeTempDir("ravi-daemon-legacy-registration-");
+    const fakeBinDir = join(tempRoot, "bin");
+    const bundlePath = join(tempRoot, "runtime", "index.js");
+    const pm2LogPath = join(tempRoot, "pm2.log");
+    mkdirSync(fakeBinDir, { recursive: true });
+    mkdirSync(join(bundlePath, ".."), { recursive: true });
+    writeFileSync(join(fakeBinDir, "pm2"), registrationFakePm2Script(), "utf8");
+    chmodSync(join(fakeBinDir, "pm2"), 0o755);
+    writeFileSync(bundlePath, "export {};\n", "utf8");
+    const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "start", "--json"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20_000,
+      env: restartCliEnv(tempRoot, pm2LogPath, { DAEMON_TEST_INTERPRETER: interpreter }),
+    });
+    const pm2Lines = existsSync(pm2LogPath) ? readFileSync(pm2LogPath, "utf8").split("\n").filter(Boolean) : [];
+    const backups = join(tempRoot, "state", "pm2-registration-backups");
+    return { result, pm2Lines, backups };
+  }
+
+  it("removes the wrapper registration (even online) and starts the official one in its place", () => {
+    const legacy = "/opt/pkg/.bun/install/global/node_modules/ravi.bot/dist/bundle/ravi-pm2-stdin";
+    const { result, pm2Lines, backups } = startOver(legacy);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ action: "start", changed: true, pm2Status: 0 });
+    const deleteAt = pm2Lines.indexOf("delete ravi");
+    const startAt = pm2Lines.findIndex((line) => line.startsWith("start ") && line.includes("--interpreter /bin/sh"));
+    expect(deleteAt).toBeGreaterThanOrEqual(0);
+    expect(startAt).toBeGreaterThan(deleteAt);
+    expect(result.stderr).toContain("versão anterior do Ravi");
+    expect(result.stderr).toContain(legacy);
+    // The copy keeps the identifying fields only, never PM2's environment.
+    const [copy] = readdirSync(backups);
+    const saved = JSON.parse(readFileSync(join(backups, copy!), "utf8"));
+    expect(saved).toMatchObject({ name: "ravi", exec_interpreter: legacy, args: ["daemon", "run"] });
+    expect(Object.keys(saved).sort()).toEqual(["args", "cwd", "exec_interpreter", "name", "pm_exec_path", "version"]);
+  }, 25_000);
+
+  it("leaves a running official registration alone", () => {
+    const { result, pm2Lines, backups } = startOver("/bin/sh");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ action: "start", changed: false, reason: "already_running" });
+    expect(pm2Lines.some((line) => line.startsWith("delete") || line.startsWith("start"))).toBe(false);
+    expect(existsSync(backups)).toBe(false);
+  }, 25_000);
+});
 
 describe("DaemonCommands start on a new installation", () => {
   function startWith(extra: Record<string, string>, options: { seed: boolean }) {
