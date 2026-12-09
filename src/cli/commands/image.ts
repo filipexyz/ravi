@@ -13,6 +13,7 @@ import { resolveCallerPath } from "../caller-cwd.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { getContext, fail, type ToolContext } from "../context.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
+import { recordImageFailure } from "../../image/failure-record.js";
 import { generateImage, normalizeImageProvider, type ImageMode } from "../../image/generator.js";
 import { getAgent } from "../../router/config.js";
 import { dbGetInstance, dbGetInstanceByInstanceId, dbGetSetting } from "../../router/router-db.js";
@@ -679,30 +680,14 @@ export class ImageCommands {
         return artifact;
       });
     } catch (error) {
-      const message = errorMessage(error);
-      const failedArtifact = updateArtifact(
-        runningArtifact.id,
-        {
-          status: "failed",
-          summary: `Image generation failed: ${message}`,
-          durationMs: Date.now() - startedAt,
-          metadata: { error: message },
-          metrics: { durationMs: Date.now() - startedAt },
-          output: { error: message },
-        },
-        { actor: ctx?.agentId, mergeMetadata: true, mergeMetrics: true },
-      );
-      appendArtifactEvent(failedArtifact.id, {
-        eventType: "failed",
-        status: "failed",
-        message,
-        payload: { error: message },
-        source: "ravi.image",
+      recordImageFailure({
+        artifactId: runningArtifact.id,
+        error,
+        startedAt,
         ...(ctx?.agentId ? { actor: ctx.agentId } : {}),
+        asyncWorker: asyncWorker === true,
+        effects: { updateArtifact, appendArtifactEvent, notifyOwnerSession },
       });
-      if (asyncWorker) {
-        notifyOwnerSession(failedArtifact, "failed", message);
-      }
       throw error;
     }
 
