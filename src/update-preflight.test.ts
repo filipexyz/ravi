@@ -81,7 +81,7 @@ describe("release that last prepared the state", () => {
 });
 
 describe("fence adoption waypoint", () => {
-  it("lets a fenced state or a state prepared by the waypoint or later through", () => {
+  it("lets a fenced state or a state prepared by 3.261113.2 or later through", () => {
     for (const preparedRelease of [null, "3.261019.1"]) {
       expect(() =>
         assertFenceAdoptionWaypoint({ readiness: "ready", preparedRelease, targetVersion: "3.261119.9" }),
@@ -107,7 +107,9 @@ describe("fence adoption waypoint", () => {
       expect((refusal as UpdateWaypointRequiredError).code).toBe(UPDATE_WAYPOINT_REQUIRED);
       expect(message).toContain("Nothing was stopped");
       // 3.261113.2 appears only as the oldest accepted state, never as the release to install.
-      expect(message).toContain("only once Ravi 3.261113.3 prepared it");
+      expect(message).toContain(
+        "only once Ravi 3.261113.2 or later prepared it; this state goes through Ravi 3.261113.3",
+      );
       expect(message).not.toContain("ravi update --version 3.261113.2");
       expect(message).toContain(`ravi update --version 3.261113.3`);
       expect(message).toContain("ravi update --next");

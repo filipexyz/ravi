@@ -97,7 +97,8 @@ export class UpdateWaypointRequiredError extends Error {
       `${UPDATE_WAYPOINT_REQUIRED}: this state was last prepared by ` +
         `${preparedRelease ? `Ravi ${preparedRelease}` : `a Ravi release older than ${FENCE_ADOPTION_MINIMUM_RELEASE}`}, ` +
         `and Ravi ${targetVersion} adopts a state written before the thread fence only once Ravi ` +
-        `${FENCE_ADOPTION_WAYPOINT_RELEASE} prepared it. Nothing was stopped: the running daemon keeps serving, but the ` +
+        `${FENCE_ADOPTION_MINIMUM_RELEASE} or later prepared it; this state goes through Ravi ` +
+        `${FENCE_ADOPTION_WAYPOINT_RELEASE}. Nothing was stopped: the running daemon keeps serving, but the ` +
         `${sourceCheckout ? "checkout" : "installed package"} is already Ravi ${targetVersion}, and a restart ` +
         `before the waypoint would start it on this state. ` +
         (runningReleaseUnknown
