@@ -12,6 +12,7 @@ import { extname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { readFileSync, writeFileSync } from "node:fs";
 import { logger } from "../utils/logger.js";
+import { withImageProviderErrors } from "./errors.js";
 
 const log = logger.child("image");
 
@@ -398,8 +399,7 @@ async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): 
 
 export async function generateImage(prompt: string, opts: GenerateImageOptions = {}): Promise<GeneratedImage[]> {
   const resolved = resolveImageOptions(opts);
-  if (resolved.provider === "openai") {
-    return generateOpenAIImage(prompt, resolved);
-  }
-  return generateGeminiImage(prompt, resolved);
+  return withImageProviderErrors(resolved.provider, () =>
+    resolved.provider === "openai" ? generateOpenAIImage(prompt, resolved) : generateGeminiImage(prompt, resolved),
+  );
 }

@@ -1,5 +1,5 @@
 import { BUN_CWD_CONFIG_GUARD_ARGS } from "../../runtime/bun-cwd-guard.js";
-import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { errorDiagnostic, redactDiagnosticText } from "../../utils/error-diagnostic.js";
 /**
  * Image Commands — provider-agnostic image generation.
  */
@@ -13,6 +13,7 @@ import { resolveCallerPath } from "../caller-cwd.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { getContext, fail, type ToolContext } from "../context.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
+import { ImageProviderError } from "../../image/errors.js";
 import { generateImage, normalizeImageProvider, type ImageMode } from "../../image/generator.js";
 import { getAgent } from "../../router/config.js";
 import { dbGetInstance, dbGetInstanceByInstanceId, dbGetSetting } from "../../router/router-db.js";
@@ -149,6 +150,36 @@ function notifyOwnerSession(artifact: ArtifactRecord, status: "completed" | "fai
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+interface ImageFailureDescription {
+  /** Redacted technical message: safe for artifact metadata, events and logs. */
+  message: string;
+  /** Short line stored on the artifact. */
+  summary: string;
+  /** Text sent to the owner session: a sentence for the person plus facts for the agent. */
+  ownerNotice: string;
+  /** Typed facts, present only for classified provider failures. */
+  details?: { kind: string; retryable: boolean; mayHaveRun: boolean; status?: number; retryAfterSeconds?: number };
+}
+
+function describeImageFailure(error: unknown): ImageFailureDescription {
+  if (error instanceof ImageProviderError) {
+    return {
+      message: error.message,
+      summary: `Image generation failed (${error.kind}): ${error.ownerMessage}`,
+      ownerNotice: `${error.ownerMessage} [agente: ${error.agentSummary()}]`,
+      details: {
+        kind: error.kind,
+        retryable: error.retryable,
+        mayHaveRun: error.mayHaveRun,
+        ...(error.status !== undefined ? { status: error.status } : {}),
+        ...(error.retryAfterSeconds !== undefined ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+      },
+    };
+  }
+  const message = redactDiagnosticText(errorMessage(error));
+  return { message, summary: `Image generation failed: ${message}`, ownerNotice: message };
 }
 
 function contextArtifactFields(ctx: ToolContext | undefined): {
@@ -679,16 +710,17 @@ export class ImageCommands {
         return artifact;
       });
     } catch (error) {
-      const message = errorMessage(error);
+      const failure = describeImageFailure(error);
+      const message = failure.message;
       const failedArtifact = updateArtifact(
         runningArtifact.id,
         {
           status: "failed",
-          summary: `Image generation failed: ${message}`,
+          summary: failure.summary,
           durationMs: Date.now() - startedAt,
-          metadata: { error: message },
+          metadata: { error: message, ...(failure.details ? { errorDetails: failure.details } : {}) },
           metrics: { durationMs: Date.now() - startedAt },
-          output: { error: message },
+          output: { error: message, ...(failure.details ? { errorDetails: failure.details } : {}) },
         },
         { actor: ctx?.agentId, mergeMetadata: true, mergeMetrics: true },
       );
@@ -696,12 +728,12 @@ export class ImageCommands {
         eventType: "failed",
         status: "failed",
         message,
-        payload: { error: message },
+        payload: { error: message, ...(failure.details ? { errorDetails: failure.details } : {}) },
         source: "ravi.image",
         ...(ctx?.agentId ? { actor: ctx.agentId } : {}),
       });
       if (asyncWorker) {
-        notifyOwnerSession(failedArtifact, "failed", message);
+        notifyOwnerSession(failedArtifact, "failed", failure.ownerNotice);
       }
       throw error;
     }
