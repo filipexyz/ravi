@@ -80417,7 +80417,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "background": {
-      "description": "OpenAI background: transparent, opaque, auto",
+      "description": "OpenAI background: transparent, opaque, auto. Ignored by gemini",
       "type": "string"
     },
     "caption": {
@@ -80425,7 +80425,7 @@ class RaviSchemas {
       "type": "string"
     },
     "compression": {
-      "description": "OpenAI jpeg/webp output compression",
+      "description": "OpenAI jpeg/webp output compression. Ignored by gemini",
       "type": "string"
     },
     "execute": {
@@ -80433,11 +80433,11 @@ class RaviSchemas {
       "type": "boolean"
     },
     "format": {
-      "description": "OpenAI output format: png, jpeg, webp",
+      "description": "OpenAI output format: png, jpeg, webp. Ignored by gemini",
       "type": "string"
     },
     "mode": {
-      "description": "Legacy quality mode: fast or quality. Default: fast",
+      "description": "fast (default) or quality. Picks the Gemini model (flash vs pro) and, on OpenAI, the default quality: low for fast, high for quality (an explicit --quality wins)",
       "type": "string"
     },
     "model": {
@@ -80457,7 +80457,7 @@ class RaviSchemas {
       "type": "string"
     },
     "quality": {
-      "description": "OpenAI quality: low, medium, high, auto",
+      "description": "OpenAI quality: low, medium, high, auto. Default follows --mode (low for fast, high for quality). Ignored by gemini",
       "type": "string"
     },
     "send": {
@@ -80465,7 +80465,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "size": {
-      "description": "Image size: 1K, 2K, 4K (default: 1K)",
+      "description": "Image size: 1K, 2K, 4K or WxH. On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
       "type": "string"
     },
     "source": {
@@ -80516,6 +80516,12 @@ class RaviSchemas {
         "success": {
           "const": true,
           "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "workerPid": {
           "type": "number"
@@ -80629,6 +80635,12 @@ class RaviSchemas {
         "success": {
           "const": true,
           "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

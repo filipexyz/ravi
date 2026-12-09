@@ -57,6 +57,12 @@ export function resolveOpenAIImageSize(input?: { size?: string; aspect?: string 
   return rawSize ? "1024x1024" : undefined;
 }
 
+function isKnownOpenAIImageSize(rawSize: string): boolean {
+  return (
+    OPENAI_DIRECT_SIZES.has(rawSize) || /^\d+x\d+$/.test(rawSize) || ["1K", "2K", "4K"].includes(rawSize.toUpperCase())
+  );
+}
+
 /** The provider a model id clearly belongs to, or undefined when it is not recognizable. */
 export function imageModelFamily(model: string): ImageOptionProvider | undefined {
   const value = model.trim();
@@ -135,13 +141,9 @@ export function imageOptionWarnings(input: ImageOptionWarningInput): string[] {
 
   const rawSize = input.size?.trim();
   const aspect = input.aspect?.trim();
-  let resolved: string | undefined;
-  try {
-    resolved = resolveOpenAIImageSize({ size: rawSize, aspect });
-  } catch {
-    // Invalid sizes fail in the generator with their own error.
-    return warnings;
-  }
+  // An invalid size fails in the generator with its own error: nothing to warn about here.
+  if (rawSize && !isKnownOpenAIImageSize(rawSize)) return warnings;
+  const resolved = resolveOpenAIImageSize({ size: rawSize, aspect });
 
   const scale = rawSize?.toUpperCase();
   if (scale === "2K" || scale === "4K") {

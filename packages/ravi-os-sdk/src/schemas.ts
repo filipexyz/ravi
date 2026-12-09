@@ -79634,7 +79634,7 @@ export const ImageGenerateInputSchema = {
       "type": "boolean"
     },
     "background": {
-      "description": "OpenAI background: transparent, opaque, auto",
+      "description": "OpenAI background: transparent, opaque, auto. Ignored by gemini",
       "type": "string"
     },
     "caption": {
@@ -79642,7 +79642,7 @@ export const ImageGenerateInputSchema = {
       "type": "string"
     },
     "compression": {
-      "description": "OpenAI jpeg/webp output compression",
+      "description": "OpenAI jpeg/webp output compression. Ignored by gemini",
       "type": "string"
     },
     "execute": {
@@ -79650,11 +79650,11 @@ export const ImageGenerateInputSchema = {
       "type": "boolean"
     },
     "format": {
-      "description": "OpenAI output format: png, jpeg, webp",
+      "description": "OpenAI output format: png, jpeg, webp. Ignored by gemini",
       "type": "string"
     },
     "mode": {
-      "description": "Legacy quality mode: fast or quality. Default: fast",
+      "description": "fast (default) or quality. Picks the Gemini model (flash vs pro) and, on OpenAI, the default quality: low for fast, high for quality (an explicit --quality wins)",
       "type": "string"
     },
     "model": {
@@ -79674,7 +79674,7 @@ export const ImageGenerateInputSchema = {
       "type": "string"
     },
     "quality": {
-      "description": "OpenAI quality: low, medium, high, auto",
+      "description": "OpenAI quality: low, medium, high, auto. Default follows --mode (low for fast, high for quality). Ignored by gemini",
       "type": "string"
     },
     "send": {
@@ -79682,7 +79682,7 @@ export const ImageGenerateInputSchema = {
       "type": "boolean"
     },
     "size": {
-      "description": "Image size: 1K, 2K, 4K (default: 1K)",
+      "description": "Image size: 1K, 2K, 4K or WxH. On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
       "type": "string"
     },
     "source": {
@@ -79732,6 +79732,12 @@ export const ImageGenerateReturnSchema = {
         "success": {
           "const": true,
           "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "workerPid": {
           "type": "number"
@@ -79845,6 +79851,12 @@ export const ImageGenerateReturnSchema = {
         "success": {
           "const": true,
           "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
