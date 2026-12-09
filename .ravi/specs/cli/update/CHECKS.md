@@ -147,8 +147,8 @@
     records `rollback-failed` when the rollback itself throws, and refuses
     `UPDATE_SNAPSHOT_SPACE` before any PM2 mutation.
 - `bun test src/update-rollback.test.ts` MUST also prove the waypoint: the rule
-  (3.261113.2 only for a pre-fence state prepared by an older release or
-  none); the hop that installs it, starts both processes through its CLI with
+  (the waypoint 3.261113.3, never 3.261113.2, only for a pre-fence state
+  prepared by an older release than 3.261113.2 or none); the hop that installs it, starts both processes through its CLI with
   no runtime context, waits for the prepared state and reinstalls the target,
   stopping at the step that failed (an error inside a step included), waiting
   for the waypoint's daemon to be ready before the runner, and installing

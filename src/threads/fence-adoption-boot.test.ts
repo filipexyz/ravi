@@ -239,6 +239,11 @@ describe("transparent thread fence adoption at daemon entry", () => {
   it("without a boot record of the previous daemon it refuses before any write", async () => {
     const f = fixture({ receipts: { ravi: null } });
     await expect(adoptThreadFenceAtBoot(f.host)).rejects.toThrow("left no boot record");
+    // The step it gives is the release that registers through /bin/sh; 3.261113.2 crash-loops under its own boundary.
+    const refusal = await adoptThreadFenceAtBoot(f.host).catch((error: Error) => error.message);
+    expect(refusal).toContain("ravi update --version 3.261113.3");
+    expect(refusal).toContain("ravi daemon status");
+    expect(refusal).not.toContain("3.261113.2");
     expect(existsSync(join(maintenanceDir(f.stateDir), "interlock"))).toBe(false);
     untouched(f.databasePath);
   });

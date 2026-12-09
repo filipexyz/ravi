@@ -886,7 +886,7 @@ describe("update supervisor with a rollback plan", () => {
         },
       }),
     ).toBe(true);
-    expect(hops).toEqual(["3.261113.2"]);
+    expect(hops).toEqual(["3.261113.3"]);
     // The release that wrote the state stops first; then the waypoint's processes, before the target starts.
     expect(fixture.events.slice(0, 4)).toEqual([
       "delete:ravi-channels",
@@ -944,7 +944,7 @@ describe("update supervisor with a rollback plan", () => {
     expect(fixture.events).not.toContain("start:ravi");
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "rolled-back", previousRelease: "3.1.0" });
-    expect(result?.message).toContain("the waypoint Ravi 3.261113.2 failed at start: ravi did not come up");
+    expect(result?.message).toContain("the waypoint Ravi 3.261113.3 failed at start: ravi did not come up");
   });
 
   it("does not take the waypoint without a snapshot, and brings the release that wrote the state back", async () => {
@@ -1037,7 +1037,7 @@ describe("update supervisor with a rollback plan", () => {
     expect(result).toMatchObject({ outcome: "converged" });
     // The runner ran meanwhile, and the result says so.
     expect(result?.warnings).toEqual([
-      "the channel runner was stopped; the waypoint Ravi 3.261113.2 ran it for its boot record, and while it ran " +
+      "the channel runner was stopped; the waypoint Ravi 3.261113.3 ran it for its boot record, and while it ran " +
         "it could process queued inbound and outbound messages",
     ]);
   });
@@ -1620,13 +1620,17 @@ describe("update supervisor with a rollback plan", () => {
 });
 
 describe("the waypoint rule", () => {
-  it("asks for 3.261113.2 only for a pre-fence state prepared by an older release or none", () => {
+  // The waypoint is 3.261113.3, not 3.261113.2: 3.261113.2 registers its daemon through a launcher that PM2 runs in its
+  // own Bun container, and that release refuses its own process (a crash loop). A state 3.261113.2 prepared stays
+  // adoptable as it is.
+  it("asks for 3.261113.3 only for a pre-fence state prepared by an older release or none", () => {
     expect(requiredFenceAdoptionWaypoint({ readiness: "ready", preparedRelease: null })).toBeNull();
-    expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: null })).toBe("3.261113.2");
+    expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: null })).toBe("3.261113.3");
     expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: "3.261104.2" })).toBe(
-      "3.261113.2",
+      "3.261113.3",
     );
     expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: "3.261113.2" })).toBeNull();
+    expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: "3.261113.3" })).toBeNull();
   });
 });
 
