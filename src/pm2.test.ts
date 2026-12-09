@@ -478,14 +478,40 @@ describe("daemon registration written by an earlier release", () => {
       throw new Error("must not remove");
     };
     let reads = 0;
-    // The second read (right before the removal) shows another process under the same id.
+    // The second read (right before the removal) shows the official registration under the reused id.
     expect(
       removeStaleDaemonRegistration({
-        list: () => [{ name: "ravi", pm_id: 0, pid: reads++ === 0 ? 100 : 200, interpreter: "bun" }],
+        list: () => [{ name: "ravi", pm_id: 0, pid: 100, interpreter: reads++ === 0 ? "bun" : "/bin/sh" }],
         remove,
         exists,
       }),
     ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("removes a crash-looping registration whose pid changes between reads", () => {
+    // The state boundary refuses it on every start and PM2 restarts it: a new pid at each read, same registration.
+    let reads = 0;
+    let removed = false;
+    const outcome = removeStaleDaemonRegistration({
+      list: () =>
+        removed
+          ? []
+          : [
+              {
+                name: "ravi",
+                pm_id: 0,
+                pid: 100 + reads++,
+                interpreter: "/pkg/.bun/ravi-pm2-stdin",
+                execPath: "/pkg/index.js",
+              },
+            ],
+      remove: () => {
+        removed = true;
+        return 0;
+      },
+      exists,
+    });
+    expect(outcome).toMatchObject({ replaced: true, failed: false });
   });
 
   it("removes nothing when another process is named or namespaced as the id (pm2 delete <id> would match it)", () => {
@@ -513,7 +539,7 @@ describe("daemon registration written by an earlier release", () => {
         remove: () => 0,
         exists,
       }),
-    ).toMatchObject({ replaced: false, failed: true, cause: "changed" });
+    ).toMatchObject({ replaced: false, failed: true, cause: "not_removed" });
   });
 
   it("reports the processes that disappeared with the removal, so nothing starts", () => {

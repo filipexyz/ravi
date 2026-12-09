@@ -430,8 +430,11 @@ export function daemonRegistrationOnTarget(
  */
 function replaceStaleDaemonRegistration(
   asJson: boolean,
-  readiness: ReturnType<typeof runtimeStartReadiness>,
+  /** Readiness, with the runtime target resolved too; asked only when a stale registration is about to be removed. */
+  prepare: () => ReturnType<typeof runtimeStartReadiness>,
 ): { replaced: boolean; pathEnv: string | null } {
+  // A start that cannot proceed (its own error, e.g. a fenced state or no runtime target) removes nothing.
+  let notReady: unknown = null;
   try {
     getPm2Processes({ strict: true });
   } catch {
@@ -449,12 +452,15 @@ function replaceStaleDaemonRegistration(
       list: () => getPm2Processes({ strict: true }),
       remove: (pmId) => (asJson ? runPm2Quiet(["delete", String(pmId)]) : runPm2(["delete", String(pmId)])).status,
       backup: recordReplacedDaemonRegistration,
-      refuseRemoval: () =>
-        isInsideDaemonProcessTree() || hasRuntimeInvocationContext()
-          ? "inside_daemon"
-          : readiness === "adopt-on-start"
-            ? "pre_fence_state"
-            : null,
+      refuseRemoval: () => {
+        if (isInsideDaemonProcessTree() || hasRuntimeInvocationContext()) return "inside_daemon";
+        try {
+          return prepare() === "adopt-on-start" ? "pre_fence_state" : null;
+        } catch (cause) {
+          notReady = cause;
+          return "not_ready";
+        }
+      },
     });
   } catch (cause) {
     fail(
@@ -463,6 +469,8 @@ function replaceStaleDaemonRegistration(
       "No terminal do operador, confira com `pm2 jlist` e rode `ravi daemon start` de novo.",
     );
   }
+  // The start's own refusal, unchanged: nothing was removed.
+  if (outcome.failed && outcome.cause === "not_ready") throw notReady;
   if (!outcome.replaced && !outcome.failed) return { replaced: false, pathEnv: null };
   const notice =
     "O registro do daemon no PM2 foi criado por uma versão anterior do Ravi e não consegue iniciar esta versão " +
@@ -487,6 +495,12 @@ function replaceStaleDaemonRegistration(
         `${notice}. A lista do PM2 mudou entre a conferência e a remoção (ou há um processo com nome ou namespace ` +
           "igual ao id do registro), então nada foi removido nem iniciado.",
         "No terminal do operador, confira com `pm2 jlist` e rode `ravi daemon start` de novo.",
+      );
+    if (outcome.cause === "not_removed")
+      fail(
+        `${notice}. O PM2 respondeu à remoção, mas o registro antigo continua listado: o id pode ter sido resolvido para ` +
+          "outro processo (um nome ou namespace igual ao número). Nada foi iniciado.",
+        "No terminal do operador, confira com `pm2 jlist` o que mudou antes de rodar `ravi daemon start` de novo.",
       );
     if (outcome.cause === "collateral")
       fail(
@@ -618,14 +632,20 @@ export class DaemonCommands {
     assertRuntimeMaintenanceInactive();
     requirePm2();
 
-    // Resolved before anything is removed: a start that cannot proceed leaves the registration as it is.
-    const readiness = runtimeStartReadiness();
-    const target = this.requireRuntimeTarget();
+    // Readiness and target are resolved before anything is removed, and only then: a running official daemon
+    // still answers "already running" without them.
+    let readinessCache: ReturnType<typeof runtimeStartReadiness> | undefined;
+    let targetCache: DaemonRuntimeTarget | undefined;
+    const prepare = () => {
+      targetCache ??= this.requireRuntimeTarget();
+      readinessCache ??= runtimeStartReadiness();
+      return readinessCache;
+    };
 
     // A registration written by an earlier release is recreated, not restarted: PM2 keeps the old
     // interpreter on `pm2 start` while it is online, and that interpreter can run this bundle through
     // PM2's own Bun container, which the state boundary refuses on every start (a crash loop).
-    const replacement = replaceStaleDaemonRegistration(Boolean(asJson), readiness);
+    const replacement = replaceStaleDaemonRegistration(Boolean(asJson), prepare);
     const replaced = replacement.replaced;
 
     if (!replaced && isRaviRunning()) {
@@ -646,6 +666,8 @@ export class DaemonCommands {
 
     // A database written by a pre-fence release is upgraded by the daemon at its entry;
     // on a new installation the daemon creates it there.
+    const readiness = prepare();
+    const target = targetCache!;
     if (readiness === "adopt-on-start" && !asJson)
       console.log("The database was written by an earlier release; the daemon upgrades it as it starts.");
     if (readiness === "fresh" && !asJson) console.log("No state database yet: the daemon creates it as it starts.");

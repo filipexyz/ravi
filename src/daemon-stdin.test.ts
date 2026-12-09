@@ -1,3 +1,4 @@
+import { seedPreparedThreadState } from "./test/prepared-thread-state.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { which } from "bun";
 import { Database } from "bun:sqlite";
@@ -864,4 +865,85 @@ it.skipIf(!isolatedPm2Executable)(
     }
   },
   90_000,
+);
+
+it.skipIf(!isolatedPm2Executable)(
+  "daemon start replaces a crash-looping registration of an earlier release with /bin/sh (real PM2)",
+  async () => {
+    const pm2 = isolatedPm2Executable!;
+    const root = mkdtempSync("/tmp/ravi-crash-loop-");
+    const pm2Home = mkdtempSync("/tmp/ravi-pm2-crash-loop-");
+    const packageRoot = join(root, ".bun", "install", "global", "node_modules", "ravi.bot");
+    const bundleDir = join(packageRoot, "dist", "bundle");
+    const bundlePath = join(bundleDir, "index.js");
+    const crashing = join(root, "refused-daemon.js");
+    const operatorApp = join(root, "operator-app.js");
+    const stateDir = join(root, "state");
+    mkdirSync(bundleDir, { recursive: true });
+    seedPreparedThreadState(stateDir);
+    writeFileSync(bundlePath, "setInterval(() => {}, 1000);\n");
+    writeFileSync(operatorApp, "setInterval(() => {}, 1000);\n");
+    // As the state boundary does to the old registration: refuse and exit, so PM2 restarts it with a new pid.
+    writeFileSync(crashing, "setTimeout(() => process.exit(1), 300);\n");
+    const legacyLauncher = join(bundleDir, "ravi-pm2-stdin");
+    writeFileSync(legacyLauncher, '#!/bin/sh\nexec "$@" < /dev/null\n', { mode: 0o755 });
+    const pm2Env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
+    const pm2Command = (args: string[]) => spawnSync(pm2, args, { env: pm2Env, encoding: "utf8", timeout: 20_000 });
+    const jlist = () => parsePm2Processes(pm2Command(["jlist"]).stdout);
+    try {
+      expect(
+        pm2Command(["start", operatorApp, "--name", "api", "--namespace", "ravi", "--interpreter", process.execPath])
+          .status,
+      ).toBe(0);
+      expect(
+        pm2Command([
+          "start",
+          crashing,
+          "--name",
+          "ravi",
+          "--interpreter",
+          legacyLauncher,
+          "--interpreter-args",
+          process.execPath,
+          "--max-restarts",
+          "1000",
+        ]).status,
+      ).toBe(0);
+      // Restarting: more than one pid seen before the command runs.
+      const pids = new Set<number>();
+      for (let attempt = 0; attempt < 100 && pids.size < 3; attempt++) {
+        const ravi = jlist().find((entry) => entry.name === "ravi");
+        if (ravi?.pid) pids.add(ravi.pid);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(pids.size).toBeGreaterThanOrEqual(3);
+
+      const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "start", "--json"], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 60_000,
+        env: {
+          PATH: `${join(pm2, "..")}:${process.env.PATH ?? ""}`,
+          HOME: join(root, "home"),
+          PM2_HOME: pm2Home,
+          RAVI_STATE_DIR: stateDir,
+          RAVI_BUNDLE: bundlePath,
+          RAVI_DAEMON_CWD: packageRoot,
+          RAVI_CREDENTIALS_PATH: join(root, "missing-credentials.json"),
+          RAVI_SUPPRESS_AUDIT_EVENTS: "1",
+        },
+      });
+      expect({ status: result.status, out: `${result.stdout}${result.stderr}`.slice(-600) }).toMatchObject({
+        status: 0,
+      });
+      const ravi = jlist().filter((entry) => entry.name === "ravi");
+      expect(ravi.map((entry) => entry.interpreter)).toEqual(["/bin/sh"]);
+      expect(jlist().find((entry) => entry.name === "api")).toMatchObject({ namespace: "ravi", status: "online" });
+    } finally {
+      pm2Command(["kill"]);
+      rmSync(pm2Home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  120_000,
 );

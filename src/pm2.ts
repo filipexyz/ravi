@@ -284,15 +284,17 @@ export type StaleDaemonRegistration = Pick<
  * Why a stale registration was left in place, or what went wrong removing it: PM2 refused the removal, the caller may
  * not remove it (inside the daemon tree, or a state written before the thread fence that only an upgrade restart
  * adopts), more than one `ravi` entry exists, the entry changed between the judgement and the removal (or a
- * process's name or namespace equals its id, which `pm2 delete <id>` would also match), or the removal took another
- * process with it.
+ * process's name or namespace equals its id, which `pm2 delete <id>` would also match), the delete left the judged
+ * entry listed (it resolved something else), or the removal took another process with it.
  */
 export type StaleDaemonRegistrationRefusal =
   | "remove_refused"
   | "inside_daemon"
   | "pre_fence_state"
+  | "not_ready"
   | "duplicate"
   | "changed"
+  | "not_removed"
   | "collateral";
 
 export type StaleDaemonRegistrationOutcome =
@@ -315,12 +317,17 @@ export type StaleDaemonRegistrationOutcome =
       missing?: string[];
     };
 
-const sameEntry = (a: StaleDaemonRegistration, b: StaleDaemonRegistration) =>
+/**
+ * The same registration, by what stays stable across its restarts: id, name, namespace, interpreter and script. Not
+ * the pid: the registration this removal exists for crash-loops (the state boundary refuses it on every start), so
+ * its pid changes between two reads. A reused id comes with the official registration's `/bin/sh` interpreter.
+ */
+const sameRegistration = (a: StaleDaemonRegistration, b: StaleDaemonRegistration) =>
   a.pm_id === b.pm_id &&
   a.name === b.name &&
   (a.namespace ?? null) === (b.namespace ?? null) &&
-  a.pid === b.pid &&
-  (a.interpreter ?? null) === (b.interpreter ?? null);
+  (a.interpreter ?? null) === (b.interpreter ?? null) &&
+  (a.execPath ?? null) === (b.execPath ?? null);
 
 /**
  * Removes the `ravi` registration when this release did not write it (`daemonRegistrationNeedsRecreate`),
@@ -333,8 +340,8 @@ const sameEntry = (a: StaleDaemonRegistration, b: StaleDaemonRegistration) =>
  * is in flight; only stale ones is a state the operator settles). `refuseRemoval` is asked before anything
  * changes (a caller inside the daemon tree would kill itself with the removal; a state written before the thread fence
  * is adopted only by the upgrade restart, which stops the channel runner first). Right before the removal
- * the list is read again: the judged entry must be the same (id, name, namespace, pid, interpreter; PM2
- * reuses ids), and no process may be named or namespaced as that id. Right after, every other process must
+ * the list is read again: the judged entry must be the same registration (id, name, namespace, interpreter,
+ * script; not the pid, which changes while it crash-loops; PM2 reuses ids), and no process may be named or namespaced as that id. Right after, every other process must
  * still be there. The entry's identifying fields are offered to `backup` first; its environment never is,
  * because it holds secrets.
  */
@@ -344,7 +351,7 @@ export function removeStaleDaemonRegistration(host: {
   backup?(entry: StaleDaemonRegistration): string | null;
   exists?(path: string): boolean;
   /** Why this caller may not remove the registration now, if it may not; asked before anything changes. */
-  refuseRemoval?(): "inside_daemon" | "pre_fence_state" | null;
+  refuseRemoval?(): "inside_daemon" | "pre_fence_state" | "not_ready" | null;
 }): StaleDaemonRegistrationOutcome {
   const entries = host.list().filter((entry) => entry.name === PM2_PROCESS_NAME);
   const stale = entries.filter((entry) => daemonRegistrationNeedsRecreate(entry, host.exists));
@@ -361,15 +368,16 @@ export function removeStaleDaemonRegistration(host: {
   const before = host.list();
   const id = String(registered.pm_id);
   if (
-    !before.some((entry) => sameEntry(entry, registered)) ||
+    !before.some((entry) => sameRegistration(entry, registered)) ||
     before.some((entry) => entry.pm_id !== registered.pm_id && (entry.name === id || entry.namespace === id))
   )
     return refused("changed");
   const backup = host.backup?.(registered) ?? null;
   if (host.remove(registered.pm_id) !== 0) return refused("remove_refused", backup);
   const after = host.list();
-  // The delete reported success but the judged entry is still listed: it removed something else.
-  if (after.some((entry) => sameEntry(entry, registered))) return refused("changed", backup);
+  // The delete reported success but the judged id and name are still listed: it removed something else.
+  if (after.some((entry) => entry.pm_id === registered.pm_id && entry.name === registered.name))
+    return refused("not_removed", backup);
   const missing = before
     .filter((entry) => entry.pm_id !== registered.pm_id)
     .filter((entry) => !after.some((left) => left.pm_id === entry.pm_id && left.name === entry.name))
