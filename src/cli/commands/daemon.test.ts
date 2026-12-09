@@ -720,7 +720,11 @@ describe("DaemonCommands start over an earlier release's registration", () => {
   // A pid outside this test's ancestry: the CLI is not inside that "daemon" tree.
   const OUTSIDE_PID = "999999";
 
-  function startOver(interpreter: string, extra: Record<string, string> = {}, options: { preFence?: boolean } = {}) {
+  function startOver(
+    interpreter: string,
+    extra: Record<string, string> = {},
+    options: { preFence?: boolean; orphanJournal?: boolean } = {},
+  ) {
     const tempRoot = makeTempDir("ravi-daemon-legacy-registration-");
     const fakeBinDir = join(tempRoot, "bin");
     const bundlePath = join(tempRoot, "runtime", "index.js");
@@ -730,6 +734,11 @@ describe("DaemonCommands start over an earlier release's registration", () => {
     writeFileSync(join(fakeBinDir, "pm2"), registrationFakePm2Script(), "utf8");
     chmodSync(join(fakeBinDir, "pm2"), 0o755);
     writeFileSync(bundlePath, "export {};\n", "utf8");
+    if (options.orphanJournal) {
+      // A journal without its database: the start's own readiness check refuses (THREAD_FENCE_BOOTSTRAP_BLOCKED).
+      mkdirSync(join(tempRoot, "state"), { recursive: true });
+      writeFileSync(join(tempRoot, "state", "ravi.db-wal"), "");
+    }
     if (options.preFence) {
       // A database an earlier release wrote, before the thread fence.
       mkdirSync(join(tempRoot, "state"), { recursive: true });
@@ -745,7 +754,7 @@ describe("DaemonCommands start over an earlier release's registration", () => {
         tempRoot,
         pm2LogPath,
         { DAEMON_TEST_INTERPRETER: interpreter, DAEMON_TEST_LIVE_PID: OUTSIDE_PID, ...extra },
-        { seed: !options.preFence },
+        { seed: !options.preFence && !options.orphanJournal },
       ),
     });
     const pm2Lines = existsSync(pm2LogPath) ? readFileSync(pm2LogPath, "utf8").split("\n").filter(Boolean) : [];
@@ -826,6 +835,22 @@ describe("DaemonCommands start over an earlier release's registration", () => {
     const output = `${result.stdout}${result.stderr}`;
     expect(output).toContain("cerca de threads");
     expect(output).toContain("ravi daemon restart -m");
+  }, 25_000);
+
+  it("removes nothing when the start itself cannot proceed, and surfaces its own error", () => {
+    const { result, pm2Lines, backups } = startOver(legacy, {}, { orphanJournal: true });
+    expect(result.status).not.toBe(0);
+    expect(pm2Lines.some((line) => /^(delete|start|save)\b/.test(line))).toBe(false);
+    expect(existsSync(backups)).toBe(false);
+    expect(`${result.stdout}${result.stderr}`).toContain("THREAD_FENCE_BOOTSTRAP_BLOCKED");
+  }, 25_000);
+
+  it("answers already running for an official registration without resolving readiness", () => {
+    // The same unreadable state as above: a running official daemon is not asked about it, as before this change.
+    const { result, pm2Lines } = startOver("/bin/sh", {}, { orphanJournal: true });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ action: "start", changed: false, reason: "already_running" });
+    expect(pm2Lines.some((line) => /^(delete|start|save)\b/.test(line))).toBe(false);
   }, 25_000);
 
   it("leaves a running official registration alone", () => {
