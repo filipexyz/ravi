@@ -19,3 +19,11 @@
   `ravi media send "<path>" --execute`.
 - `bun test src/cli/commands/image-contract.test.ts` SHOULD pass after any
   change to the image contract surface.
+- A provider failure MUST be classified from a structural sign (HTTP status, SDK
+  error class or network code), never from text alone, and only around the
+  provider call. A text-only model answer containing "billing", "unavailable" or
+  "does not exist" MUST keep its own message and MUST NOT become a typed error.
+- A typed provider failure MUST carry `retryable` and `mayHaveRun` in the `--sync
+  --json` envelope and in the artifact `errorDetails`; `billing`, `quota`, `auth`,
+  `invalid_input` and `model_not_found` MUST NOT be retryable.
+- `bun test src/image/` SHOULD pass after any change to provider error handling.
