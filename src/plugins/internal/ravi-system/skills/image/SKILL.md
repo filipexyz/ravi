@@ -94,12 +94,12 @@ ravi image atlas split /path/to/atlas.png \
 | `--source <path>` | Imagem de referência pra edição (PNG/JPEG/WebP/GIF) |
 | `--caption "<texto>"` | Caption ao enviar (default = prompt) |
 | `--quality <level>` | `low`, `medium`, `high`, `auto`. Sem a flag, vale o padrão configurado (agent, instância ou `image.quality`); sem ele, segue o `--mode`: `low` no `fast` (padrão) e `high` no `quality`. O Gemini ignora |
-| `--mode <fast\|quality>` | `fast` (padrão): modelo Gemini flash e, no OpenAI, qualidade `low`. `quality`: modelo Gemini pro e, no OpenAI, qualidade `high`. Um `--quality` explícito vale mais que o `--mode` |
+| `--mode <fast\|quality>` | `fast` (padrão): no Gemini, modelo flash e, no OpenAI, qualidade `low`. `quality`: no Gemini, modelo pro e, no OpenAI, qualidade `high`. No Gemini o modo só escolhe o modelo quando nenhum está configurado (`--model`, padrão de agent/instância/`image.model`/`RAVI_IMAGE_MODEL` ou `GEMINI_IMAGE_MODEL` vencem). Um `--quality` explícito vale mais que o `--mode` |
 | `--format <fmt>` | `png`, `jpeg`, `webp` (só OpenAI) |
 | `--background <mode>` | `transparent`, `opaque`, `auto` (só OpenAI) |
 
 ### Quality lever
-- **No OpenAI, sem `--quality` e sem padrão configurado, a imagem sai em `low`** (o `--mode` padrão é `fast`). Passe `--quality auto` (ou `medium`/`high`) sempre que o resultado importar; o retorno traz um aviso em `warnings` quando a qualidade caiu pro padrão
+- **No OpenAI, sem `--quality` e sem padrão configurado, a imagem sai em `low`** (no modo `fast`, o padrão). Passe `--quality auto` (ou `medium`/`high`) sempre que o resultado importar; o retorno traz um aviso em `warnings` quando a qualidade caiu pro padrão
 - Use `--quality low` quando latência importa (ad iteration, mockup rápido)
 - Use `medium` ou `high` pra texto pequeno, infográfico denso, retrato close-up, identidade
 - `auto` é seguro pra maioria dos casos

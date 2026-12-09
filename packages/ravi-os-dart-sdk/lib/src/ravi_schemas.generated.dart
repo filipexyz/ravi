@@ -80437,7 +80437,7 @@ class RaviSchemas {
       "type": "string"
     },
     "mode": {
-      "description": "fast (default) or quality. Picks the Gemini model (flash vs pro) and, on OpenAI, the default quality: low for fast, high for quality (an explicit --quality wins)",
+      "description": "fast (default) or quality. On gemini it picks the default model (flash vs pro) only when no model is configured (--model, agent/instance/image.model/RAVI_IMAGE_MODEL or GEMINI_IMAGE_MODEL win); on OpenAI it sets the default quality: low for fast, high for quality (an explicit --quality wins)",
       "type": "string"
     },
     "model": {

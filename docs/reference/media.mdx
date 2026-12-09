@@ -187,7 +187,7 @@ When the command runs in a session that belongs to a chat, the image is always s
 |---|---|---|
 | `--provider <provider>` | `openai` or `gemini` | see the order above |
 | `--model <model>` | Provider model | provider default |
-| `--mode <type>` | `fast` or `quality`. Picks the Gemini model (flash or pro) and, on OpenAI, the default quality: `low` for `fast`, `high` for `quality` | `fast` |
+| `--mode <type>` | `fast` or `quality`. On Gemini it picks the default model (flash or pro) only when no model is configured (`--model`, the agent, instance, `image.model` or `RAVI_IMAGE_MODEL` defaults, or `GEMINI_IMAGE_MODEL` win); on OpenAI it sets the default quality: `low` for `fast`, `high` for `quality` | `fast` |
 | `--source <path>` | Image to edit or use as reference | none |
 | `--aspect <ratio>` | `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9` | provider default |
 | `--size <size>` | `1K`, `2K`, `4K`, or `WxH` (OpenAI only). On OpenAI, `2K` and `4K` are sent as `auto` and the aspect ratio is not applied; with `1K` or no size, the aspect ratio is approximated to a native size. The result says so in `warnings` | provider default |
