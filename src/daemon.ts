@@ -88,7 +88,7 @@ import { startLibraryPinRunner, stopLibraryPinRunner } from "./library/pin-runne
 import { startAppStoreRunner, stopAppStoreRunner } from "./apps/store/runner.js";
 import { startLibraryRequestRunner, stopLibraryRequestRunner } from "./library/request-runner.js";
 import { UpdateOutcomeReporter } from "./update-from-turn.js";
-import { startImageArtifactReaper } from "./image/stale-artifacts.js";
+import { createImageOwnerNotifier, startImageArtifactReaper } from "./image/stale-artifacts.js";
 import { startMcpCallFollower, stopMcpCallFollower } from "./mcp/call-follower.js";
 import { getMcpGateway, startMcpGateway, stopMcpGateway } from "./mcp/gateway.js";
 import { scheduleNativeMcpStartupWarning } from "./mcp/native-startup-warning.js";
@@ -823,14 +823,12 @@ export async function startDaemon() {
   log.info("Update outcome reporter started");
 
   // An image whose background worker died never reaches a final state on its own: close it as failed and tell the
-  // session that asked for it (the same path the worker uses when it fails).
+  // session the runtime stamped on it (never the free session label): the notice is built from core values only.
   stopImageArtifactReaper = startImageArtifactReaper({
-    notifyOwner: (target, message, artifact) =>
-      publishSessionPrompt(target, {
-        prompt: `[System] Inform: Artifact ${artifact.id} failed: ${message}`,
-        deliveryBarrier: "after_response",
-        deliveryBarrierSource: "default",
-      }),
+    notifyOwner: createImageOwnerNotifier({
+      sessionNameForKey: (sessionKey) => getSession(sessionKey)?.name ?? null,
+      publish: publishSessionPrompt,
+    }),
   });
   log.info("Image artifact reaper started");
 
