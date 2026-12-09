@@ -80457,7 +80457,7 @@ class RaviSchemas {
       "type": "string"
     },
     "quality": {
-      "description": "OpenAI quality: low, medium, high, auto. Default follows --mode (low for fast, high for quality). Ignored by gemini",
+      "description": "OpenAI quality: low, medium, high, auto. Default: the agent, instance or image.quality default if set, else follows --mode (low for fast, high for quality). Ignored by gemini",
       "type": "string"
     },
     "send": {
@@ -80465,7 +80465,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "size": {
-      "description": "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
+      "description": "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and the aspect is not applied; with 1K or no size the aspect is approximated to a native size (see warnings)",
       "type": "string"
     },
     "source": {

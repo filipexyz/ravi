@@ -15,7 +15,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { noopDecorators } from "../../test/noop-decorators.js";
 
-afterAll(() => mock.restore());
+const IMAGE_ENV_KEYS = ["RAVI_IMAGE_MODEL", "RAVI_IMAGE_PROVIDER"] as const;
+const savedImageEnv: Record<string, string | undefined> = {};
+for (const key of IMAGE_ENV_KEYS) savedImageEnv[key] = process.env[key];
+
+afterAll(() => {
+  mock.restore();
+  for (const key of IMAGE_ENV_KEYS) {
+    if (savedImageEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedImageEnv[key];
+  }
+});
 
 const generateImageCalls: Array<Record<string, unknown>> = [];
 const createArtifactCalls: Array<Record<string, unknown>> = [];
@@ -239,6 +249,8 @@ async function expectContractError(
 }
 
 beforeEach(() => {
+  // The suite must not depend on image defaults exported in the caller's shell.
+  for (const key of IMAGE_ENV_KEYS) delete process.env[key];
   generateImageCalls.length = 0;
   createArtifactCalls.length = 0;
   artifactEventCalls.length = 0;

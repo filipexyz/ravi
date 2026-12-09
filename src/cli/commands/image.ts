@@ -265,13 +265,13 @@ export class ImageCommands {
     @Option({
       flags: "--size <size>",
       description:
-        "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
+        "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and the aspect is not applied; with 1K or no size the aspect is approximated to a native size (see warnings)",
     })
     size?: string,
     @Option({
       flags: "--quality <quality>",
       description:
-        "OpenAI quality: low, medium, high, auto. Default follows --mode (low for fast, high for quality). Ignored by gemini",
+        "OpenAI quality: low, medium, high, auto. Default: the agent, instance or image.quality default if set, else follows --mode (low for fast, high for quality). Ignored by gemini",
     })
     quality?: string,
     @Option({ flags: "--format <format>", description: "OpenAI output format: png, jpeg, webp. Ignored by gemini" })
