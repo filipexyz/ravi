@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   assertDatabaseTargetAllowed,
+  describePm2RegistryOutage,
   isInstalledOperatorCli,
   isOperatorCliOnRealState,
   isSchemaConsumer,
@@ -30,6 +31,7 @@ import {
   readPm2Registry,
   readPm2RegistryOutcome,
   type DatabaseBoundaryOptions,
+  type RegisteredRuntimeProcess,
   type Pm2JlistResult,
   type Pm2JlistRunner,
 } from "../db/state-boundary.js";
@@ -165,6 +167,171 @@ it("accepts as a daemon only one whose actual PID and executable match PM2; test
     );
   expect(() => assertDatabaseTargetAllowed(join(options.homeDir, ".ravi-dev", "ravi.db"), options)).not.toThrow();
   expect(() => assertDatabaseTargetAllowed(join(options.homeDir, "ravi", "ravi.db"), options)).toThrow();
+});
+
+function refusalOf(path: string, options: DatabaseBoundaryOptions): string {
+  try {
+    assertDatabaseTargetAllowed(path, options);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error("expected a refusal");
+}
+
+it("a refused daemon or channel runner is told which identity check failed and how to re-register it", () => {
+  const options = fixture();
+  const path = join(options.homeDir, ".ravi", "ravi.db");
+  const registered = daemon(options);
+  const entry = registered.registeredProcesses?.()[0];
+  if (!entry) throw new Error("fixture has no registration");
+  const reRegister = "`pm2 delete ravi` then `ravi daemon start`";
+
+  // Launched through a wrapper (or PM2's own Bun container): argv[1] is not the installed bundle.
+  const wrapped = refusalOf(path, { ...registered, argv: ["bun", "/usr/local/bin/ravi", "daemon", "run"] });
+  expect(wrapped).toContain("was not started as");
+  expect(wrapped).toContain("/usr/local/bin/ravi");
+  expect(wrapped).toContain(reRegister);
+
+  // An entry written by a release before the /bin/sh launcher: its interpreter is the package's
+  // `ravi-pm2-stdin` wrapper, whose path contains "bun", so PM2 runs its own Bun container
+  // (`bun <pm2>/lib/ProcessContainerForkBun.js daemon run`). The registry looks right; argv does not.
+  const container = refusalOf(path, {
+    ...registered,
+    argv: ["/usr/local/bin/bun", "/usr/lib/node_modules/pm2/lib/ProcessContainerForkBun.js", "daemon", "run"],
+  });
+  expect(container).toContain("PM2 started this daemon process through its own Bun container");
+  expect(container).toContain("ravi-pm2-stdin");
+  expect(container).toContain(reRegister);
+
+  // Registered under this PID and name, but with another executable or arguments (a hand-made entry).
+  const handMade = refusalOf(path, {
+    ...registered,
+    registeredProcesses: () => [
+      { ...entry, pm2_env: { pm_exec_path: "/usr/local/bin/ravi", args: ["daemon", "run"] } },
+    ],
+  });
+  expect(handMade).toContain('PM2 registers this process (PID 1234, name "ravi")');
+  expect(handMade).toContain('"/usr/local/bin/ravi"');
+  expect(handMade).toContain(reRegister);
+  const badArgs = refusalOf(path, {
+    ...registered,
+    registeredProcesses: () => [{ ...entry, pm2_env: { ...entry.pm2_env, args: ["daemon"] } }],
+  });
+  expect(badArgs).toContain('arguments ["daemon"]');
+
+  // Not registered at all, or registered under another PID.
+  expect(refusalOf(path, { ...registered, registeredProcesses: () => [] })).toContain(
+    'PM2 does not list a process named "ravi" (0 process(es) registered)',
+  );
+  expect(refusalOf(path, { ...registered, registeredProcesses: () => [{ ...entry, pid: 4321 }] })).toContain(
+    'PM2 lists "ravi" with PID 4321, not this process (PID 1234)',
+  );
+
+  // Diagnosis never grants: each of these still refuses, and the registered daemon still opens.
+  expect(() => assertDatabaseTargetAllowed(path, registered)).not.toThrow();
+
+  // A process that is not a runtime role keeps the plain refusal, without a re-registration hint.
+  const cli = refusalOf(path, { ...options, argv: ["bun", "/tmp/x.ts", "status"] });
+  expect(cli).toContain("Refusing the real Ravi state");
+  expect(cli).not.toContain("pm2 delete");
+});
+
+it("the refusal reason never throws and echoes only the launch shape of the matching PM2 entry", () => {
+  const options = fixture();
+  const path = join(options.homeDir, ".ravi", "ravi.db");
+  const registered = daemon(options);
+  const entry = registered.registeredProcesses?.()[0];
+  if (!entry) throw new Error("fixture has no registration");
+  // Malformed `args` (not a list of strings): still REAL_STATE_ACCESS_REFUSED, never a TypeError.
+  for (const args of ["daemon run", ["daemon", null], 42] as unknown[]) {
+    let caught: unknown;
+    try {
+      assertDatabaseTargetAllowed(path, {
+        ...registered,
+        registeredProcesses: () => [{ ...entry, pm2_env: { pm_exec_path: "/x/ravi", args: args as string[] } }],
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect((caught as { code?: string })?.code).toBe("REAL_STATE_ACCESS_REFUSED");
+    expect((caught as Error).message).toContain("(unreadable)");
+  }
+  // Nothing else from pm2_env, cut at 120 characters, at most six arguments.
+  const marker = "SECRET-MARKER-7f3";
+  const long = `a${"b".repeat(200)}`;
+  const shown = refusalOf(path, {
+    ...registered,
+    registeredProcesses: () => [
+      {
+        ...entry,
+        pm2_env: {
+          pm_exec_path: "/x/ravi",
+          args: ["daemon", long, "3", "4", "5", "6", "seventh-arg"],
+          env: { TOKEN: marker },
+          exec_interpreter: `/x/${marker}`,
+          pm_cwd: `/x/${marker}`,
+        } as RegisteredRuntimeProcess["pm2_env"],
+      },
+    ],
+  });
+  expect(shown).not.toContain(marker);
+  expect(shown).toContain(`${long.slice(0, 120)}…`);
+  expect(shown).not.toContain(long.slice(0, 121));
+  expect(shown).not.toContain("seventh-arg");
+});
+
+it("a daemon run that PM2 did not start is not told to delete the running daemon unconditionally", () => {
+  const options = fixture();
+  const path = join(options.homeDir, ".ravi", "ravi.db");
+  const pm2Home = join(options.homeDir, "pm2-home");
+  mkdirSync(pm2Home);
+  // The PM2 manager recorded here is not this process's parent: the registry is never queried.
+  writeFileSync(join(pm2Home, "pm2.pid"), String(process.ppid + 100_000));
+  const saved = process.env.PM2_HOME;
+  process.env.PM2_HOME = pm2Home;
+  try {
+    const text = refusalOf(path, { ...options, registeredProcesses: undefined });
+    expect(text).toContain("parent (PID");
+    expect(text).toContain("is not the PM2 manager");
+    expect(text).toContain("If this process should be the daemon PM2 runs");
+    expect(text).toContain("If it was started by hand");
+    expect(text).toContain("Never run `pm2 delete` from an agent session");
+    expect(text).not.toContain(pm2Home);
+  } finally {
+    if (saved === undefined) delete process.env.PM2_HOME;
+    else process.env.PM2_HOME = saved;
+  }
+});
+
+it("code outside an installed package is refused without a PM2 re-registration hint", () => {
+  const options = fixture();
+  const path = join(options.homeDir, ".ravi", "ravi.db");
+  mkdirSync(join(options.homeDir, "release", "src"));
+  const text = refusalOf(path, daemon(options));
+  expect(text).toContain("does not run from an installed ravi.bot package");
+  expect(text).not.toContain("pm2 delete");
+});
+
+it("names a missing pm2 binary as such instead of a failed registry", () => {
+  const missing = readPm2RegistryOutcome(() => ({
+    stdout: "",
+    status: null,
+    error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
+  })).outage;
+  expect(missing).toEqual({ attempts: 1, limitsMs: [PM2_JLIST_ATTEMPT_TIMEOUTS_MS[0]], reason: "missing" });
+  if (!missing) throw new Error("expected an outage");
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${savedPath}:/PATH-MARKER-91`;
+  let text: string;
+  try {
+    text = describePm2RegistryOutage(missing);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  expect(text).toContain("The `pm2` command was not found on this process's PATH");
+  expect(text).toContain("`pm2 delete ravi` then `ravi daemon start`");
+  expect(text).not.toContain("PATH-MARKER-91");
+  expect(describePm2RegistryOutage({ ...missing, reason: "failed" })).toContain("failed or returned unusable output");
 });
 
 it.each([false, true])(
