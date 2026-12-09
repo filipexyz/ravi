@@ -743,3 +743,81 @@ it.skipIf(!isolatedPm2Executable)(
   },
   60_000,
 );
+
+it.skipIf(!isolatedPm2Executable)(
+  "daemon start over a pre-fence state removes nothing while an earlier release's daemon and runner run (real PM2)",
+  () => {
+    const pm2 = isolatedPm2Executable!;
+    const root = mkdtempSync("/tmp/ravi-prefence-start-");
+    const pm2Home = mkdtempSync("/tmp/ravi-pm2-prefence-");
+    const packageRoot = join(root, ".bun", "install", "global", "node_modules", "ravi.bot");
+    const bundleDir = join(packageRoot, "dist", "bundle");
+    const bundlePath = join(bundleDir, "index.js");
+    const runner = join(root, "runner.js");
+    const stateDir = join(root, "state");
+    mkdirSync(bundleDir, { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(bundlePath, "setInterval(() => {}, 1000);\n");
+    writeFileSync(runner, "setInterval(() => {}, 1000);\n");
+    const legacyLauncher = join(bundleDir, "ravi-pm2-stdin");
+    writeFileSync(legacyLauncher, '#!/bin/sh\nexec "$@" < /dev/null\n', { mode: 0o755 });
+    // A database an earlier release wrote, before the thread fence.
+    const legacy = new Database(join(stateDir, "ravi.db"));
+    legacy.run("create table sessions (name text)");
+    legacy.close();
+    const pm2Env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
+    const pm2Command = (args: string[]) => spawnSync(pm2, args, { env: pm2Env, encoding: "utf8", timeout: 20_000 });
+    const online = () =>
+      parsePm2Processes(pm2Command(["jlist"]).stdout)
+        .filter((entry) => entry.status === "online")
+        .map((entry) => ({ name: entry.name, pid: entry.pid, interpreter: entry.interpreter }));
+    try {
+      expect(
+        pm2Command([
+          "start",
+          bundlePath,
+          "--name",
+          "ravi",
+          "--interpreter",
+          legacyLauncher,
+          "--interpreter-args",
+          process.execPath,
+          "--",
+          "daemon",
+          "run",
+        ]).status,
+      ).toBe(0);
+      expect(pm2Command(["start", runner, "--name", "ravi-channels", "--interpreter", process.execPath]).status).toBe(
+        0,
+      );
+      const before = online();
+      expect(before.map((entry) => entry.name).sort()).toEqual(["ravi", "ravi-channels"]);
+
+      const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "start", "--json"], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 60_000,
+        env: {
+          PATH: `${join(pm2, "..")}:${process.env.PATH ?? ""}`,
+          HOME: join(root, "home"),
+          PM2_HOME: pm2Home,
+          RAVI_STATE_DIR: stateDir,
+          RAVI_BUNDLE: bundlePath,
+          RAVI_DAEMON_CWD: packageRoot,
+          RAVI_CREDENTIALS_PATH: join(root, "missing-credentials.json"),
+          RAVI_SUPPRESS_AUDIT_EVENTS: "1",
+        },
+      });
+      // Refused before anything changed: the earlier release's daemon and runner run as they did.
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toContain("ravi daemon restart -m");
+      expect(online()).toEqual(before);
+      expect(existsSync(join(stateDir, "pm2-registration-backups"))).toBe(false);
+    } finally {
+      pm2Command(["kill"]);
+      rmSync(pm2Home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  90_000,
+);

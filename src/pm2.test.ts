@@ -454,9 +454,73 @@ describe("daemon registration written by an earlier release", () => {
           throw new Error("must not back up");
         },
         exists,
-        mayRemove: () => false,
+        refuseRemoval: () => "inside_daemon",
       }),
     ).toEqual({ replaced: false, failed: true, cause: "inside_daemon", interpreter: "bun", backup: null });
+  });
+
+  it("leaves a state written before the thread fence to the upgrade restart", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }],
+        remove: () => {
+          throw new Error("must not remove");
+        },
+        exists,
+        refuseRemoval: () => "pre_fence_state",
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "pre_fence_state", interpreter: "bun", backup: null });
+  });
+
+  it("removes nothing when the judged entry changed before the removal (PM2 reuses ids)", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    let reads = 0;
+    // The second read (right before the removal) shows another process under the same id.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 0, pid: reads++ === 0 ? 100 : 200, interpreter: "bun" }],
+        remove,
+        exists,
+      }),
+    ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("removes nothing when another process is named or namespaced as the id (pm2 delete <id> would match it)", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    for (const other of [
+      { name: "4", pm_id: 9, interpreter: "node" },
+      { name: "api", namespace: "4", pm_id: 9, interpreter: "node" },
+    ])
+      expect(
+        removeStaleDaemonRegistration({
+          list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }, other],
+          remove,
+          exists,
+        }),
+      ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("reports the processes that disappeared with the removal, so nothing starts", () => {
+    let removed = false;
+    const outcome = removeStaleDaemonRegistration({
+      list: () =>
+        removed
+          ? []
+          : [
+              { name: "ravi", pm_id: 4, interpreter: "bun" },
+              { name: "api", pm_id: 9, interpreter: "node" },
+            ],
+      remove: () => {
+        removed = true;
+        return 0;
+      },
+      exists,
+    });
+    expect(outcome).toMatchObject({ failed: true, cause: "collateral", missing: ["api (id 9)"] });
   });
 
   it("reports a removal PM2 refused, so nothing starts over the stale registration", () => {
@@ -465,7 +529,7 @@ describe("daemon registration written by an earlier release", () => {
         list: () => [{ name: "ravi", pm_id: 5, interpreter: "bun" }],
         remove: () => 1,
         exists,
-        mayRemove: () => true,
+        refuseRemoval: () => null,
       }),
     ).toEqual({ replaced: false, failed: true, cause: "remove_refused", interpreter: "bun", backup: null });
   });

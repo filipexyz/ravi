@@ -277,11 +277,23 @@ export function daemonRegistrationNeedsRecreate(
 
 export type StaleDaemonRegistration = Pick<
   Pm2Process,
-  "name" | "pm_id" | "interpreter" | "execPath" | "args" | "cwd" | "version" | "pathEnv"
+  "name" | "pm_id" | "interpreter" | "execPath" | "args" | "cwd" | "version" | "pathEnv" | "namespace" | "pid"
 >;
 
-/** Why a stale registration was left in place: PM2 refused the removal, the caller may not remove it, or more than one `ravi` entry exists. */
-export type StaleDaemonRegistrationRefusal = "remove_refused" | "inside_daemon" | "duplicate";
+/**
+ * Why a stale registration was left in place, or what went wrong removing it: PM2 refused the removal, the caller may
+ * not remove it (inside the daemon tree, or a state written before the thread fence that only an upgrade restart
+ * adopts), more than one `ravi` entry exists, the entry changed between the judgement and the removal (or a
+ * process's name or namespace equals its id, which `pm2 delete <id>` would also match), or the removal took another
+ * process with it.
+ */
+export type StaleDaemonRegistrationRefusal =
+  | "remove_refused"
+  | "inside_daemon"
+  | "pre_fence_state"
+  | "duplicate"
+  | "changed"
+  | "collateral";
 
 export type StaleDaemonRegistrationOutcome =
   | { replaced: false; failed: false }
@@ -299,7 +311,16 @@ export type StaleDaemonRegistrationOutcome =
       cause: StaleDaemonRegistrationRefusal;
       interpreter: string | null;
       backup: string | null;
+      /** `collateral`: the processes (name and id) that disappeared with the removal. */
+      missing?: string[];
     };
+
+const sameEntry = (a: StaleDaemonRegistration, b: StaleDaemonRegistration) =>
+  a.pm_id === b.pm_id &&
+  a.name === b.name &&
+  (a.namespace ?? null) === (b.namespace ?? null) &&
+  a.pid === b.pid &&
+  (a.interpreter ?? null) === (b.interpreter ?? null);
 
 /**
  * Removes the `ravi` registration when this release did not write it (`daemonRegistrationNeedsRecreate`),
@@ -309,30 +330,49 @@ export type StaleDaemonRegistrationOutcome =
  * The removal names the judged entry by its `pm_id`, never by name: `pm2 delete ravi` also removes a
  * duplicate entry and, with no process of that name, every process in a namespace called `ravi`. With
  * more than one `ravi` entry nothing is removed (an official one among them means a supervised restart
- * is in flight; only stale ones is a state the operator settles). `mayRemove` is asked before anything
- * changes (a caller inside the daemon tree would kill itself with the removal). The entry's identifying
- * fields are offered to `backup` first; its environment never is, because it holds secrets.
+ * is in flight; only stale ones is a state the operator settles). `refuseRemoval` is asked before anything
+ * changes (a caller inside the daemon tree would kill itself with the removal; a state written before the thread fence
+ * is adopted only by the upgrade restart, which stops the channel runner first). Right before the removal
+ * the list is read again: the judged entry must be the same (id, name, namespace, pid, interpreter; PM2
+ * reuses ids), and no process may be named or namespaced as that id. Right after, every other process must
+ * still be there. The entry's identifying fields are offered to `backup` first; its environment never is,
+ * because it holds secrets.
  */
 export function removeStaleDaemonRegistration(host: {
   list(): StaleDaemonRegistration[];
   remove(pmId: number): number;
   backup?(entry: StaleDaemonRegistration): string | null;
   exists?(path: string): boolean;
-  mayRemove?(): boolean;
+  /** Why this caller may not remove the registration now, if it may not; asked before anything changes. */
+  refuseRemoval?(): "inside_daemon" | "pre_fence_state" | null;
 }): StaleDaemonRegistrationOutcome {
   const entries = host.list().filter((entry) => entry.name === PM2_PROCESS_NAME);
   const stale = entries.filter((entry) => daemonRegistrationNeedsRecreate(entry, host.exists));
   if (stale.length === 0) return { replaced: false, failed: false };
   const registered = stale[0]!;
   const interpreter = registered.interpreter ?? null;
-  const refused = (cause: StaleDaemonRegistrationRefusal, backup: string | null = null) =>
-    ({ replaced: false, failed: true, cause, interpreter, backup }) as const;
+  const refused = (cause: StaleDaemonRegistrationRefusal, backup: string | null = null, missing?: string[]) =>
+    ({ replaced: false, failed: true, cause, interpreter, backup, ...(missing ? { missing } : {}) }) as const;
   if (entries.length > 1)
     // An official entry beside it is a supervised restart in flight: leave both to it.
     return stale.length < entries.length ? { replaced: false, failed: false } : refused("duplicate");
-  if (host.mayRemove && !host.mayRemove()) return refused("inside_daemon");
+  const refusal = host.refuseRemoval?.() ?? null;
+  if (refusal) return refused(refusal);
+  const before = host.list();
+  const id = String(registered.pm_id);
+  if (
+    !before.some((entry) => sameEntry(entry, registered)) ||
+    before.some((entry) => entry.pm_id !== registered.pm_id && (entry.name === id || entry.namespace === id))
+  )
+    return refused("changed");
   const backup = host.backup?.(registered) ?? null;
   if (host.remove(registered.pm_id) !== 0) return refused("remove_refused", backup);
+  const after = host.list();
+  const missing = before
+    .filter((entry) => entry.pm_id !== registered.pm_id)
+    .filter((entry) => !after.some((left) => left.pm_id === entry.pm_id && left.name === entry.name))
+    .map((entry) => `${entry.name} (id ${entry.pm_id})`);
+  if (missing.length > 0) return refused("collateral", backup, missing);
   return { replaced: true, failed: false, interpreter, backup, pathEnv: registered.pathEnv ?? null };
 }
 

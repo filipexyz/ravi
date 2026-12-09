@@ -717,7 +717,7 @@ describe("DaemonCommands start over an earlier release's registration", () => {
   // A pid outside this test's ancestry: the CLI is not inside that "daemon" tree.
   const OUTSIDE_PID = "999999";
 
-  function startOver(interpreter: string, extra: Record<string, string> = {}) {
+  function startOver(interpreter: string, extra: Record<string, string> = {}, options: { preFence?: boolean } = {}) {
     const tempRoot = makeTempDir("ravi-daemon-legacy-registration-");
     const fakeBinDir = join(tempRoot, "bin");
     const bundlePath = join(tempRoot, "runtime", "index.js");
@@ -727,15 +727,23 @@ describe("DaemonCommands start over an earlier release's registration", () => {
     writeFileSync(join(fakeBinDir, "pm2"), registrationFakePm2Script(), "utf8");
     chmodSync(join(fakeBinDir, "pm2"), 0o755);
     writeFileSync(bundlePath, "export {};\n", "utf8");
+    if (options.preFence) {
+      // A database an earlier release wrote, before the thread fence.
+      mkdirSync(join(tempRoot, "state"), { recursive: true });
+      const legacy = new Database(join(tempRoot, "state", "ravi.db"));
+      legacy.run("create table sessions (name text)");
+      legacy.close();
+    }
     const result = spawnSync("bun", ["src/cli/index.ts", "daemon", "start", "--json"], {
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,
-      env: restartCliEnv(tempRoot, pm2LogPath, {
-        DAEMON_TEST_INTERPRETER: interpreter,
-        DAEMON_TEST_LIVE_PID: OUTSIDE_PID,
-        ...extra,
-      }),
+      env: restartCliEnv(
+        tempRoot,
+        pm2LogPath,
+        { DAEMON_TEST_INTERPRETER: interpreter, DAEMON_TEST_LIVE_PID: OUTSIDE_PID, ...extra },
+        { seed: !options.preFence },
+      ),
     });
     const pm2Lines = existsSync(pm2LogPath) ? readFileSync(pm2LogPath, "utf8").split("\n").filter(Boolean) : [];
     const backups = join(tempRoot, "state", "pm2-registration-backups");
@@ -788,6 +796,18 @@ describe("DaemonCommands start over an earlier release's registration", () => {
     const output = `${result.stdout}${result.stderr}`;
     expect(output).toContain("dentro do daemon");
     expect(output).toContain("No terminal do operador");
+  }, 25_000);
+
+  it("removes nothing over a state written before the thread fence, and names the upgrade restart", () => {
+    // The new daemon would not adopt that state while the old channel runner is up: only the upgrade restart
+    // stops the runner first. Before this change this start answered "already running".
+    const { result, pm2Lines, backups } = startOver(legacy, {}, { preFence: true });
+    expect(result.status).not.toBe(0);
+    expect(pm2Lines.some((line) => /^(delete|start|save|stop)\b/.test(line))).toBe(false);
+    expect(existsSync(backups)).toBe(false);
+    const output = `${result.stdout}${result.stderr}`;
+    expect(output).toContain("cerca de threads");
+    expect(output).toContain("ravi daemon restart -m");
   }, 25_000);
 
   it("leaves a running official registration alone", () => {

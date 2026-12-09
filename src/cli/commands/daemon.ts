@@ -428,10 +428,12 @@ export function daemonRegistrationOnTarget(
  * before the new registration exists), nor when more than one `ravi` entry is registered; those, and
  * a removal PM2 refuses, stop the command.
  */
-function replaceStaleDaemonRegistration(asJson: boolean): { replaced: boolean; pathEnv: string | null } {
-  let processes: ReturnType<typeof getPm2Processes>;
+function replaceStaleDaemonRegistration(
+  asJson: boolean,
+  readiness: ReturnType<typeof runtimeStartReadiness>,
+): { replaced: boolean; pathEnv: string | null } {
   try {
-    processes = getPm2Processes({ strict: true });
+    getPm2Processes({ strict: true });
   } catch {
     // no-cause: the start goes on as before this check; the operator is told the registration was not checked.
     console.error(
@@ -440,12 +442,27 @@ function replaceStaleDaemonRegistration(asJson: boolean): { replaced: boolean; p
     );
     return { replaced: false, pathEnv: null };
   }
-  const outcome = removeStaleDaemonRegistration({
-    list: () => processes,
-    remove: (pmId) => (asJson ? runPm2Quiet(["delete", String(pmId)]) : runPm2(["delete", String(pmId)])).status,
-    backup: recordReplacedDaemonRegistration,
-    mayRemove: () => !isInsideDaemonProcessTree() && !hasRuntimeInvocationContext(),
-  });
+  let outcome: ReturnType<typeof removeStaleDaemonRegistration>;
+  try {
+    outcome = removeStaleDaemonRegistration({
+      // Read again each time: the removal is checked against the list right before and right after it.
+      list: () => getPm2Processes({ strict: true }),
+      remove: (pmId) => (asJson ? runPm2Quiet(["delete", String(pmId)]) : runPm2(["delete", String(pmId)])).status,
+      backup: recordReplacedDaemonRegistration,
+      refuseRemoval: () =>
+        isInsideDaemonProcessTree() || hasRuntimeInvocationContext()
+          ? "inside_daemon"
+          : readiness === "adopt-on-start"
+            ? "pre_fence_state"
+            : null,
+    });
+  } catch (cause) {
+    fail(
+      "Não foi possível ler os processos do PM2 (pm2 jlist) durante a troca do registro do daemon, então nada foi " +
+        `iniciado: ${cause instanceof Error ? cause.message : String(cause)}`,
+      "No terminal do operador, confira com `pm2 jlist` e rode `ravi daemon start` de novo.",
+    );
+  }
   if (!outcome.replaced && !outcome.failed) return { replaced: false, pathEnv: null };
   const notice =
     "O registro do daemon no PM2 foi criado por uma versão anterior do Ravi e não consegue iniciar esta versão " +
@@ -457,6 +474,25 @@ function replaceStaleDaemonRegistration(asJson: boolean): { replaced: boolean; p
         `${notice}. Este comando está rodando dentro do daemon (sessão de agente, job ou hook): apagar o registro ` +
           "daqui encerraria o próprio comando antes de criar o novo, então nada foi alterado.",
         "No terminal do operador, rode `ravi daemon start`: ele recria o registro.",
+      );
+    if (outcome.cause === "pre_fence_state")
+      fail(
+        `${notice}. O banco foi escrito por uma versão anterior à cerca de threads, e só o restart de atualização o ` +
+          "adota (ele para o runner de canais antes, porque o daemon novo não adota com o runner antigo no ar); " +
+          "nada foi alterado.",
+        'No terminal do operador, rode `ravi daemon restart -m "atualizar o registro do daemon"`.',
+      );
+    if (outcome.cause === "changed")
+      fail(
+        `${notice}. A lista do PM2 mudou entre a conferência e a remoção (ou há um processo com nome ou namespace ` +
+          "igual ao id do registro), então nada foi removido nem iniciado.",
+        "No terminal do operador, confira com `pm2 jlist` e rode `ravi daemon start` de novo.",
+      );
+    if (outcome.cause === "collateral")
+      fail(
+        `${notice}. Ele foi removido, mas outros processos sumiram do PM2 junto: ${(outcome.missing ?? []).join(", ")}; ` +
+          "nada foi iniciado.",
+        "No terminal do operador, confira com `pm2 jlist`, recrie os processos que sumiram e rode `ravi daemon start`.",
       );
     if (outcome.cause === "duplicate")
       fail(
@@ -582,10 +618,14 @@ export class DaemonCommands {
     assertRuntimeMaintenanceInactive();
     requirePm2();
 
+    // Resolved before anything is removed: a start that cannot proceed leaves the registration as it is.
+    const readiness = runtimeStartReadiness();
+    const target = this.requireRuntimeTarget();
+
     // A registration written by an earlier release is recreated, not restarted: PM2 keeps the old
     // interpreter on `pm2 start` while it is online, and that interpreter can run this bundle through
     // PM2's own Bun container, which the state boundary refuses on every start (a crash loop).
-    const replacement = replaceStaleDaemonRegistration(Boolean(asJson));
+    const replacement = replaceStaleDaemonRegistration(Boolean(asJson), readiness);
     const replaced = replacement.replaced;
 
     if (!replaced && isRaviRunning()) {
@@ -606,15 +646,12 @@ export class DaemonCommands {
 
     // A database written by a pre-fence release is upgraded by the daemon at its entry;
     // on a new installation the daemon creates it there.
-    const readiness = runtimeStartReadiness();
     if (readiness === "adopt-on-start" && !asJson)
       console.log("The database was written by an earlier release; the daemon upgrades it as it starts.");
     if (readiness === "fresh" && !asJson) console.log("No state database yet: the daemon creates it as it starts.");
 
     // Clean up old launchd/systemd if present
     this.cleanupLegacyServices({ silent: Boolean(asJson) });
-
-    const target = this.requireRuntimeTarget();
 
     const args = startDaemonPm2Args(target.bundlePath);
     // A recreated registration keeps the PATH its predecessor ran with, as the other recreations do.
