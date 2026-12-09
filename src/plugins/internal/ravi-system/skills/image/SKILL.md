@@ -36,6 +36,8 @@ NÃO faça polling. NÃO use `--sync`. NÃO use `--send` se há chat de origem. 
 
 Rode com `--json` sempre que for decidir programaticamente. Com `--json`, falha sai em envelope `{success:false, op, error:{code, message, retryable, suggestedAction, ...}}`.
 
+Falha do provedor de imagem vem tipada: `error.code` `IMAGE_PROVIDER_*` (`BILLING`, `QUOTA`, `RATE_LIMIT`, `MODEL_NOT_FOUND`, `INVALID_INPUT`, `AUTH`, `UNAVAILABLE`), com `retryable`, `mayHaveRun` e `suggestedAction`. Decida pelo `retryable`: billing, quota, auth, modelo inexistente e entrada inválida NÃO se repetem; limite por minuto e indisponibilidade podem repetir uma vez depois de esperar, e `UNAVAILABLE` pode já ter gerado (e cobrado) a imagem, então confira o artifact antes. No caminho assíncrono (padrão) a sessão dona recebe a frase para a pessoa e o resumo `[agente: ...]`, e o artifact guarda `errorDetails`.
+
 Taxonomia de saída: `0` sucesso · `1` erro de execução (ex.: provider não configurado) · `2` erro de uso · `3` bloqueio por confirmação — não é falha: nenhum provider, artifact, worker ou sender foi acionado; o envelope traz `dryRun:true` e o plano de entrega resolvido.
 
 Onde o freio existe: `image generate` exige `--execute` somente quando o contexto tem chat de origem ou quando `--send` solicita entrega externa. Sem entrega, a geração roda direto. `image atlas split` também roda direto; apenas `atlas split --send` exige `--execute`. Custo sem estimativa e limite configurado não cria confirmação isoladamente.
