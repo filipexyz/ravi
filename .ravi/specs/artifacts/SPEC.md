@@ -245,12 +245,21 @@ An async image artifact is `pending` until its background worker starts and `run
 When the worker process dies before it writes the final state (it never starts, it is killed, the machine restarts),
 no other writer closes the artifact. The daemon therefore sweeps image artifacts on boot and every few minutes:
 
-- a `pending` image artifact not updated for 5 minutes and a `running` one not updated for 30 minutes MUST be marked
+- a `pending` image artifact not updated for 5 minutes and a `running` one not updated for 45 minutes (above the
+  worst legitimate provider call: 3 attempts of 10 minutes) MUST be marked
   `failed` with a readable cause (what stopped, whether the provider may already have billed, what to do next);
-- the owner session MUST be told once, through the same session-prompt path as other background outcomes; a failed
-  notification MUST NOT undo the `failed` state and MUST be recorded as a `notification_failed` event;
-- the sweep MUST read the artifact again immediately before writing and MUST NOT close one a worker updated in the
-  meantime;
+- the owner session MUST be told once, and ONLY through the `sessionKey` the runtime stamped on the artifact,
+  resolved to the session's current name when the notice is sent. The free `sessionName` label MUST NOT be used as a
+  target: any caller of `ravi artifacts create/update --session` can write it, so the notice would reach a session
+  the caller has no access to. An artifact without a stamped key MUST be closed without notifying anyone and MUST
+  record `notification_skipped`;
+- the notice MUST be built from core values only (the artifact id, the status, a number of minutes); free fields of
+  the artifact (provider, title, prompt, session label) MUST NOT enter it;
+- an artifact older than 24 hours MUST be closed without notifying anyone and MUST record `notification_skipped`:
+  asking a session to repeat a weeks-old request wakes it and may spend money for nobody;
+- a failed notification MUST NOT undo the `failed` state and MUST be recorded as a `notification_failed` event;
+- the sweep MUST write with a compare-and-set on `updatedAt` and MUST NOT close an artifact a worker updated after
+  the sweep read it;
 - statuses other than `pending` and `running`, and artifacts of other kinds, MUST NOT be touched.
 
 The output folder of `ravi image generate` MUST exist before the provider is called: a write that fails afterwards

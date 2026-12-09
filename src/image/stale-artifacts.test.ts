@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { createArtifact, getArtifact, listArtifactEvents, updateArtifact } from "../artifacts/store.js";
 import {
+  IMAGE_NOTIFY_MAX_AGE_MS,
   IMAGE_PENDING_DEADLINE_MS,
   IMAGE_RUNNING_DEADLINE_MS,
   createImageOwnerNotifier,
@@ -162,10 +163,63 @@ describe("stale image artifacts", () => {
     expect(getArtifact(artifact.id)?.status).toBe("failed");
   });
 
+  it("fixes the deadlines and the notice age cap at the documented values", () => {
+    expect(IMAGE_PENDING_DEADLINE_MS).toBe(5 * 60 * 1000);
+    expect(IMAGE_RUNNING_DEADLINE_MS).toBe(45 * 60 * 1000);
+    expect(IMAGE_NOTIFY_MAX_AGE_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it("leaves a pending artifact alone one second before its deadline", async () => {
+    const artifact = imageArtifact("pending");
+    const reaped = await reapStaleImageArtifacts({ now: () => artifact.updatedAt + 5 * 60 * 1000 - 1000 });
+    expect(reaped).toHaveLength(0);
+    expect(getArtifact(artifact.id)?.status).toBe("pending");
+  });
+
+  it("closes old artifacts without telling their sessions (weeks-old requests must not wake anyone)", async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const old = [imageArtifact("pending"), imageArtifact("running")];
+    const sent: string[] = [];
+    const reaped = await reapStaleImageArtifacts({
+      now: () => Math.max(...old.map((item) => item.updatedAt)) + 26 * dayMs,
+      notifyOwner: async (key) => {
+        sent.push(key);
+      },
+    });
+    expect(reaped).toHaveLength(2);
+    expect(reaped.every((item) => item.notified === false)).toBe(true);
+    expect(sent).toHaveLength(0);
+    for (const artifact of old) {
+      expect(getArtifact(artifact.id)?.status).toBe("failed");
+      expect(listArtifactEvents(artifact.id).map((event) => event.eventType)).toContain("notification_skipped");
+    }
+    const ancient = imageArtifact("running");
+    await reapStaleImageArtifacts({
+      now: () => ancient.updatedAt + 218 * dayMs,
+      notifyOwner: async (key) => {
+        sent.push(key);
+      },
+    });
+    expect(sent).toHaveLength(0);
+    expect(getArtifact(ancient.id)?.summary).toContain("218 days");
+  });
+
+  it("still notifies an artifact just inside the age cap", async () => {
+    const artifact = imageArtifact("pending");
+    const sent: string[] = [];
+    await reapStaleImageArtifacts({
+      now: () => artifact.updatedAt + IMAGE_NOTIFY_MAX_AGE_MS - 1000,
+      notifyOwner: async (key) => {
+        sent.push(key);
+      },
+    });
+    expect(sent).toHaveLength(1);
+  });
+
   it("describes the cause in plain words with the age in minutes", () => {
     const artifact = imageArtifact("pending");
     const text = describeStaleImageArtifact(artifact, "pending", 7 * 60_000);
-    expect(text).toContain("7 min");
+    expect(text).toContain("7 min.");
     expect(text).toContain(artifact.id);
     expect(text).not.toMatch(/sk-|api[_-]?key/i);
   });
@@ -233,7 +287,7 @@ describe("stale image artifacts", () => {
       },
     });
     try {
-      for (let i = 0; i < 100 && getArtifact(artifact.id)?.status !== "failed"; i++)
+      for (let i = 0; i < 1000 && getArtifact(artifact.id)?.status !== "failed"; i++)
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(getArtifact(artifact.id)?.status).toBe("failed");
       expect(sent).toEqual(["agent:main:main:owner"]);

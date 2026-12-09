@@ -22,8 +22,16 @@ const log = logger.child("image:reaper");
 
 /** A queued worker moves the artifact to `running` within seconds; five minutes without it means it never started. */
 export const IMAGE_PENDING_DEADLINE_MS = 5 * 60 * 1000;
-/** Provider calls end in minutes; thirty without a final state means the worker is gone. */
-export const IMAGE_RUNNING_DEADLINE_MS = 30 * 60 * 1000;
+/**
+ * The OpenAI client allows 10 minutes per attempt and 2 retries (3 attempts, 30 minutes plus back-off) and nothing
+ * renews `updatedAt` during the call, so the deadline sits above that worst legitimate case.
+ */
+export const IMAGE_RUNNING_DEADLINE_MS = 45 * 60 * 1000;
+/**
+ * An artifact older than this is closed as `failed` without telling anyone: "ask for the image again" about a request
+ * from weeks ago would wake a session and may spend money on an image nobody is waiting for.
+ */
+export const IMAGE_NOTIFY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const IMAGE_REAPER_INTERVAL_MS = 5 * 60 * 1000;
 
 const PAGE_SIZE = 200;
@@ -53,6 +61,14 @@ function staleStatus(artifact: ArtifactRecord): "pending" | "running" | null {
   return status === "pending" || status === "running" ? status : null;
 }
 
+function formatAge(ageMs: number): string {
+  const minutes = Math.max(1, Math.round(ageMs / 60_000));
+  if (minutes < 120) return `${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h`;
+  return `${Math.round(hours / 24)} days`;
+}
+
 const ARTIFACT_ID_PATTERN = /^art_[a-z0-9_]{1,64}$/;
 
 /**
@@ -65,16 +81,16 @@ export function describeStaleImageArtifact(
   previousStatus: "pending" | "running",
   ageMs: number,
 ): string {
-  const minutes = Math.max(1, Math.round(ageMs / 60_000));
+  const minutes = formatAge(ageMs);
   const label = ARTIFACT_ID_PATTERN.test(artifact.id) ? `Image ${artifact.id}` : "An image";
   if (previousStatus === "pending") {
     return (
-      `${label} was never generated: the background worker did not start within ${minutes} min. ` +
+      `${label} was never generated: the background worker did not start within ${minutes}. ` +
       "Nothing was requested from the provider, so nothing was billed. Ask for the image again."
     );
   }
   return (
-    `${label} did not finish: the background worker stopped answering ${minutes} min after it started. ` +
+    `${label} did not finish: the background worker stopped answering ${minutes} after it started. ` +
     "The provider may already have generated and billed it, but the file was not saved. " +
     "Ask for the image again; check the provider usage before repeating many times."
   );
@@ -141,7 +157,14 @@ export async function reapStaleImageArtifacts(
 
     let notified = false;
     const ownerKey = failed.sessionKey;
-    if (options.notifyOwner && !ownerKey) {
+    if (options.notifyOwner && ageMs > IMAGE_NOTIFY_MAX_AGE_MS) {
+      appendArtifactEvent(failed.id, {
+        eventType: "notification_skipped",
+        status: "failed",
+        message: "The request is too old to ask its session to repeat it: closed without notifying anyone.",
+        source: "ravi.image.reaper",
+      });
+    } else if (options.notifyOwner && !ownerKey) {
       appendArtifactEvent(failed.id, {
         eventType: "notification_skipped",
         status: "failed",
