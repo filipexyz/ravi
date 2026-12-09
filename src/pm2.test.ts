@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
@@ -15,6 +15,7 @@ import {
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
+  stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
 
@@ -70,6 +71,59 @@ describe("PM2 jlist output", () => {
     const invalid = runWithPm2Jlist(OUTDATED_PM2_BANNER + "[{bad]", script);
     expect(invalid.status, invalid.stderr).toBe(0);
     expect(JSON.parse(invalid.stdout).error).toContain("Unable to read the managed PM2 processes");
+  });
+});
+
+describe("strict PM2 read", () => {
+  const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
+  const read = (
+    prelude = "",
+  ) => `import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      ${prelude}
+      try { console.log(JSON.stringify({ processes: getPm2Processes({ strict: true }) })); }
+      catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
+
+  it("tries a failed read once more before it gives up", () => {
+    // The first call fails, the second answers.
+    const pm2 =
+      '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\nif [ ! -e "$PM2_HOME/tried" ]; then : > "$PM2_HOME/tried"; ' +
+      'echo "connect ECONNREFUSED" >&2; exit 1; fi\n/bin/cat "$PM2_HOME/../jlist.txt"\n';
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("says why the read failed", () => {
+    const pm2 = '#!/bin/sh\necho "[PM2][ERROR] Daemon not responding" >&2\nexit 3\n';
+    const result = runWithPm2Jlist("", read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    const { error } = JSON.parse(result.stdout);
+    expect(error).toContain("Unable to read the managed PM2 processes (pm2 jlist exited with status 3: ");
+    expect(error).toContain("Daemon not responding");
+  });
+
+  it("reads PM2 from a working directory that was removed (the package directory an update replaced)", () => {
+    const gone = `const { mkdtempSync, rmSync } = await import("node:fs");
+      const dir = mkdtempSync(process.env.PM2_HOME + "-cwd-");
+      process.chdir(dir);
+      rmSync(dir, { recursive: true });`;
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(gone));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("reads a process list larger than 1 MiB", () => {
+    const large = [{ ...entry, pm2_env: { status: "online", padding: "x".repeat(2 * 1024 * 1024) } }];
+    const result = runWithPm2Jlist(JSON.stringify(large), read());
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+});
+
+describe("stableWorkingDirectory", () => {
+  it("is a directory that exists", () => {
+    const directory = stableWorkingDirectory();
+    expect(existsSync(directory)).toBe(true);
   });
 });
 

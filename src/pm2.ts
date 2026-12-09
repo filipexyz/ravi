@@ -6,6 +6,7 @@
 
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
@@ -386,21 +387,93 @@ export function removeStaleDaemonRegistration(host: {
   return { replaced: true, failed: false, interpreter, backup, pathEnv: registered.pathEnv ?? null };
 }
 
-function parsePm2List(strict = false): Pm2Process[] {
+/**
+ * A working directory no update replaces, for the PM2 CLI and the update supervisor. The supervisor starts in the
+ * package directory of the release it installs, and a global install replaces that directory: on Linux the process
+ * is then left in a deleted directory, where `getcwd()` fails and every Node CLI it starts (PM2 included) exits at
+ * once with ENOENT.
+ */
+export function stableWorkingDirectory(): string {
   try {
-    const raw = execSync("pm2 jlist", {
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-      timeout: 10_000,
-    }).trim();
-    if (strict && !raw) throw new Error("Empty PM2 snapshot");
-    return parsePm2Processes(raw);
+    const home = homedir();
+    if (home && existsSync(home)) return home;
+  } catch {
+    // no-cause: The root directory always exists; it is the fallback for a host without a home directory.
+  }
+  return "/";
+}
+
+/** A strict read is retried once: PM2 can be slow to answer while it starts or replaces processes. */
+const STRICT_PM2_READ_TIMEOUT_MS = 30_000;
+const STRICT_PM2_READ_RETRY_DELAY_MS = 1_000;
+const PM2_READ_TIMEOUT_MS = 10_000;
+/** Bun's default of 1 MiB fails a `pm2 jlist` of many processes with large environments (ENOBUFS). */
+const PM2_READ_MAX_BUFFER = 64 * 1024 * 1024;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Why a `pm2 jlist` failed, in one line, for the error the update records and prints. */
+export function describePm2ReadFailure(cause: unknown, timeoutMs: number): string {
+  const error = (cause ?? {}) as {
+    code?: unknown;
+    status?: unknown;
+    signal?: unknown;
+    stderr?: unknown;
+    message?: unknown;
+  };
+  if (error.code === "ETIMEDOUT") return `pm2 jlist did not answer within ${Math.round(timeoutMs / 1000)} s`;
+  if (error.code === "ENOBUFS") return "pm2 jlist printed more than the output limit";
+  const stderr = (
+    typeof error.stderr === "string" ? error.stderr : Buffer.isBuffer(error.stderr) ? error.stderr.toString() : ""
+  )
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const detail = (stderr.find((line) => /error|ENOENT|EACCES|failed/i.test(line)) ?? stderr[0] ?? "").slice(0, 200);
+  if (typeof error.status === "number")
+    return `pm2 jlist exited with status ${error.status}${detail ? `: ${detail}` : ""}`;
+  if (typeof error.signal === "string" && error.signal) return `pm2 jlist was stopped by ${error.signal}`;
+  return typeof error.message === "string" && error.message ? error.message.slice(0, 200) : String(cause);
+}
+
+function readPm2Jlist(timeoutMs: number): Pm2Process[] {
+  const raw = execSync("pm2 jlist", {
+    encoding: "utf-8",
+    stdio: ["pipe", "pipe", "pipe"],
+    timeout: timeoutMs,
+    maxBuffer: PM2_READ_MAX_BUFFER,
+    cwd: stableWorkingDirectory(),
+  }).trim();
+  if (!raw) throw new Error("pm2 jlist printed nothing");
+  return parsePm2Processes(raw);
+}
+
+function parsePm2List(strict = false): Pm2Process[] {
+  if (!strict) {
+    try {
+      return readPm2Jlist(PM2_READ_TIMEOUT_MS);
+    } catch {
+      // no-cause: A display read shows no processes when PM2 cannot be read; strict reads report the reason.
+      return [];
+    }
+  }
+  try {
+    return readPm2Jlist(STRICT_PM2_READ_TIMEOUT_MS);
+  } catch {
+    // no-cause: One failure is retried; the second one is reported with its own cause.
+    sleepSync(STRICT_PM2_READ_RETRY_DELAY_MS);
+  }
+  try {
+    return readPm2Jlist(STRICT_PM2_READ_TIMEOUT_MS);
   } catch (cause) {
-    if (strict)
-      throw new Error("Unable to read the managed PM2 processes; runtime reconciliation cannot be verified.", {
-        cause,
-      });
-    return [];
+    throw new Error(
+      `Unable to read the managed PM2 processes (${describePm2ReadFailure(cause, STRICT_PM2_READ_TIMEOUT_MS)}); ` +
+        "runtime reconciliation cannot be verified.",
+      { cause },
+    );
   }
 }
 

@@ -38,7 +38,11 @@ import {
 } from "./agent-contract.js";
 import { runDoctor } from "./commands/doctor.js";
 import { runSetup } from "./commands/setup.js";
-import { maybeRunManagedRuntimeRebindFromEnv } from "../managed-runtime-rebind.js";
+import {
+  leaveReplaceableWorkingDirectory,
+  MANAGED_RUNTIME_REBIND_ENV,
+  maybeRunManagedRuntimeRebindFromEnv,
+} from "../managed-runtime-rebind.js";
 import { daemonUpdateArgs, runUpdate, type RaviUpdateOptions } from "./commands/update.js";
 import { runCloudAuthRootCommand, runLogin, runLogout, runWhoami } from "./commands/cloud-auth.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
@@ -413,6 +417,8 @@ async function bootstrapCli(): Promise<void> {
       require("../threads/fence-adoption-live.js") as typeof import("../threads/fence-adoption-live.js");
     await adoptThreadFenceAtDaemonEntry();
   }
+  // The update supervisor starts in the package directory the update replaces.
+  if (process.env[MANAGED_RUNTIME_REBIND_ENV]) leaveReplaceableWorkingDirectory();
   if (await maybeRunManagedRuntimeRebindFromEnv()) return;
 
   // A runtime context never runs an app alias in-process: it goes through

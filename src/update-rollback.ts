@@ -1165,17 +1165,41 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     );
     const pids = waited;
     // Every pid PM2 lists before the first removal: a removal that fails must not leave one out of the guidance.
-    const entries = [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME].flatMap((name) =>
-      deps.getProcesses().filter((process) => process.name === name),
-    );
-    for (const entry of entries) if (entry.pid > 0) pids.add(entry.pid);
-    for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
-      for (const entry of entries.filter((process) => process.name === name)) {
-        const result = await deps.run("pm2", ["delete", String(entry.pm_id)], { env, stream: false });
-        if (!result.success) {
+    let entries: Pm2Process[] | null;
+    try {
+      const listed = deps.getProcesses();
+      entries = [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME].flatMap((name) =>
+        listed.filter((process) => process.name === name),
+      );
+    } catch (cause) {
+      // With a snapshot, a list PM2 cannot give does not leave the host half down: both go by name, and the store
+      // locks taken before the restore prove no daemon still owns the state. Without one, nothing guards the start.
+      if (!manifest) throw cause;
+      log(`PM2 could not be read (${describe(cause)}); removing both processes by name`);
+      entries = null;
+    }
+    if (entries) {
+      for (const entry of entries) if (entry.pid > 0) pids.add(entry.pid);
+      for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
+        for (const entry of entries.filter((process) => process.name === name)) {
+          const result = await deps.run("pm2", ["delete", String(entry.pm_id)], { env, stream: false });
+          if (!result.success) {
+            return failed(
+              "stop",
+              unrestored(`PM2 could not remove ${name} (pm_id ${entry.pm_id}): ${result.output.trim()}.`),
+              manualRestore(),
+            );
+          }
+        }
+      }
+    } else {
+      for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
+        const result = await deps.run("pm2", ["delete", name], { env, stream: false });
+        // PM2 answers a name it does not list with "not found": that process is already gone.
+        if (!result.success && !/not found/i.test(result.output)) {
           return failed(
             "stop",
-            unrestored(`PM2 could not remove ${name} (pm_id ${entry.pm_id}): ${result.output.trim()}.`),
+            unrestored(`PM2 could not be read, and could not remove ${name}: ${result.output.trim()}.`),
             manualRestore(),
           );
         }

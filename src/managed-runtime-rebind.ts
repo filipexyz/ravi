@@ -38,7 +38,14 @@ import { readDaemonSchemaPhase } from "./db/daemon-schema-owner.js";
 import { acquireSchemaFileLock, SchemaLockBusyError } from "./db/schema-lock.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { performSupervisedDaemonRestart, type ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
-import { buildPm2Env, CHANNELS_PM2_PROCESS_NAME, getPm2Processes, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
+import {
+  buildPm2Env,
+  CHANNELS_PM2_PROCESS_NAME,
+  getPm2Processes,
+  PM2_PROCESS_NAME,
+  type Pm2Process,
+  stableWorkingDirectory,
+} from "./pm2.js";
 import {
   acquireStateStoreOwnership,
   planUpdateSnapshot,
@@ -73,7 +80,7 @@ import {
 
 export { observeStableManagedRuntime } from "./runtime-stability.js";
 
-const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
+export const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
 /**
  * How long the CLI that started the supervisor waits for it, in ms. A CLI that
  * predates the stability window sets nothing, and its wait is short: 30 s up to
@@ -198,6 +205,19 @@ type ManagedRuntimeRebindDependencies = {
    * that wrote it. Kept when this pass takes its own, so the way back to that release survives until the next update.
    */
   keptSnapshot?: UpdateSnapshotManifest;
+  /**
+   * Set on the update that follows a waypoint: the way back to the release that ran before the update began. A
+   * failure of that pass rolls back there, never to the waypoint: the waypoint was a step of this update, not a
+   * release the host ran, and its own state is one the update produced.
+   */
+  originalRollback?: OriginalRollback;
+};
+
+/** The release, snapshot and processes from before an update that took a waypoint. */
+export type OriginalRollback = {
+  plan: UpdateRollbackPlan;
+  manifest: UpdateSnapshotManifest;
+  previousProcesses: ManagedRuntimeProcessSnapshot[];
 };
 
 /** What the rebind ended with, for the result left to the CLI. */
@@ -721,16 +741,20 @@ export async function rebindManagedRuntimeProcesses(
   const record = (
     outcome: UpdateSupervisorResult["outcome"],
     message: string,
-    extra: Partial<Pick<UpdateSupervisorResult, "restoredAt" | "candidateDir" | "commands">> = {},
+    extra: Partial<Pick<UpdateSupervisorResult, "restoredAt" | "candidateDir" | "commands">> & {
+      /** A rollback records the release and snapshot it went back to. */
+      back?: { previousRelease: string; manifest: UpdateSnapshotManifest | null };
+    } = {},
   ) => {
     console.error(`ravi update: ${message}`);
+    const recordedSnapshot = extra.back ? extra.back.manifest : snapshot;
     try {
       recordUpdateSupervisorResult(stateDir, {
         outcome,
         targetRelease: target.version,
-        previousRelease: rollbackPlan.previousRelease,
-        snapshotId: snapshot?.id ?? null,
-        snapshotAt: snapshot?.createdAt ?? null,
+        previousRelease: extra.back?.previousRelease ?? rollbackPlan.previousRelease,
+        snapshotId: recordedSnapshot?.id ?? null,
+        snapshotAt: recordedSnapshot?.createdAt ?? null,
         restoredAt: extra.restoredAt ?? null,
         candidateDir: extra.candidateDir ?? null,
         message,
@@ -743,21 +767,27 @@ export async function rebindManagedRuntimeProcesses(
   };
   /**
    * Back to the release that wrote the state: from `manifest`, or, with none, on that state untouched (the update
-   * stopped both processes but took no snapshot). `headline` replaces "the target did not converge".
+   * stopped both processes but took no snapshot). After a waypoint, back to the release from before the update, from
+   * its snapshot, whatever this pass took. `headline` replaces "the target did not converge".
    */
   const rollBack = async (
     reason: string,
-    manifest: UpdateSnapshotManifest | null,
+    passManifest: UpdateSnapshotManifest | null,
     headline = `Ravi ${target.version} did not converge (${reason})`,
   ): Promise<void> => {
+    const original = dependencies.originalRollback;
+    const plan = original?.plan ?? rollbackPlan;
+    const manifest = original ? original.manifest : passManifest;
+    const back = { previousRelease: plan.previousRelease, manifest };
     let outcome: UpdateRollbackOutcome;
     try {
       outcome = await (dependencies.rollBack ?? rollBackUpdate)({
         stateDir,
-        plan: rollbackPlan,
+        plan,
         manifest,
-        ...(manifest ? {} : { stoppedPids }),
-        previousProcesses,
+        // The processes this pass stopped are waited for too: nothing starts beside a live one.
+        ...(manifest && !original ? {} : { stoppedPids }),
+        previousProcesses: original?.previousProcesses ?? previousProcesses,
         bunPath,
         run,
         getProcesses,
@@ -777,13 +807,13 @@ export async function rebindManagedRuntimeProcesses(
         message: snapshotDir
           ? `the rollback threw (${(cause as Error).message}). Whether the state was restored is in ` +
             `${join(snapshotDir, "restore.json")}; the snapshot is in ${snapshotDir}.`
-          : `bringing Ravi ${rollbackPlan.previousRelease} back threw (${(cause as Error).message}); the state is untouched.`,
+          : `bringing Ravi ${plan.previousRelease} back threw (${(cause as Error).message}); the state is untouched.`,
         commands: snapshotDir
           ? ["ravi daemon status", "pm2 jlist", `cat ${join(snapshotDir, "restore.json")}`]
           : [
-              `${rollbackPlan.method} install -g ravi.bot@${rollbackPlan.previousRelease}`,
+              `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
               "ravi daemon start",
-              ...(rollbackPlan.channelsOnline ? ["ravi channels start"] : []),
+              ...(plan.channelsOnline ? ["ravi channels start"] : []),
               "ravi daemon status",
             ],
         restoredAt: null,
@@ -794,13 +824,13 @@ export async function rebindManagedRuntimeProcesses(
       record(
         "rolled-back",
         manifest
-          ? `${headline}. The update rolled back: Ravi ${rollbackPlan.previousRelease} ` +
+          ? `${headline}. The update rolled back: Ravi ${plan.previousRelease} ` +
               `runs again on its state as of ${manifest.createdAt}. What Ravi ${target.version} wrote between ` +
               `${manifest.createdAt} and ${outcome.restoredAt} is not in the live state; its files are kept in ` +
               `${outcome.candidateDir}.`
-          : `${headline}. Ravi ${rollbackPlan.previousRelease} runs again on its untouched state; nothing else ` +
+          : `${headline}. Ravi ${plan.previousRelease} runs again on its untouched state; nothing else ` +
               "changed. Run the update again once the snapshot can be taken.",
-        { restoredAt: outcome.restoredAt, candidateDir: outcome.candidateDir },
+        { restoredAt: outcome.restoredAt, candidateDir: outcome.candidateDir, back },
       );
       return;
     }
@@ -808,6 +838,7 @@ export async function rebindManagedRuntimeProcesses(
       restoredAt: outcome.restoredAt,
       candidateDir: outcome.candidateDir,
       commands: outcome.commands,
+      back,
     });
   };
   // Both processes of the release that wrote the state are stopped. Without its snapshot nothing new starts on that
@@ -942,6 +973,7 @@ export async function rebindManagedRuntimeProcesses(
         afterWaypoint: true,
         carriedWarnings: warnings,
         keptSnapshot: snapshot,
+        originalRollback: { plan: rollbackPlan, manifest: snapshot, previousProcesses },
       });
       // Every end of that pass is recorded, also one that returned before it could roll back.
       if (!converged && !readUpdateSupervisorResult(secondPassAt, stateDir))
@@ -1066,6 +1098,8 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
   else delete env.RAVI_REPO;
   env[MANAGED_RUNTIME_REBIND_ENV] = encodeManagedRuntimeRebindRequest(request);
   env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
+  // Bun reads a `.env` from the directory it starts in: the package directory has none. The supervisor leaves it at
+  // once (`leaveReplaceableWorkingDirectory`), since the update replaces it.
   return { command: process.execPath, args: [target.bundlePath], cwd: target.cwd, env };
 }
 
@@ -1145,6 +1179,24 @@ export function readSupervisorRefusal(sinceMs: number, stateDir: string = getRav
   } catch {
     // no-cause: No refusal file (or an unreadable one) means the supervisor recorded no refusal.
     return null;
+  }
+}
+
+/**
+ * The CLI starts the supervisor in the package directory of the release it installed (every release does, older ones
+ * included), which the waypoint's and the rollback's installs replace: on Linux the supervisor is then left in a
+ * deleted directory and every PM2 read and command after that fails. The CLI entry leaves it before the supervisor
+ * reads PM2 (`cli/index.ts`).
+ */
+export function leaveReplaceableWorkingDirectory(
+  chdir: (directory: string) => void = (directory) => process.chdir(directory),
+): void {
+  const directory = stableWorkingDirectory();
+  try {
+    chdir(directory);
+  } catch (cause) {
+    // no-cause: The PM2 reads and installs pass their own working directory; this only covers the commands that do not.
+    console.error(`ravi update: could not change the working directory to ${directory}: ${(cause as Error).message}`);
   }
 }
 
