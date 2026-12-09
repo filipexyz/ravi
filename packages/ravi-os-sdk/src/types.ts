@@ -15164,6 +15164,7 @@ export type ImageGenerateReturn = ({
   hint: string;
   status: string;
   success: true;
+  warnings?: string[];
   workerPid?: number;
   [k: string]: unknown;
 }) | ({
@@ -15192,6 +15193,7 @@ export type ImageGenerateReturn = ({
     [k: string]: unknown;
   }>;
   success: true;
+  warnings?: string[];
   [k: string]: unknown;
 });
 

@@ -93,6 +93,10 @@ carries the retry verdict, whether the call may already have run, and a next ste
 person plus an `[agente: ...]` summary. Failures that are not the provider's
 (local files, validation, an empty or text-only answer) keep their own message.
 
+## Options say what they do
+
+A default model (agent, instance, `image.model` setting or `RAVI_IMAGE_MODEL`) only applies to the provider it belongs to: a default that clearly belongs to the other provider (`gpt-image-*`, `chatgpt-image-*`, `dall-e-*` for openai; `gemini-*`, `imagen-*` for gemini) is skipped with a warning and the next default is tried. An unrecognized model id is kept and an explicit `--model` is always used as given. The generate result and the artifact metadata carry `warnings` (list of strings) when a requested option is not honored exactly (quality defaulted by `--mode`, 2K/4K sent as `auto`, aspect approximated or ignored, options the gemini provider ignores, a skipped default model); the worker keeps the warnings the parent recorded.
+
 ## Internal consumers
 
 - The `image` skill (`src/plugins/internal/ravi-system/skills/image/SKILL.md`)
