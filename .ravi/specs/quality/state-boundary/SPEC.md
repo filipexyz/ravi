@@ -82,7 +82,19 @@ applies_to:
   died must not call it.
 - A refusal because PM2 did not answer (timeout, failure, unusable output)
   MUST say so, with the attempts and limits, instead of the generic "not
-  registered" text. It carries no registry content.
+  registered" text. It carries no registry content. A missing `pm2` binary
+  on the process's PATH is named as that (reason `missing`), with the fix.
+- A process launched as a runtime role (`daemon run` / `channels run`) that
+  the guard refuses MUST be told which identity check failed: code not from
+  an installed package; launch argv that is not `<bun> <installed bundle>
+  <role> run` (a wrapper script or PM2's own Bun container); not a direct
+  child of the PM2 manager; registered under its PID and name with another
+  executable or arguments (printing only `pm_exec_path` and `args`, never the
+  rest of `pm2_env`); or not listed / listed under another PID. The message
+  MUST name the supported re-registration (`pm2 delete ravi` then `ravi
+  daemon start`; for the runner `pm2 delete ravi-channels` then `ravi
+  channels start`). The reason is diagnosis only: it never grants access,
+  and any other process keeps the plain refusal.
 - The restart supervisor, the upgrade restart and `ravi update`'s rebind (the
   daemon and then the channels runner) MUST wait at least the guard's worst
   case plus boot (`MANAGED_RUNTIME_READY_TIMEOUT_MS`: the PM2 bound, 20 s, a

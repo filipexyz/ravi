@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   assertDatabaseTargetAllowed,
+  describePm2RegistryOutage,
   isInstalledOperatorCli,
   isOperatorCliOnRealState,
   isSchemaConsumer,
@@ -165,6 +166,76 @@ it("accepts as a daemon only one whose actual PID and executable match PM2; test
     );
   expect(() => assertDatabaseTargetAllowed(join(options.homeDir, ".ravi-dev", "ravi.db"), options)).not.toThrow();
   expect(() => assertDatabaseTargetAllowed(join(options.homeDir, "ravi", "ravi.db"), options)).toThrow();
+});
+
+function refusalOf(path: string, options: DatabaseBoundaryOptions): string {
+  try {
+    assertDatabaseTargetAllowed(path, options);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error("expected a refusal");
+}
+
+it("a refused daemon or channel runner is told which identity check failed and how to re-register it", () => {
+  const options = fixture();
+  const path = join(options.homeDir, ".ravi", "ravi.db");
+  const registered = daemon(options);
+  const entry = registered.registeredProcesses?.()[0];
+  if (!entry) throw new Error("fixture has no registration");
+  const reRegister = "`pm2 delete ravi` then `ravi daemon start`";
+
+  // Launched through a wrapper (or PM2's own Bun container): argv[1] is not the installed bundle.
+  const wrapped = refusalOf(path, { ...registered, argv: ["bun", "/usr/local/bin/ravi", "daemon", "run"] });
+  expect(wrapped).toContain("was not started as");
+  expect(wrapped).toContain("/usr/local/bin/ravi");
+  expect(wrapped).toContain(reRegister);
+
+  // Registered under this PID and name, but with another executable or arguments (a hand-made entry).
+  const handMade = refusalOf(path, {
+    ...registered,
+    registeredProcesses: () => [
+      { ...entry, pm2_env: { pm_exec_path: "/usr/local/bin/ravi", args: ["daemon", "run"] } },
+    ],
+  });
+  expect(handMade).toContain('PM2 registers this process (PID 1234, name "ravi")');
+  expect(handMade).toContain('"/usr/local/bin/ravi"');
+  expect(handMade).toContain(reRegister);
+  const badArgs = refusalOf(path, {
+    ...registered,
+    registeredProcesses: () => [{ ...entry, pm2_env: { ...entry.pm2_env, args: ["daemon"] } }],
+  });
+  expect(badArgs).toContain('arguments ["daemon"]');
+
+  // Not registered at all, or registered under another PID.
+  expect(refusalOf(path, { ...registered, registeredProcesses: () => [] })).toContain(
+    'PM2 does not list a process named "ravi" (0 process(es) registered)',
+  );
+  expect(refusalOf(path, { ...registered, registeredProcesses: () => [{ ...entry, pid: 4321 }] })).toContain(
+    'PM2 lists "ravi" with PID 4321, not this process (PID 1234)',
+  );
+
+  // Diagnosis never grants: each of these still refuses, and the registered daemon still opens.
+  expect(() => assertDatabaseTargetAllowed(path, registered)).not.toThrow();
+
+  // A process that is not a runtime role keeps the plain refusal, without a re-registration hint.
+  const cli = refusalOf(path, { ...options, argv: ["bun", "/tmp/x.ts", "status"] });
+  expect(cli).toContain("Refusing the real Ravi state");
+  expect(cli).not.toContain("pm2 delete");
+});
+
+it("names a missing pm2 binary as such instead of a failed registry", () => {
+  const missing = readPm2RegistryOutcome(() => ({
+    stdout: "",
+    status: null,
+    error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
+  })).outage;
+  expect(missing).toEqual({ attempts: 1, limitsMs: [PM2_JLIST_ATTEMPT_TIMEOUTS_MS[0]], reason: "missing" });
+  if (!missing) throw new Error("expected an outage");
+  const text = describePm2RegistryOutage(missing);
+  expect(text).toContain("The `pm2` command is not on this process's PATH");
+  expect(text).toContain("`pm2 delete ravi` then `ravi daemon start`");
+  expect(describePm2RegistryOutage({ ...missing, reason: "failed" })).toContain("failed or returned unusable output");
 });
 
 it.each([false, true])(

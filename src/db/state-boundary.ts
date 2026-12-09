@@ -143,7 +143,7 @@ const runPm2Jlist: Pm2JlistRunner = (timeoutMs) =>
 export interface Pm2RegistryOutage {
   attempts: number;
   limitsMs: number[];
-  reason: "timeout" | "failed";
+  reason: "timeout" | "failed" | "missing";
 }
 
 export interface Pm2RegistryOutcome {
@@ -174,7 +174,8 @@ export function readPm2RegistryOutcome(
     if (result.error || result.status !== 0) {
       const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
       // A missing pm2 binary will not appear on retry.
-      if (code === "ENOENT") return { processes: [], outage: { attempts, limitsMs: limits(attempts), reason } };
+      if (code === "ENOENT")
+        return { processes: [], outage: { attempts, limitsMs: limits(attempts), reason: "missing" } };
       reason = code === "ETIMEDOUT" ? "timeout" : "failed";
       continue;
     }
@@ -202,16 +203,31 @@ export function readPm2Registry(
 /** Set by the last real registry query of `runtimeRole`; read by the refusal message. */
 let lastRegistryOutage: Pm2RegistryOutage | null = null;
 
+/** Set when the PM2 manager was not this process's parent before any `pm2 jlist` attempt. */
+let lastParentRejected = false;
+
 function readRegisteredProcesses(): RegisteredRuntimeProcess[] {
   // Query the process manager, not inherited pm_id/name environment variables.
   // Bounded and read-only; stdout contains env secrets, so it never gets logged.
-  const outcome = readPm2RegistryOutcome(runPm2Jlist, hasPm2Parent);
+  let attempted = false;
+  lastParentRejected = false;
+  const outcome = readPm2RegistryOutcome(runPm2Jlist, () => {
+    const parent = hasPm2Parent();
+    if (!parent && !attempted) lastParentRejected = true;
+    attempted = true;
+    return parent;
+  });
   lastRegistryOutage = outcome.outage;
   return outcome.processes;
 }
 
 /** The refusal's reason when PM2 itself did not answer, so the log names the real cause. */
 export function describePm2RegistryOutage(outage: Pm2RegistryOutage): string {
+  if (outage.reason === "missing")
+    return (
+      `The \`pm2\` command is not on this process's PATH (${process.env.PATH ?? "(unset)"}), so this process's PM2 registration could not be checked. ` +
+      "A PM2 restored at boot keeps the PATH of the start it saved: make `pm2` reachable from that PATH (or re-register the daemon from a shell where `pm2` and `bun` resolve: `pm2 delete ravi` then `ravi daemon start`), then `pm2 save`. "
+    );
   const what = outage.reason === "timeout" ? "did not answer" : "failed or returned unusable output";
   return (
     `PM2 ${what} on \`pm2 jlist\` (${outage.attempts} attempt(s), limits ${outage.limitsMs.map((ms) => `${ms / 1000} s`).join(" + ")}), ` +
@@ -235,14 +251,51 @@ const packageRoot = installedPackageRoot(modulePath);
 let verifiedRuntime: { pid: number; role: RuntimeRole } | undefined;
 type RuntimeRole = "daemon" | "channels";
 
+/**
+ * Why a process started as `daemon run` or `channels run` was not accepted as that runtime.
+ * Set by `runtimeRole` and read by the refusal message, so an operator whose daemon is
+ * refused sees which identity check failed and how to re-register it. Never grants access.
+ */
+let lastRuntimeRefusal: string | null = null;
+
+function runtimeInvocation(argv: string[]): RuntimeRole | null {
+  const role = argv[2];
+  return (role === "daemon" || role === "channels") && argv[3] === "run" ? role : null;
+}
+
+function shortArg(arg: string): string {
+  return arg.length > 120 ? `${arg.slice(0, 120)}…` : arg;
+}
+
+function describeRegistration(entry: RegisteredRuntimeProcess): string {
+  // Only the launch shape, never pm2_env as a whole: the rest of it carries the process environment.
+  const execPath = entry.pm2_env?.pm_exec_path ?? "(none)";
+  const args = (entry.pm2_env?.args ?? []).slice(0, 6).map(shortArg);
+  return `executable ${JSON.stringify(execPath)} with arguments ${JSON.stringify(args)}`;
+}
+
+const RE_REGISTER_HINT =
+  "Re-register it the supported way, which writes the launch PM2 must have: `pm2 delete ravi` then `ravi daemon start` (for the channel runner: `pm2 delete ravi-channels` then `ravi channels start`). " +
+  "A PM2 entry created by hand, or by a release older than this boundary, does not pass. ";
+
 /** Process role requires installed code AND the current PID registered by PM2. */
 function runtimeRole(options: DatabaseBoundaryOptions): RuntimeRole | null {
   lastRegistryOutage = null;
+  lastRuntimeRefusal = null;
   const env = options.env ?? process.env;
   const argv = options.argv ?? process.argv;
+  const invoked = runtimeInvocation(argv);
+  const refuse = (reason: string): null => {
+    // Only a process launched as a runtime role gets the reason; anything else keeps the plain refusal.
+    if (invoked) lastRuntimeRefusal = reason;
+    return null;
+  };
   if (env.NODE_ENV === "test" || argv.some((arg) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(arg))) return null;
   const root = options.modulePath ? installedPackageRoot(options.modulePath) : packageRoot;
-  if (!root) return null;
+  if (!root)
+    return refuse(
+      "This code does not run from an installed ravi.bot package (a source checkout, worktree or build has `src` or `.git` beside it). ",
+    );
   const bundle = canonicalStatePath(join(root, "dist", "bundle", "index.js"));
   const role = argv[2];
   if (
@@ -252,13 +305,19 @@ function runtimeRole(options: DatabaseBoundaryOptions): RuntimeRole | null {
     (role !== "daemon" && role !== "channels") ||
     argv[3] !== "run"
   )
-    return null;
+    return refuse(
+      `This ${role} process was not started as \`<bun> ${bundle} ${role} run\`: it runs ${JSON.stringify(argv.slice(1, 6).map(shortArg))}. ` +
+        "PM2 must launch the installed bundle itself, not a wrapper script or PM2's own Bun container. " +
+        RE_REGISTER_HINT,
+    );
   const pid = options.pid ?? process.pid;
   const injectable =
     options.registeredProcesses !== undefined || options.pid !== undefined || options.modulePath !== undefined;
   if (!injectable && verifiedRuntime?.pid === pid && verifiedRuntime.role === role) return role;
-  const match = (options.registeredProcesses ?? readRegisteredProcesses)().some((entry) => {
-    if (entry.pid !== pid || entry.name !== (role === "daemon" ? "ravi" : "ravi-channels")) return false;
+  const registered = (options.registeredProcesses ?? readRegisteredProcesses)();
+  const name = role === "daemon" ? "ravi" : "ravi-channels";
+  const match = registered.some((entry) => {
+    if (entry.pid !== pid || entry.name !== name) return false;
     const execPath = entry.pm2_env?.pm_exec_path;
     const args = entry.pm2_env?.args ?? [];
     if (!execPath) return false;
@@ -275,7 +334,28 @@ function runtimeRole(options: DatabaseBoundaryOptions): RuntimeRole | null {
     );
   });
   if (match && !injectable) verifiedRuntime = { pid, role };
-  return match ? role : null;
+  if (match) return role;
+  if (!options.registeredProcesses && lastParentRejected)
+    return refuse(
+      `This ${role} process is not a direct child of the PM2 manager (its parent PID ${process.ppid} is not PM2's God daemon for ${process.env.PM2_HOME || join(homedir(), ".pm2")}), so its registration cannot be trusted. ` +
+        "Something between PM2 and Bun (a shell or wrapper that does not `exec`) keeps it from being PM2's child. " +
+        RE_REGISTER_HINT,
+    );
+  if (lastRegistryOutage) return null;
+  const same = registered.find((entry) => entry.pid === pid && entry.name === name);
+  if (same)
+    return refuse(
+      `PM2 registers this process (PID ${pid}, name "${name}") with ${describeRegistration(same)}, not with the installed bundle ${JSON.stringify(bundle)} and arguments [${role === "daemon" ? '"daemon","run"' : '<bundle>,"channels","run"'}]. ` +
+        RE_REGISTER_HINT,
+    );
+  const named = registered.filter((entry) => entry.name === name).map((entry) => entry.pid);
+  return refuse(
+    named.length > 0
+      ? `PM2 lists "${name}" with PID ${named.join(", ")}, not this process (PID ${pid}). Another copy may be running, or this one was not started by PM2. ` +
+          RE_REGISTER_HINT
+      : `PM2 does not list a process named "${name}" (${registered.length} process(es) registered). ` +
+          RE_REGISTER_HINT,
+  );
 }
 
 const RUNTIME_INVOCATION_ENV = [
@@ -424,9 +504,11 @@ export function assertDatabaseTargetAllowed(path: string, options: DatabaseBound
   if (runtimeRole(options)) return;
   if (isInstalledOperatorCli(options)) return;
   const outage = lastRegistryOutage;
+  const refusal = lastRuntimeRefusal;
   lastRegistryOutage = null;
+  lastRuntimeRefusal = null;
   throw new StateDatabaseError(
-    `Refusing the real Ravi state database: ${target}. ${outage ? describePm2RegistryOutage(outage) : ""}Only the installed Ravi runtime may open it: the daemon registered in PM2, which prepares its schema, and the installed ravi CLI in the operator's terminal. ` +
+    `Refusing the real Ravi state database: ${target}. ${outage ? describePm2RegistryOutage(outage) : (refusal ?? "")}Only the installed Ravi runtime may open it: the daemon registered in PM2, which prepares its schema, and the installed ravi CLI in the operator's terminal. ` +
       'A source checkout, worktree, build or test must pass an isolated state directory on that command: RAVI_STATE_DIR="$(mktemp -d)" bun <command>. ' +
       "Selecting the real directory explicitly does not authorize a worktree or test. A process that carries a runtime context uses the installed daemon gateway. No launcher setting or confirmation variable is required.",
   );
