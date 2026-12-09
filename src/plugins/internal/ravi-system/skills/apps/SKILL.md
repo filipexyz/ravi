@@ -439,9 +439,8 @@ e chamado por outros, avise-os antes: passam a ser recusados ate declarar
 - Operations executam `builtin` (handlers internos do registry: help, show,
   check), `cli` (o CLI real, sem shell) ou `script` (JavaScript do pacote no
   sandbox QuickJS, sem disco, rede, ambiente ou processos, com `handoff`
-  opcional para um comando `ravi`; spec `apps/router`, "Script Operations").
-  Streaming e interatividade continuam sendo comportamento do CLI/launcher,
-  nao tipos de executor.
+  opcional para um comando `ravi`). Streaming e interatividade continuam
+  sendo comportamento do CLI/launcher, nao tipos de executor.
 - Operations com caminho pontuado podem ser chamadas em CLI como tokens separados quando declaradas. Exemplo: `app.test.a` pode ser invocado como `ravi app test a`.
 - Nao raspe stdout quando houver JSON.
 - Nao execute health checks durante discovery.
