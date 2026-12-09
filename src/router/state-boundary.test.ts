@@ -191,6 +191,17 @@ it("a refused daemon or channel runner is told which identity check failed and h
   expect(wrapped).toContain("/usr/local/bin/ravi");
   expect(wrapped).toContain(reRegister);
 
+  // An entry written by a release before the /bin/sh launcher: its interpreter is the package's
+  // `ravi-pm2-stdin` wrapper, whose path contains "bun", so PM2 runs its own Bun container
+  // (`bun <pm2>/lib/ProcessContainerForkBun.js daemon run`). The registry looks right; argv does not.
+  const container = refusalOf(path, {
+    ...registered,
+    argv: ["/usr/local/bin/bun", "/usr/lib/node_modules/pm2/lib/ProcessContainerForkBun.js", "daemon", "run"],
+  });
+  expect(container).toContain("PM2 started this daemon process through its own Bun container");
+  expect(container).toContain("ravi-pm2-stdin");
+  expect(container).toContain(reRegister);
+
   // Registered under this PID and name, but with another executable or arguments (a hand-made entry).
   const handMade = refusalOf(path, {
     ...registered,

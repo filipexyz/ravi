@@ -306,7 +306,11 @@ function runtimeRole(options: DatabaseBoundaryOptions): RuntimeRole | null {
     argv[3] !== "run"
   )
     return refuse(
-      `This ${role} process was not started as \`<bun> ${bundle} ${role} run\`: it runs ${JSON.stringify(argv.slice(1, 6).map(shortArg))}. ` +
+      (argv[1] && basename(argv[1]) === "ProcessContainerForkBun.js"
+        ? `PM2 started this ${role} process through its own Bun container (${JSON.stringify(shortArg(argv[1]))}), not as \`<bun> ${bundle} ${role} run\`. ` +
+          "PM2 does that when the registered interpreter's path contains \"bun\", as in the `ravi-pm2-stdin` wrapper inside the package that releases before this boundary's launcher registered. " +
+          "That registration predates this release: "
+        : `This ${role} process was not started as \`<bun> ${bundle} ${role} run\`: it runs ${JSON.stringify(argv.slice(1, 6).map(shortArg))}. `) +
         "PM2 must launch the installed bundle itself, not a wrapper script or PM2's own Bun container. " +
         RE_REGISTER_HINT,
     );

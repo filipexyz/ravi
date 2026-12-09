@@ -87,7 +87,9 @@ applies_to:
 - A process launched as a runtime role (`daemon run` / `channels run`) that
   the guard refuses MUST be told which identity check failed: code not from
   an installed package; launch argv that is not `<bun> <installed bundle>
-  <role> run` (a wrapper script or PM2's own Bun container); not a direct
+  <role> run` (a wrapper script, or PM2's own Bun container, which PM2 uses
+  when the registered interpreter path contains "bun", as the `ravi-pm2-stdin`
+  wrapper registered by releases before the `/bin/sh` launcher); not a direct
   child of the PM2 manager; registered under its PID and name with another
   executable or arguments (printing only `pm_exec_path` and `args`, never the
   rest of `pm2_env`); or not listed / listed under another PID. The message
