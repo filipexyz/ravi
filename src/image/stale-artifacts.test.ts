@@ -114,6 +114,23 @@ describe("stale image artifacts", () => {
     expect(getArtifact(artifact.id)?.status).toBe("completed");
   });
 
+  it("does not close an artifact a worker moved to running between the listing and the write", async () => {
+    const artifact = imageArtifact("pending");
+    let moved = false;
+    const reaped = await reapStaleImageArtifacts({
+      now: () => {
+        // The first deadline check runs after the listing: this is the worker starting at the last second.
+        if (!moved) {
+          moved = true;
+          updateArtifact(artifact.id, { status: "running" });
+        }
+        return artifact.updatedAt + IMAGE_PENDING_DEADLINE_MS + 1;
+      },
+    });
+    expect(reaped).toHaveLength(0);
+    expect(getArtifact(artifact.id)?.status).toBe("running");
+  });
+
   it("still closes the artifact when the notification fails, and records why", async () => {
     const artifact = imageArtifact("pending");
     const reaped = await reapStaleImageArtifacts({
