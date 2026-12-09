@@ -106,6 +106,9 @@ describe("fence adoption waypoint", () => {
       const message = (refusal as Error).message;
       expect((refusal as UpdateWaypointRequiredError).code).toBe(UPDATE_WAYPOINT_REQUIRED);
       expect(message).toContain("Nothing was stopped");
+      // 3.261113.2 appears only as the oldest accepted state, never as the release to install.
+      expect(message).toContain("only once Ravi 3.261113.3 prepared it");
+      expect(message).not.toContain("ravi update --version 3.261113.2");
       expect(message).toContain(`ravi update --version 3.261113.3`);
       expect(message).toContain("ravi update --next");
       expect(message).toContain("installed package is already Ravi 3.261119.9");

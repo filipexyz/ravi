@@ -198,6 +198,9 @@ describe("transparent thread fence adoption at daemon entry", () => {
     await expect(adoptThreadFenceAtBoot(f.host)).rejects.toThrow("unknown outcome blocks the upgrade: outbox:7f3a");
     expect(() => assertRuntimeMaintenanceInactive(f.stateDir)).not.toThrow();
     expect(readUpgradeFailure(f.stateDir)?.failure).toContain("outbox:7f3a");
+    // The way back is the waypoint that starts under its own boundary, never 3.261113.2 (it crash-loops).
+    expect(readUpgradeFailure(f.stateDir)?.failure).toContain("reinstall 3.261113.3 to go back");
+    expect(readUpgradeFailure(f.stateDir)?.failure).not.toContain("3.261113.2");
     untouched(f.databasePath);
     expect(f.stops).toEqual(["ravi-channels"]);
     // The refusal keeps the intent: the runner the refused attempt stopped is not forgotten.

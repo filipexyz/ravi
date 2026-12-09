@@ -96,8 +96,8 @@ export class UpdateWaypointRequiredError extends Error {
     super(
       `${UPDATE_WAYPOINT_REQUIRED}: this state was last prepared by ` +
         `${preparedRelease ? `Ravi ${preparedRelease}` : `a Ravi release older than ${FENCE_ADOPTION_MINIMUM_RELEASE}`}, ` +
-        `and Ravi ${targetVersion} adopts a state written before the thread fence only from ` +
-        `${FENCE_ADOPTION_MINIMUM_RELEASE}. Nothing was stopped: the running daemon keeps serving, but the ` +
+        `and Ravi ${targetVersion} adopts a state written before the thread fence only once Ravi ` +
+        `${FENCE_ADOPTION_WAYPOINT_RELEASE} prepared it. Nothing was stopped: the running daemon keeps serving, but the ` +
         `${sourceCheckout ? "checkout" : "installed package"} is already Ravi ${targetVersion}, and a restart ` +
         `before the waypoint would start it on this state. ` +
         (runningReleaseUnknown
@@ -130,7 +130,7 @@ export function requiredFenceAdoptionWaypoint(input: {
   return FENCE_ADOPTION_WAYPOINT_RELEASE;
 }
 
-/** Throws before any stop when a pre-fence state needs the 3.261113.2 waypoint first. */
+/** Throws before any stop when a pre-fence state needs the waypoint (FENCE_ADOPTION_WAYPOINT_RELEASE) first. */
 export function assertFenceAdoptionWaypoint(input: {
   readiness: "ready" | "adopt-on-start";
   preparedRelease: string | null;

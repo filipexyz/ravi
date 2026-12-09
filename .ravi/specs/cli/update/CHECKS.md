@@ -91,7 +91,8 @@
   - the release that last prepared the state, read from its readiness markers,
     and null without a database or markers;
   - the waypoint refusal for a pre-fence state from a release older than
-    3.261113.2 or without markers, with the exact commands, and no refusal for
+    3.261113.2 or without markers, with the exact commands of the waypoint
+    3.261113.3, and no refusal for
     a fenced state or one prepared by the waypoint or later, and checkout steps
     instead of `--version` for a source checkout (quoted path, `fetch --tags`,
     `daemon restart -m`);

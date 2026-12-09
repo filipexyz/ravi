@@ -165,8 +165,8 @@ CLI that run installed.
     that far (and that it may have run, when the hop stopped while starting). The daemon counts only at schema
     phase `ready` (the same process, for the whole window) before the runner
     starts;
-  - count the waypoint once the state shows its readiness markers (3.261113.2
-    or later) and the last boot record of `ravi` and `ravi-channels` was
+  - count the waypoint once the state shows its readiness markers (of the
+    waypoint or later) and the last boot record of `ravi` and `ravi-channels` was
     written by the waypoint with its bundle, and both held for the stability
     window;
   - install the target again and update from the waypoint to the target, as
@@ -186,12 +186,12 @@ CLI that run installed.
   the package directory may hold no runnable bundle.
 - Otherwise (a source checkout, no rollback, or a running release not older
   than the waypoint), before it stops anything, the supervisor MUST refuse with
-  `UPDATE_WAYPOINT_REQUIRED`. The refusal MUST name the exact commands: `ravi update --version 3.261113.2`,
+  `UPDATE_WAYPOINT_REQUIRED`. The refusal MUST name the exact commands: `ravi update --version 3.261113.3`,
   `ravi daemon status`, then `ravi update --next`. A source checkout does not
   accept `--version`, so there the refusal MUST give the checkout steps
   instead, as commands that run as written, the path in POSIX single quotes:
   `git -C '<checkout>' fetch --tags`,
-  `git -C '<checkout>' switch --detach v3.261113.2`, build, then
+  `git -C '<checkout>' switch --detach v3.261113.3`, build, then
   `ravi daemon restart -m "waypoint"` and `ravi channels restart`. It MUST say that the installed package (or the checkout) is
   already the target release, because a restart before the waypoint would
   start it on that state.
