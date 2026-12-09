@@ -10,7 +10,7 @@ import { GoogleGenAI } from "@google/genai";
 import OpenAI, { toFile } from "openai";
 import { extname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("image");
@@ -396,8 +396,22 @@ async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): 
   return results;
 }
 
+/**
+ * The output folder must exist BEFORE the provider is called: the provider bills the image when it is generated, so a
+ * write that fails afterwards (the folder was never created) loses an image that was already paid for.
+ */
+export function ensureImageOutputDir(outputDir: string): void {
+  try {
+    mkdirSync(outputDir, { recursive: true });
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot create the image output folder ${outputDir}: ${cause}. No image was requested.`);
+  }
+}
+
 export async function generateImage(prompt: string, opts: GenerateImageOptions = {}): Promise<GeneratedImage[]> {
   const resolved = resolveImageOptions(opts);
+  ensureImageOutputDir(resolved.outputDir);
   if (resolved.provider === "openai") {
     return generateOpenAIImage(prompt, resolved);
   }

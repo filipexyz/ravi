@@ -88,6 +88,7 @@ import { startLibraryPinRunner, stopLibraryPinRunner } from "./library/pin-runne
 import { startAppStoreRunner, stopAppStoreRunner } from "./apps/store/runner.js";
 import { startLibraryRequestRunner, stopLibraryRequestRunner } from "./library/request-runner.js";
 import { UpdateOutcomeReporter } from "./update-from-turn.js";
+import { startImageArtifactReaper } from "./image/stale-artifacts.js";
 import { startMcpCallFollower, stopMcpCallFollower } from "./mcp/call-follower.js";
 import { getMcpGateway, startMcpGateway, stopMcpGateway } from "./mcp/gateway.js";
 import { scheduleNativeMcpStartupWarning } from "./mcp/native-startup-warning.js";
@@ -286,6 +287,7 @@ let bot: RaviBot | null = null;
 let gateway: ReturnType<typeof createGateway> | null = null;
 let handoffPullRequestListener: { stop(): Promise<void> } | null = null;
 let updateOutcomeReporter: UpdateOutcomeReporter | null = null;
+let stopImageArtifactReaper: (() => void) | null = null;
 let sessionAdapterBus: ReturnType<typeof createSessionAdapterBus> | null = null;
 let shuttingDown = false;
 let omniConsumer: OmniConsumer | null = null;
@@ -370,6 +372,7 @@ async function shutdown(signal: string, exitCode = 0) {
       { name: "app-store", stop: stopAppStoreRunner },
       { name: "library-request", stop: stopLibraryRequestRunner },
       { name: "update-outcome", stop: () => updateOutcomeReporter?.stop() },
+      { name: "image-artifact-reaper", stop: () => stopImageArtifactReaper?.() },
       { name: "mcp-call-follower", stop: () => stopMcpCallFollower(getMcpGateway()) },
       { name: "mcp-gateway", stop: stopMcpGateway },
       { name: "cloud-task", stop: stopCloudTaskWatcher },
@@ -818,6 +821,18 @@ export async function startDaemon() {
   });
   updateOutcomeReporter.start();
   log.info("Update outcome reporter started");
+
+  // An image whose background worker died never reaches a final state on its own: close it as failed and tell the
+  // session that asked for it (the same path the worker uses when it fails).
+  stopImageArtifactReaper = startImageArtifactReaper({
+    notifyOwner: (target, message, artifact) =>
+      publishSessionPrompt(target, {
+        prompt: `[System] Inform: Artifact ${artifact.id} failed: ${message}`,
+        deliveryBarrier: "after_response",
+        deliveryBarrierSource: "default",
+      }),
+  });
+  log.info("Image artifact reaper started");
 
   // Registered MCP servers: one connection per server, opened on first use; stdio servers run as children.
   const mcpGateway = await startMcpGateway();
