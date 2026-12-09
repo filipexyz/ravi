@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { classifyImageProviderError, ImageProviderError, withImageProviderErrors } from "./errors.js";
+import {
+  classifyImageProviderError,
+  describeImageFailure,
+  ImageProviderError,
+  withImageProviderErrors,
+} from "./errors.js";
 
 // Texts are the ones the provider returned for real failed image artifacts
 // (prompts, ids and paths removed). Tokens are assembled at run time.
@@ -149,5 +154,25 @@ describe("withImageProviderErrors", () => {
 
   test("returns the value when the call succeeds", async () => {
     expect(await withImageProviderErrors("openai", async () => 42)).toBe(42);
+  });
+});
+
+describe("describeImageFailure", () => {
+  test("a typed failure gives the artifact a summary, typed details and a notice with the agent facts", () => {
+    const failure = describeImageFailure(kind("openai", openaiHardLimit));
+    expect(failure.details).toEqual({ kind: "billing", retryable: false, mayHaveRun: false, status: 400 });
+    expect(failure.summary).toContain("(billing)");
+    expect(failure.ownerNotice).toContain("Não consegui gerar a imagem");
+    expect(failure.ownerNotice).toContain("[agente:");
+    expect(failure.ownerNotice).toContain("repetir: não");
+  });
+
+  test("an untyped failure keeps its text but loses any secret, and has no typed details", () => {
+    const secret = ["sk", "proj", "FIXTUREKEY1234567890abcdef"].join("-");
+    const failure = describeImageFailure(new Error(`custom failure with ${secret}`));
+    expect(failure.details).toBeUndefined();
+    expect(failure.message).not.toContain("FIXTUREKEY1234567890abcdef");
+    expect(failure.summary.startsWith("Image generation failed:")).toBe(true);
+    expect(failure.ownerNotice).not.toContain("FIXTUREKEY1234567890abcdef");
   });
 });

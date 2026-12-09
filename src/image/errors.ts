@@ -10,7 +10,8 @@
  * `undefined` for them.
  */
 
-import { redactDiagnosticText } from "../utils/error-diagnostic.js";
+import { errorDiagnostic, redactDiagnosticText } from "../utils/error-diagnostic.js";
+import { logger } from "../utils/logger.js";
 import type { ImageProvider } from "./generator.js";
 
 export type ImageErrorKind =
@@ -21,6 +22,8 @@ export type ImageErrorKind =
   | "invalid_input"
   | "auth"
   | "unavailable";
+
+const log = logger.child("image");
 
 const PROVIDER_LABEL: Record<ImageProvider, string> = { openai: "OpenAI", gemini: "Gemini" };
 const MAX_PROVIDER_TEXT = 300;
@@ -159,7 +162,9 @@ function parseJsonBody(text: string): Record<string, unknown> | undefined {
   if (!trimmed.startsWith("{")) return undefined;
   try {
     return asRecord(JSON.parse(trimmed));
-  } catch {
+  } catch (parseError) {
+    // The body is free text that merely starts with "{": classify from the text itself.
+    log.debug("Provider error body is not JSON", { error: errorDiagnostic(parseError) });
     return undefined;
   }
 }
@@ -268,4 +273,35 @@ export async function withImageProviderErrors<T>(provider: ImageProvider, call: 
   } catch (error) {
     throw classifyImageProviderError(provider, error) ?? error;
   }
+}
+
+/** What the image command stores and sends when a generation fails. */
+export interface ImageFailureDescription {
+  /** Redacted technical message: safe for artifact metadata, events and logs. */
+  message: string;
+  /** Short line stored on the artifact. */
+  summary: string;
+  /** Text sent to the owner session: a sentence for the person plus facts for the agent. */
+  ownerNotice: string;
+  /** Typed facts, present only for classified provider failures. */
+  details?: { kind: string; retryable: boolean; mayHaveRun: boolean; status?: number; retryAfterSeconds?: number };
+}
+
+export function describeImageFailure(error: unknown): ImageFailureDescription {
+  if (error instanceof ImageProviderError) {
+    return {
+      message: error.message,
+      summary: `Image generation failed (${error.kind}): ${error.ownerMessage}`,
+      ownerNotice: `${error.ownerMessage} [agente: ${error.agentSummary()}]`,
+      details: {
+        kind: error.kind,
+        retryable: error.retryable,
+        mayHaveRun: error.mayHaveRun,
+        ...(error.status !== undefined ? { status: error.status } : {}),
+        ...(error.retryAfterSeconds !== undefined ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+      },
+    };
+  }
+  const message = redactDiagnosticText(error instanceof Error ? error.message : String(error));
+  return { message, summary: `Image generation failed: ${message}`, ownerNotice: message };
 }
