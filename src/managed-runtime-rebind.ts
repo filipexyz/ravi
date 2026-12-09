@@ -77,7 +77,7 @@ const MANAGED_RUNTIME_REBIND_ENV = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
 /**
  * How long the CLI that started the supervisor waits for it, in ms. A CLI that
  * predates the stability window sets nothing, and its wait is short: 30 s up to
- * 3.261113.2 (the waypoint release), 90 s from 3.261113.3. Such a CLI gets no
+ * 3.261113.2, 90 s from 3.261113.3. Such a CLI gets no
  * window (`supervisorStabilityPlan`).
  */
 export const MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV = "RAVI_UPDATE_SUPERVISOR_BUDGET_MS";
@@ -232,7 +232,7 @@ export type SupervisorStabilityPlan = Pick<
  * The stability window a supervisor may run, from the wait the CLI that started it declared
  * (`RAVI_UPDATE_SUPERVISOR_BUDGET_MS`). A declared wait gets the window, ending `SUPERVISOR_EXIT_MARGIN_MS` before
  * that wait runs out. No declaration means a CLI that predates the window, whose wait can be as short as 30 s
- * (3.261113.2, the waypoint release): it gets no window, so the supervisor answers as before this change and a
+ * (up to 3.261113.2): it gets no window, so the supervisor answers as before this change and a
  * converged update is never reported as a failure.
  */
 export function supervisorStabilityPlan(

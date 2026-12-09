@@ -16,6 +16,13 @@ import { shellQuote } from "./update-snapshot.js";
 
 /** The oldest release whose pre-fence state a fence-adopting release accepts. */
 export const FENCE_ADOPTION_MINIMUM_RELEASE = "3.261113.2";
+/**
+ * The release a pre-fence state goes through (the waypoint). Not 3.261113.2: that release registers its daemon in
+ * PM2 through a launcher whose path contains "bun", so PM2 runs it inside its own Bun container and the state boundary
+ * of the same release refuses that process (REAL_STATE_ACCESS_REFUSED, a crash loop). 3.261113.3 registers through
+ * `/bin/sh`, prepares the state the same way and writes the same boot records.
+ */
+export const FENCE_ADOPTION_WAYPOINT_RELEASE = "3.261113.3";
 export const UPDATE_WAYPOINT_REQUIRED = "UPDATE_WAYPOINT_REQUIRED";
 
 /** Numeric comparison of Ravi release versions (`3.261113.2`); a prerelease suffix is ignored. */
@@ -78,19 +85,20 @@ export class UpdateWaypointRequiredError extends Error {
     const checkout = sourceCheckout ? shellQuote(sourceCheckout) : "";
     const steps = sourceCheckout
       ? `From a terminal, run \`git -C ${checkout} fetch --tags\` and ` +
-        `\`git -C ${checkout} switch --detach v${FENCE_ADOPTION_MINIMUM_RELEASE}\`, ` +
+        `\`git -C ${checkout} switch --detach v${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, ` +
         "`bun install` and `bun run build` in that checkout, then " +
         '`ravi daemon restart -m "waypoint"` and `ravi channels restart`; ' +
         "confirm both processes are online on it with `ravi daemon status`, then run `ravi update --next`."
-      : `From a terminal, run \`ravi update --version ${FENCE_ADOPTION_MINIMUM_RELEASE}\` now, confirm both ` +
+      : `From a terminal, run \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\` now, confirm both ` +
         "processes are online on it with `ravi daemon status`, then run `ravi update --next`. If that last " +
         "command says the runtime did not converge, run `ravi daemon status` and wait for the daemon to be ready " +
         "before you restart anything: the daemon adopts the state when it starts.";
     super(
       `${UPDATE_WAYPOINT_REQUIRED}: this state was last prepared by ` +
         `${preparedRelease ? `Ravi ${preparedRelease}` : `a Ravi release older than ${FENCE_ADOPTION_MINIMUM_RELEASE}`}, ` +
-        `and Ravi ${targetVersion} adopts a state written before the thread fence only from ` +
-        `${FENCE_ADOPTION_MINIMUM_RELEASE}. Nothing was stopped: the running daemon keeps serving, but the ` +
+        `and Ravi ${targetVersion} adopts a state written before the thread fence only once Ravi ` +
+        `${FENCE_ADOPTION_MINIMUM_RELEASE} or later prepared it; this state goes through Ravi ` +
+        `${FENCE_ADOPTION_WAYPOINT_RELEASE}. Nothing was stopped: the running daemon keeps serving, but the ` +
         `${sourceCheckout ? "checkout" : "installed package"} is already Ravi ${targetVersion}, and a restart ` +
         `before the waypoint would start it on this state. ` +
         (runningReleaseUnknown
@@ -111,7 +119,7 @@ export class UpdateWaypointRequiredError extends Error {
 /**
  * The release a pre-fence state must go through before the target can adopt it, or null: a state written before
  * the thread fence (`adopt-on-start`) that a release older than 3.261113.2 last prepared, or that has no readiness
- * markers, needs 3.261113.2 first.
+ * markers, needs the waypoint first (FENCE_ADOPTION_WAYPOINT_RELEASE).
  */
 export function requiredFenceAdoptionWaypoint(input: {
   readiness: "ready" | "adopt-on-start";
@@ -120,10 +128,10 @@ export function requiredFenceAdoptionWaypoint(input: {
   if (input.readiness !== "adopt-on-start") return null;
   if (input.preparedRelease && compareRaviVersions(input.preparedRelease, FENCE_ADOPTION_MINIMUM_RELEASE) >= 0)
     return null;
-  return FENCE_ADOPTION_MINIMUM_RELEASE;
+  return FENCE_ADOPTION_WAYPOINT_RELEASE;
 }
 
-/** Throws before any stop when a pre-fence state needs the 3.261113.2 waypoint first. */
+/** Throws before any stop when a pre-fence state needs the waypoint (FENCE_ADOPTION_WAYPOINT_RELEASE) first. */
 export function assertFenceAdoptionWaypoint(input: {
   readiness: "ready" | "adopt-on-start";
   preparedRelease: string | null;

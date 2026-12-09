@@ -91,8 +91,9 @@
   - the release that last prepared the state, read from its readiness markers,
     and null without a database or markers;
   - the waypoint refusal for a pre-fence state from a release older than
-    3.261113.2 or without markers, with the exact commands, and no refusal for
-    a fenced state or one prepared by the waypoint or later, and checkout steps
+    3.261113.2 or without markers, with the exact commands of the waypoint
+    3.261113.3, and no refusal for
+    a fenced state or one prepared by 3.261113.2 or later, and checkout steps
     instead of `--version` for a source checkout (quoted path, `fetch --tags`,
     `daemon restart -m`);
   - a supervisor that refuses such a state before any stop, records the
@@ -147,8 +148,8 @@
     records `rollback-failed` when the rollback itself throws, and refuses
     `UPDATE_SNAPSHOT_SPACE` before any PM2 mutation.
 - `bun test src/update-rollback.test.ts` MUST also prove the waypoint: the rule
-  (3.261113.2 only for a pre-fence state prepared by an older release or
-  none); the hop that installs it, starts both processes through its CLI with
+  (the waypoint 3.261113.3, never 3.261113.2, only for a pre-fence state
+  prepared by an older release than 3.261113.2 or none); the hop that installs it, starts both processes through its CLI with
   no runtime context, waits for the prepared state and reinstalls the target,
   stopping at the step that failed (an error inside a step included), waiting
   for the waypoint's daemon to be ready before the runner, and installing
