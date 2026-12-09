@@ -83,7 +83,8 @@ applies_to:
 - A refusal because PM2 did not answer (timeout, failure, unusable output)
   MUST say so, with the attempts and limits, instead of the generic "not
   registered" text. It carries no registry content. A missing `pm2` binary
-  on the process's PATH is named as that (reason `missing`), with the fix.
+  on the process's PATH is named as that (reason `missing`), with the fix,
+  without printing the PATH or any other environment value.
 - A process launched as a runtime role (`daemon run` / `channels run`) that
   the guard refuses MUST be told which identity check failed: code not from
   an installed package; launch argv that is not `<bun> <installed bundle>
@@ -95,8 +96,22 @@ applies_to:
   rest of `pm2_env`); or not listed / listed under another PID. The message
   MUST name the supported re-registration (`pm2 delete ravi` then `ravi
   daemon start`; for the runner `pm2 delete ravi-channels` then `ravi
-  channels start`). The reason is diagnosis only: it never grants access,
-  and any other process keeps the plain refusal.
+  channels start`) as a step for the operator's terminal, conditioned on the
+  process being the one PM2 should run. When the code knows only that PM2
+  did not start the process (its parent is not the PM2 manager, or PM2 lists
+  the name under another PID), the message MUST also say that a copy started
+  by hand needs nothing from PM2, and that `pm2 delete` is never run from an
+  agent session, a job or a hook. Two refusals keep no re-registration hint:
+  code outside an installed package (a checkout cannot become the daemon),
+  and a process running under `NODE_ENV=test` or a test file, which gets the
+  plain refusal. The message shows, from the PM2 registry, only
+  `pm_exec_path`, `args` (at most six, each cut at 120 characters) and the
+  PIDs of entries with the runtime's name; from the process, its `argv` (the
+  same cut) and its parent's PID. A value that is not a string is shown as
+  `(unreadable)`, and building the reason never changes the error: it is
+  always `REAL_STATE_ACCESS_REFUSED`. Launch arguments are treated as not
+  secret. The reason is diagnosis only: it never grants access, and any other
+  process keeps the plain refusal.
 - The restart supervisor, the upgrade restart and `ravi update`'s rebind (the
   daemon and then the channels runner) MUST wait at least the guard's worst
   case plus boot (`MANAGED_RUNTIME_READY_TIMEOUT_MS`: the PM2 bound, 20 s, a
