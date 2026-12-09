@@ -89,7 +89,11 @@ program.showSuggestionAfterError();
 // aliases and unknown commands) keeps the full command tree and suggestions.
 const argv = process.argv.slice(2);
 const contextRead = argv[0] === "context" && ["whoami", "check", "info"].includes(argv[1] ?? "");
-const commands = contextRead ? await import("./commands/context.js") : await import("./commands/index.js");
+// PM2 requires the CLI bundle synchronously; lazy loading must not introduce
+// top-level await in this entrypoint.
+const commands = contextRead
+  ? (require("./commands/context.js") as typeof import("./commands/context.js"))
+  : (require("./commands/index.js") as typeof import("./commands/index.js"));
 registerCommands(program, Object.values(commands) as Array<new () => object>);
 
 // Manual v2 contract, installed per migrated domain group: commander usage
