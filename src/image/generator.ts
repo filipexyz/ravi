@@ -12,6 +12,9 @@ import { extname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { readFileSync, writeFileSync } from "node:fs";
 import { logger } from "../utils/logger.js";
+import { resolveOpenAIImageSize } from "./options.js";
+
+export { resolveOpenAIImageSize };
 
 const log = logger.child("image");
 
@@ -36,17 +39,6 @@ const SOURCE_MIME: Record<string, string> = {
   ".webp": "image/webp",
   ".gif": "image/gif",
 };
-
-const OPENAI_DIRECT_SIZES = new Set([
-  "auto",
-  "1024x1024",
-  "1536x1024",
-  "1024x1536",
-  "1792x1024",
-  "1024x1792",
-  "256x256",
-  "512x512",
-]);
 
 export interface GeneratedImage {
   filePath: string;
@@ -161,31 +153,6 @@ function normalizeCompression(value?: number): number | undefined {
     throw new Error("Invalid image compression. Must be an integer between 0 and 100.");
   }
   return value;
-}
-
-export function resolveOpenAIImageSize(input?: { size?: string; aspect?: string }): string | undefined {
-  const rawSize = input?.size?.trim();
-  if (rawSize) {
-    if (OPENAI_DIRECT_SIZES.has(rawSize) || /^\d+x\d+$/.test(rawSize)) return rawSize;
-    if (!["1K", "2K", "4K"].includes(rawSize.toUpperCase())) {
-      throw new Error(`Invalid OpenAI image size: ${rawSize}`);
-    }
-  }
-
-  const aspect = input?.aspect?.trim();
-  if (!aspect && !rawSize) return undefined;
-
-  const scale = rawSize?.toUpperCase();
-  if (scale === "2K" || scale === "4K") {
-    // The Images API accepts provider-native pixel sizes. Keep the legacy size
-    // intent visible without fabricating unsupported high-res dimensions.
-    return "auto";
-  }
-
-  if (aspect === "1:1") return "1024x1024";
-  if (["9:16", "2:3", "3:4"].includes(aspect ?? "")) return "1024x1536";
-  if (["16:9", "21:9", "3:2", "4:3"].includes(aspect ?? "")) return "1536x1024";
-  return rawSize ? "1024x1024" : undefined;
 }
 
 export function resolveImageOptions(opts: GenerateImageOptions = {}): ResolvedImageOptions {

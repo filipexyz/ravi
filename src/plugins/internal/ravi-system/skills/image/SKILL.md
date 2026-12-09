@@ -88,24 +88,29 @@ ravi image atlas split /path/to/atlas.png \
 | Flag | Descrição |
 |---|---|
 | `--aspect <ratio>` | `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9` |
-| `--size <size>` | `1K`, `2K`, `4K` (default `1K`) |
+| `--size <size>` | `1K`, `2K`, `4K` ou `LxA` (ex.: `1536x1024`). No OpenAI, `2K`/`4K` viram `auto` e a proporção é aproximada pro tamanho nativo mais próximo (o retorno avisa em `warnings`) |
 | `--source <path>` | Imagem de referência pra edição (PNG/JPEG/WebP/GIF) |
 | `--caption "<texto>"` | Caption ao enviar (default = prompt) |
-| `--quality <level>` | `low`, `medium`, `high`, `auto` (default `auto`) |
-| `--format <fmt>` | `png`, `jpeg`, `webp` |
-| `--background <mode>` | `transparent`, `opaque`, `auto` |
+| `--quality <level>` | `low`, `medium`, `high`, `auto`. Sem a flag, o padrão segue o `--mode`: `low` no `fast` (padrão) e `high` no `quality`. O Gemini ignora |
+| `--mode <fast\|quality>` | `fast` (padrão): modelo Gemini flash e, no OpenAI, qualidade `low`. `quality`: modelo Gemini pro e, no OpenAI, qualidade `high`. Um `--quality` explícito vale mais que o `--mode` |
+| `--format <fmt>` | `png`, `jpeg`, `webp` (só OpenAI) |
+| `--background <mode>` | `transparent`, `opaque`, `auto` (só OpenAI) |
 
 ### Quality lever
-- Comece com `--quality low` quando latência importa (ad iteration, mockup rápido)
+- **Sem `--quality`, a imagem sai em `low`** (o `--mode` padrão é `fast`). Passe `--quality auto` (ou `medium`/`high`) sempre que o resultado importar; o retorno traz um aviso em `warnings` quando a qualidade caiu pro padrão
+- Use `--quality low` quando latência importa (ad iteration, mockup rápido)
 - Use `medium` ou `high` pra texto pequeno, infográfico denso, retrato close-up, identidade
 - `auto` é seguro pra maioria dos casos
+
+### Avisos (`warnings`)
+O retorno de `generate` traz `warnings` (lista de frases) quando o provider não atende o pedido exatamente: qualidade que caiu pro padrão `low`, `2K`/`4K` enviado como `auto`, proporção aproximada pra um tamanho nativo, opção ignorada pelo Gemini (`--quality`, `--format`, `--background`, `--compression`) e modelo padrão de outro provider que foi descartado. Leia os avisos antes de entregar a imagem.
 
 ## Opções avançadas (raras)
 
 | Flag | Quando usar |
 |---|---|
 | `--provider gemini` | Forçar Gemini em vez de OpenAI |
-| `--model <model>` | Override do modelo do provider |
+| `--model <model>` | Override do modelo do provider (passa como foi dado). Um modelo *padrão* (instância, agent ou setting) só vale pro provider a que pertence: `gpt-image-*` e `dall-e-*` pro OpenAI, `gemini-*` e `imagen-*` pro Gemini; um padrão do outro provider é descartado com aviso |
 | `--sync` | **Só** quando o script local precisa do path do arquivo |
 | `--send` | Forçar envio quando contexto não tem chat origem |
 | `--execute` | Confirmar entrega por auto-send ou `--send`; desnecessário sem entrega |
@@ -185,7 +190,7 @@ ravi instances set main defaults '{"image_provider":"openai","image_model":"gpt-
 Global:
 ```bash
 ravi settings set image.provider openai
-ravi settings set image.model gpt-image-2
+ravi settings set image.model gpt-image-2   # vale só quando o provider é openai; com --provider gemini é descartado (aviso em warnings)
 ```
 
 ## Inspecionar artifacts (debug)

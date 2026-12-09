@@ -27,6 +27,7 @@ import {
 import { sanitizeAtlasCellName, splitImageAtlas, type AtlasSplitFit, type AtlasSplitMode } from "../../image/atlas.js";
 import { resolveMediaSendTarget, sendMediaWithOmniCli, type MediaSendTargetInput } from "../media-send.js";
 import { imageAtlasSplitReturnSchema, imageGenerateReturnSchema } from "./operational-return-schemas.js";
+import { imageOptionWarnings, pickDefaultImageModel } from "../../image/options.js";
 
 function stringDefault(defaults: Record<string, unknown> | undefined, key: string): string | undefined {
   const value = defaults?.[key];
@@ -248,7 +249,11 @@ export class ImageCommands {
     provider?: string,
     @Option({ flags: "--model <model>", description: "Provider image model override" })
     model?: string,
-    @Option({ flags: "--mode <type>", description: "Legacy quality mode: fast or quality. Default: fast" })
+    @Option({
+      flags: "--mode <type>",
+      description:
+        "fast (default) or quality. Picks the Gemini model (flash vs pro) and, on OpenAI, the default quality: low for fast, high for quality (an explicit --quality wins)",
+    })
     mode?: string,
     @Option({ flags: "--source <path>", description: "Source image path for editing/reference" })
     source?: string,
@@ -256,15 +261,29 @@ export class ImageCommands {
     output?: string,
     @Option({ flags: "--aspect <ratio>", description: "Aspect ratio: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 21:9" })
     aspect?: string,
-    @Option({ flags: "--size <size>", description: "Image size: 1K, 2K, 4K (default: 1K)" })
+    @Option({
+      flags: "--size <size>",
+      description:
+        "Image size: 1K, 2K, 4K or WxH. On OpenAI, 2K/4K are sent as auto and an aspect is approximated to a native size (see warnings)",
+    })
     size?: string,
-    @Option({ flags: "--quality <quality>", description: "OpenAI quality: low, medium, high, auto" })
+    @Option({
+      flags: "--quality <quality>",
+      description:
+        "OpenAI quality: low, medium, high, auto. Default follows --mode (low for fast, high for quality). Ignored by gemini",
+    })
     quality?: string,
-    @Option({ flags: "--format <format>", description: "OpenAI output format: png, jpeg, webp" })
+    @Option({ flags: "--format <format>", description: "OpenAI output format: png, jpeg, webp. Ignored by gemini" })
     format?: string,
-    @Option({ flags: "--compression <0-100>", description: "OpenAI jpeg/webp output compression" })
+    @Option({
+      flags: "--compression <0-100>",
+      description: "OpenAI jpeg/webp output compression. Ignored by gemini",
+    })
     compression?: string,
-    @Option({ flags: "--background <mode>", description: "OpenAI background: transparent, opaque, auto" })
+    @Option({
+      flags: "--background <mode>",
+      description: "OpenAI background: transparent, opaque, auto. Ignored by gemini",
+    })
     background?: string,
     @Option({ flags: "--send", description: "Auto-send generated image to the current chat" })
     send?: boolean,
@@ -348,12 +367,20 @@ export class ImageCommands {
     const normalizedProvider = normalizeImageProvider(resolvedProvider);
     if (!normalizedProvider) failImageProviderNotConfigured(asJson);
 
-    const resolvedModel =
-      model ??
-      stringDefault(defaults, "image_model") ??
-      stringDefault(instanceDefaults, "image_model") ??
-      dbGetSetting("image.model") ??
-      process.env.RAVI_IMAGE_MODEL;
+    // An explicit --model always wins and is passed through as given. A default
+    // model (agent, instance, setting or env) only applies to the provider it
+    // belongs to: one that clearly belongs to the other provider is skipped with
+    // a warning instead of being sent to a provider that does not have it.
+    const modelPick =
+      model !== undefined
+        ? { model, warnings: [] as string[] }
+        : pickDefaultImageModel(normalizedProvider, [
+            { source: "agent image_model", value: stringDefault(defaults, "image_model") },
+            { source: "instance image_model", value: stringDefault(instanceDefaults, "image_model") },
+            { source: "setting image.model", value: dbGetSetting("image.model") },
+            { source: "env RAVI_IMAGE_MODEL", value: process.env.RAVI_IMAGE_MODEL },
+          ]);
+    const resolvedModel = modelPick.model;
 
     const modeVal =
       mode ??
@@ -400,6 +427,19 @@ export class ImageCommands {
       undefined;
 
     const resolvedCompressionValue = parseCompression(compressionDefault);
+    const warnings = [
+      ...modelPick.warnings,
+      ...imageOptionWarnings({
+        provider: normalizedProvider,
+        mode: resolvedMode,
+        aspect: resolvedAspect,
+        size: resolvedSize,
+        quality: resolvedQuality,
+        format: resolvedFormat,
+        compression: resolvedCompressionValue,
+        background: resolvedBackground,
+      }),
+    ];
     const artifactContext = contextArtifactFields(ctx);
     const asyncHint = shouldSend
       ? "No polling needed: this artifact emits lifecycle events and will be sent to the origin chat when completed. Use events only for manual inspection or debugging."
@@ -439,6 +479,7 @@ export class ImageCommands {
         sourcePath: sourcePath ?? null,
         async: shouldRunAsync || asyncWorker === true,
         send: shouldSend,
+        ...(warnings.length ? { warnings } : {}),
       },
       lineage: {
         source: "ravi image generate",
@@ -509,12 +550,14 @@ export class ImageCommands {
           : {}),
         events: `ravi artifacts events ${artifact.id}`,
         ...(pid ? { workerPid: pid } : {}),
+        ...(warnings.length ? { warnings } : {}),
       };
       if (asJson) {
         console.log(JSON.stringify(queuedPayload, null, 2));
       } else {
         console.log(`✓ Image generation queued: ${artifact.id}`);
         console.log(`  Hint: ${asyncHint}`);
+        for (const warning of warnings) console.log(`  Warning: ${warning}`);
         console.log(`  Debug: ravi artifacts show ${artifact.id}`);
       }
       return queuedPayload;
@@ -607,6 +650,7 @@ export class ImageCommands {
             outputFormat: img.outputFormat ?? resolvedFormat ?? null,
             sourcePath: sourcePath ?? null,
             usage: img.usage ?? null,
+            ...(warnings.length ? { warnings } : {}),
           },
           metrics: {
             durationMs,
@@ -734,6 +778,7 @@ export class ImageCommands {
         source?: string;
         outputDir?: string;
       };
+      warnings?: string[];
       sent: Array<{
         transport: "omni-send" | "slack-native" | "channel-outbound";
         channel?: string;
@@ -764,6 +809,7 @@ export class ImageCommands {
       options: {
         ...optionsPayload,
       },
+      ...(warnings.length ? { warnings } : {}),
       sent: [],
     };
 
@@ -775,6 +821,7 @@ export class ImageCommands {
         console.log(`  Send to chat: ravi media send "${img.filePath}" --execute`);
       }
 
+      for (const warning of warnings) console.log(`Warning: ${warning}`);
       console.log(`\nPrompt: ${prompt}`);
       if (source) console.log(`Source: ${source}`);
       console.log(
