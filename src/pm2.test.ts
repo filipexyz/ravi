@@ -353,21 +353,23 @@ describe("daemon registration written by an earlier release", () => {
       expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(false);
   });
 
-  it("removes a stale registration after offering its identifying fields to the backup", () => {
-    const removed: string[] = [];
+  it("removes a stale registration by its pm_id after offering its identifying fields to the backup", () => {
+    const removed: number[] = [];
     const backedUp: unknown[] = [];
     const stale = {
       name: "ravi",
+      pm_id: 7,
       interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin",
       execPath: "/pkg/.bun/dist/bundle/index.js",
       args: ["daemon", "run"],
       cwd: "/pkg",
       version: "3.260927.5",
+      pathEnv: "/opt/tools/bin:/usr/bin",
     };
     const outcome = removeStaleDaemonRegistration({
-      list: () => [{ ...stale, name: "ravi-channels", interpreter: "bun" }, stale],
-      remove: (name) => {
-        removed.push(name);
+      list: () => [{ ...stale, pm_id: 3, name: "ravi-channels", interpreter: "bun" }, stale],
+      remove: (pmId) => {
+        removed.push(pmId);
         return 0;
       },
       backup: (entry) => {
@@ -381,8 +383,10 @@ describe("daemon registration written by an earlier release", () => {
       failed: false,
       interpreter: stale.interpreter,
       backup: "/state/backup.json",
+      pathEnv: "/opt/tools/bin:/usr/bin",
     });
-    expect(removed).toEqual(["ravi"]);
+    // The judged entry, by id: never "ravi" by name (that also removes duplicates and a namespace named ravi).
+    expect(removed).toEqual([7]);
     expect(backedUp).toEqual([stale]);
   });
 
@@ -391,7 +395,11 @@ describe("daemon registration written by an earlier release", () => {
       throw new Error("must not remove");
     };
     expect(
-      removeStaleDaemonRegistration({ list: () => [{ name: "ravi", interpreter: "/bin/sh" }], remove, exists }),
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 0, interpreter: "/bin/sh" }],
+        remove,
+        exists,
+      }),
     ).toEqual({
       replaced: false,
       failed: false,
@@ -402,14 +410,64 @@ describe("daemon registration written by an earlier release", () => {
     });
   });
 
+  it("removes nothing with more than one ravi entry", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    const backup = () => {
+      throw new Error("must not back up");
+    };
+    // An official entry beside a stale one: a supervised restart in flight, left to it.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [
+          { name: "ravi", pm_id: 1, interpreter: "bun" },
+          { name: "ravi", pm_id: 2, interpreter: "/bin/sh" },
+        ],
+        remove,
+        backup,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: false });
+    // Only stale ones: the operator settles them.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [
+          { name: "ravi", pm_id: 1, interpreter: "bun" },
+          { name: "ravi", pm_id: 2, interpreter: "node" },
+        ],
+        remove,
+        backup,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "duplicate", interpreter: "bun", backup: null });
+  });
+
+  it("removes nothing when the caller may not remove (inside the daemon tree or a runtime turn)", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }],
+        remove: () => {
+          throw new Error("must not remove");
+        },
+        backup: () => {
+          throw new Error("must not back up");
+        },
+        exists,
+        mayRemove: () => false,
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "inside_daemon", interpreter: "bun", backup: null });
+  });
+
   it("reports a removal PM2 refused, so nothing starts over the stale registration", () => {
     expect(
       removeStaleDaemonRegistration({
-        list: () => [{ name: "ravi", interpreter: "bun" }],
+        list: () => [{ name: "ravi", pm_id: 5, interpreter: "bun" }],
         remove: () => 1,
         exists,
+        mayRemove: () => true,
       }),
-    ).toEqual({ replaced: false, failed: true, interpreter: "bun", backup: null });
+    ).toEqual({ replaced: false, failed: true, cause: "remove_refused", interpreter: "bun", backup: null });
   });
 });
 

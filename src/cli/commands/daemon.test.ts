@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  statSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -673,13 +674,14 @@ function registrationFakePm2Script(): string {
   return [
     "#!/bin/sh",
     'printf "%s\\n" "$*" >> "$DAEMON_TEST_PM2_LOG"',
-    'if [ "$1" = "delete" ]; then : > "$DAEMON_TEST_DELETED"; exit 0; fi',
-    'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; exit 0; fi',
+    'if [ "$1" = "delete" ]; then [ -z "$DAEMON_TEST_DELETE_STATUS" ] || exit "$DAEMON_TEST_DELETE_STATUS"; : > "$DAEMON_TEST_DELETED"; exit 0; fi',
+    // The PATH PM2 hands the new registration (what it keeps from its predecessor).
+    'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; printf "%s" "$PATH" > "$DAEMON_TEST_STARTED.path"; exit 0; fi',
     'if [ "$1" = "jlist" ]; then',
     '  if [ -f "$DAEMON_TEST_STARTED" ]; then interpreter="/bin/sh"',
     '  elif [ -f "$DAEMON_TEST_DELETED" ]; then printf "[]\\n"; exit 0',
     '  else interpreter="$DAEMON_TEST_INTERPRETER"; fi',
-    `  printf '[{"name":"ravi","pm_id":0,"pid":%s,"pm2_env":{"status":"online","exec_interpreter":"%s","pm_exec_path":"%s","args":["daemon","run"]},"monit":{"cpu":0,"memory":0}}]\\n' "$DAEMON_TEST_LIVE_PID" "$interpreter" "$RAVI_BUNDLE"`,
+    `  printf '[{"name":"ravi","pm_id":4,"pid":%s,"pm2_env":{"status":"online","exec_interpreter":"%s","pm_exec_path":"%s","args":["daemon","run"],"PATH":"/opt/predecessor-tools/bin"},"monit":{"cpu":0,"memory":0}}]\\n' "$DAEMON_TEST_LIVE_PID" "$interpreter" "$RAVI_BUNDLE"`,
     "fi",
     "exit 0",
   ].join("\n");
@@ -711,7 +713,11 @@ describe("upgrade restart target of a daemon registration", () => {
 });
 
 describe("DaemonCommands start over an earlier release's registration", () => {
-  function startOver(interpreter: string) {
+  const legacy = "/opt/pkg/.bun/install/global/node_modules/ravi.bot/dist/bundle/ravi-pm2-stdin";
+  // A pid outside this test's ancestry: the CLI is not inside that "daemon" tree.
+  const OUTSIDE_PID = "999999";
+
+  function startOver(interpreter: string, extra: Record<string, string> = {}) {
     const tempRoot = makeTempDir("ravi-daemon-legacy-registration-");
     const fakeBinDir = join(tempRoot, "bin");
     const bundlePath = join(tempRoot, "runtime", "index.js");
@@ -725,29 +731,63 @@ describe("DaemonCommands start over an earlier release's registration", () => {
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,
-      env: restartCliEnv(tempRoot, pm2LogPath, { DAEMON_TEST_INTERPRETER: interpreter }),
+      env: restartCliEnv(tempRoot, pm2LogPath, {
+        DAEMON_TEST_INTERPRETER: interpreter,
+        DAEMON_TEST_LIVE_PID: OUTSIDE_PID,
+        ...extra,
+      }),
     });
     const pm2Lines = existsSync(pm2LogPath) ? readFileSync(pm2LogPath, "utf8").split("\n").filter(Boolean) : [];
     const backups = join(tempRoot, "state", "pm2-registration-backups");
-    return { result, pm2Lines, backups };
+    const startedPath = join(tempRoot, "started.path");
+    const startPath = existsSync(startedPath) ? readFileSync(startedPath, "utf8") : null;
+    return { result, pm2Lines, backups, startPath };
   }
 
-  it("removes the wrapper registration (even online) and starts the official one in its place", () => {
-    const legacy = "/opt/pkg/.bun/install/global/node_modules/ravi.bot/dist/bundle/ravi-pm2-stdin";
-    const { result, pm2Lines, backups } = startOver(legacy);
+  it("removes the wrapper registration (even online) by its id, starts the official one and saves the list", () => {
+    const { result, pm2Lines, backups, startPath } = startOver(legacy);
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ action: "start", changed: true, pm2Status: 0 });
-    const deleteAt = pm2Lines.indexOf("delete ravi");
+    // By pm_id, never by name: `pm2 delete ravi` also removes duplicates and a namespace named ravi.
+    const deleteAt = pm2Lines.indexOf("delete 4");
     const startAt = pm2Lines.findIndex((line) => line.startsWith("start ") && line.includes("--interpreter /bin/sh"));
+    const saveAt = pm2Lines.indexOf("save --force");
     expect(deleteAt).toBeGreaterThanOrEqual(0);
+    expect(pm2Lines).not.toContain("delete ravi");
     expect(startAt).toBeGreaterThan(deleteAt);
+    // Saved after the start, or a resurrect (reboot) brings the earlier registration back.
+    expect(saveAt).toBeGreaterThan(startAt);
+    // The new registration keeps the PATH its predecessor ran with.
+    expect(startPath?.split(delimiter)).toContain("/opt/predecessor-tools/bin");
     expect(result.stderr).toContain("versão anterior do Ravi");
     expect(result.stderr).toContain(legacy);
-    // The copy keeps the identifying fields only, never PM2's environment.
+    // The copy keeps the identifying fields only, never PM2's environment, in a private file and folder.
     const [copy] = readdirSync(backups);
     const saved = JSON.parse(readFileSync(join(backups, copy!), "utf8"));
     expect(saved).toMatchObject({ name: "ravi", exec_interpreter: legacy, args: ["daemon", "run"] });
     expect(Object.keys(saved).sort()).toEqual(["args", "cwd", "exec_interpreter", "name", "pm_exec_path", "version"]);
+    expect(statSync(backups).mode & 0o777).toBe(0o700);
+    expect(statSync(join(backups, copy!)).mode & 0o777).toBe(0o600);
+  }, 25_000);
+
+  it("starts nothing when PM2 refuses the removal", () => {
+    const { result, pm2Lines } = startOver(legacy, { DAEMON_TEST_DELETE_STATUS: "1" });
+    expect(result.status).not.toBe(0);
+    expect(pm2Lines).toContain("delete 4");
+    expect(pm2Lines.some((line) => line.startsWith("start ") || line.startsWith("save"))).toBe(false);
+    // The refusal is the command's error (a JSON envelope on stdout with --json).
+    expect(`${result.stdout}${result.stderr}`).toContain("nada foi iniciado");
+  }, 25_000);
+
+  it("removes nothing from inside the daemon tree, and says what to run from the operator's terminal", () => {
+    // The registered daemon is this test process, an ancestor of the CLI: an agent session's place.
+    const { result, pm2Lines, backups } = startOver(legacy, { DAEMON_TEST_LIVE_PID: String(process.pid) });
+    expect(result.status).not.toBe(0);
+    expect(pm2Lines.some((line) => /^(delete|start|save)\b/.test(line))).toBe(false);
+    expect(existsSync(backups)).toBe(false);
+    const output = `${result.stdout}${result.stderr}`;
+    expect(output).toContain("dentro do daemon");
+    expect(output).toContain("No terminal do operador");
   }, 25_000);
 
   it("leaves a running official registration alone", () => {

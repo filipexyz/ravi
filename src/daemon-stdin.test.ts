@@ -637,7 +637,14 @@ it.skipIf(!isolatedPm2Executable)(
       }
       throw new Error(`no report from the fixture daemon: ${JSON.stringify(jlist())}`);
     };
+    // An operator's own app in a namespace called "ravi": `pm2 delete ravi` by name would take it too.
+    const operatorApp = join(fixtureRoot, "operator-app.js");
+    writeFileSync(operatorApp, "setInterval(() => {}, 1000);\n");
     try {
+      expect(
+        pm2Command(["start", operatorApp, "--name", "api", "--namespace", "ravi", "--interpreter", process.execPath])
+          .status,
+      ).toBe(0);
       // The registration an earlier release wrote: its wrapper as the interpreter, Bun as the argument.
       const legacy = pm2Command([
         "start",
@@ -653,11 +660,13 @@ it.skipIf(!isolatedPm2Executable)(
         "run",
       ]);
       expect(legacy.status).toBe(0);
+      // As the earlier release left it: saved, so a resurrect (reboot) brings it back.
+      expect(pm2Command(["save", "--force"]).status).toBe(0);
       const refused = await awaitReport();
       // PM2 saw "bun" in the interpreter path and ran its own Bun container: the bundle is no longer the entry.
       expect(refused.refused).toBe("REAL_STATE_ACCESS_REFUSED");
       expect(refused.argv[1]).not.toBe(realpathSync(bundlePath));
-      const [stale] = jlist();
+      const stale = jlist().find((entry) => entry.name === "ravi")!;
       expect(stale).toMatchObject({
         name: "ravi",
         execPath: bundlePath,
@@ -670,20 +679,36 @@ it.skipIf(!isolatedPm2Executable)(
       const startArgs = buildDaemonPm2StartArgs({ bundlePath });
       pm2Command(startArgs, { RAVI_PM2_EXECUTABLE: process.execPath });
       expect(jlist().find((entry) => entry.name === "ravi")?.interpreter).toBe(legacyLauncher);
+      // PM2 adds the new registration beside the stale one (another script path), a second "ravi". Two entries
+      // are what a supervised restart in flight looks like, so the removal leaves both alone.
+      const beside = jlist().filter((entry) => entry.name === "ravi");
+      expect(beside.map((entry) => entry.interpreter).sort()).toEqual(["/bin/sh", legacyLauncher].sort());
+      expect(
+        removeStaleDaemonRegistration({
+          list: jlist,
+          remove: () => {
+            throw new Error("must not remove beside an official entry");
+          },
+        }),
+      ).toEqual({ replaced: false, failed: false });
+      for (const entry of beside.filter((candidate) => candidate.interpreter === "/bin/sh"))
+        expect(pm2Command(["delete", String(entry.pm_id)]).status).toBe(0);
 
       const backups: unknown[] = [];
       const outcome = removeStaleDaemonRegistration({
         list: jlist,
-        remove: (name) => pm2Command(["delete", name]).status ?? 1,
+        remove: (pmId) => pm2Command(["delete", String(pmId)]).status ?? 1,
         backup: (entry) => {
           backups.push(entry);
           return "backup";
         },
       });
-      expect(outcome).toEqual({ replaced: true, failed: false, interpreter: legacyLauncher, backup: "backup" });
+      expect(outcome).toMatchObject({ replaced: true, failed: false, interpreter: legacyLauncher, backup: "backup" });
       expect(backups).toHaveLength(1);
       expect(Object.keys(backups[0] as object)).not.toContain("env");
       expect(jlist().filter((entry) => entry.name === "ravi")).toEqual([]);
+      // Removed by its pm_id: the operator's app in the "ravi" namespace is still there.
+      expect(jlist().find((entry) => entry.name === "api")).toMatchObject({ namespace: "ravi", status: "online" });
 
       rmSync(report, { force: true });
       expect(pm2Command(startArgs, { ...clearedPm2ContextEnv(), RAVI_PM2_EXECUTABLE: process.execPath }).status).toBe(
@@ -694,9 +719,17 @@ it.skipIf(!isolatedPm2Executable)(
         argv: [realpathSync(process.execPath), realpathSync(bundlePath), "daemon", "run"],
         sentinel: { value: "existing-installation" },
       });
-      const [current] = jlist();
+      const current = jlist().find((entry) => entry.name === "ravi")!;
       expect(current.interpreter).toBe("/bin/sh");
       expect(daemonRegistrationNeedsRecreate(current)).toBe(false);
+      // Saved as `daemon start` does: a resurrect (reboot) brings back the official registration, not the old one.
+      expect(pm2Command(["save", "--force"]).status).toBe(0);
+      expect(pm2Command(["kill"]).status).toBe(0);
+      expect(
+        pm2Command(["resurrect"], { ...clearedPm2ContextEnv(), RAVI_PM2_EXECUTABLE: process.execPath }).status,
+      ).toBe(0);
+      expect(jlist().find((entry) => entry.name === "ravi")?.interpreter).toBe("/bin/sh");
+      expect(jlist().find((entry) => entry.name === "api")).toMatchObject({ namespace: "ravi" });
       // Idempotent: the official registration is left alone.
       expect(removeStaleDaemonRegistration({ list: jlist, remove: () => 1 })).toEqual({
         replaced: false,

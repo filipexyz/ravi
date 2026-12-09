@@ -277,33 +277,63 @@ export function daemonRegistrationNeedsRecreate(
 
 export type StaleDaemonRegistration = Pick<
   Pm2Process,
-  "name" | "interpreter" | "execPath" | "args" | "cwd" | "version"
+  "name" | "pm_id" | "interpreter" | "execPath" | "args" | "cwd" | "version" | "pathEnv"
 >;
+
+/** Why a stale registration was left in place: PM2 refused the removal, the caller may not remove it, or more than one `ravi` entry exists. */
+export type StaleDaemonRegistrationRefusal = "remove_refused" | "inside_daemon" | "duplicate";
 
 export type StaleDaemonRegistrationOutcome =
   | { replaced: false; failed: false }
-  | { replaced: true; failed: false; interpreter: string | null; backup: string | null }
-  | { replaced: false; failed: true; interpreter: string | null; backup: string | null };
+  | {
+      replaced: true;
+      failed: false;
+      interpreter: string | null;
+      backup: string | null;
+      /** PATH the removed process ran with, for the registration that replaces it. */
+      pathEnv: string | null;
+    }
+  | {
+      replaced: false;
+      failed: true;
+      cause: StaleDaemonRegistrationRefusal;
+      interpreter: string | null;
+      backup: string | null;
+    };
 
 /**
  * Removes the `ravi` registration when this release did not write it (`daemonRegistrationNeedsRecreate`),
  * so the caller creates the official one in its place. `pm2 start` cannot do it: over an online entry
- * of the same name PM2 answers "already launched" and keeps the old interpreter. The entry's identifying
+ * of the same name PM2 answers "already launched" and keeps the old interpreter.
+ *
+ * The removal names the judged entry by its `pm_id`, never by name: `pm2 delete ravi` also removes a
+ * duplicate entry and, with no process of that name, every process in a namespace called `ravi`. With
+ * more than one `ravi` entry nothing is removed (an official one among them means a supervised restart
+ * is in flight; only stale ones is a state the operator settles). `mayRemove` is asked before anything
+ * changes (a caller inside the daemon tree would kill itself with the removal). The entry's identifying
  * fields are offered to `backup` first; its environment never is, because it holds secrets.
  */
 export function removeStaleDaemonRegistration(host: {
   list(): StaleDaemonRegistration[];
-  remove(name: string): number;
+  remove(pmId: number): number;
   backup?(entry: StaleDaemonRegistration): string | null;
   exists?(path: string): boolean;
+  mayRemove?(): boolean;
 }): StaleDaemonRegistrationOutcome {
-  const registered = host.list().find((entry) => entry.name === PM2_PROCESS_NAME);
-  if (!registered || !daemonRegistrationNeedsRecreate(registered, host.exists))
-    return { replaced: false, failed: false };
-  const backup = host.backup?.(registered) ?? null;
+  const entries = host.list().filter((entry) => entry.name === PM2_PROCESS_NAME);
+  const stale = entries.filter((entry) => daemonRegistrationNeedsRecreate(entry, host.exists));
+  if (stale.length === 0) return { replaced: false, failed: false };
+  const registered = stale[0]!;
   const interpreter = registered.interpreter ?? null;
-  if (host.remove(PM2_PROCESS_NAME) !== 0) return { replaced: false, failed: true, interpreter, backup };
-  return { replaced: true, failed: false, interpreter, backup };
+  const refused = (cause: StaleDaemonRegistrationRefusal, backup: string | null = null) =>
+    ({ replaced: false, failed: true, cause, interpreter, backup }) as const;
+  if (entries.length > 1)
+    // An official entry beside it is a supervised restart in flight: leave both to it.
+    return stale.length < entries.length ? { replaced: false, failed: false } : refused("duplicate");
+  if (host.mayRemove && !host.mayRemove()) return refused("inside_daemon");
+  const backup = host.backup?.(registered) ?? null;
+  if (host.remove(registered.pm_id) !== 0) return refused("remove_refused", backup);
+  return { replaced: true, failed: false, interpreter, backup, pathEnv: registered.pathEnv ?? null };
 }
 
 function parsePm2List(strict = false): Pm2Process[] {
