@@ -1514,10 +1514,25 @@ export function listArtifacts(options: ListArtifactsOptions = {}): ArtifactRecor
   return listArtifactsPage(options).items;
 }
 
+/** The artifact changed after the caller read it: a compare-and-set update was refused and nothing was written. */
+export class ArtifactChangedError extends Error {
+  constructor(readonly artifactId: string) {
+    super(`Artifact ${artifactId} changed since it was read; nothing was written.`);
+    this.name = "ArtifactChangedError";
+  }
+}
+
 export function updateArtifact(
   id: string,
   updates: z.input<typeof ArtifactUpdateSchema>,
-  options: { actor?: string; mergeMetadata?: boolean; mergeMetrics?: boolean; mergeLineage?: boolean } = {},
+  options: {
+    actor?: string;
+    mergeMetadata?: boolean;
+    mergeMetrics?: boolean;
+    mergeLineage?: boolean;
+    /** Write only if the artifact still has this `updatedAt`; otherwise throw `ArtifactChangedError`. */
+    expectedUpdatedAt?: number;
+  } = {},
 ): ArtifactRecord {
   ensureArtifactSchema();
   const current = getArtifact(id);
@@ -1533,7 +1548,7 @@ export function updateArtifact(
   const lineage =
     options.mergeLineage && parsed.lineage ? { ...(current.lineage ?? {}), ...parsed.lineage } : parsed.lineage;
 
-  getDb()
+  const updateResult = getDb()
     .prepare(
       `UPDATE artifacts SET
         title = COALESCE(?, title),
@@ -1572,7 +1587,7 @@ export function updateArtifact(
         output_json = COALESCE(?, output_json),
         tags_json = COALESCE(?, tags_json),
         updated_at = ?
-      WHERE id = ?`,
+      WHERE id = ? AND updated_at = COALESCE(?, updated_at)`,
     )
     .run(
       parsed.title ?? null,
@@ -1612,7 +1627,9 @@ export function updateArtifact(
       providedKeys.has("tags") ? JSON.stringify(normalizeTags(parsed.tags)) : null,
       now,
       id,
+      options.expectedUpdatedAt ?? null,
     );
+  if (options.expectedUpdatedAt !== undefined && updateResult.changes === 0) throw new ArtifactChangedError(id);
 
   if (providedKeys.has("tags")) {
     syncArtifactTagsToCanonical(id, normalizeTags(parsed.tags));

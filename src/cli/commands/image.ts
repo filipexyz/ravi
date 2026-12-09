@@ -649,6 +649,10 @@ export class ImageCommands {
           ...(outputTokens !== undefined ? { outputTokens } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           metadata: {
+            // A sweep may have closed this artifact as failed before the worker finished: the result wins.
+            error: null,
+            reaped: null,
+            previousStatus: null,
             quality: img.quality ?? resolvedQuality ?? null,
             size: img.size ?? resolvedSize ?? null,
             outputFormat: img.outputFormat ?? resolvedFormat ?? null,
