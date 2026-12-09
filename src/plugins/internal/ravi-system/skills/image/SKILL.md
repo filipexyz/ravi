@@ -112,7 +112,7 @@ O retorno de `generate` traz `warnings` (lista de frases) quando o provider não
 | Flag | Quando usar |
 |---|---|
 | `--provider gemini` | Forçar Gemini em vez de OpenAI |
-| `--model <model>` | Override do modelo do provider (passa como foi dado). Um modelo *padrão* (instância, agent ou setting) só vale pro provider a que pertence: `gpt-image-*` e `dall-e-*` pro OpenAI, `gemini-*` e `imagen-*` pro Gemini; um padrão do outro provider é descartado com aviso |
+| `--model <model>` | Override do modelo do provider (passa como foi dado). Um modelo *padrão* (instância, agent ou setting) só vale pro provider a que pertence: `gpt-image-*`, `chatgpt-image-*` e `dall-e-*` pro OpenAI, `gemini-*` e `imagen-*` pro Gemini; um padrão do outro provider é descartado com aviso |
 | `--sync` | **Só** quando o script local precisa do path do arquivo |
 | `--send` | Forçar envio quando contexto não tem chat origem |
 | `--execute` | Confirmar entrega por auto-send ou `--send`; desnecessário sem entrega |

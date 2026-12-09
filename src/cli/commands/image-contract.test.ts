@@ -27,6 +27,9 @@ let artifactSequence = 0;
 let forbidImageDryRunStateReads = false;
 const imageStateReads: string[] = [];
 const settingValues: Record<string, string> = {};
+let contextValue: Record<string, unknown> | undefined;
+let agentDefaultsValue: Record<string, unknown> | undefined;
+let instanceDefaultsValue: Record<string, unknown> | undefined;
 const updateArtifactCalls: Array<{ id: string; input: Record<string, unknown> }> = [];
 const storedArtifacts: Record<string, Record<string, unknown>> = {};
 
@@ -40,7 +43,7 @@ mock.module("node:child_process", () => ({
 }));
 
 mock.module("../context.js", () => ({
-  getContext: () => undefined,
+  getContext: () => contextValue,
   // Real hasContext checks RAVI_* envs; the contract helpers use it to throw
   // ContractError instead of process.exit, which is what tests need.
   hasContext: () => true,
@@ -77,7 +80,7 @@ mock.module("../../router/config.js", () => ({
   getAgent: () => {
     imageStateReads.push("agent");
     if (forbidImageDryRunStateReads) throw new Error("image dry-run read agent state");
-    return undefined;
+    return agentDefaultsValue ? { defaults: agentDefaultsValue } : undefined;
   },
 }));
 
@@ -85,7 +88,7 @@ mock.module("../../router/router-db.js", () => ({
   dbGetInstance: () => {
     imageStateReads.push("instance");
     if (forbidImageDryRunStateReads) throw new Error("image dry-run read instance state");
-    return undefined;
+    return instanceDefaultsValue ? { defaults: instanceDefaultsValue } : undefined;
   },
   dbGetInstanceByInstanceId: () => {
     imageStateReads.push("instance-by-id");
@@ -248,6 +251,9 @@ beforeEach(() => {
   for (const key of Object.keys(settingValues)) delete settingValues[key];
   for (const key of Object.keys(storedArtifacts)) delete storedArtifacts[key];
   updateArtifactCalls.length = 0;
+  contextValue = undefined;
+  agentDefaultsValue = undefined;
+  instanceDefaultsValue = undefined;
 });
 
 describe("image generate contract", () => {
@@ -643,5 +649,55 @@ describe("image generate truthful options", () => {
       runGenerate("gato", { provider: "openai", quality: "auto", syncMode: true }),
     );
     expect(output).not.toContain("Warning:");
+  });
+
+  it("takes the default model in the order agent, instance, setting, env", async () => {
+    contextValue = { agentId: "agent-1", source: { accountId: "acct-1" } };
+    agentDefaultsValue = { image_model: "gpt-image-from-agent" };
+    instanceDefaultsValue = { image_model: "gpt-image-from-instance" };
+    settingValues["image.model"] = "gpt-image-from-setting";
+    const previous = process.env.RAVI_IMAGE_MODEL;
+    process.env.RAVI_IMAGE_MODEL = "gpt-image-from-env";
+    try {
+      const run = async () => {
+        generateImageCalls.length = 0;
+        await captureConsole(() =>
+          runGenerate("gato", { provider: "openai", quality: "auto", syncMode: true, asJson: true }),
+        );
+        return generateImageCalls[0]?.model;
+      };
+
+      expect(await run()).toBe("gpt-image-from-agent");
+      agentDefaultsValue = undefined;
+      expect(await run()).toBe("gpt-image-from-instance");
+      instanceDefaultsValue = undefined;
+      expect(await run()).toBe("gpt-image-from-setting");
+      delete settingValues["image.model"];
+      expect(await run()).toBe("gpt-image-from-env");
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_IMAGE_MODEL;
+      else process.env.RAVI_IMAGE_MODEL = previous;
+    }
+  });
+
+  it("recognizes a default model of the other provider whatever its letter case", async () => {
+    settingValues["image.model"] = "GPT-IMAGE-2";
+    const { result } = await captureConsole(() =>
+      runGenerate("gato", { provider: "gemini", syncMode: true, asJson: true }),
+    );
+
+    expect(generateImageCalls[0]?.model).toBeUndefined();
+    expect((result as { warnings?: string[] }).warnings).toEqual([
+      'setting image.model "GPT-IMAGE-2" is an openai model; ignored for provider gemini',
+    ]);
+  });
+
+  it("lists each queued warning exactly once, in the payload and in the artifact metadata", async () => {
+    settingValues["image.model"] = "gpt-image-2";
+    const { result } = await captureConsole(() => runGenerate("gato", { provider: "gemini", asJson: true }));
+
+    const expected = ['setting image.model "gpt-image-2" is an openai model; ignored for provider gemini'];
+    expect((result as { warnings?: string[] }).warnings).toEqual(expected);
+    expect((createArtifactCalls[0]?.metadata as { warnings?: string[] } | undefined)?.warnings).toEqual(expected);
   });
 });
