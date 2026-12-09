@@ -458,6 +458,8 @@ describe("daemon runtime target", () => {
     const started = readFileSync(`${pm2LogPath}.start-path`, "utf8").trim().split("\n");
     expect(started).toHaveLength(1);
     expect(started[0]!.split(delimiter)).toContain("/opt/login-only/bin");
+    // The registration the upgrade removed is kept like the one `daemon start` replaces.
+    expect(readdirSync(join(tempRoot, "state", "pm2-registration-backups"))).toHaveLength(1);
     // The fake daemon never adopts the database, so the restart ends THREAD_FENCE_UPGRADE_TIMEOUT; what is proven
     // here is that the adopt-on-start branch ran and its start carried the removed daemon's PATH.
     expect(result.stdout).toContain('"mode": "upgrade"');
@@ -678,6 +680,7 @@ function registrationFakePm2Script(): string {
     // The PATH PM2 hands the new registration (what it keeps from its predecessor).
     'if [ "$1" = "start" ]; then date +%s000 > "$DAEMON_TEST_STARTED"; printf "%s" "$PATH" > "$DAEMON_TEST_STARTED.path"; exit 0; fi',
     'if [ "$1" = "jlist" ]; then',
+    '  [ -z "$DAEMON_TEST_JLIST_FAIL" ] || exit 1',
     '  if [ -f "$DAEMON_TEST_STARTED" ]; then interpreter="/bin/sh"',
     '  elif [ -f "$DAEMON_TEST_DELETED" ]; then printf "[]\\n"; exit 0',
     '  else interpreter="$DAEMON_TEST_INTERPRETER"; fi',
@@ -796,6 +799,21 @@ describe("DaemonCommands start over an earlier release's registration", () => {
     const output = `${result.stdout}${result.stderr}`;
     expect(output).toContain("dentro do daemon");
     expect(output).toContain("No terminal do operador");
+  }, 25_000);
+
+  it("removes nothing from a runtime turn outside the daemon tree (agent session, job, hook)", () => {
+    const { result, pm2Lines, backups } = startOver(legacy, { RAVI_SESSION_NAME: "main" });
+    expect(result.status).not.toBe(0);
+    expect(pm2Lines.some((line) => /^(delete|start|save)\b/.test(line))).toBe(false);
+    expect(existsSync(backups)).toBe(false);
+    expect(`${result.stdout}${result.stderr}`).toContain("dentro do daemon");
+  }, 25_000);
+
+  it("says so when the PM2 list cannot be read, and removes nothing", () => {
+    const { result, pm2Lines, backups } = startOver(legacy, { DAEMON_TEST_JLIST_FAIL: "1" });
+    expect(result.stderr).toContain("não foi possível ler os processos do PM2");
+    expect(pm2Lines.some((line) => line.startsWith("delete"))).toBe(false);
+    expect(existsSync(backups)).toBe(false);
   }, 25_000);
 
   it("removes nothing over a state written before the thread fence, and names the upgrade restart", () => {

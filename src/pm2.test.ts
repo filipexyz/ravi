@@ -366,8 +366,9 @@ describe("daemon registration written by an earlier release", () => {
       version: "3.260927.5",
       pathEnv: "/opt/tools/bin:/usr/bin",
     };
+    const runner = { ...stale, pm_id: 3, name: "ravi-channels", interpreter: "bun" };
     const outcome = removeStaleDaemonRegistration({
-      list: () => [{ ...stale, pm_id: 3, name: "ravi-channels", interpreter: "bun" }, stale],
+      list: () => (removed.length > 0 ? [runner] : [runner, stale]),
       remove: (pmId) => {
         removed.push(pmId);
         return 0;
@@ -502,6 +503,17 @@ describe("daemon registration written by an earlier release", () => {
           exists,
         }),
       ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("does not report a replacement when the judged entry is still listed after the delete", () => {
+    // pm2 delete <id> resolved another process (a name or namespace equal to the id): the stale entry stays.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 1, pid: 50, interpreter: "bun" }],
+        remove: () => 0,
+        exists,
+      }),
+    ).toMatchObject({ replaced: false, failed: true, cause: "changed" });
   });
 
   it("reports the processes that disappeared with the removal, so nothing starts", () => {

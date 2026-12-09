@@ -277,8 +277,8 @@ export function daemonRegistrationNeedsRecreate(
 
 export type StaleDaemonRegistration = Pick<
   Pm2Process,
-  "name" | "pm_id" | "interpreter" | "execPath" | "args" | "cwd" | "version" | "pathEnv" | "namespace" | "pid"
->;
+  "name" | "pm_id" | "interpreter" | "execPath" | "args" | "cwd" | "version" | "pathEnv" | "namespace"
+> & { pid?: number };
 
 /**
  * Why a stale registration was left in place, or what went wrong removing it: PM2 refused the removal, the caller may
@@ -368,6 +368,8 @@ export function removeStaleDaemonRegistration(host: {
   const backup = host.backup?.(registered) ?? null;
   if (host.remove(registered.pm_id) !== 0) return refused("remove_refused", backup);
   const after = host.list();
+  // The delete reported success but the judged entry is still listed: it removed something else.
+  if (after.some((entry) => sameEntry(entry, registered))) return refused("changed", backup);
   const missing = before
     .filter((entry) => entry.pm_id !== registered.pm_id)
     .filter((entry) => !after.some((left) => left.pm_id === entry.pm_id && left.name === entry.name))

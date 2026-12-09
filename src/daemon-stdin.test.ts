@@ -821,3 +821,47 @@ it.skipIf(!isolatedPm2Executable)(
   },
   90_000,
 );
+
+it.skipIf(!isolatedPm2Executable)(
+  "never removes an operator process named or namespaced as the stale registration's id (real PM2)",
+  () => {
+    const pm2 = isolatedPm2Executable!;
+    const root = mkdtempSync("/tmp/ravi-pm2-id-collision-");
+    const pm2Home = mkdtempSync("/tmp/ravi-pm2-id-home-");
+    const idle = join(root, "idle.js");
+    writeFileSync(idle, "setInterval(() => {}, 1000);\n");
+    const legacyLauncher = join(root, ".bun", "ravi-pm2-stdin");
+    mkdirSync(join(legacyLauncher, ".."), { recursive: true });
+    writeFileSync(legacyLauncher, '#!/bin/sh\nexec "$@" < /dev/null\n', { mode: 0o755 });
+    const pm2Env = { PATH: process.env.PATH, PM2_HOME: pm2Home, PM2_SILENT: "true", NO_COLOR: "1" };
+    const pm2Command = (args: string[]) => spawnSync(pm2, args, { env: pm2Env, encoding: "utf8", timeout: 20_000 });
+    const jlist = () => parsePm2Processes(pm2Command(["jlist"]).stdout);
+    try {
+      // The earlier release's daemon gets id 0; then an operator app named "0" and one in a namespace named "0".
+      const legacyStart = ["start", idle, "--name", "ravi", "--interpreter", legacyLauncher];
+      expect(pm2Command([...legacyStart, "--interpreter-args", process.execPath]).status).toBe(0);
+      const stale = jlist().find((entry) => entry.name === "ravi")!;
+      expect(stale.pm_id).toBe(0);
+      for (const args of [
+        ["--name", String(stale.pm_id)],
+        ["--name", "billing", "--namespace", String(stale.pm_id)],
+      ]) {
+        expect(pm2Command(["start", idle, ...args, "--interpreter", process.execPath]).status).toBe(0);
+        const before = jlist().map((entry) => `${entry.name}:${entry.pm_id}`);
+        const outcome = removeStaleDaemonRegistration({
+          list: jlist,
+          remove: (pmId) => pm2Command(["delete", String(pmId)]).status ?? 1,
+        });
+        // `pm2 delete 0` would resolve the operator's app first: refused before anything is removed.
+        expect(outcome).toMatchObject({ replaced: false, failed: true, cause: "changed" });
+        expect(jlist().map((entry) => `${entry.name}:${entry.pm_id}`)).toEqual(before);
+        expect(pm2Command(["delete", args[1]!]).status).toBe(0);
+      }
+    } finally {
+      pm2Command(["kill"]);
+      rmSync(pm2Home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  90_000,
+);
