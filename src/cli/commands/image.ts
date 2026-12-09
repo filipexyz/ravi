@@ -685,7 +685,7 @@ export class ImageCommands {
         error,
         startedAt,
         ...(ctx?.agentId ? { actor: ctx.agentId } : {}),
-        asyncWorker,
+        asyncWorker: asyncWorker === true,
         effects: { updateArtifact, appendArtifactEvent, notifyOwnerSession },
       });
       throw error;
