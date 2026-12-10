@@ -881,10 +881,10 @@ describe("independent review of c67913f (#1030)", () => {
 /**
  * Who may answer a thread's decision (05/12 incident: `nba-console`, a session of the broad `main` agent, answered
  * `dec_861e…` of another session's thread with the text of its own question, and the thread received it as recorded).
- * Being able to modify the waiting session is not authority over its questions: only the thread's parent session,
- * A thread's decision is answered by its parent session (which may cite the owner's `--source-message`) or by the
- * owner on the verified card; the operator's terminal on the default credential is refused; the source alone
- * authorizes nobody.
+ * Being able to modify the waiting session is not authority over its questions. A thread's decision is answered by
+ * its parent session (which may cite the owner's `--source-message`) and by the owner on the verified card; the legacy
+ * internal role of the local operator with no context is still accepted and is not an instruction for the terminal on
+ * the default credential.
  */
 describe("a task decision keeps its short human answers (B5)", () => {
   // A task is created by an agent and owned by a human; its owner answers "ok" to "Manter o horário?". The
