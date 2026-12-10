@@ -361,13 +361,18 @@ describe("a stored choice", () => {
 
   it("the store writes a choice only in its canonical, valid form, whoever built it", async () => {
     const origin = await thread();
-    const twins: DecisionChoice = { ...CHOICE, options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, id: "hoje" }] };
+    const twins: DecisionChoice = {
+      ...CHOICE,
+      options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, id: "hoje" }],
+      recommendation: null,
+    };
     await expect(askWithChoice(origin, twins, formatDecisionChoice(twins))).rejects.toMatchObject({
       code: "DECISION_INVALID_ASK",
     });
     const multiline: DecisionChoice = {
       ...CHOICE,
       options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, fullText: "Apagar a release velha:\nsem volta" }],
+      recommendation: null,
     };
     await expect(askWithChoice(origin, multiline, formatDecisionChoice(multiline))).rejects.toMatchObject({
       code: "DECISION_INVALID_ASK",
