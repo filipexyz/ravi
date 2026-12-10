@@ -232,13 +232,18 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `locations[].path`) as a path, under a field of written or searched text not
   at all, and under any other field when it has a path form (absolute, `~`,
   `file://`, `..`); a Glob reads the fixed prefix of each brace alternative.
-  Writes take their paths the same way. A tool whose effect on files is not
+  Writes take their paths the same way; a patch tool's text also names the
+  files it changes (`*** Update File: x`), while a plain writer's `content`
+  (`Write`, `write_file`, `create_file`) is the file's text and names none. A tool whose effect on files is not
   known (a name no table lists), a tool that runs commands outside the shell
   tool, a tool that hands work to another session or a later moment
   (`SendMessage`, `CronCreate`, `ScheduleWakeup`...), and the subagent and
   background-work tools (`Agent`, `Task` and their output and stop tools),
   which can outlive the turn and report back into a turn with the agent's
-  power, are refused for a confined person: only tools proven confined stay,
+  power, and Claude's checklist (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
+  `TaskList`, `TaskGet`), which belongs to the provider session the agent's
+  turns share and survives compaction and resume, are refused for a
+  confined person: only tools proven confined stay,
   and nothing that outlives the turn. In Codex, a confined turn in the
   agent's own sandbox runs with `approvalPolicy: untrusted`, so every
   `apply_patch` and every command Codex does not classify as safe asks the
@@ -253,7 +258,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   reviewer), reviewed against the full feature list of Codex 0.174. Before a
   confined turn opens its thread, the provider reads the running Codex's
   features (`experimentalFeature/list`): a feature outside the review, or a
-  list that cannot be read in full, refuses the turn with a Portuguese sentence (fail
+  list that cannot be read in full (a page without its list, an item without
+  a name, a cursor that is not text, or pages left after the last one read), refuses the turn with a Portuguese sentence (fail
   closed), so an upgraded Codex never hands a confined person an unreviewed
   feature. The check is by feature name: a native tool Codex adds without a
   feature switch, or a changed behavior of a kept feature, is not caught by
@@ -265,11 +271,17 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   so a confined turn never reopens a thread: it always starts a fresh one
   with the confined config, its thread is never kept as the session's thread
   to resume, and a later turn of other power goes back to the last thread
-  opened without the mark. A confined turn never forks either: in a session
-  forked from another (a thread of a chat), the fork waits for the next turn
-  of other power in the same stream, and until then no turn reports a thread
-  as the session's, never the parent's, so the host never stores the
-  parent's thread for the child and a later stream never resumes it. Cost: a confined person loses the Codex thread's
+  opened without the mark. The session's thread is the last one a turn of
+  other power ran on, recorded as soon as Codex names it (`thread.started`,
+  `turn.started`), even when that turn is then interrupted: every later
+  terminal, a confined turn's included, reports that thread to the host. A
+  confined turn never forks either: in a session forked from another (a
+  thread of a chat), the fork's origin is kept apart from the session's own
+  thread, the fork waits until a turn of other power has Codex name it (a
+  fork that fails before any thread exists stays pending, and the next turn
+  forks again), and until then no turn reports a thread as the session's and
+  none resumes the parent's, so the host never stores the parent's thread
+  for the child and a later stream never resumes it. Cost: a confined person loses the Codex thread's
   memory across a daemon restart or a turn of other power, and their turns
   are not in the agent's thread. The refusal of an unknown name
   (`confinedToolDenial`) means a provider that retries under another name

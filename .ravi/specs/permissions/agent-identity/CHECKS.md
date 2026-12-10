@@ -59,15 +59,26 @@
   `caller-cwd.test.ts`, `runtime-request-context.test.ts`).
 - A glob that climbs with `..` after a wildcard MUST read as the root, and
   written or searched text (`content`, `newText`, `data`, `body`...) MUST
-  NOT be read as a path (`confined-tool.test.ts`).
+  NOT be read as a path (`confined-tool.test.ts`); a patch header quoted in a
+  plain writer's `content` MUST NOT name a second file, while a patch tool's
+  headers MUST (`provider-config-writes.test.ts`,
+  `held-turn-read-confinement.test.ts`).
+- Claude's checklist tools (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
+  `TaskList`, `TaskGet`) MUST be refused for a confined person
+  (`confined-tool.test.ts`).
 - In Codex, a confined person's turn MUST have `view_image` and every feature
   of `CONFINED_CODEX_FEATURES_OFF` off (goals included), MUST be refused when
   the running Codex has a feature outside the review or its list cannot be
-  read in full, MUST start a fresh thread (never `thread/resume`), and its thread MUST
+  read in full (an item without a name, a page without its list, a cursor
+  that is not text, pages left after the last read), MUST start a fresh thread (never `thread/resume`), and its thread MUST
   NOT become the session's thread to resume nor be reopened by a turn of other
   power; it MUST NOT fork, and in a forked session its terminal, completed or
-  failed, MUST NOT report the parent's thread (or any) as the session's
-  (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
+  failed, MUST NOT report the parent's thread (or any) as the session's.
+  The session's thread MUST be the last one a turn of other power ran on,
+  recorded when Codex names it even if that turn is interrupted, and every
+  later terminal MUST report it; a forked session's fork MUST stay pending
+  until a turn of other power names it, and no turn MUST resume the parent's
+  thread (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
   in the agent's own sandbox,
   `approvalPolicy: untrusted`, whatever sandbox the agent picks
   (`codex-provider.test.ts`).

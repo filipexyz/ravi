@@ -902,8 +902,18 @@ async function* normalizeCodexEvents(
   syncedSkillNames: string[],
   closeTransport: () => Promise<void>,
 ): AsyncGenerator<RuntimeEvent> {
-  let previousSessionId = resolveCodexResumeId(input.resumeSession, input.resume, input.cwd);
-  let forkFromSessionId = input.forkSession ? previousSessionId : undefined;
+  const resumeSessionId = resolveCodexResumeId(input.resumeSession, input.resume, input.cwd);
+  // The fork's origin (the parent's thread) and the session's own thread are kept apart. The session's thread is the
+  // last one a turn of other power ran on, recorded as soon as the provider names it (even if that turn is then
+  // interrupted); a confined turn's thread never is. A forked session has none until a turn of other power names its
+  // fork: until then the fork stays pending, and the parent's thread is never resumed nor reported as the session's.
+  let forkFromSessionId = input.forkSession ? resumeSessionId : undefined;
+  let previousSessionId = input.forkSession ? undefined : resumeSessionId;
+  const recordSessionThread = (threadId: string | undefined): void => {
+    if (!threadId || isConfinedCodexTurn(input.env)) return;
+    previousSessionId = threadId;
+    forkFromSessionId = undefined;
+  };
   const outerAbortSignal = input.abortController.signal;
   const systemPromptAppend = await buildCodexSystemPromptAppend(
     input.cwd,
@@ -948,9 +958,6 @@ async function* normalizeCodexEvents(
         dynamicTools: undefined,
         handleRuntimeToolCall: undefined,
       });
-      // A confined turn never forks (it starts its own thread): the fork stays pending for the next turn of other power,
-      // and until then no terminal reports a thread as the session's (never the parent's, which the host would store).
-      if (!isConfinedCodexTurn(input.env)) forkFromSessionId = undefined;
 
       state.activeTurn = turn;
 
@@ -1017,6 +1024,7 @@ async function* normalizeCodexEvents(
             const threadId = thread?.id;
             if (threadId) {
               turnSessionId = threadId;
+              recordSessionThread(threadId);
             }
             if (thread) {
               yield {
@@ -1034,6 +1042,8 @@ async function* normalizeCodexEvents(
             if (turnMetadata?.id) {
               activeTurnId = turnMetadata.id;
             }
+            // The thread the provider started this turn on: the one it names, never a fallback.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             if (turnMetadata) {
               yield {
                 type: "turn.started",
@@ -1164,9 +1174,9 @@ async function* normalizeCodexEvents(
 
           if (event.type === "turn.failed") {
             // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
-            if (!isConfinedCodexTurn(input.env)) previousSessionId = metadata.thread?.id ?? turnSessionId;
+            recordSessionThread(metadata.thread?.id ?? turnSessionId);
             // While the fork waits, the session has no thread of its own yet: the parent's is never reported as its own.
-            const sessionThreadId = forkFromSessionId === undefined ? previousSessionId : undefined;
+            const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.failed",
               providerSessionId: sessionThreadId,
@@ -1191,12 +1201,12 @@ async function* normalizeCodexEvents(
 
           if (event.type === "turn.completed") {
             // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
-            if (!isConfinedCodexTurn(input.env)) previousSessionId = metadata.thread?.id ?? turnSessionId;
+            recordSessionThread(metadata.thread?.id ?? turnSessionId);
             const skillVisibility = markLoadedFromInstructionSources(
               buildCodexSkillVisibilitySnapshot(syncedSkillNames),
               stringArray(event.instruction_sources),
             );
-            const sessionThreadId = forkFromSessionId === undefined ? previousSessionId : undefined;
+            const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.complete",
               providerSessionId: sessionThreadId,
@@ -1486,22 +1496,29 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   const assertConfinedCodexFeaturesReviewed = async (): Promise<void> => {
     const names: string[] = [];
     let cursor: string | null = null;
+    // Every page must be read whole: a page without its list, an item without a name or a cursor that is not text
+    // is a list that could not be read (one unreadable feature could be one this review never saw).
+    let unreadable = false;
     try {
       for (let page = 0; page < 50; page++) {
         const response = await sendRequest("experimentalFeature/list", { cursor, limit: 500 }, { timeoutMs: 10_000 });
-        const data = Array.isArray(response.data) ? response.data : [];
-        for (const item of data) {
-          const name = firstString(asRecord(item)?.name);
-          if (name) names.push(name);
+        if (!Array.isArray(response.data)) unreadable = true;
+        for (const item of Array.isArray(response.data) ? response.data : []) {
+          const name = asRecord(item)?.name;
+          if (typeof name === "string" && name.trim()) names.push(name);
+          else unreadable = true;
         }
-        cursor = firstString(response.nextCursor) ?? null;
-        if (!cursor) break;
+        const next = response.nextCursor;
+        if (next !== undefined && next !== null && typeof next !== "string") unreadable = true;
+        cursor = typeof next === "string" && next ? next : null;
+        if (unreadable || !cursor) break;
       }
     } catch (error) {
       throw new Error(unreviewedCodexRefusal(null), { cause: error });
     }
-    // An empty list, or one still unfinished after the last page read, is a list that could not be read.
-    if (names.length === 0 || cursor) throw new Error(unreviewedCodexRefusal(null));
+    // An empty list, one with an unreadable page or item, or one still unfinished after the last page read, is a list
+    // that could not be read.
+    if (unreadable || names.length === 0 || cursor) throw new Error(unreviewedCodexRefusal(null));
     const unreviewed = unreviewedCodexFeatures(names);
     if (unreviewed.length > 0) throw new Error(unreviewedCodexRefusal(unreviewed));
   };

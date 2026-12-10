@@ -84,7 +84,7 @@ describe("a confined person's file tools, by provider", () => {
   });
 
   test("Claude's built-in tools that stay in this turn and touch no file stay usable; the others are refused", () => {
-    for (const tool of ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TodoWrite", "WebSearch", "Skill"]) {
+    for (const tool of ["WebSearch", "Skill", "update_plan"]) {
       expect(held(tool, {}), tool).toBeUndefined();
     }
     // Commands outside the shell tool, and work handed to another session or to a later moment.
@@ -102,6 +102,12 @@ describe("a confined person's file tools, by provider", () => {
       "TeamCreate",
       "TeamDelete",
       "Workflow",
+      // Claude's checklist belongs to the provider session the agent's turns share, and survives compaction.
+      "TodoWrite",
+      "TaskCreate",
+      "TaskUpdate",
+      "TaskList",
+      "TaskGet",
       // Subagents can run in the background and outlive the turn; so can background shells.
       "Agent",
       "Task",

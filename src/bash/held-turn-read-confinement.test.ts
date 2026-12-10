@@ -426,6 +426,19 @@ describe("a confined person's file tools write only in the session's scratch dir
     }
   });
 
+  test("a confined person's report that quotes a patch header is written in the scratch directory", async () => {
+    // A plain writer's content is the file's text: `*** Update File: x` in it names no second file to check.
+    const report = join(sessionTempRoot(CONFINED_SESSION_KEY)!, "notes.md");
+    const content = "How a patch looks:\n*** Update File: example.txt\n";
+    for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
+      expect(await toolDecision(metadata, "Write", { file_path: report, content })).toBe("allow");
+      // A patch tool's text is what it applies: the file it names is checked, and the workspace one is refused.
+      expect(await toolDecision(metadata, "apply_patch", { input: `*** Begin Patch\n${content}*** End Patch` })).toBe(
+        "deny",
+      );
+    }
+  });
+
   test("a confined person's write whose path the tool call does not name is refused", async () => {
     for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
       expect(await toolDecision(metadata, "Write", { content: "x" })).toBe("deny");

@@ -93,7 +93,9 @@ export function fileWriteToolTargets(toolName: string, input: unknown): string[]
   if (!isFileWriteTool(toolName) || !input || typeof input !== "object") return [];
   const record = input as Record<string, unknown>;
   const targets = toolInputPaths(input, { pathKeys: WRITE_PATH_KEYS, textKeys: WRITTEN_TEXT_KEYS });
-  for (const text of [record.patch, record.input, record.content].map(stringValue)) {
+  // A plain writer's `content` is the file's text: a patch header in it names no file (a report may quote one).
+  const plainText = PLAIN_TEXT_WRITE_TOOL_KEYS.has(toolKey(toolName));
+  for (const text of [record.patch, record.input, plainText ? undefined : record.content].map(stringValue)) {
     if (!text?.includes("*** ")) continue;
     for (const match of text.matchAll(PATCH_PATH_LINE)) targets.push(match[1]!.trim());
   }
@@ -165,6 +167,8 @@ const FILE_WRITE_TOOL_KEYS = new Set([
   "movefile",
   "renamefile",
 ]);
+/** Writers whose `content` is the text written as is, never a patch applied. */
+const PLAIN_TEXT_WRITE_TOOL_KEYS = new Set(["write", "writefile", "filewrite", "fswrite", "createfile"]);
 const SHELL_TOOL_KEYS = new Set([
   "bash",
   "shell",
@@ -182,22 +186,20 @@ const SHELL_TOOL_KEYS = new Set([
  * `ExitWorktree`), the ones that start or reach work running apart from the turn (`Agent`/`Task` subagents, which can
  * run in the background, and their output and stop tools; background shells), and the ones that hand work to another
  * session or a later moment (`SendMessage`, `ListAgents`, `CronCreate`, `ScheduleWakeup`, `RemoteTrigger`,
- * `TeamCreate`, `Workflow`) are not listed: they stay unknown, so a confined person cannot use them.
+ * `TeamCreate`, `Workflow`) are not listed: they stay unknown, so a confined person cannot use them. Neither is Claude's
+ * checklist (`TodoWrite`, `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`): it belongs to the provider session, which
+ * the agent's own turns share, and survives compaction and resume; a confined turn would leave entries a later turn
+ * takes as its own, and read the ones the agent's turns wrote.
  */
 const NON_FILE_TOOL_KEYS = new Set([
   "websearch",
   "webfetch",
-  "todowrite",
   "askuserquestion",
   "enterplanmode",
   "exitplanmode",
   "toolsearch",
   "skill",
   "updateplan",
-  "taskcreate",
-  "taskupdate",
-  "tasklist",
-  "taskget",
   "pushnotification",
 ]);
 

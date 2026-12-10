@@ -285,6 +285,11 @@ describe("writes to runtime provider settings", () => {
   it("reads the paths out of patch-style tool inputs", () => {
     const patch = "*** Begin Patch\n*** Add File: .codex/config.toml\n+x\n*** Update File: src/a.ts\n*** End Patch";
     expect(fileWriteToolTargets("apply_patch", { input: patch })).toEqual([".codex/config.toml", "src/a.ts"]);
+    expect(fileWriteToolTargets("apply_patch", { content: patch })).toEqual([".codex/config.toml", "src/a.ts"]);
+    // A plain writer's content is the file's text: a report quoting a patch header names only the file it writes.
+    for (const writer of ["Write", "write_file", "create_file"]) {
+      expect(fileWriteToolTargets(writer, { file_path: "notes.md", content: patch })).toEqual(["notes.md"]);
+    }
     expect(fileWriteToolTargets("Read", { file_path: ".claude/settings.json" })).toEqual([]);
     expect(isProviderConfigPath("~/.claude/settings.json")).toBe(true);
     expect(isProviderConfigPath("docs/claude.md")).toBe(false);
