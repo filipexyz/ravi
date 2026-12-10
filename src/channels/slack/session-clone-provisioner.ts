@@ -94,7 +94,19 @@ export function createSlackSessionCloneProvisioner(deps: SlackCloneProvisionerDe
           { stage: "chat", chatId, inviteFailed },
         );
       }
-      const sessionKey = (deps.sessionKeyFor ?? defaultSessionKeyFor)({ chatId, routeAccountId: route.accountId });
+      let sessionKey: string | null;
+      try {
+        sessionKey = (deps.sessionKeyFor ?? defaultSessionKeyFor)({ chatId, routeAccountId: route.accountId });
+      } catch (error) {
+        throw new SessionCloneError(
+          "CLONE_PROVISION_FAILED",
+          `Channel ${chatId} was routed, but reading its route back failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { stage: "route", chatId, inviteFailed },
+          { cause: error },
+        );
+      }
       if (!sessionKey) {
         throw new SessionCloneError(
           "CLONE_PROVISION_FAILED",

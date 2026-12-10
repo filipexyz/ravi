@@ -1016,8 +1016,7 @@ describe("clone <name>", () => {
       chatId: "C0NEW",
       sessionName: "pesquisa",
       inviteFailed: true,
-      seedMayArrive: true,
-      seedFailure: "busy",
+      seed: "unconfirmed",
     } as const;
     const warn = spyOn(Object.getPrototypeOf(logger) as { warn: (message: string, data?: unknown) => void }, "warn");
     try {

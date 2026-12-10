@@ -96,21 +96,21 @@ function clonePartialText(created: SessionCloneCreated): string {
     );
   } else if (created.stage === "route") {
     lines.push(
-      `Criei ${channel} e o liguei ao agente, mas o Ravi ainda não tinha enxergado a ligação, então o contexto desta conversa não foi copiado.`,
+      `Criei ${channel} e o liguei ao agente, mas não consegui terminar a sessão do clone, então o contexto desta conversa não foi copiado.`,
       "Não crie outro canal: este segue valendo. Mande sua mensagem lá; se precisar do contexto, cole um resumo junto.",
     );
   } else {
     const where = `${channel} (sessão \`${escapeMrkdwn(created.sessionName)}\`)`;
-    if (created.seedMayArrive) {
+    if (created.seed === "unconfirmed") {
       lines.push(
-        `Criei ${where} e o canal já está ligado ao agente. Enviei o contexto desta conversa, mas não tive confirmação de que chegou: ele ainda pode aparecer lá.`,
-        "Não clone de novo (o nome já está em uso). Confira o canal antes de colar um resumo, para não mandar o contexto duas vezes.",
+        `Criei ${where} e o canal já está ligado ao agente, mas não consegui confirmar que o contexto desta conversa chegou lá: ele ainda pode aparecer.`,
+        "Não clone de novo (o nome já está em uso) e confira o canal antes de colar qualquer coisa, para não mandar o contexto duas vezes.",
       );
     } else {
       lines.push(
-        created.seedFailure === "busy"
-          ? `Criei ${where} e o canal já está ligado ao agente, mas o contexto desta conversa não chegou lá: o Ravi estava ocupado demais para entregá-lo.`
-          : `Criei ${where} e o canal já está ligado ao agente, mas a entrega do contexto desta conversa falhou e ele não chegou lá.`,
+        created.seed === "no_time"
+          ? `Criei ${where} e o canal já está ligado ao agente, mas o prazo do clone terminou antes de eu enviar o contexto desta conversa, então ele não foi copiado.`
+          : `Criei ${where} e o canal já está ligado ao agente, mas a fila de mensagens do Ravi não respondeu a tempo e o contexto desta conversa não foi enviado.`,
         "Não clone de novo (o nome já está em uso). Se a sessão nova precisar do contexto, cole um resumo no canal.",
       );
     }
@@ -129,7 +129,7 @@ function cloneRefusalText(code: string, command: string, created?: SessionCloneC
   if (code === "CLONE_CHANNEL_UNSUPPORTED") return "Ainda não dá para clonar a sessão deste chat.";
   if (code === "CLONE_ORIGIN_UNBOUND") return "Esta sessão não está ligada a um chat, então não há o que clonar.";
   if (code === "CLONE_PROVISION_FAILED") {
-    return "Não consegui criar o canal do clone e nada foi copiado. Tente de novo em alguns minutos.";
+    return "Não consegui criar o canal do clone, ou não tive confirmação de que ele foi criado, e nada desta conversa foi copiado. Tente de novo em alguns minutos; se o Slack disser que o nome já existe, peça a quem opera o Ravi para conferir esse canal.";
   }
   return "Não consegui clonar esta sessão. Tente de novo em alguns minutos.";
 }

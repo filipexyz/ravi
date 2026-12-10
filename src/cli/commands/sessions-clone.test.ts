@@ -64,7 +64,7 @@ describe("the clone seed under a busy daemon", () => {
     sessionName: "pesquisa",
     prompt: "[System] Inform: clone",
     source: { channel: "testchat", accountId: "acct", chatId: "C0NEW" },
-    deadlineAt: 1_000_000 + SESSION_CLONE_SEED_BUDGET_MS,
+    deadlineAt: 0,
   };
 
   beforeEach(() => {
@@ -73,7 +73,7 @@ describe("the clone seed under a busy daemon", () => {
   });
 
   function clock() {
-    let at = 1_000_000;
+    let at = Date.now();
     const waits: number[] = [];
     return {
       waits,
@@ -82,6 +82,7 @@ describe("the clone seed under a busy daemon", () => {
         waits.push(ms);
         at += ms;
       },
+      deadline: () => new Promise<void>(() => {}),
       advance: (ms: number) => {
         at += ms;
       },
@@ -98,7 +99,7 @@ describe("the clone seed under a busy daemon", () => {
     });
   }
 
-  it("retries a setup check that timed out, with one message id for the whole clone, and delivers", async () => {
+  it("retries a setup check that timed out, with one stable message id, and delivers", async () => {
     const time = clock();
     const calls: Array<PublishSessionPromptOptions | undefined> = [];
     await sessionCloneSeedPublisher(
@@ -108,31 +109,20 @@ describe("the clone seed under a busy daemon", () => {
         if (calls.length < 3) throw busy();
       },
       time,
-    )(seedInput);
+    )({ ...seedInput, deadlineAt: Date.now() + 60_000 });
     expect(calls).toHaveLength(3);
-    const ids = new Set(calls.map((options) => options?.messageId));
-    expect(ids.size).toBe(1);
-    expect([...ids][0]).toStartWith(`clone-seed:${seedInput.sessionKey}:`);
-    expect(calls.every((options) => options?.deadlineAt === seedInput.deadlineAt)).toBe(true);
+    expect(new Set(calls.map((options) => options?.messageId))).toEqual(
+      new Set([`clone-seed:${seedInput.sessionKey}`]),
+    );
+    expect(calls.every((options) => options?.repeatable === true)).toBe(true);
     expect(time.waits).toEqual(SESSION_CLONE_SEED_RETRY_DELAYS_MS.slice(0, 2));
   });
 
-  it("draws an id nobody can publish in advance: two clones of the same session key get different ids", async () => {
-    const ids: Array<string | undefined> = [];
-    const publish = sessionCloneSeedPublisher({ type: "agent", id: "main" }, async (_name, _payload, options) => {
-      ids.push(options?.messageId);
-    });
-    const live = { ...seedInput, deadlineAt: Date.now() + 60_000 };
-    await publish(live);
-    await publish(live);
-    expect(ids[0]).not.toBe(ids[1]);
-    expect(ids[0]?.length).toBeGreaterThan(`clone-seed:${seedInput.sessionKey}:`.length + 30);
-  });
-
-  it("stops at the clone's deadline and says whether an attempt may have queued the seed", async () => {
+  it("stops at the clone's deadline and keeps a possible earlier delivery", async () => {
     const time = clock();
     const attempts: Array<{ at: number; deadlineAt: number | undefined }> = [];
     const failures = [busy("publish"), busy(), busy(), busy()];
+    const deadlineAt = time.now() + SESSION_CLONE_SEED_BUDGET_MS;
     let error: unknown;
     try {
       await sessionCloneSeedPublisher(
@@ -143,17 +133,17 @@ describe("the clone seed under a busy daemon", () => {
           throw failures.shift() ?? busy();
         },
         time,
-      )(seedInput);
+      )({ ...seedInput, deadlineAt });
     } catch (caught) {
       error = caught;
     }
     expect(error).toBeInstanceOf(SessionCloneSeedDeliveryError);
-    // The first attempt published and lost its ack; the later ones failed before sending. Still "may arrive".
-    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(true);
+    // The first attempt published and lost its ack; the later ones failed before sending. Still unconfirmed.
+    expect((error as SessionCloneSeedDeliveryError).outcome).toBe("unconfirmed");
     expect(attempts.length).toBeGreaterThan(1);
     for (const attempt of attempts) {
-      expect(attempt.at).toBeLessThan(seedInput.deadlineAt);
-      expect(attempt.deadlineAt).toBe(seedInput.deadlineAt);
+      expect(attempt.at).toBeLessThan(deadlineAt);
+      expect(attempt.deadlineAt).toBe(deadlineAt);
     }
   });
 
@@ -166,10 +156,10 @@ describe("the clone seed under a busy daemon", () => {
         throw new Error("refused");
       },
       clock(),
-    )(seedInput).catch((caught: unknown) => caught);
+    )({ ...seedInput, deadlineAt: Date.now() + 60_000 }).catch((caught: unknown) => caught);
     expect(calls).toBe(1);
     expect(error).toBeInstanceOf(SessionCloneSeedDeliveryError);
-    expect((error as SessionCloneSeedDeliveryError).busy).toBe(false);
+    expect((error as SessionCloneSeedDeliveryError).outcome).toBe("unconfirmed");
   });
 });
 
@@ -196,8 +186,7 @@ describe("a clone refusal at the CLI", () => {
       chatId: "C0NEW",
       sessionName: "pesquisa",
       inviteFailed: false,
-      seedMayArrive: false,
-      seedFailure: "busy",
+      seed: "not_sent",
     });
     expect(sessionCloneCliError(seed).exitCode).toBe(1);
     expect(sessionCloneCliError(seed).code).toBe("CLONE_SEED_NOT_DELIVERED");
@@ -213,8 +202,7 @@ describe("a clone refusal at the CLI", () => {
         chatId: "C0NEW",
         sessionName: "pesquisa",
         inviteFailed: false,
-        seedMayArrive: false,
-        seedFailure: "busy",
+        seed: "not_sent",
       }),
     ).suggestedAction;
     expect(lost).toContain("Do not clone again");
@@ -225,8 +213,7 @@ describe("a clone refusal at the CLI", () => {
         chatId: "C0NEW",
         sessionName: "pesquisa",
         inviteFailed: false,
-        seedMayArrive: true,
-        seedFailure: "busy",
+        seed: "unconfirmed",
       }),
     ).suggestedAction;
     expect(pending).toContain("may still arrive");

@@ -2644,8 +2644,9 @@ type SessionCloneSeedTransport = (
 ) => Promise<void>;
 
 /**
- * A clone refusal as the CLI's error: exit 1 when the clone wrote something (a chat, a route, a
- * session), 2 when it stopped before any write, with what to do about what exists.
+ * A clone refusal as the CLI's error: exit 2 when the clone was refused before running (name, channel,
+ * origin), exit 1 when it failed while running (provisioning or seed; something may exist), with what
+ * to do about what exists.
  */
 export function sessionCloneCliError(error: SessionCloneError): CliExpectedError {
   const failedAfterWrites = error.code === "CLONE_PROVISION_FAILED" || error.code === "CLONE_SEED_NOT_DELIVERED";
@@ -2660,31 +2661,29 @@ function cloneRecovery(error: SessionCloneError): string | undefined {
     return `Channel ${created.chatId} exists but is not routed: route it to the agent (see the sessions/clone runbook) instead of cloning again.`;
   }
   if (created.stage === "route") {
-    return `Channel ${created.chatId} is routed; the router had not seen the route yet. Do not clone again: a message there lands in a new session, without the copied context.`;
+    return `Channel ${created.chatId} is routed, but the clone's session was not finished. Do not clone again: check the route with \`ravi instances routes list\`; a message there lands in a new session, without the copied context.`;
   }
-  return created.seedMayArrive
-    ? `Do not clone again (the name is taken). The context may still arrive in ${created.chatId}: check the channel before pasting a summary there.`
-    : `Do not clone again (the name is taken). The context did not reach ${created.chatId}: paste what the new session needs there.`;
+  return created.seed === "unconfirmed"
+    ? `Do not clone again (the name is taken). The context's delivery to ${created.chatId} was not confirmed and it may still arrive: check the channel before pasting anything there.`
+    : `Do not clone again (the name is taken). The context was not sent to ${created.chatId}: paste what the new session needs there.`;
 }
 
 /**
  * How the CLI delivers a clone's seed: always through the no-authority seed turn (clone-seed-turn.ts).
  * The chat and session already exist when this runs, so a busy prompt stream is retried until the
  * clone's deadline instead of failing the clone (deliverSessionCloneSeed). Every attempt carries the
- * same message id, so a retry never queues twice; the id has a random part per clone, so nobody can
- * publish a prompt with it in advance and make the stream drop the seed as a duplicate.
+ * same message id (one per new session), so a retry never queues twice.
  */
 export function sessionCloneSeedPublisher(
   requestedBy: RuntimeTurnOriginPrincipal,
   transport: SessionCloneSeedTransport = publishSessionPrompt,
-  timing: { now?: () => number; delay?: (ms: number) => Promise<void> } = {},
+  timing: Parameters<typeof deliverSessionCloneSeed>[2] = {},
 ): SessionCloneDeps["publishSeed"] {
   return async ({ sessionKey, agentId, sessionName, prompt, source, deadlineAt }) => {
     const payload = buildSessionCloneSeedTurn({ agentId, sessionKey, sessionName, prompt, source, requestedBy });
     const options: PublishSessionPromptOptions = {
-      messageId: `clone-seed:${sessionKey}:${randomUUID()}`,
-      // Repeating the whole clone is refused (the name is taken) and would draw another id.
-      repeatable: false,
+      messageId: `clone-seed:${sessionKey}`,
+      repeatable: true,
       deadlineAt,
     };
     await deliverSessionCloneSeed(() => transport(sessionName, payload, options), deadlineAt, timing);

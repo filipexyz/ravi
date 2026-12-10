@@ -80,6 +80,18 @@ describe("the Slack clone provisioner", () => {
     const noIdError = await noId.provision(INPUT).catch((caught: unknown) => caught);
     expect((noIdError as SessionCloneError).created).toBeUndefined();
   });
+
+  it("keeps the created and routed channel when reading its route back throws", async () => {
+    const provisioner = createSlackSessionCloneProvisioner({
+      channelsCreate: async () => created({ status: "created", accountId: "a" }, { status: "invited" }),
+      sessionKeyFor: () => {
+        throw new Error("database is locked");
+      },
+    });
+    const error = await provisioner.provision(INPUT).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
+    expect((error as SessionCloneError).created).toEqual({ stage: "route", chatId: "C0NEW", inviteFailed: false });
+  });
 });
 
 describe("a Slack clone, with the real route, router and session store", () => {
@@ -136,6 +148,7 @@ describe("a Slack clone, with the real route, router and session store", () => {
         getOrCreateSession(sessionKey, agentId, agentCwd, { name }),
       publishSeed: sessionCloneSeedPublisher({ type: "agent", id: "main" }, transport, {
         delay: async () => {},
+        deadline: () => new Promise<void>(() => {}),
       }),
       provisioner: () => realProvisioner(chatId),
     };
@@ -203,8 +216,7 @@ describe("a Slack clone, with the real route, router and session store", () => {
       stage: "session",
       chatId: "C0MUSIC",
       sessionName: "ravi-music",
-      seedMayArrive: false,
-      seedFailure: "busy",
+      seed: "not_sent",
     });
     const first = firstMessageLandsIn("C0MUSIC");
     expect(first.sessionName).toBe("ravi-music");

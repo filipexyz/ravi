@@ -24,7 +24,13 @@ import { randomBytes } from "node:crypto";
 import { redactText } from "../session-trace/session-trace-db.js";
 import type { SessionEntry } from "../router/types.js";
 import type { SessionRecap } from "./recap.js";
-import { SESSION_CLONE_BUDGET_MS, SESSION_CLONE_SEED_BUDGET_MS } from "./clone-seed-retry.js";
+import {
+  SESSION_CLONE_BUDGET_MS,
+  SESSION_CLONE_PROVISION_TIMEOUT_MS,
+  SESSION_CLONE_SEED_BUDGET_MS,
+  SessionCloneSeedDeliveryError,
+  type SessionCloneSeedOutcome,
+} from "./clone-seed-retry.js";
 
 /** Lowercase letters, digits, `-` and `_`, starting with a letter or digit: valid as a chat name on every platform we serve. */
 export const SESSION_CLONE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -46,8 +52,8 @@ export type SessionCloneErrorCode =
  * What exists after a clone stopped half way, so the caller points the person at it instead of
  * telling them to create another chat. `stage` is how far the clone got:
  * - `chat`: the chat exists but is not routed to the agent (a message there gets no answer yet);
- * - `route`: the chat is routed, but the router did not see the route yet (no session, no context);
- * - `session`: the chat is routed and the session exists; only the copied context is missing.
+ * - `route`: the chat is routed, but the clone could not finish its session (no context copied);
+ * - `session`: the chat is routed and the session exists; the copied context did not arrive for sure.
  */
 export type SessionCloneCreated =
   | { readonly stage: "chat"; readonly chatId: string; readonly inviteFailed: boolean }
@@ -57,10 +63,8 @@ export type SessionCloneCreated =
       readonly chatId: string;
       readonly sessionName: string;
       readonly inviteFailed: boolean;
-      /** True when an attempt may have queued the context: it may still arrive. */
-      readonly seedMayArrive: boolean;
-      /** `busy`: every attempt timed out on an overloaded stream; `error`: an attempt was refused. */
-      readonly seedFailure: "busy" | "error";
+      /** What became of the copied context (SessionCloneSeedOutcome). */
+      readonly seed: SessionCloneSeedOutcome;
     };
 
 export class SessionCloneError extends Error {
@@ -312,6 +316,8 @@ export interface SessionCloneDeps {
   sessionNameTaken(name: string): boolean;
   /** The clock the clone's budget is measured with (tests). */
   now?(): number;
+  /** Resolves after `ms` (tests): cuts a provisioning that does not answer. */
+  timer?(ms: number): Promise<void>;
 }
 
 export interface SessionClonePlan {
@@ -358,32 +364,66 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
   };
   if (!request.execute) return { status: "planned", ...base, clone: null };
 
-  // The clone's budget starts before provisioning: a slow provisioning shortens the seed's retries
-  // instead of pushing the clone past what a remote caller waits for (SESSION_CLONE_REMOTE_TIMEOUT_MS).
+  // The clone's budget starts before provisioning. Provisioning is cut at its own timeout and the
+  // seed at the clone's deadline, so a remote caller (SESSION_CLONE_REMOTE_TIMEOUT_MS) always gets
+  // the clone's answer, partial or not.
   const now = (): number => (deps.now ? deps.now() : Date.now());
+  const timer =
+    deps.timer ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        const handle = setTimeout(resolve, ms);
+        (handle as { unref?: () => void }).unref?.();
+      }));
   const cloneDeadlineAt = now() + SESSION_CLONE_BUDGET_MS;
   let provisioned: SessionCloneProvisioned;
   try {
-    provisioned = await provisioner.provision({
-      name,
-      agentId: request.origin.agentId,
-      origin,
-      inviteActorIds: request.inviteActorIds,
-    });
+    const result = await Promise.race([
+      provisioner.provision({
+        name,
+        agentId: request.origin.agentId,
+        origin,
+        inviteActorIds: request.inviteActorIds,
+      }),
+      timer(SESSION_CLONE_PROVISION_TIMEOUT_MS).then(() => null),
+    ]);
+    if (result === null) {
+      // Not "nothing was created": the channel may still appear. The reply says it was not confirmed.
+      throw new SessionCloneError(
+        "CLONE_PROVISION_FAILED",
+        `The chat for the clone was not confirmed within ${SESSION_CLONE_PROVISION_TIMEOUT_MS / 1000} s; it may still be created.`,
+      );
+    }
+    provisioned = result;
   } catch (error) {
     if (error instanceof SessionCloneError) throw error;
     throw new SessionCloneError(
       "CLONE_PROVISION_FAILED",
       `Could not create the chat for the clone: ${error instanceof Error ? error.message : String(error)}`,
+      undefined,
+      { cause: error },
     );
   }
 
-  const session = deps.createSession({
-    sessionKey: provisioned.sessionKey,
-    agentId: request.origin.agentId,
-    agentCwd: request.origin.agentCwd,
-    name,
-  });
+  let session: SessionEntry;
+  try {
+    session = deps.createSession({
+      sessionKey: provisioned.sessionKey,
+      agentId: request.origin.agentId,
+      agentCwd: request.origin.agentCwd,
+      name,
+    });
+  } catch (error) {
+    // The chat exists and is routed: a message there lands in a session of the agent, only not this one.
+    throw new SessionCloneError(
+      "CLONE_PROVISION_FAILED",
+      `The chat ${provisioned.chatId} is routed, but the clone's session could not be created: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { stage: "route", chatId: provisioned.chatId, inviteFailed: provisioned.inviteFailed },
+      { cause: error },
+    );
+  }
   const sessionName = session.name ?? session.sessionKey;
   try {
     await deps.publishSeed({
@@ -395,28 +435,26 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
       deadlineAt: Math.min(now() + SESSION_CLONE_SEED_BUDGET_MS, cloneDeadlineAt),
     });
   } catch (error) {
-    // The chat is routed and the session row exists: a message there is answered. Only the copied
-    // context is missing, so this is not "could not clone", and repeating the clone would hit the
-    // taken name. Say what exists and whether the context may still arrive: only an error that says
-    // `mayHaveRun: false` proves it was not queued.
-    const seedMayArrive = (error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false;
-    const busy = (error as { busy?: unknown } | null)?.busy;
-    const seedFailure =
-      busy === true || (busy === undefined && (error as { code?: unknown } | null)?.code === "PROMPT_PUBLISH_TIMEOUT")
-        ? "busy"
-        : "error";
+    // The chat is routed and the session row exists: a message there lands in it. Only the copied
+    // context did not arrive for sure, so this is not "could not clone", and repeating the clone would
+    // hit the taken name. Only an error that says `mayHaveRun: false` proves the context was not queued.
+    const seedOutcome: SessionCloneSeedOutcome =
+      error instanceof SessionCloneSeedDeliveryError
+        ? error.outcome
+        : (error as { mayHaveRun?: unknown } | null)?.mayHaveRun === false
+          ? "not_sent"
+          : "unconfirmed";
     throw new SessionCloneError(
       "CLONE_SEED_NOT_DELIVERED",
       `The chat ${provisioned.chatId} and session ${sessionName} exist and are routed, but the copied context ${
-        seedMayArrive ? "may not have been" : "was not"
+        seedOutcome === "unconfirmed" ? "was not confirmed" : "was not"
       } delivered: ${error instanceof Error ? error.message : String(error)}`,
       {
         stage: "session",
         chatId: provisioned.chatId,
         sessionName,
         inviteFailed: provisioned.inviteFailed,
-        seedMayArrive,
-        seedFailure,
+        seed: seedOutcome,
       },
       { cause: error },
     );

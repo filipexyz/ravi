@@ -89,32 +89,35 @@ describe("/ravi clone in Slack", () => {
         chatId: "C0NEW",
         sessionName: "pesquisa",
         inviteFailed: false,
-        seedMayArrive: false,
-        seedFailure: "busy",
+        seed: "not_sent",
         ...created,
       },
     );
   }
 
-  it("does not claim the context was lost when it may still arrive", () => {
-    const text = said(seedFailed({ seedMayArrive: true }));
+  it("says it could not confirm, and never asks to paste, when the context may still arrive", () => {
+    const text = said(seedFailed({ seed: "unconfirmed" }));
     expect(text).toContain("<#C0NEW>");
+    expect(text).toContain("não consegui confirmar");
     expect(text).toContain("ainda pode aparecer");
-    expect(text).toContain("Confira o canal antes de colar");
-    expect(text).not.toContain("não chegou");
-    expect(text).not.toContain("sobrecarregado");
+    expect(text).toContain("confira o canal antes de colar");
+    expect(text).not.toContain("cole um resumo");
+    expect(text).not.toContain("não foi enviado");
+    expect(text).not.toContain("ocupado");
   });
 
-  it("says the context did not arrive, and why, only when that is known", () => {
-    const busy = said(seedFailed({ seedMayArrive: false, seedFailure: "busy" }));
-    expect(busy).toContain("<#C0NEW>");
-    expect(busy).toContain("não chegou lá: o Ravi estava ocupado");
-    expect(busy).toContain("Não clone de novo");
-    expect(busy).not.toContain("could not");
-    expect(busy).not.toContain("…");
-    const refused = said(seedFailed({ seedMayArrive: false, seedFailure: "error" }));
-    expect(refused).toContain("a entrega do contexto desta conversa falhou");
-    expect(refused).not.toContain("ocupado");
+  it("says the context was not sent, and why, only when that is known", () => {
+    const notSent = said(seedFailed({ seed: "not_sent" }));
+    expect(notSent).toContain("<#C0NEW>");
+    expect(notSent).toContain("não respondeu a tempo e o contexto desta conversa não foi enviado");
+    expect(notSent).toContain("Não clone de novo");
+    expect(notSent).toContain("cole um resumo");
+    expect(notSent).not.toContain("could not");
+    expect(notSent).not.toContain("…");
+    const noTime = said(seedFailed({ seed: "no_time" }));
+    expect(noTime).toContain("o prazo do clone terminou antes de eu enviar o contexto");
+    expect(noTime).not.toContain("ocupado");
+    expect(noTime).not.toContain("fila de mensagens");
   });
 
   it("tells a person who was not added to the channel to ask for access before writing there", () => {
@@ -143,6 +146,7 @@ describe("/ravi clone in Slack", () => {
     );
     expect(unseen).toContain("<#C0NEW>");
     expect(unseen).toContain("Não crie outro canal");
+    expect(unseen).toContain("não consegui terminar a sessão");
     expect(unseen).toContain("Não consegui te adicionar ao canal");
   });
 
