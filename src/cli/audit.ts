@@ -19,6 +19,30 @@ export function wasContractErrorAudited(error: ContractError): boolean {
 
 export type CliAuditOutcome = "succeeded" | "blocked" | "usage_error" | "denied" | "failed";
 
+/**
+ * What one CLI process spent to run one command: three numbers and nothing else. It never carries an argument, a
+ * path or an id. Both readers below use `process` only, so measuring adds no import to the start of the CLI.
+ */
+export interface CliProcessCost {
+  /** Milliseconds from the start of this process to the call of the command's method. */
+  startupMs: number;
+  /** User CPU time of this whole process, in milliseconds, read after the command's method ended. */
+  cpuUserMs: number;
+  /** System CPU time of this whole process, in milliseconds, read after the command's method ended. */
+  cpuSystemMs: number;
+}
+
+/** Milliseconds since this process started. */
+export function cliProcessUptimeMs(): number {
+  return Math.round(process.uptime() * 1000);
+}
+
+/** The cost of this process so far, with the startup time the caller took before it called the command's method. */
+export function readCliProcessCost(startupMs: number): CliProcessCost {
+  const cpu = process.cpuUsage();
+  return { startupMs, cpuUserMs: Math.round(cpu.user / 1000), cpuSystemMs: Math.round(cpu.system / 1000) };
+}
+
 export interface CliAuditEventOptions {
   group: string;
   name: string;
@@ -30,6 +54,11 @@ export interface CliAuditEventOptions {
   errorCode?: string;
   status?: "started" | "completed";
   durationMs?: number;
+  /**
+   * Cost of the CLI process that ran the command. Only the CLI process that ran a command's method itself passes it:
+   * the gateway runs many requests in one process, so its CPU time is not the cost of one of them.
+   */
+  processCost?: CliProcessCost;
   closeLazyConnection?: boolean;
   /** Public context id (`ctx_*`). Never pass the secret context key. */
   contextId?: string | null;
@@ -83,6 +112,7 @@ export function buildCliAuditPayload(options: CliAuditEventOptions, explicitTool
     ...(options.errorCode !== undefined ? { errorCode: options.errorCode } : {}),
     ...(options.status ? { status: options.status } : {}),
     ...(options.durationMs !== undefined ? { durationMs: options.durationMs } : {}),
+    ...(options.status === "completed" ? processCostFields(options.processCost) : {}),
     ...(options.contextId !== undefined ? { contextId: options.contextId } : {}),
     ...(options.parentContextId !== undefined ? { parentContextId: options.parentContextId } : {}),
     ...(options.agentId !== undefined ? { agentId: options.agentId } : {}),
@@ -93,6 +123,15 @@ export function buildCliAuditPayload(options: CliAuditEventOptions, explicitTool
     sessionKey: "_cli",
     cliInvocation,
   };
+}
+
+// All three or none: a reader never gets a startup time without the CPU time of the same process. Anything that is
+// not a non-negative whole number is left out instead of published as a measurement.
+function processCostFields(cost: CliProcessCost | undefined): Partial<CliProcessCost> {
+  if (!cost) return {};
+  const { startupMs, cpuUserMs, cpuSystemMs } = cost;
+  const measured = [startupMs, cpuUserMs, cpuSystemMs].every((value) => Number.isSafeInteger(value) && value >= 0);
+  return measured ? { startupMs, cpuUserMs, cpuSystemMs } : {};
 }
 
 function safeBuildCliInvocationMetadata(input: { group: string; name: string; tool: string }) {

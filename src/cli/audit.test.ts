@@ -4,7 +4,9 @@ import { nats } from "../nats.js";
 import {
   buildCliAuditPayload,
   type CliAuditEventOptions,
+  cliProcessUptimeMs,
   emitCliAuditEvent,
+  readCliProcessCost,
   runWithCliAudit,
   sanitizeCliAuditValue,
   wasContractErrorAudited,
@@ -405,5 +407,70 @@ describe("emitCliAuditEvent and the lazily opened NATS connection", () => {
 
     expect(emitted).toEqual([]);
     expect(closed).toBe(0);
+  });
+});
+
+describe("process cost in the CLI audit event", () => {
+  const completed: CliAuditEventOptions = {
+    group: "tasks",
+    name: "list",
+    input: { limit: "5" },
+    status: "completed",
+    outcome: "succeeded",
+    durationMs: 12,
+  };
+  const cost = { startupMs: 412, cpuUserMs: 903, cpuSystemMs: 127 };
+  const costKeys = ["cpuSystemMs", "cpuUserMs", "startupMs"];
+
+  it("adds the three numbers it was given to a completed event, and no other field", () => {
+    const without = buildCliAuditPayload(completed);
+    const withCost = buildCliAuditPayload({ ...completed, processCost: cost });
+
+    expect(withCost).toMatchObject(cost);
+    expect(
+      Object.keys(withCost)
+        .filter((key) => !(key in without))
+        .sort(),
+    ).toEqual(costKeys);
+    // `timestamp` and `cliInvocation` carry a clock and a random id, so they differ between any two payloads.
+    for (const key of Object.keys(without).filter((key) => key !== "timestamp" && key !== "cliInvocation")) {
+      expect(withCost[key]).toEqual(without[key]);
+    }
+    // Zero is a measurement too.
+    const zeros = { startupMs: 0, cpuUserMs: 0, cpuSystemMs: 0 };
+    expect(buildCliAuditPayload({ ...completed, processCost: zeros })).toMatchObject(zeros);
+  });
+
+  it("publishes no process cost when none was given, or when the event is not a completed one", () => {
+    for (const payload of [
+      buildCliAuditPayload(completed),
+      buildCliAuditPayload({ ...completed, status: "started", processCost: cost }),
+      buildCliAuditPayload({ ...completed, status: undefined, processCost: cost }),
+    ]) {
+      expect(Object.keys(payload).filter((key) => costKeys.includes(key))).toEqual([]);
+    }
+  });
+
+  it("publishes none of the three numbers when one of them is not a non-negative whole number", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+      for (const key of costKeys) {
+        const payload = buildCliAuditPayload({ ...completed, processCost: { ...cost, [key]: bad } });
+        expect(Object.keys(payload).filter((name) => costKeys.includes(name))).toEqual([]);
+      }
+    }
+  });
+
+  it("reads the uptime and the CPU time of this process as non-negative whole numbers of milliseconds", () => {
+    const before = cliProcessUptimeMs();
+    const read = readCliProcessCost(before);
+    const after = cliProcessUptimeMs();
+
+    expect(Number.isSafeInteger(before) && before >= 0).toBe(true);
+    expect(after).toBeGreaterThanOrEqual(before);
+    expect(Object.keys(read).sort()).toEqual(costKeys);
+    expect(read.startupMs).toBe(before);
+    for (const value of [read.cpuUserMs, read.cpuSystemMs]) {
+      expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
+    }
   });
 });

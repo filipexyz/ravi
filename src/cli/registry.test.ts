@@ -1,9 +1,11 @@
 import "reflect-metadata";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { Command as CommanderCommand } from "commander";
+import { type CliProcessCost, cliProcessUptimeMs, readCliProcessCost } from "./audit.js";
 import { runWithContext } from "./context.js";
 import { Arg, Command, CommandAccess, CliOnly, Group, Option } from "./decorators.js";
 import { registerCommands } from "./registry.js";
+import { nats } from "../nats.js";
 import type { ContextRecord } from "../router/router-db.js";
 
 @Group({ name: "demo.child", description: "Nested child", scope: "open" })
@@ -53,6 +55,22 @@ class HiddenGroupCommands {
   @Command({ name: "debug", description: "Hidden debug command" })
   @CommandAccess({ kind: "read", resource: "internal", action: "debug", risk: "low" })
   debug() {}
+}
+
+/** What the probe command read from the process: its uptime when called and its CPU time when it ended. */
+const probe: { uptimeAtCall: number; costAtEnd: CliProcessCost | null } = { uptimeAtCall: -1, costAtEnd: null };
+
+@Group({ name: "probe", description: "Reads the process clocks while it runs", scope: "open" })
+class ProcessCostProbeCommands {
+  @Command({ name: "run", description: "Record uptime at the call and CPU time at the end" })
+  @CommandAccess({ kind: "read", resource: "probe", action: "run", risk: "low" })
+  run() {
+    probe.uptimeAtCall = cliProcessUptimeMs();
+    // Spends time and CPU inside the method, so a cost read on the wrong side of the call shows in the comparisons.
+    const until = Date.now() + 30;
+    while (Date.now() < until) {}
+    probe.costAtEnd = readCliProcessCost(0);
+  }
 }
 
 interface CapturedCall {
@@ -593,6 +611,96 @@ describe("registerCommands", () => {
 
       expect(capturedNested).toEqual([{ id: "id-789", json: undefined }]);
     });
+  });
+});
+
+describe("process cost in the audit event of a command", () => {
+  /** Runs one command with the audit event on and `nats` spied; returns what the process published. */
+  async function published(run: (program: CommanderCommand) => Promise<void>) {
+    const program = new CommanderCommand();
+    program.exitOverride();
+    registerCommands(program, [NegatedOptionCommands, ProcessCostProbeCommands]);
+    const previousSuppressAudit = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    const close = spyOn(nats, "close").mockResolvedValue(undefined);
+    try {
+      await run(program);
+      return emit.mock.calls.map((call) => ({ topic: call[0], payload: call[1] as Record<string, unknown> }));
+    } finally {
+      emit.mockRestore();
+      close.mockRestore();
+      if (previousSuppressAudit === undefined) delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+      else process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previousSuppressAudit;
+    }
+  }
+
+  it("publishes the cost of the process with the completed event of a command the process ran itself", async () => {
+    probe.uptimeAtCall = -1;
+    probe.costAtEnd = null;
+    const uptimeBefore = cliProcessUptimeMs();
+    const events = await published((program) => parseAsLocalOperator(program, ["node", "test", "probe", "run"]));
+    const after = readCliProcessCost(0);
+
+    expect(events.map((event) => event.topic)).toEqual(["ravi._cli.cli.probe.run"]);
+    const payload = events[0]?.payload ?? {};
+    expect(payload).toMatchObject({ tool: "probe_run", status: "completed", outcome: "succeeded" });
+    const cost = { startupMs: payload.startupMs, cpuUserMs: payload.cpuUserMs, cpuSystemMs: payload.cpuSystemMs };
+    for (const value of Object.values(cost)) {
+      expect(Number.isSafeInteger(value) && (value as number) >= 0).toBe(true);
+    }
+    const measured = cost as CliProcessCost;
+    const atEnd = probe.costAtEnd as CliProcessCost | null;
+    if (!atEnd) throw new Error("the probe command did not run");
+    // Startup: read in this process after the command line was handed over and before the method was called.
+    expect(measured.startupMs).toBeGreaterThanOrEqual(uptimeBefore);
+    expect(measured.startupMs).toBeLessThanOrEqual(probe.uptimeAtCall);
+    // CPU time: of the whole process, read after the method ended.
+    expect(measured.cpuUserMs).toBeGreaterThanOrEqual(atEnd.cpuUserMs);
+    expect(measured.cpuUserMs).toBeLessThanOrEqual(after.cpuUserMs);
+    expect(measured.cpuSystemMs).toBeGreaterThanOrEqual(atEnd.cpuSystemMs);
+    expect(measured.cpuSystemMs).toBeLessThanOrEqual(after.cpuSystemMs);
+  });
+
+  it("publishes no event from the process, and so no cost, for a command it forwards to the gateway", async () => {
+    capturedNegated.length = 0;
+    const previousGatewayUrl = process.env.RAVI_GATEWAY_URL;
+    const previousContextKey = process.env.RAVI_CONTEXT_KEY;
+    const originalFetch = globalThis.fetch;
+    const originalLog = console.log;
+    const originalExit = process.exit;
+    const requests: string[] = [];
+    process.env.RAVI_GATEWAY_URL = "https://gateway.example.test";
+    process.env.RAVI_CONTEXT_KEY = "rctx_remote_only";
+    globalThis.fetch = (async (input) => {
+      requests.push(String(input));
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    console.log = () => {};
+    process.exit = ((code?: number) => {
+      throw new Error(`unexpected process.exit(${code})`);
+    }) as typeof process.exit;
+
+    let events: Awaited<ReturnType<typeof published>>;
+    try {
+      events = await published((program) =>
+        runWithContext({}, async () => {
+          await program.parseAsync(["node", "test", "negative", "run"]);
+        }),
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.log = originalLog;
+      process.exit = originalExit;
+      if (previousGatewayUrl === undefined) delete process.env.RAVI_GATEWAY_URL;
+      else process.env.RAVI_GATEWAY_URL = previousGatewayUrl;
+      if (previousContextKey === undefined) delete process.env.RAVI_CONTEXT_KEY;
+      else process.env.RAVI_CONTEXT_KEY = previousContextKey;
+    }
+
+    expect(capturedNegated).toEqual([]);
+    expect(requests).toEqual(["https://gateway.example.test/api/v1/negative/run"]);
+    expect(events).toEqual([]);
   });
 });
 

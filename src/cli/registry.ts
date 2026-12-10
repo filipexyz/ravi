@@ -31,7 +31,7 @@ import {
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError, commandOperation, renderCloudContractError } from "./cloud-error-contract.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "./command-access.js";
-import { emitCliAuditEvent } from "./audit.js";
+import { cliProcessUptimeMs, emitCliAuditEvent, readCliProcessCost } from "./audit.js";
 import { getContext, runWithContext } from "./context.js";
 import { omitRenderingFlags } from "./registry-snapshot.js";
 import {
@@ -364,6 +364,8 @@ function registerCommand(
 
       // Execute and emit single event with input + output
       const startTime = Date.now();
+      // Everything this process did before the command's method: loading, parsing, authorization.
+      const startupMs = cliProcessUptimeMs();
       let outcome: "succeeded" | "blocked" | "usage_error" | "denied" | "failed" = "succeeded";
       let contractExitCode: number | null = null;
       let contractErrorCode: string | undefined;
@@ -410,6 +412,7 @@ function registerCommand(
         errorCode: contractErrorCode,
         status: "completed",
         durationMs: Date.now() - startTime,
+        processCost: readCliProcessCost(startupMs),
         closeLazyConnection: true,
       });
 

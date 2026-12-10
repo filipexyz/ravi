@@ -520,6 +520,63 @@ Use `ravi sdk returns validate --strict --json` for final review. Strict mode
 MUST fail on weak-schema baseline growth, unreviewed typed schemas and
 unreviewed `@CliOnly()` exceptions.
 
+## Process cost in the audit event
+
+The statements below are the whole contract of the fields `startupMs`,
+`cpuUserMs` and `cpuSystemMs` of the audit event. Each names its case: `R`
+is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts` and `D` is
+`src/sdk/gateway/dispatcher.test.ts`.
+
+- When a CLI process with no context key calls a command's method itself
+  and the method returns, the one event it publishes, `completed` on
+  `ravi._cli.cli.<group>.<command>`, carries `startupMs`, `cpuUserMs` and
+  `cpuSystemMs`, each a non-negative whole number of milliseconds (R,
+  "publishes the cost of the process with the completed event of a command
+  the process ran itself").
+- In that case `startupMs` is the uptime of the process, read before the
+  method is called: it is not less than the uptime the case reads before it
+  hands over the command line, and not more than the uptime the method reads
+  when it is called (same case).
+- In that case `cpuUserMs` and `cpuSystemMs` are the user and system CPU
+  time of the whole process, read after the method returned: each is not
+  less than what the method reads as its last step, and not more than what
+  the case reads after the event (same case).
+- Given a `completed` event and a cost of 412, 903 and 127, the event
+  builder adds the three fields with those values and no other field, and
+  every field but `timestamp` and `cliInvocation` equals the one of the
+  same event built without the cost; given three zeros, it adds three zeros
+  (A, "adds the three numbers it was given to a completed event, and no
+  other field").
+- It adds none of the three when it is given no cost, or when the event has
+  status `started` or no status (A, "publishes no process cost when none was
+  given, or when the event is not a completed one").
+- It adds none of the three when one of them, whichever, is `NaN`, positive
+  infinity, `-1` or `1.5` (A, "publishes none of the three numbers when one
+  of them is not a non-negative whole number").
+- A CLI process that has a gateway URL and a context key, forwards the
+  command to the gateway and gets 200, does not call the command's method
+  and publishes no event, so no cost of that process is published (R,
+  "publishes no event from the process, and so no cost, for a command it
+  forwards to the gateway").
+- The `completed` event the gateway dispatcher publishes for a command it
+  answered with 200 carries `durationMs` and none of the three fields (D,
+  "publishes the completed event of an answered command with its duration
+  and without a process cost").
+
+Not part of this contract, because no case observes it:
+
+- What a forwarding CLI process spent. Its cost is in no event.
+- CPU time of the gateway for one request. The gateway serves many requests
+  in one process.
+- The events of a command refused before its method was called, of a command
+  whose method threw, and of the root commands (`setup`, `stream`, `tui` and
+  the others that are not `ravi <group> <command>`).
+- Session events on `ravi.<sessionKey>.cli.<group>.<command>`.
+- Time spent before the process started (a launcher or a shell) and CPU time
+  of child processes.
+- Totals or percentiles over events, and the field list of the trigger topic
+  catalog, which does not name the three fields.
+
 ## Change protocol
 
 Any cross-domain contract change follows this order:

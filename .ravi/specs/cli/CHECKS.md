@@ -174,6 +174,10 @@ and transport names follow [`SPEC.md`](./SPEC.md).
   (missing argument, unknown option or subcommand, a group without a
   subcommand, in `mcp`, `mcp calls` and `mcp skills`) exit 2 with the
   envelope.
+- Process cost in the audit event: the three cases the SPEC names in
+  `src/cli/audit.test.ts`, the two in `src/cli/registry.test.ts` and the one
+  in `src/sdk/gateway/dispatcher.test.ts` pass, each file in its own
+  `bun test` process.
 - Public SDK commands keep concrete return contracts and do not increase a
   return-schema baseline.
 - CI comparisons use failing test identities and platform evidence, never only

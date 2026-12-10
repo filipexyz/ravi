@@ -20,6 +20,7 @@ import { fail, getContext } from "../../cli/context.js";
 import { buildRegistry } from "../../cli/registry-snapshot.js";
 import type { ContextCapability, ContextRecord } from "../../router/router-db.js";
 import { getDb } from "../../router/router-db.js";
+import { nats } from "../../nats.js";
 import { getOrCreateSession } from "../../router/sessions.js";
 import { dbCreateTask } from "../../tasks/task-db.js";
 import { dbListTasks } from "../../tasks/task-db.js";
@@ -627,6 +628,30 @@ describe("dispatch — body shape (flat-only)", () => {
       shout: true,
       limit: "5",
     });
+  });
+
+  it("publishes the completed event of an answered command with its duration and without a process cost", async () => {
+    // No `emitAudit` override: the event is the one the gateway publishes. The gateway runs many requests in one
+    // process, so it has no CPU time or startup time that belongs to one of them.
+    const previousSuppressAudit = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    let published: Array<{ topic: unknown; payload: Record<string, unknown> }>;
+    try {
+      const result = await dispatch(findCmd("demo.echo"), { name: "rafa" }, {}, { contextRecord: demoContext });
+      expect(result.response.status).toBe(200);
+      published = emit.mock.calls.map((call) => ({ topic: call[0], payload: call[1] as Record<string, unknown> }));
+    } finally {
+      emit.mockRestore();
+      if (previousSuppressAudit === undefined) delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+      else process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previousSuppressAudit;
+    }
+
+    expect(published.map((event) => event.topic)).toEqual(["ravi._cli.cli.demo.echo"]);
+    const payload = published[0]?.payload ?? {};
+    expect(payload).toMatchObject({ tool: "demo_echo", status: "completed", outcome: "succeeded" });
+    expect(Number.isSafeInteger(payload.durationMs) && (payload.durationMs as number) >= 0).toBe(true);
+    expect(Object.keys(payload).filter((key) => ["startupMs", "cpuUserMs", "cpuSystemMs"].includes(key))).toEqual([]);
   });
 
   it("gives a body key to the arg when an option shares its name", async () => {
