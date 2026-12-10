@@ -1213,8 +1213,12 @@ describe("only the decision's owner side answers a thread decision", () => {
         runWithContext(terminal, () => answerDecision(decision.id, "ok", undefined, "msg-not-needed")),
       ).catch((e) => e);
       expect(error).toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
-      expect(error.message).toContain("default credential");
-      expect(error.message).toContain("parent");
+      expect(error.message).toMatch(
+        /^Decision \S+ belongs to thread \S+, opened from session \S+ \(owner: [^)]+\)\. A thread's decision is answered by its parent session \(which may cite the owner's --source-message\) or by the owner on the verified card; the operator's terminal on the default credential is refused; the source alone authorizes nobody\.$/,
+      );
+      expect(error.suggestedAction).toMatch(
+        /^Ask session \S+ \(it may cite the owner's --source-message\) or the owner on the verified card to answer it\.$/,
+      );
       expect(getDecision(decision.id)!.status).toBe("open");
     });
 

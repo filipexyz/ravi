@@ -219,10 +219,10 @@ function notDecisionAnswerer(decision: Decision): never {
   const owner = decision.ownerType === "human" && decision.ownerId ? `contact ${decision.ownerId}` : decision.ownerType;
   throw new DecisionError(
     "DECISION_ANSWERER_NOT_OWNER",
-    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). Only that parent session (which may cite the owner's message with --source-message) or the owner on the decision's card answers it, or an operator terminal with no agent or session context; a terminal on the default credential (agent bootstrap) is not recognized as that operator and answers through the parent or the card; reaching the session, quoting the owner's message from another session, or a --by label is not authority.`,
+    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). A thread's decision is answered by its parent session (which may cite the owner's --source-message) or by the owner on the verified card; the operator's terminal on the default credential is refused; the source alone authorizes nobody.`,
     {
       exitCode: 2,
-      suggestedAction: `Ask session ${parentName} (it may cite the owner's message with --source-message), or the owner on the decision's card, to answer it; do not answer another session's decision.`,
+      suggestedAction: `Ask session ${parentName} (it may cite the owner's --source-message) or the owner on the verified card to answer it.`,
     },
   );
 }
