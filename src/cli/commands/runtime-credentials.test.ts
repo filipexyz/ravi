@@ -133,7 +133,7 @@ describe("RuntimeCredentialsCommands", () => {
     const noted = captureConsole(() => commands.rename(first.id, "claude-final", true, true)).result as {
       notices: string[];
     };
-    expect(noted.notices.join(" ")).toContain('--label "claude-final"');
+    expect(noted.notices.join(" ")).toContain("ravi runtime providers claude configure --label 'claude-final'");
     expect(renameSchema.safeParse(noted).success).toBe(true);
 
     // Label errors use the typed envelope: usage error (exit 2) and conflict (exit 1).

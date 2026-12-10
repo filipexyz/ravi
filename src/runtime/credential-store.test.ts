@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
@@ -6,16 +7,21 @@ import { selectRuntimeCredential } from "./credential-pool.js";
 import {
   createRuntimeCredential,
   getRuntimeCredential,
+  listRuntimeCredentials,
   getRuntimeCredentialHealth,
-  previewRuntimeCredentialRename,
   reconcileRuntimeCredentialSecretShapes,
   recordRuntimeCredentialFailure,
   recordRuntimeCredentialLimitPressure,
   recordRuntimeCredentialSuccess,
-  renameRuntimeCredential,
   RuntimeCredentialLabelError,
   serializeRuntimeCredential,
 } from "./credential-store.js";
+import {
+  previewRuntimeCredentialRename,
+  renameRuntimeCredential,
+  RuntimeCredentialSelectionChangedError,
+  shellQuoteLabel,
+} from "./credential-rename.js";
 import type { RuntimeCredentialInput } from "./credential-types.js";
 
 let stateDir: string | null = null;
@@ -323,7 +329,7 @@ describe("runtime credential store and pool", () => {
     it("previews without writing", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
       const preview = previewRuntimeCredentialRename("rcred_a", "OpenAI novo");
-      expect(preview).toMatchObject({ previousLabel: "OpenAI a", label: "OpenAI novo", changed: true });
+      expect(preview.rename).toMatchObject({ previousLabel: "OpenAI a", label: "OpenAI novo", changed: true });
       expect(getRuntimeCredential("rcred_a")?.label).toBe("OpenAI a");
     });
 
@@ -395,6 +401,95 @@ describe("runtime credential store and pool", () => {
       expect(again.record.sessionCompatibilityKey).toBe(first.record.sessionCompatibilityKey);
       // The old label no longer resolves to it: that is why the rename result carries a notice.
       expect(upsertRuntimeCredential(input).created).toBe(true);
+    });
+
+    it("keeps the pool selection when an entry sits at the edge of the 500-entry page, and refuses the legacy updated_at bump", () => {
+      const db = getDb();
+      for (let index = 0; index <= 500; index += 1) {
+        const id = `demo${String(index).padStart(3, "0")}`;
+        createRuntimeCredential({ ...credentialInput(id, `pool ${id}`, 5), runtimeProvider: "claude" });
+        // Distinct timestamps: demo000 is the oldest, so it falls outside the pool's first page of 500.
+        db.prepare("UPDATE runtime_credentials SET updated_at = ? WHERE id = ?").run(1_000 + index, id);
+      }
+      const select = () =>
+        selectRuntimeCredential({ runtimeProvider: "claude", upstreamProvider: "openai" }).credential?.id;
+      expect(select()).toBe("demo001");
+
+      // The fixed rename leaves updated_at alone: selection is verified and unchanged.
+      const { selection } = renameRuntimeCredential("demo000", "pool renamed");
+      expect(selection).toMatchObject({ checked: true, unchanged: true });
+      expect(select()).toBe("demo001");
+      expect(getRuntimeCredential("demo000")?.updatedAt).toBe(1_000);
+
+      // The legacy behavior (bump updated_at) would pull demo000 into the page: the guard refuses it.
+      expect(() => renameRuntimeCredential("demo000", "pool legacy", { touchUpdatedAt: true })).toThrow(
+        RuntimeCredentialSelectionChangedError,
+      );
+      expect(getRuntimeCredential("demo000")?.label).toBe("pool renamed");
+      expect(() => previewRuntimeCredentialRename("demo000", "pool legacy", { touchUpdatedAt: true })).toThrow(
+        RuntimeCredentialSelectionChangedError,
+      );
+      expect(select()).toBe("demo001");
+    });
+
+    it("the preview verifies the selection and writes nothing", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      createRuntimeCredential(credentialInput("rcred_b", "OpenAI b", 2));
+      const preview = previewRuntimeCredentialRename("rcred_a", "OpenAI renamed");
+      expect(preview.selection).toMatchObject({ checked: true, unchanged: true });
+      expect(preview.selection.requests).toBeGreaterThan(0);
+      expect(getRuntimeCredential("rcred_a")?.label).toBe("OpenAI a");
+    });
+
+    it("provider setup finds a credential below the first page of a large pool by its new label", async () => {
+      const { upsertRuntimeCredential } = await import("./provider-auth-setup.js");
+      const db = getDb();
+      const input = {
+        label: "claude-oauth",
+        runtimeProvider: "claude" as const,
+        upstreamProvider: "anthropic",
+        authMethod: "claude-oauth",
+        sourceKind: "env" as const,
+        bindings: [
+          {
+            sourceKind: "env" as const,
+            targetKind: "env" as const,
+            targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+            secretRef: "env:CLAUDE_CODE_OAUTH_TOKEN",
+            sourceHint: "CLAUDE_CODE_OAUTH_TOKEN",
+            sensitive: true,
+            remoteForward: false,
+          },
+        ],
+      };
+      const target = upsertRuntimeCredential(input);
+      db.prepare("UPDATE runtime_credentials SET priority = -10 WHERE id = ?").run(target.record.id);
+      for (let index = 0; index < 501; index += 1) {
+        createRuntimeCredential({
+          ...credentialInput(`filler${String(index).padStart(3, "0")}`, `filler ${index}`, 5),
+          runtimeProvider: "claude",
+        });
+      }
+      // The target is now past the first 500 entries ordered by priority.
+      expect(
+        listRuntimeCredentials({ runtimeProvider: "claude", includeDisabled: true, limit: 500 }).items.map((c) => c.id),
+      ).not.toContain(target.record.id);
+
+      renameRuntimeCredential(target.record.id, "principal");
+      const again = upsertRuntimeCredential({ ...input, label: "principal" });
+      expect(again.created).toBe(false);
+      expect(again.record.id).toBe(target.record.id);
+      expect(
+        listRuntimeCredentials({ runtimeProvider: "claude", label: "principal", includeDisabled: true }).total,
+      ).toBe(1);
+    });
+
+    it("quotes labels for the shell byte for byte", () => {
+      for (const label of ["Orçamento $5", "it's", 'say "hi"', "back`tick", "back\\slash", "plain"]) {
+        const quoted = shellQuoteLabel(label);
+        const run = spawnSync("sh", ["-c", `printf %s ${quoted}`], { encoding: "utf8" });
+        expect(run.stdout).toBe(label);
+      }
     });
   });
 });

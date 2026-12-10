@@ -145,8 +145,10 @@ export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
   record: RuntimeCredentialRecord;
   created: boolean;
 } {
+  // Filtered in SQL by label so a credential sitting beyond the first page of a large pool is still found.
   const existing = listRuntimeCredentials({
     runtimeProvider: input.runtimeProvider,
+    label: input.label,
     includeDisabled: true,
     limit: 500,
   }).items.find(

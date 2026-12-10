@@ -88,6 +88,8 @@ interface RuntimeProviderHealthRow {
 export interface ListRuntimeCredentialsOptions {
   runtimeProvider?: string;
   upstreamProvider?: string;
+  /** Exact label match (used by provider setup, which looks credentials up by label across ALL pages). */
+  label?: string;
   status?: RuntimeCredentialStatus;
   includeDisabled?: boolean;
   limit?: number | string | null;
@@ -340,6 +342,10 @@ export function listRuntimeCredentials(options: ListRuntimeCredentialsOptions = 
     where.push("upstream_provider = ?");
     params.push(options.upstreamProvider);
   }
+  if (options.label !== undefined) {
+    where.push("label = ?");
+    params.push(options.label);
+  }
   if (options.status) {
     where.push("status = ?");
     params.push(options.status);
@@ -470,7 +476,7 @@ export function normalizeRuntimeCredentialLabel(raw: string): string {
   return label;
 }
 
-function resolveRuntimeCredentialRename(
+export function resolveRuntimeCredentialRename(
   db: ReturnType<typeof getDb>,
   id: string,
   rawLabel: string,
@@ -496,41 +502,6 @@ function resolveRuntimeCredentialRename(
     label,
     changed: existing.label !== label,
   };
-}
-
-/** Dry run of {@link renameRuntimeCredential}: same validation, no write. */
-export function previewRuntimeCredentialRename(id: string, rawLabel: string): RuntimeCredentialRename {
-  ensureRuntimeCredentialTables();
-  return resolveRuntimeCredentialRename(getDb(), id, rawLabel);
-}
-
-/**
- * Change only the display label of a credential. Id, secrets, fingerprint, status,
- * health, pool settings and the session compatibility key are left untouched, so
- * live sessions keep their credential affinity and need no reset.
- */
-export function renameRuntimeCredential(
-  id: string,
-  rawLabel: string,
-): { credential: RuntimeCredentialRecord; rename: RuntimeCredentialRename } {
-  ensureRuntimeCredentialTables();
-  const outcome: { rename?: RuntimeCredentialRename } = {};
-  executeWrite(
-    getDb(),
-    (db) => {
-      const resolved = resolveRuntimeCredentialRename(db, id, rawLabel);
-      outcome.rename = resolved;
-      if (!resolved.changed) return;
-      db.prepare("UPDATE runtime_credentials SET label = ?, updated_at = ? WHERE id = ?").run(
-        resolved.label,
-        Date.now(),
-        id,
-      );
-    },
-    { label: "runtime-credential-rename" },
-  );
-  if (!outcome.rename) throw new Error(`Runtime credential not found: ${id}`);
-  return { credential: getRuntimeCredential(id) ?? failMissingCredential(id), rename: outcome.rename };
 }
 
 export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealthTransition {

@@ -24,11 +24,15 @@ import {
   recordRuntimeCredentialFailure,
   resetRuntimeCredentialHealth,
   serializeRuntimeCredential,
-  previewRuntimeCredentialRename,
   RuntimeCredentialLabelError,
-  renameRuntimeCredential,
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
+import {
+  previewRuntimeCredentialRename,
+  renameRuntimeCredential,
+  RuntimeCredentialSelectionChangedError,
+  shellQuoteLabel,
+} from "../../runtime/credential-rename.js";
 import { previewRuntimeCredentialResolution } from "../../runtime/credential-resolver.js";
 import { isDaemonRunArgv } from "../../daemon-stdin.js";
 import { findRuntimeCredentialSecretShapeMismatch } from "../../runtime/credential-secret-shape.js";
@@ -195,14 +199,35 @@ function failRuntimeCredentialNotFound(op: string, credentialId: string, asJson?
  * errors; map those to the CREDENTIAL_NOT_FOUND envelope and keep every other
  * store error on the legacy `fail()` path.
  */
-/** Runtime providers whose setup commands look a credential up by label. */
-const LABEL_LOOKUP_PROVIDERS = new Set(["claude", "codex", "grok"]);
+/** The provider setup command that looks a credential up by label, per runtime provider. */
+const LABEL_LOOKUP_COMMANDS: Record<string, string> = {
+  claude: "ravi runtime providers claude configure",
+  codex: "ravi runtime providers codex login complete",
+  grok: "ravi runtime providers grok login complete",
+};
 
 function renameNotices(rename: { runtimeProvider: string; label: string; changed: boolean }): string[] {
-  if (!rename.changed || !LABEL_LOOKUP_PROVIDERS.has(rename.runtimeProvider)) return [];
+  const command = LABEL_LOOKUP_COMMANDS[rename.runtimeProvider];
+  if (!rename.changed || !command) return [];
   return [
-    `Provider setup (ravi runtime providers ${rename.runtimeProvider} configure|login) finds a credential by its label: when you reconfigure this one, pass --label "${rename.label}", otherwise a second credential is created.`,
+    `If this credential came from provider setup, ${command} finds it by label (plus auth method and profile or source): reconfigure it with ${command} --label ${shellQuoteLabel(rename.label)}; the old label would create a second credential.`,
   ];
+}
+
+function failRuntimeCredentialSelectionChanged(
+  op: string,
+  err: RuntimeCredentialSelectionChangedError,
+  asJson?: boolean,
+): never {
+  contractFail(op, "RENAME_WOULD_CHANGE_POOL_SELECTION", err.message, {
+    asJson,
+    exitCode: 1,
+    details: {
+      suggestedAction:
+        "Nothing was written. Keep the current label, or change the credential priority first so the pool order does not depend on this entry",
+    },
+    diagnostic: errorDiagnostic(err.message, { operation: op }),
+  });
 }
 
 function failRuntimeCredentialLabel(op: string, err: RuntimeCredentialLabelError, asJson?: boolean): never {
@@ -225,6 +250,7 @@ function runCredentialOp<T>(op: string, credentialId: string, asJson: boolean | 
   } catch (err) {
     if (err instanceof ContractError) throw err;
     if (err instanceof RuntimeCredentialLabelError) failRuntimeCredentialLabel(op, err, asJson);
+    if (err instanceof RuntimeCredentialSelectionChangedError) failRuntimeCredentialSelectionChanged(op, err, asJson);
     const message = err instanceof Error ? err.message : String(err);
     if (/runtime credential not found/i.test(message)) {
       failRuntimeCredentialNotFound(op, credentialId, asJson);
@@ -531,6 +557,7 @@ export class RuntimeCredentialsCommands {
       const payload = {
         executed: true,
         rename: result.rename,
+        selection: result.selection,
         notices: renameNotices(result.rename),
         credential: serializeRuntimeCredential(result.credential, { includeBindings: true }),
       };
@@ -540,11 +567,12 @@ export class RuntimeCredentialsCommands {
             ? `Renamed runtime credential ${result.credential.id}: "${result.rename.previousLabel}" -> "${result.rename.label}"`
             : `Runtime credential ${result.credential.id} already has the label "${result.rename.label}"`,
         );
+        console.log("Pool selection: unchanged (verified)");
         for (const notice of payload.notices) console.log(`Note: ${notice}`);
       });
       return payload;
     }
-    const rename = runCredentialOp(op, id, asJson, () => previewRuntimeCredentialRename(id, label));
+    const { rename, selection } = runCredentialOp(op, id, asJson, () => previewRuntimeCredentialRename(id, label));
     const current = runCredentialOp(op, id, asJson, () => {
       const record = getRuntimeCredential(id);
       if (!record) throw new Error(`Runtime credential not found: ${id}`);
@@ -553,6 +581,7 @@ export class RuntimeCredentialsCommands {
     const payload = {
       executed: false,
       rename,
+      selection,
       notices: renameNotices(rename),
       credential: serializeRuntimeCredential(current, { includeBindings: true }),
     };
@@ -562,6 +591,7 @@ export class RuntimeCredentialsCommands {
           rename.changed ? "" : " (no change)"
         }. Re-run with --execute to apply.`,
       );
+      console.log("Pool selection: unchanged (verified)");
       for (const notice of payload.notices) console.log(`Note: ${notice}`);
     });
     return payload;
