@@ -121,7 +121,9 @@ is allowed. `status` stays a read of the pool and never calls a provider.
   in #1404 after review rounds kept finding correlation and envelope defects;
   the direction to bring it back is in the backlog. The output fields
   `account`, `plan` and `credits` stay in the contract and are null for every
-  credential read today.
+  credential read today. `windowMinutes` is the nominal length of the window
+  named in the answer (300 for `five_hour`, 10 080 for the `seven_day*`
+  windows), from a table in the reader, not a value the provider sends.
 - Access: `usage` is declared `mutate runtime.credentials usage`, risk `high`,
   because it uses the stored credential against the provider's account
   endpoint. A grant for `status`, or `read:runtime.credentials:*`, MUST NOT
@@ -145,8 +147,8 @@ is allowed. `status` stays a read of the pool and never calls a provider.
   `seven_day_oauth_apps`, `seven_day_opus`, `seven_day_sonnet`,
   `seven_day_overage_included`, `seven_day_omelette`, `seven_day_cowork`) plus
   `extra_usage` (any JSON, never read). A window is `{utilization: 0–100 |
-  null, resets_at: ISO 8601 instant with explicit offset and a real calendar
-  day | null}`, nothing else; null utilization only with a null reset (a window
+  null, resets_at?: ISO 8601 instant with explicit offset and a real calendar
+  day | null}` (`resets_at` may be absent, read as null), nothing else; null utilization only with a null reset (a window
   not started, then skipped). Before the schema runs, an own `__proto__` key
   in any object down to depth 32 (the root is depth 0) fails the answer (the
   schema library drops that key silently), and so does any object deeper than
@@ -167,10 +169,10 @@ is allowed. `status` stays a read of the pool and never calls a provider.
   `*`.
 - An empty id (`""` or blank) is `INVALID_ARGUMENT`; it never reads the whole
   pool. Omitting the id reads every credential.
-- `usageAllowed` is DERIVED from the windows (Claude's endpoint does not say):
-  `false` when one is at 100 %, `true` otherwise (every window was read, or the
-  answer is `unknown_shape`). A derived `true` does not rule out another block
-  (e.g. an inference 429).
+- `usageAllowed` is DERIVED from the windows of a read answer (Claude's
+  endpoint does not say): `false` when one is at 100 %, `true` otherwise. Any
+  error, `unknown_shape` included, has `usageAllowed` null. A derived `true`
+  does not rule out another block (e.g. an inference 429).
 - `retryAfterMs` is null when the provider sends no usable `Retry-After`
   (missing, empty, an HTTP date, a negative, signed or decimal number, or
   seconds whose milliseconds are not a safe integer); only plain digits are
@@ -180,7 +182,8 @@ is allowed. `status` stays a read of the pool and never calls a provider.
   probed), `secret_unavailable` (the bound env var is unset in the daemon),
   `provider_rate_limited` (with `retryAfterMs`), `provider_auth_rejected`,
   `provider_error` (another non-200 status, or a call that threw), `unknown_shape`,
-  `timeout` (the 15 s probe timer or the fetch's own timer ran out).
+  `timeout` (the 15 s probe timer or the fetch's own timer ran out, before the
+  headers or while the body was read).
   `retryable` is true for `timeout`, `provider_rate_limited` and a
   `provider_error` with a 5xx status or a thrown call, false for a 4xx
   `provider_error` and the other codes.

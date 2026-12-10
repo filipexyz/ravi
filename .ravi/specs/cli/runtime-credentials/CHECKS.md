@@ -45,7 +45,8 @@
   inference-only answer; no provider key in any diagnostic; binding choice;
   disabled credential not probed; cache key per secret source; command
   deadline; the fetch's own timeout (`TimeoutError` or `AbortError`) as
-  `timeout`; 5xx `provider_error` retryable and 4xx not; a provider rate limit
+  `timeout`, also when it runs out while the body of a 200 or a 403 is read
+  (local server that sends headers and stalls the body); 5xx `provider_error` retryable and 4xx not; a provider rate limit
   cached until retry-after with the one-hour cap (still cached just under one
   hour, asked again just over); at most four reads in flight across nine
   credentials; `Retry-After` negative, signed or decimal as null; the real

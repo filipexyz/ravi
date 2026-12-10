@@ -439,7 +439,7 @@ function claudeErrorCode(body: unknown): string | null {
 }
 
 /** Deepest object the reserved-key guard inspects; an answer nested deeper is refused whole. */
-export const MAX_ANSWER_DEPTH = 32;
+const MAX_ANSWER_DEPTH = 32;
 
 /**
  * True when an own `__proto__` key appears anywhere in the answer (JSON.parse
@@ -469,13 +469,14 @@ export async function fetchClaudeUsageFromApi(input: {
   signal: AbortSignal;
   url?: string;
 }): Promise<ProviderHttpResult> {
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]);
   const response = await fetch(input.url ?? CLAUDE_USAGE_URL, {
     headers: {
       authorization: `Bearer ${input.token}`,
       "anthropic-beta": "oauth-2025-04-20",
     },
     redirect: "manual",
-    signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]),
+    signal,
   });
   if (response.status >= 300 && response.status < 400) {
     // Not followed and not read: the body of a redirect is not a usage answer.
@@ -487,7 +488,9 @@ export async function fetchClaudeUsageFromApi(input: {
   try {
     body = await response.json();
   } catch {
-    // no-cause: a non-JSON body maps to an error state (status or unknown_shape) in mapClaudeUsage.
+    // no-cause: a non-JSON body maps to an error state (status or unknown_shape) in mapClaudeUsage;
+    // a body cut by the deadline is a timeout instead, so the abort is rethrown first.
+    signal.throwIfAborted();
     body = null;
   }
   return { status: response.status, body, retryAfterSeconds };

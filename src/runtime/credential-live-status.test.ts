@@ -1,7 +1,6 @@
 import { serve as bunServe } from "bun";
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
-  MAX_ANSWER_DEPTH,
   clearRuntimeCredentialLiveStatusCache,
   fetchClaudeUsageFromApi,
   parseRetryAfterSeconds,
@@ -282,23 +281,23 @@ describe("claude live status", () => {
   /** An object whose deepest object sits `levels` below it (`levels` = 0 is `{}`). */
   const chain = (levels: number): Record<string, unknown> => (levels === 0 ? {} : { next: chain(levels - 1) });
 
-  it(`inspects objects down to depth ${MAX_ANSWER_DEPTH} and refuses an answer nested deeper`, async () => {
+  it("inspects objects down to depth 32 and refuses an answer nested deeper", async () => {
     // extra_usage is depth 1, so its deepest object is at depth 1 + levels.
     const atLimit = await readClaudeBody({
       five_hour: { utilization: 10, resets_at: null },
-      extra_usage: chain(MAX_ANSWER_DEPTH - 1),
+      extra_usage: chain(31), // deepest object at depth 32
     });
     expect(atLimit.error).toBeNull();
     expect(atLimit.usageAllowed).toBe(true);
     const beyond = await readClaudeBody({
       five_hour: { utilization: 10, resets_at: null },
-      extra_usage: chain(MAX_ANSWER_DEPTH),
+      extra_usage: chain(32), // deepest object at depth 33
     });
     expect(beyond.error?.code).toBe("unknown_shape");
     expect(beyond.usageAllowed).toBeNull();
   });
 
-  it(`reads a 403 nested down to depth ${MAX_ANSWER_DEPTH} and does not trust one nested deeper`, async () => {
+  it("reads a 403 nested down to depth 32 and does not trust one nested deeper", async () => {
     const read = async (levels: number) => {
       clearRuntimeCredentialLiveStatusCache();
       return readRuntimeCredentialLiveStatus(claudeEnvCredential, {
@@ -311,8 +310,8 @@ describe("claude live status", () => {
         }),
       });
     };
-    expect((await read(MAX_ANSWER_DEPTH - 1)).error?.code).toBe("unsupported");
-    expect((await read(MAX_ANSWER_DEPTH)).error?.code).toBe("provider_auth_rejected");
+    expect((await read(31)).error?.code).toBe("unsupported"); // deepest object at depth 32
+    expect((await read(32)).error?.code).toBe("provider_auth_rejected"); // depth 33
   });
 
   it("reads each of the eight known windows with its own length", async () => {
@@ -589,6 +588,39 @@ describe("claude transport", () => {
     } finally {
       target.stop();
       origin.stop();
+    }
+  });
+
+  it("answers a deadline that runs out while the body is read as a timeout, for a 200 and a 403", async () => {
+    // Headers arrive at once; the body starts and never ends.
+    const provider = serve(
+      (path) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"five_hour":'));
+            },
+          }),
+          { status: path === "/forbidden" ? 403 : 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+    try {
+      for (const path of ["/usage", "/forbidden"]) {
+        clearRuntimeCredentialLiveStatusCache();
+        const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+          now: () => NOW,
+          timeoutMs: 5_000,
+          env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+          // The transport's own deadline (100 ms) runs out first, during the body.
+          fetchClaudeUsage: (input) =>
+            fetchClaudeUsageFromApi({ ...input, timeoutMs: 100, url: `${provider.url}${path}` }),
+        });
+        expect(status.error?.code).toBe("timeout");
+        expect(status.error?.retryable).toBe(true);
+        expect(status.usageAllowed).toBeNull();
+      }
+    } finally {
+      provider.stop();
     }
   });
 
