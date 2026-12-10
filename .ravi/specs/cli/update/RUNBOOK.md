@@ -94,16 +94,24 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   `git -C '<checkout>' fetch --tags`, `git -C '<checkout>' switch --detach
   v3.261113.3`, build, `ravi daemon restart -m "waypoint"`, `ravi channels
   restart`, `ravi daemon status`, then the update.
+- With a CLI older than this change, give `RAVI_STATE_DIR` as an absolute path:
+  a relative one reaches the update supervisor without the directory it was
+  meant from.
 - `UPDATE_LEGACY_SERVICE`: a pre-PM2 service is present (the launchd agent or
   the systemd unit the message names). The previous release's `ravi daemon
   start`, which a rollback runs, stops and deletes it, so an update that can
   roll back and `ravi update --rollback` refuse before anything stops. Remove
   that service yourself (or confirm it is unused and delete the file), then run
-  the command again.
+  the command again. The check is best effort: a service created while the
+  command runs can slip in between the last check and the first stop. If the
+  message says the update had already stopped the processes, Ravi is down:
+  remove the service and escalate before starting anything.
 - "Unable to read the managed PM2 processes (<reason>)": the supervisor read PM2
   twice, 30 s each, and failed. The reason says whether `pm2 jlist` did not
   answer, printed more than 64 MiB, or exited with an error (its last line). Run
-  `pm2 jlist` from the home directory to see the same thing.
+  `pm2 jlist` from the home directory to see the same thing. A PM2 that never
+  answers holds the command about a minute (two reads of 30 s and a pause of
+  1 s) before this error.
 - `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
   to is not in the registry the installer reads (or it did not answer), so the
   update stopped nothing. The message names that registry (without any

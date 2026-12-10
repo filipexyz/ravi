@@ -160,9 +160,11 @@
   hop, for a daemon with a boot record, without one, and with
   `--running-release`, in Portuguese with the steps by hand ("refuses an
   update that would go through the waypoint, before any stop: the operator
-  takes it by hand"); a daemon with no boot record judged from PM2's record or
-  `--running-release` with every guard (launcher, no version, not a release, a
-  release that writes receipts, PM2 and the flag disagreeing); the release a
+  takes it by hand"); out of reach until the waypoint's redesign (backlog), and
+  so not required of this release: the hop's supervisor path, its second pass,
+  and the judgement of a daemon with no boot record from PM2's record or
+  `--running-release` (whose only consumer is that path; the flag is accepted
+  and has no effect); the release a
   rollback would install again probed in the registry before any stop (update
   and `--rollback`) with the installer's credential for that host only
   (`~/.npmrc`'s `_authToken`, `_auth`, `username` with `_password` first, even
@@ -187,13 +189,23 @@
   "refuses before any stop while a pre-PM2 service is present", "refuses with
   UPDATE_LEGACY_SERVICE as its code, in the plan and through the command",
   "removes nothing while a pre-PM2 service is present at its first removal",
-  "records a pre-PM2 service as a refusal the command reports with its code");
+  "records a pre-PM2 service as a refusal the command reports with its code",
+  "publishes UPDATE_LEGACY_SERVICE at every moment of the refusal: preview,
+  run, and from the supervisor", "records a pre-PM2 service found by the
+  rollback's supervisor as its refusal, with its code", "records the refusal
+  when the pre-PM2 service appears during the supervisor's registry probe");
+  the message of a refusal that stops an automatic rollback after the update's
+  stops saying so ("says what the update had already stopped when the service
+  stops its automatic rollback", "tells its automatic rollback that the update
+  already stopped the processes");
   the supervisor's entry leaving the package directory before it runs, only
   for a supervisor request, the CLI entry running the supervisor only through
   it ("update supervisor working directory"); and the state directory kept:
-  absolute from the CLI that starts the supervisor, a relative one anchored
-  where the supervisor started, and the same update lock held by two processes
-  for a relative state directory ("update supervisor state directory").
+  absolute from a CLI of this release, a relative one anchored where the
+  supervisor started, and the same update lock held by two processes for a
+  relative state directory under the package directory ("update supervisor
+  state directory"); an older CLI's relative state directory is a known limit
+  (SPEC), not checked here.
 - `bun test src/pm2.test.ts` MUST also prove the strict PM2 read: a failed read
   tried once more after its delay, a display read tried once and showing no
   processes, the reason in its error (PM2's last error line, no answer in

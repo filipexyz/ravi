@@ -261,11 +261,16 @@ export function legacyServiceFiles(
 }
 
 /** The refusal while a pre-PM2 service is present: in Portuguese, with what to do. */
-export function legacyServiceRefusal(files: string[]): string {
+export function legacyServiceRefusal(files: string[], alreadyStopped: string | null = null): string {
   return (
     `${UPDATE_LEGACY_SERVICE}: existe um serviço do Ravi anterior ao PM2 (${files.join(", ")}). O \`ravi daemon ` +
-    "start` da release anterior, que um rollback usa, para e apaga esse serviço. Nada foi parado. Remova esse " +
-    "serviço você mesmo (ou confirme que não está em uso e apague o arquivo) e rode o comando de novo."
+    "start` da release anterior, que um rollback usa, para e apaga esse serviço. " +
+    (alreadyStopped
+      ? `O update já tinha parado ${alreadyStopped} antes desta checagem; o rollback não continuou e nada mais foi ` +
+        "removido nem iniciado: o Ravi está parado. Remova esse serviço você mesmo e escale ao operador antes de " +
+        "iniciar qualquer coisa."
+      : "Nada foi parado. Remova esse serviço você mesmo (ou confirme que não está em uso e apague o arquivo) e " +
+        "rode o comando de novo.")
   );
 }
 
@@ -785,11 +790,19 @@ function cutShort(
       : `Ravi is not running under PM2, and the snapshot of ${manifest.createdAt} (Ravi ${manifest.previousRelease}'s ` +
         `state, before the update to Ravi ${manifest.targetRelease}) was not restored: a rollback may have stopped ` +
         "both processes and been cut. To go back by hand, with nothing started meanwhile";
-  return `${head}, run in order${kept ? ` (the commands are also in ${file})` : ""}:\n${commands.join("\n")}\n`;
+  // The RUNBOOK's rule: these commands are not for the operator to run as printed (a snapshot copy may change after
+  // this check); they are kept for whoever recovers the host, after checking every copy again.
+  return (
+    `${head}, these are the commands, in order${kept ? ` (also kept in ${file})` : ""}. Do not run them yourself: ` +
+    "keep the state directory as it is (copy it aside), start nothing, and escalate; whoever recovers the host " +
+    `checks every snapshot copy again before any of them:\n${commands.join("\n")}\n`
+  );
 }
 
 export type OperatorRollbackSupervisorDependencies = {
   stateDir: string;
+  /** The pre-PM2 service files present (`legacyServiceFiles`; tests). */
+  legacyServices?: () => string[];
   /** The snapshot the operator's preview named: under the lock, the plan must still be about it. */
   snapshotId: string;
   getProcesses: () => Pm2Process[];
@@ -823,6 +836,7 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
     keepCommands: true,
     processes: deps.getProcesses(),
     installMethod: deps.installMethod ?? null,
+    legacyServices: deps.legacyServices,
   });
   if (manifest.id !== deps.snapshotId)
     throw new UpdateRollbackUnavailableError(
@@ -836,6 +850,10 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
       `${available.reason}, and the rollback installs Ravi ${plan.previousRelease} again, so it cannot run now.`,
       { cause: available.cause },
     );
+  // Checked again after the probe, which can take seconds: a pre-PM2 service that appeared meanwhile refuses here,
+  // recorded as the supervisor's refusal, before anything stops.
+  const legacy = (deps.legacyServices ?? legacyServiceFiles)();
+  if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
   let outcome: UpdateRollbackOutcome;
   try {
     outcome = await (deps.rollBack ?? rollBackUpdate)({
@@ -992,6 +1010,8 @@ export type UpdateRollbackOutcome =
 
 export type UpdateRollbackDependencies = {
   stateDir: string;
+  /** What the update already stopped before this rollback, for its messages (an automatic rollback); null otherwise. */
+  updateStopped?: string | null;
   /** The pre-PM2 service files present (`legacyServiceFiles`; tests). */
   legacyServices?: () => string[];
   plan: UpdateRollbackPlan;
@@ -1216,7 +1236,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     // first removal, which does not happen while one is there (or cannot be checked).
     const legacy = (deps.legacyServices ?? legacyServiceFiles)();
     if (legacy.length > 0)
-      return failed("stop", `${legacyServiceRefusal(legacy)} Nothing was removed.`, ["ravi daemon status"]);
+      return failed("stop", legacyServiceRefusal(legacy, deps.updateStopped ?? null), ["ravi daemon status"]);
     log(
       manifest
         ? `stopping Ravi ${manifest.targetRelease} to restore the state Ravi ${plan.previousRelease} wrote`

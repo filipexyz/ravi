@@ -450,9 +450,8 @@ export async function rebindManagedRuntimeProcesses(
   assertRuntimeMaintenanceInactive(stateDir);
   if (previousProcesses.length === 0) return true;
   const readiness = await (dependencies.assertPrepared ?? runtimeReplacementReadiness)();
-  // Before any stop: a pre-fence state the adoption cannot read needs a waypoint. The update takes it by itself
-  // when it can roll back to the release that wrote the state (below); otherwise it refuses here, with the
-  // running release still serving.
+  // Before any stop: a pre-fence state the adoption cannot read needs a waypoint. The update never takes it by
+  // itself (PR #1418): it refuses below, before PM2 is read, with the running release still serving.
   const preparedRelease =
     readiness === "adopt-on-start"
       ? (dependencies.preparedStateRelease ?? (() => readPreparedStateRelease(stateDir)))()
@@ -779,6 +778,8 @@ export async function rebindManagedRuntimeProcesses(
     let outcome: UpdateRollbackOutcome;
     try {
       outcome = await (dependencies.rollBack ?? rollBackUpdate)({
+        // The update stopped both processes before this rollback: its messages say so.
+        updateStopped: "os processos do Ravi",
         stateDir,
         plan: rollbackPlan,
         manifest,
