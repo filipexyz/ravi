@@ -187,15 +187,15 @@ describe("decisions CLI contract", () => {
           false,
           undefined,
           true,
-          true,
           choiceJson,
+          true,
         ),
       ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
       await expect(
-        command.ask(undefined, child.childSessionName, "k", undefined, undefined, false, undefined, true, true, "{"),
+        command.ask(undefined, child.childSessionName, "k", undefined, undefined, false, undefined, true, "{", true),
       ).rejects.toMatchObject({ code: "DECISION_CHOICE_INVALID", exitCode: 2 });
       await expect(
-        command.ask(task.id, undefined, "k", undefined, undefined, false, undefined, true, undefined, choiceJson),
+        command.ask(task.id, undefined, "k", undefined, undefined, false, undefined, true, choiceJson),
       ).rejects.toMatchObject({ code: "DECISION_INVALID_ASK" });
       expect(listDecisions()).toEqual([]);
     });
@@ -210,8 +210,8 @@ describe("decisions CLI contract", () => {
         false,
         undefined,
         true,
-        true,
         choiceJson,
+        true,
       ),
     );
     const decision = decisionSchema.parse(asked.decision);
@@ -228,18 +228,7 @@ describe("decisions CLI contract", () => {
       const shown = await command.show(decision.id, true);
       expect(decisionSchema.parse(shown.decision).choice).toEqual(decision.choice);
       await expect(
-        command.answer(
-          decision.id,
-          "texto",
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          true,
-          true,
-          "sonnet",
-        ),
+        command.answer(decision.id, "texto", undefined, undefined, undefined, undefined, undefined, true, "sonnet"),
       ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
       await expect(
         command.answer(
@@ -250,7 +239,6 @@ describe("decisions CLI contract", () => {
           undefined,
           undefined,
           undefined,
-          true,
           true,
           undefined,
           true,

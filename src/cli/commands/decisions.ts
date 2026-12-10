@@ -162,13 +162,13 @@ export class DecisionsCommands {
     })
     scope?: string,
     @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Required for a thread: publishes the question" }) execute?: boolean,
     @Option({
       flags: "--choice-json <json>",
       description:
         'Structured choice instead of --ask (thread decisions): {"kind":"single"|"yes_no","question":"...","options":[{"id":"a","label":"<=75","fullText":"...","risk":"none"|"irreversible"|"unknown"}],"recommendation":{"text":"...","optionId":"a"|null}}; the question text is generated from it',
     })
     choiceJson?: string,
+    @Option({ flags: "--execute", description: "Required for a thread: publishes the question" }) execute?: boolean,
   ) {
     return run(async () => {
       if (choiceJson !== undefined && ask !== undefined)
@@ -234,8 +234,6 @@ export class DecisionsCommands {
     @Option({ flags: "--supersedes <id>", description: "An answered decision this answer replaces" })
     supersedes?: string,
     @Option({ flags: "--json", description: "Print JSON" }) asJson?: boolean,
-    @Option({ flags: "--execute", description: "Required for a thread: queues work in the waiting session" })
-    execute?: boolean,
     @Option({
       flags: "--chosen <option>",
       description: "The option chosen, by id, from the question's structured choice; records that option's full text",
@@ -246,6 +244,8 @@ export class DecisionsCommands {
       description: "Needed with --chosen when the option's risk is irreversible or unknown: its full effect was read",
     })
     confirmRisk?: boolean,
+    @Option({ flags: "--execute", description: "Required for a thread: queues work in the waiting session" })
+    execute?: boolean,
   ) {
     return run(async () => {
       if (chosen !== undefined && text !== undefined)
