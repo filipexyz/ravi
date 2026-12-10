@@ -46,14 +46,24 @@
   revoked between two reads, by its own revoke or by a cascading revoke of an
   ancestor, MUST be refused on the next read; an ordinary child (not an actor
   projection, not a bridge key), itself neither revoked nor expired and
-  holding the read, whose issuing parent was revoked WITHOUT cascade (turn
-  rotation, launch reclamation, `--no-cascade`) MUST keep answering, because
-  that revoke alone does not revoke it; this is not checked, and not
-  promised, for every child: an actor projection is revoked with the turn
-  that supplies its actor (`src/runtime/context-registry.test.ts`), and a
-  bridge key is refused once its authorization is no longer in force; a
-  provider chain that cannot answer MUST
-  never yield `allowed: true`; the audit event the dispatcher emits for a read
+  holding the read, whose issuing parent was revoked WITHOUT cascade (the
+  normal end of a turn, turn rotation, launch reclamation, `--no-cascade`)
+  MUST keep answering, because that revoke alone does not revoke it (the
+  test revokes the parent through the registry without cascade; it does not
+  run a turn to its end); this is not checked, and not promised, for every
+  child: an actor projection is revoked with the turn that supplies its
+  actor (`src/runtime/context-registry.test.ts`), and a bridge key is
+  refused once its authorization is no longer in force; a provider chain
+  that cannot answer MUST never yield `allowed: true`: the handler answers
+  `allowed: false` and the routes refuse with 403, difference (b) between
+  the ways in that invariant 15 declares; difference (a), the read asked by
+  the routes and not by the handler, is checked on the route side only (a
+  live key without the read gets 403 with `error.capability`); NOT exercised
+  by this test, and stated in the SPEC from the command gate and one local
+  run: difference (c), the turn context held for a detached job (403
+  `PERMISSION_DENIED` with `job_continuation_read_only` on the routes,
+  "revoked" from the handler), and the Console listener, which is outside
+  this contract; the audit event the dispatcher emits for a read
   that reaches the command MUST name the asking context and its parent (the
   test calls the dispatcher with the authentication the route resolved; a key
   refused at authentication never reaches it);
