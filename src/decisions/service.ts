@@ -146,7 +146,7 @@ function actor() {
     ? (ctx.context.sessionName ?? ctx.context.sessionKey)
     : (ctx?.sessionName ?? ctx?.sessionKey);
   return {
-    actor: session ?? (ctx?.context && ctx.agentId ? `agent:${ctx.agentId}` : "operator"),
+    actor: session ?? "operator",
     agentId: ctx?.agentId,
     sessionName: session,
   };
