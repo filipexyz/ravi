@@ -939,6 +939,12 @@ describe("a task decision keeps its short human answers (B5)", () => {
         answerDecision(decision.id, "ok", undefined, msg.id, { sourceQuote: "k" }),
       ),
     ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    // One character that the message DOES contain is still below the two-character minimum for a task.
+    await expect(
+      runWithContext(taskCaller(decision), () =>
+        answerDecision(decision.id, "ok", undefined, msg.id, { sourceQuote: "s" }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
     expect(getDecision(decision.id)!.status).toBe("open");
   });
 });

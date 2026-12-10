@@ -35,7 +35,7 @@ ravi decisions retry <decision-id> --execute --json
 
 A resposta referencia **id** e é imutável: uma decisão nova pode substituir a antiga (ver Escopo), mas o texto respondido nunca muda. `--by` acrescenta proveniência e não muda a autoridade. O dono também não prova aprovação humana autenticada. Não invente a resposta: a filha/assignment ativa recebe `DECISION_SELF_ANSWER`, mesmo com `--by`. Registre explicitamente pela sessão pai (ou o dono no cartão verificado). Texto normal no chat não encerra decisões.
 
-`ask` e `answer` de thread precisam de `--execute`, pois publicam ou retomam trabalho. Para task, ambos gravam imediatamente; não há retomada ou notificação automática de task. `list` e `show` são leituras. `list` pagina com `--limit` (50 por padrão, máximo 500) e `--offset`; `pagination.nextCommand` preserva filtros. Erros: exit 1 entidade/autoridade/lifecycle, 2 uso e recusas de autoridade ou fonte de decisão de thread (`DECISION_ANSWERER_NOT_OWNER`: Respondem a decisão de thread a sessão pai (que pode citar o `--source-message` do dono) e o dono no cartão verificado. O papel interno legado do operador local sem contexto continua aceito pelo serviço e não é instrução para o terminal com credencial padrão.), 3 preview sem executar. Preview valida antes e não grava.
+`ask` e `answer` de thread precisam de `--execute`, pois publicam ou retomam trabalho. Para task, ambos gravam imediatamente; não há retomada ou notificação automática de task. `list` e `show` são leituras. `list` pagina com `--limit` (50 por padrão, máximo 500) e `--offset`; `pagination.nextCommand` preserva filtros. Erros: exit 1 entidade/autoridade/lifecycle, 2 uso e recusas de autoridade ou fonte de decisão de thread (`DECISION_ANSWERER_NOT_OWNER`: a mensagem diz que a decisão de thread é respondida pela sessão pai (que pode citar o `--source-message` do dono), pelo dono no cartão verificado ou pelo papel interno legado do operador local sem contexto; o terminal na credencial padrão é recusado; a fonte sozinha não autoriza ninguém.), 3 preview sem executar. Preview valida antes e não grava.
 
 Task mantém `parked` derivado de pergunta aberta, blocking, dona human, em task não terminal/não arquivada. Use `tasks attention` para esse agrupamento. Eventos `task.decision.open|answered` continuam nas automações existentes.
 
@@ -60,7 +60,7 @@ ravi decisions supersede <id-antigo> --by <id-novo> --execute --json
 ravi decisions list --scope org --answered-since 2026-11-26T00:00:00-03:00 --json
 ```
 
-Substituir uma decisão de thread pede a mesma autoridade de responder nela (o worker que espera não substitui); substituir uma mais ampla pede o operador ou uma substituta com fonte do dono da instalação no mesmo escopo ou na org. A substituta precisa ter sido respondida depois da antiga; a resposta antiga ainda não entregue à thread é retirada.
+Substituir uma decisão de thread pede a mesma autoridade de responder nela (o worker que espera não substitui); substituir uma mais ampla pede o papel interno legado do operador local sem contexto (não o terminal com credencial padrão) ou uma substituta com fonte do dono da instalação no mesmo escopo ou na org. A substituta precisa ter sido respondida depois da antiga; a resposta antiga ainda não entregue à thread é retirada.
 
 ## Thread e entrega
 
