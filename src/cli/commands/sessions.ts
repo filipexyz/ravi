@@ -58,6 +58,7 @@ import {
 } from "./operational-return-schemas.js";
 import { buildSessionRecap, formatSessionRecap, parseSessionRecapTailCount } from "../../sessions/recap.js";
 import {
+  CLONE_SEED_UNCONFIRMED_TEXT,
   parseSessionCloneMessages,
   runSessionClone,
   SESSION_CLONE_DEFAULT_MESSAGES,
@@ -604,6 +605,15 @@ const sessionReadMessageReturnSchema = z
   })
   .passthrough();
 const sessionReadReturnSchema = z.union([sessionReadHistoryReturnSchema, sessionReadMessageReturnSchema]);
+/** What `ravi sessions clone --execute` prints without `--json`. */
+export function sessionCloneSummaryLines(plan: SessionClonePlan): string[] {
+  const lines = [`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`];
+  if (plan.clone && !plan.clone.seedDelivered) lines.push(`  context: ${CLONE_SEED_UNCONFIRMED_TEXT}`);
+  else lines.push(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
+  if (plan.clone?.inviteFailed) lines.push("  invite: failed (add the people to the chat by hand)");
+  return lines;
+}
+
 /** `sessions clone`: the plan (dry-run) or what was created. */
 export const sessionCloneReturnSchema = z
   .object({
@@ -619,6 +629,7 @@ export const sessionCloneReturnSchema = z
         sessionName: z.string(),
         invited: z.number(),
         inviteFailed: z.boolean(),
+        seedDelivered: z.boolean(),
       })
       .strict()
       .nullable(),
@@ -7351,7 +7362,7 @@ export class SessionCommands {
   @Command({
     name: "clone",
     description:
-      "Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute",
+      "Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute",
   })
   @CommandAccess({
     kind: "mutate",
@@ -7431,9 +7442,7 @@ export class SessionCommands {
     }
     if (asJson) printJson(plan);
     else {
-      console.log(`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`);
-      console.log(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
-      if (plan.clone?.inviteFailed) console.log("  invite: failed (add the people to the chat by hand)");
+      for (const line of sessionCloneSummaryLines(plan)) console.log(line);
     }
     return plan;
   }

@@ -136,7 +136,7 @@ export function slackCommandHelpMessage(
     `• \`${name} close <thread>\`: close a thread (the name \`${name} threads\` shows)`,
     `• \`${name} close idle [12h]\`: close threads with no activity for more than N hours, no turn running and no open question`,
     `• \`${name} stop [thread]\`: interrupt the turn running in this session, or in that thread's own (the queue goes on)`,
-    `• \`${name} clone <name>\`: copy this session into a new private channel with that name: same agent, new session that starts from the recent messages`,
+    `• \`${name} clone <name>\`: copy this session into a new private channel with that name: same agent, new session; I try to send it the recent messages as a recap`,
     `• \`${name} <command> [text]\`: run a command of the agent that answers here (the same as sending \`#<command> [text]\` as a message), as you and with your own access`,
     `Only you see the replies to a control. A command acts on the session of the channel or the DM it is typed in: name the thread when you mean one (\`${name} close <thread>\`, \`${name} stop <thread>\`).`,
   );
