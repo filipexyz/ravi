@@ -15,7 +15,7 @@ import {
   buildAgentIdentitySubjectId,
   type AgentIdentityCompartment,
 } from "../agent-identity-permissions-provider.js";
-import { breakGlassDeniesForContact, dedupeBreakGlassDenies } from "../actor-break-glass.js";
+import { breakGlassDeniesForContact, dedupeBreakGlassDenies, withholdFromTurn } from "../actor-break-glass.js";
 import {
   formatContactGrantScope,
   materializeContactPolicyCapabilities,
@@ -140,8 +140,7 @@ export function deriveTurnPower(options: TurnPowerInput): TurnPower {
       : []),
     ...(relayCaller.breakGlassDenies ?? []),
   ]);
-  const turnScopedCapabilities =
-    breakGlassDenies.length > 0 ? [...effectiveCapabilities, ...breakGlassDenies] : effectiveCapabilities;
+  const turnScopedCapabilities = withholdFromTurn(effectiveCapabilities, breakGlassDenies);
 
   return {
     capabilities: turnScopedCapabilities,
