@@ -22,7 +22,7 @@ import { buildSlackThreadCard, SLACK_DECISION_ANSWER_ACTION_ID } from "./thread-
 import type { OwnerCardAnswerInput, OwnerCardAnswerOutcome } from "../../decisions/owner-card.js";
 import type { DecisionCardForm } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
-import type { DecisionChoice } from "../../decisions/question.js";
+import { parseDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
 
 const FORM = { decisionId: "dec_abc123", revision: 2, channelId: "C123", threadTs: "1713000000.000100" };
 const SLACK = { accountId: "fixture-slack", instanceId: "fixture-slack" };
@@ -420,6 +420,7 @@ describe("the form of a question with options", () => {
       "n:sonnet",
       "c:apagar",
       "c:talvez",
+      "other",
     ]);
     const details = JSON.stringify(blocks);
     expect(details).toContain("Apagar: Apagar as sessões antigas (irreversível)");
@@ -454,6 +455,28 @@ describe("the form of a question with options", () => {
     }
     expect(texts.some((text) => text.includes(`${big.options[5]!.fullText} (irreversível)`))).toBe(true);
     expect(texts.some((text) => text.includes(`Recomendação: ${"R".repeat(280)}`))).toBe(true);
+  });
+
+  it("numbers the options, so equal labels are told apart, and marks the recommended one without preselecting it", () => {
+    const twins: DecisionChoice = {
+      kind: "single",
+      question: "Qual?",
+      options: [
+        { id: "a", label: "Sim", fullText: "Sim, hoje", risk: "none" },
+        { id: "b", label: "Sim", fullText: "Sim, amanhã", risk: "none" },
+      ],
+      recommendation: { text: "Amanhã é mais seguro", optionId: "b" },
+    };
+    const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false, choice: twins }).blocks as Record<
+      string,
+      any
+    >[];
+    const texts = blocks.filter((block) => block.type === "section").map((block) => String(block.text.text));
+    expect(texts).toContain("1. Sim: Sim, hoje");
+    expect(texts).toContain("2. Sim: Sim, amanhã · recomendada");
+    const radios = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!;
+    expect(radios.element.options.slice(0, 2).map((option: any) => option.text.text)).toEqual(["1. Sim", "2. Sim"]);
+    expect(radios.element.initial_option).toBeUndefined();
   });
 
   it("without options the form is the one it always was", () => {
@@ -510,8 +533,50 @@ describe("the form of a question with options", () => {
       riskConfirmed: false,
       answer: "outra",
     });
-    expect(parseSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "apagar" })))?.chosen).toBe(
-      "invalid",
+    expect(parseSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "apagar" })))).toMatchObject({
+      chosen: null,
+      choiceInvalid: true,
+    });
+    // "Another answer" is free text: no option.
+    expect(
+      parseSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "other", answer: "nenhuma" }))),
+    ).toMatchObject({ chosen: null, choiceInvalid: false, answer: "nenhuma" });
+  });
+
+  it('an option whose id is "invalid" is still an option, from the JSON to the core', async () => {
+    const choice = parseDecisionChoice(
+      JSON.stringify({
+        question: "Qual?",
+        options: [
+          { id: "invalid", label: "Inválido", risk: "none" },
+          { id: "ok", label: "Ok", risk: "none" },
+        ],
+      }),
+    );
+    const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false, choice }).blocks as Record<
+      string,
+      any
+    >[];
+    const value = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!.element.options[0]
+      .value;
+    expect(value).toBe("n:invalid");
+    const { calls, deps } = answerDeps();
+    await handleSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: value })), deps);
+    expect(calls[0]).toMatchObject({ chosen: "invalid" });
+  });
+
+  it('"another answer" goes back to free text after an option was picked; it needs the text', () => {
+    const envelopeOf = (values: Record<string, unknown>) =>
+      ({
+        envelope_id: "env-10",
+        payload: {
+          type: "view_submission",
+          view: { callback_id: SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID, state: { values } },
+        },
+      }) as never;
+    expect(slackDecisionAnswerFormErrors(envelopeOf(choiceValues({ choice: "other", answer: "nenhuma" })))).toBeNull();
+    expect(slackDecisionAnswerFormErrors(envelopeOf(choiceValues({ choice: "other" })))).toHaveProperty(
+      SLACK_DECISION_ANSWER_TEXT_BLOCK,
     );
   });
 

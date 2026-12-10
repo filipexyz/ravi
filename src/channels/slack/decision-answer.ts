@@ -58,6 +58,7 @@ const CONFIRM_VALUE = "confirmed";
  * does not. The prefix only lets the form keep the draft; the core rechecks the option's risk itself.
  */
 const CHOICE_VALUE = /^([cn]):([a-z0-9][a-z0-9_-]{0,31})$/;
+const CHOICE_OTHER = "other";
 const SLACK_ID = /^[A-Z0-9]{2,32}$/;
 const SLACK_TS = /^[0-9]{6,12}\.[0-9]{1,9}$/;
 /** Slack's plain_text_input caps at 3000; an org answer is held to the core's lower wide limit before submission. */
@@ -175,7 +176,12 @@ function choiceBlocks(choice: DecisionChoice): Record<string, unknown>[] {
     risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
   // One block per option, never cut: label (75) + full text (500) + risk note fit one block's 3000 characters, and
   // at most 6 options + the recommendation stay far under Slack's 100 blocks.
-  const details = choice.options.map((option) => `• ${option.label}: ${option.fullText}${riskNote(option.risk)}`);
+  // Numbered, so two options with the same label are told apart; the recommended one is marked, never preselected.
+  const recommended = choice.recommendation?.optionId ?? null;
+  const details = choice.options.map(
+    (option, index) =>
+      `${index + 1}. ${option.label}: ${option.fullText}${riskNote(option.risk)}${option.id === recommended ? " · recomendada" : ""}`,
+  );
   if (choice.recommendation) details.push(`Recomendação: ${choice.recommendation.text}`);
   const needsConfirmation = choice.options.some(decisionOptionNeedsConfirmation);
   return [
@@ -188,21 +194,25 @@ function choiceBlocks(choice: DecisionChoice): Record<string, unknown>[] {
       element: {
         type: "radio_buttons",
         action_id: SLACK_DECISION_ANSWER_CHOICE_ACTION,
-        options: choice.options.map((option) => ({
-          text: { type: "plain_text", text: option.label },
-          value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
-          ...(option.risk !== "none"
-            ? {
-                description: {
-                  type: "plain_text",
-                  text:
-                    option.risk === "irreversible"
-                      ? "Irreversível: confirme abaixo"
-                      : "Risco não informado: confirme abaixo",
-                },
-              }
-            : {}),
-        })),
+        options: [
+          ...choice.options.map((option, index) => ({
+            text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
+            value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
+            ...(option.risk !== "none"
+              ? {
+                  description: {
+                    type: "plain_text",
+                    text:
+                      option.risk === "irreversible"
+                        ? "Irreversível: confirme abaixo"
+                        : "Risco não informado: confirme abaixo",
+                  },
+                }
+              : {}),
+          })),
+          // A radio cannot be cleared once picked: this one goes back to the free-text answer.
+          { text: { type: "plain_text", text: "Outra resposta (escreva abaixo)" }, value: CHOICE_OTHER },
+        ],
       },
     },
     ...(needsConfirmation
@@ -407,12 +417,16 @@ export function slackDecisionAnswerFormErrors(envelope: SlackSocketEnvelope): Re
   const answer = answerValue(values);
   const scope = scopeValue(values);
   const choice = choiceValue(values);
-  if (choice === "invalid") return { [SLACK_DECISION_ANSWER_CHOICE_BLOCK]: "Escolha uma das opções do formulário." };
-  if (choice && answer.trim())
-    return { [SLACK_DECISION_ANSWER_TEXT_BLOCK]: "Escolha uma opção ou escreva outra resposta, não as duas." };
-  if (choice && choice.needsConfirmation && !confirmValue(values))
+  if (choice.kind === "invalid")
+    return { [SLACK_DECISION_ANSWER_CHOICE_BLOCK]: "Escolha uma das opções do formulário." };
+  if (choice.kind === "option" && answer.trim())
+    return {
+      [SLACK_DECISION_ANSWER_TEXT_BLOCK]:
+        "Escolha uma opção ou escreva outra resposta, não as duas (para escrever, marque Outra resposta).",
+    };
+  if (choice.kind === "option" && choice.needsConfirmation && !confirmValue(values))
     return { [SLACK_DECISION_ANSWER_CONFIRM_BLOCK]: "Confirme que leu o efeito completo da opção escolhida." };
-  if (!choice && !answer.trim())
+  if (choice.kind !== "option" && !answer.trim())
     return {
       [SLACK_DECISION_ANSWER_TEXT_BLOCK]: hasChoiceBlock(values)
         ? "Escolha uma opção ou escreva a resposta."
@@ -439,16 +453,25 @@ function answerValue(values: Record<string, unknown> | null): string {
   return typeof entry?.value === "string" ? entry.value : "";
 }
 
-/** The chosen option: its id and whether it needs the confirmation box; null when none; `invalid` for a value the form never offers. */
-function choiceValue(
-  values: Record<string, unknown> | null,
-): { id: string; needsConfirmation: boolean } | null | "invalid" {
+type ChoiceValue =
+  | { kind: "none" }
+  | { kind: "other" }
+  | { kind: "invalid" }
+  | { kind: "option"; id: string; needsConfirmation: boolean };
+
+/**
+ * What the radio holds: nothing or "another answer" (free text), an option by id (and whether it needs the
+ * confirmation box), or `invalid` for a value the form never offers. A separate state, so an option id that happens
+ * to be "invalid" is still an option.
+ */
+function choiceValue(values: Record<string, unknown> | null): ChoiceValue {
   const entry = record(record(values?.[SLACK_DECISION_ANSWER_CHOICE_BLOCK])?.[SLACK_DECISION_ANSWER_CHOICE_ACTION]);
   const option = record(entry?.selected_option);
-  if (!option) return null;
+  if (!option) return { kind: "none" };
+  if (option.value === CHOICE_OTHER) return { kind: "other" };
   const match = typeof option.value === "string" ? CHOICE_VALUE.exec(option.value) : null;
-  if (!match) return "invalid";
-  return { id: match[2]!, needsConfirmation: match[1] === "c" };
+  if (!match) return { kind: "invalid" };
+  return { kind: "option", id: match[2]!, needsConfirmation: match[1] === "c" };
 }
 
 function hasChoiceBlock(values: Record<string, unknown> | null): boolean {
@@ -477,8 +500,10 @@ function scopeValue(values: Record<string, unknown> | null): "origin" | "org" | 
 export interface SlackDecisionAnswerSubmission {
   readonly form: SlackDecisionAnswerFormRef;
   readonly answer: string;
-  /** The option chosen, by id; `invalid` is a value the form never offers. */
-  readonly chosen: string | null | "invalid";
+  /** The option chosen, by id; null for none or "another answer". */
+  readonly chosen: string | null;
+  /** The radio held a value the form never offers: refused, never read as an option. */
+  readonly choiceInvalid: boolean;
   readonly riskConfirmed: boolean;
   /** `invalid` is a value the form never offers: refused, never read as either audience. */
   readonly scope: "origin" | "org" | "invalid";
@@ -509,7 +534,8 @@ export function parseSlackDecisionAnswerSubmission(data: unknown): SlackDecision
   return {
     form,
     answer,
-    chosen: choice === "invalid" ? "invalid" : (choice?.id ?? null),
+    chosen: choice.kind === "option" ? choice.id : null,
+    choiceInvalid: choice.kind === "invalid",
     riskConfirmed: confirmValue(values),
     scope,
     accountId,
@@ -577,7 +603,7 @@ export async function handleSlackDecisionAnswerSubmission(
     ? { kind: "refused", reason: "not_this_form" }
     : scope === "invalid"
       ? { kind: "refused", reason: "invalid_scope" }
-      : submission.chosen === "invalid"
+      : submission.choiceInvalid
         ? { kind: "refused", reason: "invalid_choice" }
         : await dependencies.answer({
             decisionId: submission.form.decisionId,
