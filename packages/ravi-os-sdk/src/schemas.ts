@@ -73110,7 +73110,7 @@ export const DecisionsAskInputSchema = {
       "type": "boolean"
     },
     "choiceJson": {
-      "description": "Structured choice instead of --ask (thread decisions); the question text is generated from it. kind single|yes_no (yes_no: 2 options), 2-6 options, label <= 75 and the start of fullText (<= 500), risk none|irreversible|unknown (absent = unknown), recommendation.optionId optional. Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
+      "description": "Structured choice instead of --ask (thread decisions); the question text is generated from it. kind single|yes_no (yes_no: 2 options), 2-6 options, label <= 70 and the start of fullText (<= 500), risk none|irreversible|unknown (absent = unknown), recommendation.optionId optional; the whole generated question fits 2900 characters; no invisible, control or direction characters. Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "execute": {
