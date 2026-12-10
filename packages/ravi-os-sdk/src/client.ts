@@ -614,6 +614,7 @@ import type {
   RuntimeCredentialsResetHealthReturn,
   RuntimeCredentialsSelectReturn,
   RuntimeCredentialsStatusReturn,
+  RuntimeCredentialsUsageReturn,
   RuntimeEnvGetReturn,
   RuntimeEnvSetReturn,
   RuntimeEnvUnsetReturn,
@@ -8685,11 +8686,19 @@ export class RaviClient {
           body: { ...(options ?? {}) },
         });
       },
-      /** Show credential health and provider health */
+      /** Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage) */
       status: async (id?: string): Promise<RuntimeCredentialsStatusReturn> => {
         return this.transport.call({
           groupSegments: ["runtime","credentials"],
           command: "status",
+          body: { id },
+        });
+      },
+      /** Ask the provider how much of each usage window is spent and when it resets (Claude subscription tokens today; Codex answers unsupported). Uses the stored credential against the provider's account endpoint; never spends model quota */
+      usage: async (id?: string): Promise<RuntimeCredentialsUsageReturn> => {
+        return this.transport.call({
+          groupSegments: ["runtime","credentials"],
+          command: "usage",
           body: { id },
         });
       }

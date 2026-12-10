@@ -28844,12 +28844,14 @@ public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
   public var executed: Bool
   public var notices: [String]
   public var rename: RaviJSON
+  public var selection: RaviJSON
 
-  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON) {
+  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON, selection: RaviJSON) {
     self.credential = credential
     self.executed = executed
     self.notices = notices
     self.rename = rename
+    self.selection = selection
   }
 
   enum CodingKeys: String, CodingKey {
@@ -28857,6 +28859,7 @@ public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
     case executed = "executed"
     case notices = "notices"
     case rename = "rename"
+    case selection = "selection"
   }
 }
 
@@ -28959,6 +28962,24 @@ public struct RuntimeCredentialsStatusReturn: Codable, Sendable {
     case pagination = "pagination"
     case providerHealth = "providerHealth"
     case total = "total"
+  }
+}
+
+public struct RuntimeCredentialsUsageReturn: Codable, Sendable {
+  public var total: Double
+  public var truncated: Bool
+  public var usage: [RaviJSON]
+
+  public init(total: Double, truncated: Bool, usage: [RaviJSON]) {
+    self.total = total
+    self.truncated = truncated
+    self.usage = usage
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case total = "total"
+    case truncated = "truncated"
+    case usage = "usage"
   }
 }
 

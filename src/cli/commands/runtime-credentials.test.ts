@@ -15,6 +15,21 @@ mock.module("../context.js", () => ({
   },
 }));
 
+// Wrap the live reader to see what the command passes it; behavior stays the real one.
+const actualLiveStatusModule = await import("../../runtime/credential-live-status.js");
+const originalReadLiveStatuses = actualLiveStatusModule.readRuntimeCredentialLiveStatuses;
+const liveReadCalls: Array<{ count: number; deadlineAt: number | undefined }> = [];
+// When set, the command receives these statuses instead of a real read (text-output tests only).
+let liveStatusOverride: Awaited<ReturnType<typeof originalReadLiveStatuses>> | null = null;
+mock.module("../../runtime/credential-live-status.js", () => ({
+  ...actualLiveStatusModule,
+  readRuntimeCredentialLiveStatuses: async (...args: Parameters<typeof originalReadLiveStatuses>) => {
+    liveReadCalls.push({ count: args[0].length, deadlineAt: args[1]?.deadlineAt });
+    if (liveStatusOverride) return liveStatusOverride;
+    return originalReadLiveStatuses(...args);
+  },
+}));
+
 const { RuntimeCredentialsCommands } = await import("./runtime-credentials.js");
 const { ContractError } = await import("../agent-contract.js");
 
@@ -168,6 +183,148 @@ describe("RuntimeCredentialsCommands", () => {
     expect(phrase?.code).toBe("CREDENTIAL_LABEL_CONFLICT");
   });
 
+  it("reads account usage through its own command and leaves status as a pool read", async () => {
+    const { getReturnsMetadata } = await import("../decorators.js");
+    const usageSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("usage")!;
+    const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
+    // A Codex API-key credential and a disabled one: neither needs the network,
+    // the first answers "unsupported" and the disabled one is not probed at all.
+    const keyed = createRuntimeCredential({
+      runtimeProvider: "codex",
+      label: "Usage fixture",
+      sourceKind: "env",
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "TEST_API_KEY",
+          secretRef: "env:TEST_API_KEY",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const disabled = createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "Disabled fixture",
+      enabled: false,
+      sourceKind: "env",
+      bindings: [
+        {
+          sourceKind: "env",
+          targetKind: "env",
+          targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+          secretRef: "env:TEST_DISABLED_CLAUDE_TOKEN",
+          sensitive: true,
+          remoteForward: false,
+        },
+      ],
+    });
+    const commands = new RuntimeCredentialsCommands();
+    const listing = (await captureConsoleAsync(() => commands.usage(undefined, true))).result as {
+      total: number;
+      truncated: boolean;
+      usage: Array<{ credentialId: string; error: { code: string } | null }>;
+    };
+    expect(usageSchema.safeParse(listing).success).toBe(true);
+    expect(listing.truncated).toBe(false);
+    expect(Object.fromEntries(listing.usage.map((item) => [item.credentialId, item.error?.code]))).toEqual({
+      [keyed.id]: "unsupported",
+      [disabled.id]: "disabled",
+    });
+    // Asked by id, a disabled credential is still not probed.
+    const byId = (await captureConsoleAsync(() => commands.usage(disabled.id, true))).result as {
+      usage: Array<{ error: { code: string } | null }>;
+    };
+    expect(usageSchema.safeParse(byId).success).toBe(true);
+    expect(byId.usage.map((item) => item.error?.code)).toEqual(["disabled"]);
+    // status stays a synchronous read of the pool with no provider view in it.
+    const plain = captureConsole(() => commands.status(keyed.id, true)).result as Record<string, unknown>;
+    expect(plain instanceof Promise).toBe(false);
+    expect(Object.keys(plain).sort()).toEqual(["credential", "health"]);
+  });
+  it("bounds usage: a probe budget, the gateway wait, and at most 500 credentials per call", async () => {
+    const { getCommandsMetadata } = await import("../decorators.js");
+    const usageMeta = getCommandsMetadata(RuntimeCredentialsCommands).find((item) => item.name === "usage");
+    expect(usageMeta?.remoteTimeoutMs).toBe(120_000);
+    const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
+    for (let i = 0; i < 501; i += 1) {
+      createRuntimeCredential({
+        runtimeProvider: "codex",
+        label: `Bound fixture ${i}`,
+        sourceKind: "env",
+        bindings: [
+          {
+            sourceKind: "env",
+            targetKind: "env",
+            targetName: "TEST_API_KEY",
+            secretRef: "env:TEST_API_KEY",
+            sensitive: true,
+            remoteForward: false,
+          },
+        ],
+      });
+    }
+    liveReadCalls.length = 0;
+    const before = Date.now();
+    const result = (await captureConsoleAsync(() => new RuntimeCredentialsCommands().usage(undefined, true)))
+      .result as { total: number; truncated: boolean; usage: unknown[] };
+    expect(result.total).toBe(501);
+    expect(result.truncated).toBe(true);
+    expect(result.usage).toHaveLength(500);
+    expect(liveReadCalls).toHaveLength(1);
+    expect(liveReadCalls[0].count).toBe(500);
+    const deadline = liveReadCalls[0].deadlineAt ?? Number.NaN;
+    expect(deadline).toBeGreaterThanOrEqual(before + 90_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 90_000);
+    // Creating 501 rows takes several seconds on a loaded machine; the bound under test is the count, not the setup time.
+  }, 30_000);
+  it("does not let a status-only grant reach the provider through usage", async () => {
+    const { getCommandAccessMetadata } = await import("../decorators.js");
+    const { enforceCliCommandAuthorization } = await import("../command-access.js");
+    const access = getCommandAccessMetadata(RuntimeCredentialsCommands);
+    expect(access.get("usage")).toMatchObject({ kind: "mutate", action: "usage", risk: "high" });
+    expect(access.get("status")).toMatchObject({ kind: "read", action: "status", risk: "low" });
+    const authorize = (
+      capabilities: Array<{ permission: string; objectType: string; objectId: string }>,
+      command: string,
+    ) =>
+      actualCliContextModule.runWithContext(
+        {
+          agentId: "monitor",
+          context: {
+            contextId: "ctx_usage_access",
+            contextKey: "rctx_usage_access",
+            kind: "turn-runtime",
+            agentId: "monitor",
+            capabilities,
+            metadata: { authorityMode: "delegated" },
+            createdAt: 0,
+          },
+        },
+        () =>
+          enforceCliCommandAuthorization({
+            group: "runtime_credentials",
+            command,
+            access: access.get(command),
+            source: "gateway",
+            scope: "open",
+            input: {},
+          }),
+      );
+    const statusOnly = [{ permission: "read", objectType: "runtime.credentials", objectId: "status" }];
+    expect(authorize(statusOnly, "status").allowed).toBe(true);
+    expect(authorize(statusOnly, "usage").allowed).toBe(false);
+    const readAll = [{ permission: "read", objectType: "runtime.credentials", objectId: "*" }];
+    expect(authorize(readAll, "usage").allowed).toBe(false);
+    const usageGrant = [{ permission: "mutate", objectType: "runtime.credentials", objectId: "usage" }];
+    expect(authorize(usageGrant, "usage").allowed).toBe(true);
+    // The legacy group grant already allows every mutation of this group (add, import, refresh),
+    // so it reaches usage too: no one gains power that they did not already hold.
+    const legacyGroup = [{ permission: "execute", objectType: "group", objectId: "runtime_credentials" }];
+    expect(authorize(legacyGroup, "refresh").allowed).toBe(true);
+    expect(authorize(legacyGroup, "usage").allowed).toBe(true);
+  });
   it("adds and lists credential pools as redacted JSON", () => {
     const commands = new RuntimeCredentialsCommands();
     const added = captureConsole(() =>
@@ -459,6 +616,74 @@ describe("runtime credentials agent-first contract", () => {
     const serialized = JSON.stringify(envelope) + captured.output;
     expect(serialized).not.toContain("RAVI_TEST_OPENAI_KEY");
     expect(serialized).not.toContain("OPENAI_API_KEY");
+  });
+
+  it("prints every credential in text even when one carries a time a Date cannot hold", async () => {
+    const commands = new RuntimeCredentialsCommands();
+    addCredential(commands);
+    const base = {
+      provider: "codex",
+      checkedAt: 0,
+      account: null,
+      plan: null,
+      usageAllowed: true,
+      limitReached: null,
+      credits: null,
+      error: null,
+    };
+    liveStatusOverride = [
+      {
+        ...base,
+        credentialId: "rc_a",
+        label: "first",
+        windows: [{ name: "codex", usedPercent: 20, windowMinutes: 300, resetAt: 1e23 }],
+      },
+      {
+        ...base,
+        credentialId: "rc_b",
+        label: "second",
+        windows: [{ name: "codex", usedPercent: 30, windowMinutes: 300, resetAt: 1_800_000_000_000 }],
+      },
+      {
+        ...base,
+        credentialId: "rc_c",
+        label: "third",
+        windows: [
+          { name: "codex", usedPercent: 40, windowMinutes: 300, resetAt: Date.parse("+010000-01-01T00:05:00.000Z") },
+        ],
+      },
+    ] as never;
+    try {
+      const captured = await captureConsoleAsync(() => commands.usage(undefined, false));
+      expect(captured.output).toContain("first");
+      expect(captured.output).toContain("resets ?");
+      expect(captured.output).toContain("second");
+      expect(captured.output).toContain("+010000-01-01 00:05 UTC");
+      expect(captured.output).toContain("30% used");
+    } finally {
+      liveStatusOverride = null;
+    }
+  });
+
+  it("refuses an empty usage id instead of reading the whole pool", async () => {
+    const commands = new RuntimeCredentialsCommands();
+    addCredential(commands);
+    for (const id of ["", "   "]) {
+      liveReadCalls.length = 0;
+      let thrown: unknown;
+      await captureConsoleAsync(async () => {
+        try {
+          await commands.usage(id, true);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(ContractError);
+      const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
+      expect(envelope.op).toBe("runtime credentials usage");
+      expect(envelope.error.code).toBe("INVALID_ARGUMENT");
+      expect(liveReadCalls).toHaveLength(0);
+    }
   });
 
   it("maps store not-found errors on disable to CREDENTIAL_NOT_FOUND (exit 1)", () => {

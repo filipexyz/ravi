@@ -2127,6 +2127,55 @@ export const runtimeCredentialStatusReturnSchema = z
   })
   .passthrough();
 
+// One credential's account as the provider reports it (runtime credentials usage).
+// A probe that could not read the provider, or got an answer it does not know,
+// carries `error`, never zero usage.
+export const runtimeCredentialLiveStatusReturnSchema = z
+  .object({
+    credentialId: z.string(),
+    label: z.string(),
+    provider: z.string(),
+    source: z.literal("provider-live"),
+    checkedAt: z.number(),
+    account: z.object({ type: z.string().nullable(), email: z.string().nullable() }).strict().nullable(),
+    plan: z.string().nullable(),
+    windows: z.array(
+      z
+        .object({
+          name: z.string(),
+          usedPercent: z.number().nullable(),
+          windowMinutes: z.number().nullable(),
+          resetAt: z.number().nullable(),
+        })
+        .strict(),
+    ),
+    usageAllowed: z.boolean().nullable(),
+    limitReached: z.string().nullable(),
+    credits: z
+      .object({ hasCredits: z.boolean(), unlimited: z.boolean(), balance: z.string().nullable() })
+      .strict()
+      .nullable(),
+    error: z
+      .object({
+        code: z.enum([
+          "unsupported",
+          "disabled",
+          "secret_unavailable",
+          "provider_rate_limited",
+          "provider_auth_rejected",
+          "provider_error",
+          "unknown_shape",
+          "timeout",
+        ]),
+        message: z.string(),
+        retryable: z.boolean(),
+        retryAfterMs: z.number().nullable(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
 // status without an id returns the pool listing, while status <id> returns
 // one credential and its health. reset-health retains the single-item schema.
 export const runtimeCredentialsStatusReturnSchema = runtimeCredentialStatusReturnSchema
@@ -2138,6 +2187,17 @@ export const runtimeCredentialsStatusReturnSchema = runtimeCredentialStatusRetur
       runtimeCredentialsListReturnSchema.safeParse(value).success,
     "Expected a credential with health or a complete credential-pool listing",
   );
+
+// runtime credentials usage: one entry per credential read (disabled ones as
+// `disabled`, without a provider call); `truncated` when the pool has more
+// credentials than one call reads.
+export const runtimeCredentialsUsageReturnSchema = z
+  .object({
+    total: z.number(),
+    truncated: z.boolean(),
+    usage: z.array(runtimeCredentialLiveStatusReturnSchema),
+  })
+  .strict();
 
 export const runtimeCredentialRefreshReturnSchema = z
   .object({

@@ -8198,6 +8198,19 @@ class RuntimeCredentialsNamespace {
       decode: runtimeCredentialsStatusReturnFromJson,
     );
   }
+
+  Future<RuntimeCredentialsUsageReturn> usage([String? id]) async {
+    final requestBody = <String, RaviJson>{};
+    if (id != null) {
+      requestBody["id"] = RaviJson.from(id);
+    }
+    return _transport.callJson(
+      groupSegments: const ["runtime", "credentials"],
+      command: "usage",
+      body: requestBody,
+      decode: runtimeCredentialsUsageReturnFromJson,
+    );
+  }
 }
 
 class RuntimeEnvNamespace {
