@@ -170,7 +170,13 @@ CLI that run installed.
     written by the waypoint with its bundle, and both held for the stability
     window;
   - install the target again and update from the waypoint to the target, as
-    any update (its own snapshot, and a rollback to the waypoint). That pass
+    any update (its own snapshot, which it MUST take before it starts the
+    target, and keeps), except where that pass rolls back to: never to the
+    waypoint, but to the release that wrote the state before the update, with
+    the snapshot taken before the waypoint and the processes from before the
+    update (the runner online only if it was), once the waypoint's processes it
+    stopped have exited. What the waypoint and the target wrote stays in
+    `candidate/`, and the result says so. That pass
     MUST keep the snapshot taken before the waypoint until the next update,
     and its space check MUST NOT count that kept snapshot as room,
     and record whatever ends it, also a return before it could roll back. A runner
@@ -254,7 +260,18 @@ CLI that run installed.
 - When the target does not converge, does not stay up for the stability
   window, or the rebind fails after the snapshot, the supervisor MUST roll
   back:
-  - remove both processes from PM2 and confirm they exited;
+  - remove both processes from PM2 and confirm they exited. They go by the
+    `pm_id` of each entry PM2 lists. When PM2 cannot be read there (the strict
+    read below failed twice) and the rollback has a snapshot, they go by name
+    (`pm2 delete ravi-channels`, then `pm2 delete ravi`): a name PM2 answers
+    "not found" is gone, and any other failure MUST end the rollback at step
+    `stop` with nothing restored or started; the store locks taken before the
+    restore prove no daemon still owns the state. By name PM2 also removes a
+    duplicate entry, and with no process of that name every process of a
+    namespace called so (state-boundary forbids it to `ravi daemon start`,
+    which can read the list); the rollback accepts it only here, where the
+    list cannot be read and both names have to go. Without a snapshot an
+    unreadable PM2 MUST end the rollback at `stop` with nothing removed;
   - under the store locks, put the snapshot back with renames on each disk:
     the snapshot copy of a store on another disk is first copied next to it
     (a failure there moves nothing); then, store by store, the live files
@@ -280,6 +297,16 @@ CLI that run installed.
 - A rollback MUST NOT delete what the target wrote: its files stay in
   `candidate/` until the next update. One snapshot MUST NOT be restored twice
   (`restore.json`).
+- The supervisor starts in the package directory of the release the CLI
+  installed, which the waypoint's and the rollback's installs replace (on Linux
+  it is then deleted, and every command spawned from it fails). Its entry
+  (`runUpdateSupervisorEntry`) MUST leave it for the home directory, or `/`
+  without one, before the supervisor reads PM2, and every PM2 read runs from
+  that directory too. Its strict PM2 read (`getPm2Processes({ strict: true })`)
+  waits up to 30 s with a 64 MiB output limit, MUST be tried once more after
+  1 s, and MUST fail closed naming the reason: no answer in time, more than the
+  output limit, or PM2's exit status with its last error line. A display read
+  keeps 10 s and no retry, and shows no processes when PM2 cannot be read.
 - The supervisor MUST record `<state>/updates/supervisor-result.json`
   (`converged`, `rolled-back`, `rollback-failed` or `failed`) with the snapshot
   time, the restore time and where the target's files are. A failed rollback

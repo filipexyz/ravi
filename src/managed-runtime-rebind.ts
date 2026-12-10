@@ -825,9 +825,12 @@ export async function rebindManagedRuntimeProcesses(
         "rolled-back",
         manifest
           ? `${headline}. The update rolled back: Ravi ${plan.previousRelease} ` +
-              `runs again on its state as of ${manifest.createdAt}. What Ravi ${target.version} wrote between ` +
-              `${manifest.createdAt} and ${outcome.restoredAt} is not in the live state; its files are kept in ` +
-              `${outcome.candidateDir}.`
+              `runs again on its state as of ${manifest.createdAt}. What ` +
+              (original
+                ? `the waypoint Ravi ${rollbackPlan.previousRelease}, and Ravi ${target.version} if it started,`
+                : `Ravi ${target.version}`) +
+              ` wrote between ${manifest.createdAt} and ${outcome.restoredAt} is not in the live state; its files ` +
+              `are kept in ${outcome.candidateDir}.`
           : `${headline}. Ravi ${plan.previousRelease} runs again on its untouched state; nothing else ` +
               "changed. Run the update again once the snapshot can be taken.",
         { restoredAt: outcome.restoredAt, candidateDir: outcome.candidateDir, back },
@@ -980,7 +983,7 @@ export async function rebindManagedRuntimeProcesses(
         afterWaypoint("PM2 changed before it could stop the waypoint's processes");
       return converged;
     } catch (cause) {
-      // A pass that recorded its own end (a rollback to the waypoint, say) keeps it.
+      // A pass that recorded its own end (its rollback, say) keeps it.
       if (!readUpdateSupervisorResult(secondPassAt, stateDir)) afterWaypoint((cause as Error).message);
       return false;
     }
@@ -1099,7 +1102,7 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
   env[MANAGED_RUNTIME_REBIND_ENV] = encodeManagedRuntimeRebindRequest(request);
   env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
   // Bun reads a `.env` from the directory it starts in: the package directory has none. The supervisor leaves it at
-  // once (`leaveReplaceableWorkingDirectory`), since the update replaces it.
+  // once (`runUpdateSupervisorEntry`), since the update replaces it.
   return { command: process.execPath, args: [target.bundlePath], cwd: target.cwd, env };
 }
 
@@ -1186,7 +1189,7 @@ export function readSupervisorRefusal(sinceMs: number, stateDir: string = getRav
  * The CLI starts the supervisor in the package directory of the release it installed (every release does, older ones
  * included), which the waypoint's and the rollback's installs replace: on Linux the supervisor is then left in a
  * deleted directory and every PM2 read and command after that fails. The CLI entry leaves it before the supervisor
- * reads PM2 (`cli/index.ts`).
+ * reads PM2 (`runUpdateSupervisorEntry`, from `cli/index.ts`).
  */
 export function leaveReplaceableWorkingDirectory(
   chdir: (directory: string) => void = (directory) => process.chdir(directory),
@@ -1198,6 +1201,19 @@ export function leaveReplaceableWorkingDirectory(
     // no-cause: The PM2 reads and installs pass their own working directory; this only covers the commands that do not.
     console.error(`ravi update: could not change the working directory to ${directory}: ${(cause as Error).message}`);
   }
+}
+
+/**
+ * The CLI entry of the update supervisor: it leaves the replaceable package directory before anything reads PM2, then
+ * runs the supervisor when the environment asks for one. Returns whether it ran.
+ */
+export async function runUpdateSupervisorEntry(
+  env: NodeJS.ProcessEnv = process.env,
+  leave: () => void = leaveReplaceableWorkingDirectory,
+  run: () => Promise<boolean> = () => maybeRunManagedRuntimeRebindFromEnv(),
+): Promise<boolean> {
+  if (env[MANAGED_RUNTIME_REBIND_ENV]) leave();
+  return run();
 }
 
 export async function maybeRunManagedRuntimeRebindFromEnv(

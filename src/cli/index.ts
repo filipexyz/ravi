@@ -35,11 +35,7 @@ import {
   stateNotReadyToContractError,
   unexpectedErrorToContractError,
 } from "./agent-contract.js";
-import {
-  leaveReplaceableWorkingDirectory,
-  MANAGED_RUNTIME_REBIND_ENV,
-  maybeRunManagedRuntimeRebindFromEnv,
-} from "../managed-runtime-rebind.js";
+import { runUpdateSupervisorEntry } from "../managed-runtime-rebind.js";
 import type { RaviUpdateOptions } from "./commands/update.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
 import { configureCliLogging } from "./logging.js";
@@ -432,9 +428,8 @@ async function bootstrapCli(): Promise<void> {
       require("../threads/fence-adoption-live.js") as typeof import("../threads/fence-adoption-live.js");
     await adoptThreadFenceAtDaemonEntry();
   }
-  // The update supervisor starts in the package directory the update replaces.
-  if (process.env[MANAGED_RUNTIME_REBIND_ENV]) leaveReplaceableWorkingDirectory();
-  if (await maybeRunManagedRuntimeRebindFromEnv()) return;
+  // The update supervisor starts in the package directory the update replaces: the entry leaves it first.
+  if (await runUpdateSupervisorEntry()) return;
 
   // A runtime context never runs an app alias in-process: it goes through
   // `apps run`, which the gateway authorizes (command access, write-after-read).

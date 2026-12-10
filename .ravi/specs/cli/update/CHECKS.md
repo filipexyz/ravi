@@ -39,6 +39,11 @@
   with the installed package cwd preserved. A filename collision MUST fail
   before the existing runner is deleted. PM2 name/namespace collisions MUST
   also fail before rebind mutations and preserve unrelated process PIDs.
+  `src/pm2.test.ts` MUST also prove the strict read: a failed read tried once
+  more, the reason in its error (exit status and PM2's last line, no answer in
+  time, more than the output limit), a read from a working directory that was
+  removed, a list over 1 MiB, and the directory it reads from (the home
+  directory, or `/` when there is none or it is missing).
 - `daemon start --json` MUST launch with the same Bun executable and cleared
   runtime/session environment as text mode; quiet lifecycle execution MUST NOT
   depend on launcher variables already existing in the caller environment.
@@ -135,7 +140,14 @@
     exact previous release and starts the daemon, then the runner, through its
     CLI; the manual commands when the reinstall fails; nothing restored while
     a stopped process is alive, with exact commands that move the live WAL and
-    shared memory aside before a snapshot file comes back;
+    shared memory aside before a snapshot file comes back; with a snapshot and
+    PM2 unreadable at the stop, both removed by name (runner first), a name
+    PM2 answers "not found" taken as gone, any other failed removal ending at
+    `stop` with nothing restored or started, and without a snapshot nothing
+    removed by name;
+  - the supervisor's entry leaving the package directory before the
+    supervisor runs, only for a supervisor (not for the empty value its
+    children get), and the CLI entry running the supervisor only through it;
   - a release older than the schema phase records proven by its receipt and
     the window;
   - a restored daemon that never reaches `ready` (with its boot receipt) and a
@@ -179,7 +191,11 @@
   stopped process lives), the snapshot taken before the waypoint kept through
   the second pass, a warning when a stopped runner ran for the waypoint, a
   second pass that returns before it could roll back recorded, a waypoint that throws
-  rolled back, a second pass that stops before it begins recorded, a runner
+  rolled back, a target that fails after the waypoint rolled back to the
+  release, the snapshot and the processes from before the update (not to the
+  waypoint), after the waypoint's stopped processes exited, with a message
+  naming what the waypoint and the target wrote, a second pass that stops
+  before it begins recorded, a runner
   that was stopped staying stopped, a second waypoint not taken, a failed
   waypoint rolled back to the release that
   wrote the state, a target that cannot be installed again leaving the

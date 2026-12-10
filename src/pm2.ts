@@ -393,10 +393,13 @@ export function removeStaleDaemonRegistration(host: {
  * is then left in a deleted directory, where `getcwd()` fails and every Node CLI it starts (PM2 included) exits at
  * once with ENOENT.
  */
-export function stableWorkingDirectory(): string {
+export function stableWorkingDirectory(
+  home: () => string = homedir,
+  exists: (path: string) => boolean = existsSync,
+): string {
   try {
-    const home = homedir();
-    if (home && existsSync(home)) return home;
+    const directory = home();
+    if (directory && exists(directory)) return directory;
   } catch {
     // no-cause: The root directory always exists; it is the fallback for a host without a home directory.
   }

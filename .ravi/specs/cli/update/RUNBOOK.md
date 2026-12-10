@@ -110,8 +110,25 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   names, the install first (the package directory may hold no runnable bundle),
   when the registry answers.
 - After the waypoint and the update to the target, two snapshots are kept until
-  the next update: the target's way back to 3.261113.3, and the state before
-  the waypoint, of the release that wrote it (for a restore by hand).
+  the next update: the state before the waypoint, of the release that wrote it,
+  which is where a target that fails after the waypoint rolls back to (and what
+  `ravi update --rollback` does not use), and the second pass's own, of
+  3.261113.3's state (for a restore by hand only).
+- `UPDATE_ROLLED_BACK` after the waypoint ("What the waypoint Ravi 3.261113.3,
+  and Ravi <target> if it started, wrote ..."): the target failed after the
+  waypoint, and the release from before the update runs again on its state
+  from before the waypoint, with the runner only if it was online then. It is
+  not 3.261113.3: what the waypoint and the target wrote is in the
+  `candidate/` directory the message names. Fix what failed, then run the
+  update again (it takes the waypoint again).
+- "Unable to read the managed PM2 processes (<reason>)": the supervisor read
+  PM2 twice, 30 s each, and failed. The reason says whether `pm2 jlist` did not
+  answer, printed more than 64 MiB, or exited with an error (its last line).
+  Run `pm2 jlist` from the home directory to see the same thing. During a
+  rollback with a snapshot, both processes were then removed by name and the
+  rollback went on; a removal that failed for another reason than "not found"
+  stopped it at step `stop` with nothing restored, and the commands it names
+  finish it.
 - `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
   to is not in the registry the installer reads (or it did not answer), so the
   update stopped nothing. The message names that registry (without any

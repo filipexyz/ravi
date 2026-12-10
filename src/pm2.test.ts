@@ -12,6 +12,7 @@ import {
   parsePm2Processes,
   pm2RegistrationLauncherMissing,
   daemonRegistrationNeedsRecreate,
+  describePm2ReadFailure,
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
@@ -121,9 +122,41 @@ describe("strict PM2 read", () => {
 });
 
 describe("stableWorkingDirectory", () => {
-  it("is a directory that exists", () => {
-    const directory = stableWorkingDirectory();
-    expect(existsSync(directory)).toBe(true);
+  it("is the home directory when it exists, and the root directory otherwise", () => {
+    expect(existsSync(stableWorkingDirectory())).toBe(true);
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => true,
+      ),
+    ).toBe("/home/ravi");
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => false,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => "",
+        () => true,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => {
+          throw new Error("no account");
+        },
+        () => true,
+      ),
+    ).toBe("/");
+  });
+});
+
+describe("describePm2ReadFailure", () => {
+  it("names a timeout and an output over the limit", () => {
+    expect(describePm2ReadFailure({ code: "ETIMEDOUT" }, 30_000)).toBe("pm2 jlist did not answer within 30 s");
+    expect(describePm2ReadFailure({ code: "ENOBUFS" }, 30_000)).toBe("pm2 jlist printed more than the output limit");
   });
 });
 

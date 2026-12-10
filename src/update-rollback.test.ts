@@ -22,9 +22,11 @@ import {
   decodeManagedRuntimeRebindRequest,
   leaveReplaceableWorkingDirectory,
   type ManagedRuntimeSupervisorOutcome,
+  MANAGED_RUNTIME_REBIND_ENV,
   maybeRunManagedRuntimeRebindFromEnv,
   readSupervisorRefusal,
   rebindManagedRuntimeProcesses,
+  runUpdateSupervisorEntry,
   UpdateRuntimeChangedError,
   UPDATE_IN_PROGRESS,
   updateSupervisorRunning,
@@ -455,6 +457,29 @@ describe("update supervisor working directory", () => {
       }),
     ).not.toThrow();
   });
+
+  it("is left by the supervisor's entry before the supervisor runs, and only for a supervisor", async () => {
+    const order: string[] = [];
+    const leave = () => order.push("leave");
+    const run = async () => {
+      order.push("run");
+      return true;
+    };
+    expect(await runUpdateSupervisorEntry({ [MANAGED_RUNTIME_REBIND_ENV]: "request" }, leave, run)).toBe(true);
+    expect(order).toEqual(["leave", "run"]);
+    order.length = 0;
+    // The empty value the supervisor gives its children is not a supervisor.
+    for (const env of [{}, { [MANAGED_RUNTIME_REBIND_ENV]: "" }]) {
+      expect(await runUpdateSupervisorEntry(env, leave, async () => false)).toBe(false);
+    }
+    expect(order).toEqual([]);
+  });
+
+  it("is left from the CLI entry, which runs the supervisor only through that entry", () => {
+    const entry = readFileSync(join(import.meta.dir, "cli", "index.ts"), "utf8");
+    expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) return;/);
+    expect(entry).not.toContain("maybeRunManagedRuntimeRebindFromEnv");
+  });
 });
 
 describe("update rollback", () => {
@@ -686,6 +711,35 @@ describe("update rollback", () => {
     expect(started).toEqual(["daemon", "channels"]);
   });
 
+  it("takes a name PM2 does not list as gone, and restores nothing when removing one by name fails", async () => {
+    const gone = rollbackFixture({ unreadableUntilRestored: true });
+    const notListed = await rollBackUpdate({
+      ...gone.deps,
+      // The runner is already gone: PM2 lists nothing of that name and says so.
+      run: async (command, args, options) => {
+        const result = await gone.deps.run(command, args, options);
+        return command === "pm2" && args[0] === "delete" && args[1] === "ravi-channels"
+          ? { success: false, output: "[PM2][ERROR] Process or Namespace ravi-channels not found" }
+          : result;
+      },
+    });
+    expect(notListed).toMatchObject({ ok: true });
+
+    const refused = rollbackFixture({ unreadableUntilRestored: true });
+    const outcome = await rollBackUpdate({
+      ...refused.deps,
+      run: async (command, args, options) =>
+        command === "pm2" && args[0] === "delete" && args[1] === "ravi"
+          ? { success: false, output: "[PM2] connect EACCES /root/.pm2/rpc.sock" }
+          : refused.deps.run(command, args, options),
+    });
+    expect(outcome).toMatchObject({ ok: false, step: "stop", restoredAt: null });
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.message).toContain("could not remove ravi: [PM2] connect EACCES");
+    expect(refused.order).not.toContain("restore");
+    expect(refused.calls.filter((call) => call.args[2] === "start")).toEqual([]);
+  });
+
   it("does not remove anything by name when there is no snapshot and PM2 cannot be read", async () => {
     const { deps, calls } = rollbackFixture({ unreadableUntilRestored: true, untouched: true });
     const outcome = await rollBackUpdate(deps);
@@ -759,6 +813,7 @@ describe("update supervisor with a rollback plan", () => {
     const rolledBack: (UpdateSnapshotManifest | null)[] = [];
     const rolledBackPlans: UpdateRollbackPlan[] = [];
     const rolledBackPids: (number[] | undefined)[] = [];
+    const rolledBackProcesses: { name: string; status: string; pid: number }[][] = [];
     const run = async (_command: string, args: string[]) => {
       if (args[0] === "delete") {
         const current = processes.find((process) => String(process.pm_id) === args[1]);
@@ -815,6 +870,9 @@ describe("update supervisor with a rollback plan", () => {
             rolledBack.push(dependencies.manifest);
             rolledBackPlans.push(dependencies.plan);
             rolledBackPids.push(dependencies.stoppedPids);
+            rolledBackProcesses.push(
+              dependencies.previousProcesses.map(({ name, status, pid }) => ({ name, status, pid })),
+            );
             return {
               ok: true,
               target: install.target,
@@ -846,6 +904,7 @@ describe("update supervisor with a rollback plan", () => {
       rolledBack,
       rolledBackPlans,
       rolledBackPids,
+      rolledBackProcesses,
       rebind,
       run,
       bringUp,
@@ -985,11 +1044,17 @@ describe("update supervisor with a rollback plan", () => {
     expect(fixture.rolledBack).toHaveLength(1);
     expect(fixture.rolledBackPlans[0]?.previousRelease).toBe("3.1.0");
     expect(fixture.rolledBack[0]?.id).toBe(firstSnapshot!);
+    // The processes the rollback brings back are those from before the update, not the waypoint's.
+    expect(fixture.rolledBackProcesses[0]).toEqual([
+      { name: "ravi", status: "online", pid: 10 },
+      { name: "ravi-channels", status: "online", pid: 20 },
+    ]);
     // The waypoint's processes this pass stopped are waited for before anything starts.
     expect(fixture.rolledBackPids[0]?.length).toBeGreaterThan(0);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "rolled-back", previousRelease: "3.1.0", snapshotId: firstSnapshot });
     expect(result?.message).toContain("Ravi 3.1.0 runs again on its state as of");
+    expect(result?.message).toContain("What the waypoint Ravi 3.261113.3, and Ravi 3.2.0 if it started, wrote between");
   });
 
   it("does not take a second waypoint when the first left the state unprepared", async () => {
