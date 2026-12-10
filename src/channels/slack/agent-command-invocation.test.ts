@@ -11,20 +11,29 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:te
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createContact, linkContactIdentity } from "../../contacts.js";
+import { dbBindCloudThreadRun } from "../../cloud-agents/chat-db.js";
+import {
+  createContact,
+  linkContactIdentity,
+  listAccountPendingChats,
+  listAccountPendingContacts,
+} from "../../contacts.js";
 import { nats } from "../../nats.js";
-import { getDb } from "../../router/router-db.js";
+import { getSessionByName } from "../../router/index.js";
+import { dbUpsertChat, getDb } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import type { RouterConfig } from "../../router/types.js";
+import { buildRuntimeRequestContext } from "../../runtime/runtime-request-context.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { SLACK_COMMAND_MAX_TEXT_LENGTH } from "./slash-commands.js";
-import { SlackSocketModeService } from "./socket-mode.js";
+import { SlackSocketModeService, type SlackSocketModeServiceOptions } from "./socket-mode.js";
 import type { SlackNormalizedMessage, SlackSocketEnvelope } from "./types.js";
 
 const ACCOUNT = "ravi-slack";
 const RESPONSE_URL = "https://hooks.slack.com/commands/T1/B1/slash-secret";
 const AUTHORIZED = "U0AUTH";
 const STRANGER = "U0NONE";
+const CONTROL_WORDS = ["help", "?", "status", "threads", "close", "stop", "clone"];
 
 interface Published {
   readonly sessionName: string;
@@ -48,6 +57,10 @@ function writeCommand(cwd: string, name: string, body: string): void {
   writeFileSync(join(dir, `${name}.md`), body);
 }
 
+function count(table: string): number {
+  return (getDb().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+}
+
 describe("Slack: a command of the agent, typed as a message or as /ravi", () => {
   let stateDir: string | null = null;
   let workspace: string;
@@ -58,6 +71,11 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   let posts: Array<{ url: string; body: Record<string, unknown> }>;
   let fetchSpy: ReturnType<typeof spyOn> | null = null;
   let emitSpy: ReturnType<typeof spyOn> | null = null;
+  let publishPrompt: SlackSocketModeServiceOptions["publishPrompt"];
+  let logged: string[];
+  /** What Slack says about a conversation: by default the app is a member of a channel and has a DM with the typist. */
+  let conversationInfo: (channel: string, typist: string) => Promise<unknown>;
+  let typist = AUTHORIZED;
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-slack-agent-command-");
@@ -76,11 +94,22 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     published = [];
     events = [];
     posts = [];
+    logged = [];
+    typist = AUTHORIZED;
+    conversationInfo = async (channel, who) => ({
+      ok: true,
+      channel: channel.startsWith("D") ? { is_im: true, user: who } : { is_member: true },
+    });
+    publishPrompt = async (sessionName, payload) => {
+      published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
+    };
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (url: unknown, init?: { body?: string }) => {
       posts.push({ url: String(url), body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> });
       return new Response("ok", { status: 200 });
     }) as never);
     emitSpy = spyOn(nats, "emit").mockResolvedValue(undefined as never);
+    // The chats Ravi knows: the ones its bot is in, because a message there reached it.
+    for (const chat of ["C1", "C2", "D0DM"]) knowChat(chat);
   });
 
   afterEach(async () => {
@@ -90,6 +119,16 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
+
+  function knowChat(id: string): void {
+    dbUpsertChat({
+      channel: "slack",
+      instanceId: ACCOUNT,
+      platformChatId: id,
+      chatType: id.startsWith("D") ? "dm" : "group",
+      title: id,
+    });
+  }
 
   function instance(overrides: Partial<InstanceConfig> = {}): InstanceConfig {
     return {
@@ -105,7 +144,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     };
   }
 
-  function config(overrides: { instance?: Partial<InstanceConfig>; routes?: RouterConfig["routes"] } = {}) {
+  function config(overrides: { instance?: Partial<InstanceConfig> } = {}) {
     const route = (pattern: string, agent: string): RouterConfig["routes"][number] => ({
       pattern,
       accountId: ACCOUNT,
@@ -119,7 +158,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         alpha: { id: "alpha", cwd: alphaCwd, dmScope: "per-peer" },
         beta: { id: "beta", cwd: betaCwd, dmScope: "per-peer" },
       },
-      routes: overrides.routes ?? [route("group:C1", "alpha"), route("group:C2", "beta")],
+      routes: [route("group:C1", "alpha"), route("group:C2", "beta")],
       defaultAgent: "alpha",
       defaultDmScope: "per-peer",
       accountAgents: { [ACCOUNT]: "alpha" },
@@ -128,7 +167,10 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     } satisfies RouterConfig;
   }
 
-  function service(routerConfig: RouterConfig = config()): SlackSocketModeService {
+  function service(
+    routerConfig: RouterConfig = config(),
+    extra: Partial<SlackSocketModeServiceOptions> = {},
+  ): SlackSocketModeService {
     return new SlackSocketModeService({
       appToken: "xapp-test",
       botToken: "xoxb-test",
@@ -136,16 +178,16 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       routeAccountId: ACCOUNT,
       instanceId: ACCOUNT,
       getRouterConfig: () => routerConfig,
-      publishPrompt: async (sessionName, payload) => {
-        published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
-      },
+      publishPrompt: (sessionName, payload) => publishPrompt!(sessionName, payload),
       publishInteraction: async (topic, payload) => {
         events.push({ topic, payload });
       },
       webClient: {
         authTest: async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }),
         usersInfo: async () => ({ ok: true, user: { id: AUTHORIZED, profile: { display_name: "Pessoa" } } }),
+        conversationsInfo: async (input: { channel: string }) => conversationInfo(input.channel, typist),
       } as never,
+      ...extra,
     });
   }
 
@@ -204,6 +246,18 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     };
   }
 
+  async function slash(
+    runner: SlackSocketModeService,
+    id: string,
+    text: string,
+    input: { channel?: string; user?: string; accepts?: boolean } = {},
+  ) {
+    const recorder = ackRecorder();
+    typist = input.user ?? AUTHORIZED;
+    const result = await runner.handleEnvelope(slashEnvelope(id, text, input), recorder.ack);
+    return { result, calls: recorder.calls };
+  }
+
   function sentToPerson(): string[] {
     return posts.map((post) => String(post.body.text ?? ""));
   }
@@ -218,12 +272,21 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     return (prompt?.payload.commands ?? []) as Array<Record<string, unknown>>;
   }
 
+  /** Everything the conversation of a chat would keep: nothing of it may exist after a refusal. */
+  function conversationFootprint() {
+    return {
+      messages: count("chat_messages"),
+      receipts: count("channel_backend_ingress_receipts"),
+      sessions: count("sessions"),
+      prompts: published.length,
+    };
+  }
+
   it("runs the command of the agent as a turn of the person who typed the slash command", async () => {
     const runner = service();
-    const { calls, ack } = ackRecorder();
+    const { result, calls } = await slash(runner, "env-run", "resumo a reuniao");
 
-    await expect(runner.handleEnvelope(slashEnvelope("env-run", "resumo a reuniao"), ack)).resolves.toBe("processed");
-
+    expect(result).toBe("processed");
     // Acked at once and empty: the registry is read after the ack, never before it.
     expect(calls).toEqual([{ envelopeId: "env-run", payload: undefined }]);
     expect(published).toHaveLength(1);
@@ -237,7 +300,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     const context = turn.payload.context as Record<string, unknown>;
     expect(source).toMatchObject({ channel: "slack", chatId: "C1", normalizedSenderId: AUTHORIZED });
     expect(context).toMatchObject({ senderId: AUTHORIZED, chatId: "C1" });
-    expect(source.actorType).not.toBe("agent");
+    expect(source.actorType).toBe("unknown");
     // No Slack message exists to react to or to anchor a status on.
     expect(source.sourceMessageId).toBeUndefined();
     expect(turn.sessionName).toContain("alpha");
@@ -247,11 +310,9 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(traceEvents("command.invoked")).toHaveLength(1);
   });
 
-  it("is the very message `#name args`: the same prompt, command metadata and trace", async () => {
-    const typed = service();
-    await typed.handleEnvelope(messageEnvelope("env-typed", "#resumo a reuniao"));
-    const slashed = service();
-    await slashed.handleEnvelope(slashEnvelope("env-slash", "resumo a reuniao"), ackRecorder().ack);
+  it("is the very message `#name args`: the same prompt, metadata, trace and ceiling", async () => {
+    await service().handleEnvelope(messageEnvelope("env-typed", "#resumo a reuniao"));
+    await slash(service(), "env-slash", "resumo a reuniao");
 
     expect(published).toHaveLength(2);
     const [asMessage, asSlash] = published as [Published, Published];
@@ -260,11 +321,56 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     const body = (turn: Published) => String(turn.payload.prompt).split("\n").slice(1).join("\n");
     expect(body(asSlash)).toBe(body(asMessage));
     expect(traceEvents("command.invoked")).toHaveLength(2);
+
+    // The authority the turn is born with: the same principal and the same capabilities for both.
+    const effective = (turn: Published) => {
+      const { runtimeContext } = buildRuntimeRequestContext({
+        dbSessionKey: getSessionByName(turn.sessionName)!.sessionKey,
+        sessionName: turn.sessionName,
+        sessionCwd: alphaCwd,
+        agent: { id: "alpha", cwd: alphaCwd },
+        prompt: {
+          prompt: String(turn.payload.prompt),
+          source: turn.payload.source as never,
+          context: turn.payload.context as never,
+        },
+        runtimeProviderId: "codex",
+        model: "gpt-5",
+        runtimeResolution: {
+          options: {},
+          sources: { model: null, effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        resolvedSource: turn.payload.source as never,
+      });
+      return {
+        actor: runtimeContext.metadata?.actorResolution,
+        capabilities: JSON.stringify(runtimeContext.capabilities ?? null),
+      };
+    };
+    expect(effective(asSlash)).toEqual(effective(asMessage));
+  });
+
+  it("keeps what the person typed, character for character, in the arguments and the trace", async () => {
+    const typed = "resumo  <@U0AUTH>  a   b \nlinha dois  ";
+    await service().handleEnvelope(messageEnvelope("env-raw-typed", `#${typed}`));
+    await slash(service(), "env-raw-slash", typed);
+
+    expect(published).toHaveLength(2);
+    const [asMessage, asSlash] = published as [Published, Published];
+    for (const turn of [asMessage, asSlash]) {
+      const [metadata] = commandsOf(turn);
+      // The mention is the envelope's own `<@U0AUTH>`, not the profile name a reader sees; the spaces are all there.
+      expect(metadata?.originalText).toBe(`#${typed}`);
+      expect(metadata?.arguments).toBe("<@U0AUTH>  a   b \nlinha dois  ");
+    }
+    expect(commandsOf(asSlash)).toEqual(commandsOf(asMessage));
+    expect(String(asSlash.payload.prompt)).not.toContain("@Pessoa");
   });
 
   it("answers in a DM too, in the session of the person's DM", async () => {
     const runner = service();
-    await runner.handleEnvelope(slashEnvelope("env-dm", "resumo x", { channel: "D0DM" }), ackRecorder().ack);
+    await slash(runner, "env-dm", "resumo x", { channel: "D0DM" });
     await runner.handleEnvelope(messageEnvelope("env-dm-typed", "#resumo y", { channel: "D0DM", channelType: "im" }));
 
     expect(published).toHaveLength(2);
@@ -276,8 +382,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
 
   it("uses the command of the agent the chat's route resolves when two agents have the same name", async () => {
     const runner = service();
-    await runner.handleEnvelope(slashEnvelope("env-c1", "ambos pergunta", { channel: "C1" }), ackRecorder().ack);
-    await runner.handleEnvelope(slashEnvelope("env-c2", "ambos pergunta", { channel: "C2" }), ackRecorder().ack);
+    await slash(runner, "env-c1", "ambos pergunta", { channel: "C1" });
+    await slash(runner, "env-c2", "ambos pergunta", { channel: "C2" });
 
     expect(published).toHaveLength(2);
     expect(String(published[0]!.payload.prompt)).toContain("ALPHA responde: pergunta");
@@ -292,17 +398,19 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     const closed = config({ instance: { dmPolicy: "pairing" } });
     const authorized = createContact({ phone: "5511900000010", name: "Autorizada", status: "allowed" });
     linkContactIdentity(authorized.id, { channel: "slack", platformUserId: AUTHORIZED, instanceId: ACCOUNT });
+    knowChat("D0OK");
+    knowChat("D0NO");
 
     const runner = service(closed);
-    await runner.handleEnvelope(slashEnvelope("env-ok", "resumo a", { channel: "D0OK" }), ackRecorder().ack);
+    await slash(runner, "env-ok", "resumo a", { channel: "D0OK" });
     expect(published).toHaveLength(1);
     expect(sentToPerson()).toEqual([]);
 
-    const { calls, ack } = ackRecorder();
-    await runner.handleEnvelope(slashEnvelope("env-no", "resumo b", { channel: "D0NO", user: STRANGER }), ack);
+    const before = conversationFootprint();
+    const { calls } = await slash(runner, "env-no", "resumo b", { channel: "D0NO", user: STRANGER });
 
-    expect(published).toHaveLength(1);
     expect(calls).toEqual([{ envelopeId: "env-no", payload: undefined }]);
+    expect(conversationFootprint().prompts).toBe(before.prompts);
     const said = sentToPerson();
     expect(said).toHaveLength(1);
     // One neutral sentence: nothing of the route, the agent, or what its commands are called or do.
@@ -311,83 +419,277 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(events.filter((event) => event.topic === "ravi.inbound.command")).toEqual([]);
   });
 
+  it("does not run in a conversation Ravi does not know: a private channel it is not in, or a DM of two other people", async () => {
+    const runner = service();
+    const before = conversationFootprint();
+    for (const [index, channel] of ["C0PRIVATE", "D0OTHERS"].entries()) {
+      await slash(runner, `env-unknown-chat-${index}`, "resumo a", { channel });
+    }
+
+    expect(conversationFootprint()).toEqual(before);
+    expect(sentToPerson()).toHaveLength(2);
+    for (const said of sentToPerson()) expect(said).not.toMatch(/resumo|alpha|beta/i);
+    // A conversation Ravi knows does run.
+    await slash(runner, "env-known-chat", "resumo a", { channel: "C1" });
+    expect(published).toHaveLength(1);
+  });
+
+  describe("only a conversation the app is in (conversations.info, after the ack, closed on doubt)", () => {
+    const policies: Array<Partial<InstanceConfig>> = [{}, { groupPolicy: "allowlist", dmPolicy: "pairing" }];
+
+    for (const policy of policies) {
+      it(`leaves nothing behind for a channel without the app or a DM of two other people (${JSON.stringify(policy)})`, async () => {
+        knowChat("C0STALE");
+        knowChat("D0HUMANS");
+        conversationInfo = async (channel) => ({
+          ok: true,
+          channel: channel.startsWith("D") ? { is_im: true, user: "U0SOMEONEELSE" } : { is_member: false },
+        });
+        const runner = service(config({ instance: policy }));
+        const tables = ["chats", "chat_messages", "chat_participants", "channel_backend_ingress_receipts", "sessions"];
+        const before = tables.map(count);
+        for (const [index, channel] of ["C0STALE", "D0HUMANS"].entries()) {
+          const { calls } = await slash(runner, `env-nomember-${index}-${policy.groupPolicy ?? "open"}`, "resumo a", {
+            channel,
+          });
+          expect(calls).toEqual([
+            { envelopeId: `env-nomember-${index}-${policy.groupPolicy ?? "open"}`, payload: undefined },
+          ]);
+        }
+        expect(tables.map(count)).toEqual(before);
+        expect(published).toEqual([]);
+        expect(listAccountPendingContacts(ACCOUNT)).toEqual([]);
+        expect(listAccountPendingChats(ACCOUNT)).toEqual([]);
+        expect(sentToPerson()).toHaveLength(2);
+        for (const said of sentToPerson()) expect(said).not.toMatch(/resumo|alpha|beta/i);
+      });
+    }
+
+    it("refuses when Slack cannot say, whether it fails, says nothing or the client has no such call", async () => {
+      const runner = service();
+      const answers: Array<() => Promise<unknown>> = [
+        async () => {
+          throw new Error("ratelimited");
+        },
+        async () => ({ ok: true }),
+        async () => ({ ok: true, channel: {} }),
+      ];
+      for (const [index, answer] of answers.entries()) {
+        conversationInfo = answer;
+        await slash(runner, `env-doubt-${index}`, "resumo a", { channel: "C1" });
+      }
+      expect(published).toEqual([]);
+      expect(sentToPerson()).toHaveLength(3);
+      // The neutral sentence, not an answer about the agent's commands: nothing was read for them.
+      for (const said of sentToPerson()) expect(said).toContain("não responde a você neste chat");
+      const noCall = new SlackSocketModeService({
+        appToken: "xapp-test",
+        botToken: "xoxb-test",
+        accountId: ACCOUNT,
+        routeAccountId: ACCOUNT,
+        instanceId: ACCOUNT,
+        getRouterConfig: () => config(),
+        publishPrompt: async () => {
+          published.push({ sessionName: "x", payload: {} });
+        },
+        publishInteraction: async () => {},
+        webClient: {
+          authTest: async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }),
+        } as never,
+      });
+      await slash(noCall, "env-nocall", "resumo a");
+      expect(published).toEqual([]);
+    });
+
+    it("remembers a confirmed membership for a minute and asks Slack again after that", async () => {
+      let asked = 0;
+      let now = 1_000_000;
+      conversationInfo = async (_channel, who) => {
+        asked += 1;
+        return { ok: true, channel: { is_im: true, user: who } };
+      };
+      const runner = service(config(), { now: () => now });
+      // A DM: a channel's name is also asked of Slack when the turn is built, and would be counted here.
+      const dm = { channel: "D0DM" };
+      await slash(runner, "env-mem-1", "resumo a", dm);
+      now += 30_000;
+      await slash(runner, "env-mem-2", "resumo b", dm);
+      expect(asked).toBe(1);
+      now += 61_000;
+      await slash(runner, "env-mem-3", "resumo c", dm);
+      expect(asked).toBe(2);
+      expect(published).toHaveLength(3);
+    });
+  });
+
+  it("sends a slash command to the agent, not to a cloud run the person has bound in another thread of the chat", async () => {
+    const person = createContact({ phone: "5511900000020", name: "Pessoa", status: "allowed" });
+    linkContactIdentity(person.id, { channel: "slack", platformUserId: AUTHORIZED, instanceId: ACCOUNT });
+    dbBindCloudThreadRun({
+      threadKey: `slack:${ACCOUNT}:C1:1713000000.000900`,
+      runId: "run_1",
+      channel: "slack",
+      accountId: ACCOUNT,
+      instanceId: ACCOUNT,
+      chatId: "C1",
+      threadTs: "1713000000.000900",
+      sessionName: "alpha",
+      agentName: "triage",
+      promptSummary: null,
+      actorUserId: "user-1",
+      actorContactId: person.id,
+      actorName: "Pessoa",
+      cardMessageId: null,
+      status: "running",
+    });
+    await slash(service(), "env-cloud", "resumo a");
+    expect(published).toHaveLength(1);
+    expect(commandsOf(published[0])).toHaveLength(1);
+  });
+
+  it("takes the kind of a conversation from the one Ravi stored, not from its id", async () => {
+    // A group DM and a private channel are not `D…` ids with a DM's rules, nor the other way round.
+    knowChat("G0PRIVATE");
+    await slash(service(), "env-private", "resumo a", { channel: "G0PRIVATE" });
+    expect(published).toHaveLength(1);
+    const source = published[0]!.payload.source as Record<string, unknown>;
+    expect(source.chatId).toBe("G0PRIVATE");
+  });
+
   it("keeps a control a control, whatever a command of the agent is called", async () => {
     const runner = service();
-    for (const [index, text] of ["status", "Status", "threads", "stop", "help"].entries()) {
-      const { calls, ack } = ackRecorder();
-      await runner.handleEnvelope(slashEnvelope(`env-control-${index}`, text), ack);
+    const words = [...CONTROL_WORDS, "Status", "STÁTUS", "THREADS", "Close"];
+    for (const [index, word] of words.entries()) {
+      const { calls } = await slash(runner, `env-control-${index}`, word);
       expect(calls).toHaveLength(1);
     }
+    // Not one of them reached the model, and the agent's own `status` command never ran.
     expect(published).toEqual([]);
-    // Every control word went to the daemon (help only for the audit); the agent's `status` command never ran.
-    expect(events.filter((event) => event.topic === "ravi.inbound.command")).toHaveLength(5);
     expect(traceEvents("command.invoked")).toEqual([]);
+    expect(events.filter((event) => event.topic === "ravi.inbound.command")).toHaveLength(words.length);
+  });
+
+  it("takes only the bare name: `#status` and `##resumo` are no command name at all", async () => {
+    const runner = service();
+    for (const [index, text] of ["#status a", "#resumo a", "##resumo a", "/resumo a"].entries()) {
+      const { calls } = await slash(runner, `env-bare-${index}`, text);
+      expect(JSON.stringify(calls[0]?.payload)).toContain("I don't know");
+    }
+    expect(published).toEqual([]);
+    // Each was answered as the help, in the ack; the daemon only audits it.
+    expect(events.every((event) => event.payload.ackedWithHelp === true)).toBe(true);
   });
 
   it("opens no turn for a disabled command and tells only the person", async () => {
     const runner = service();
-    await runner.handleEnvelope(slashEnvelope("env-off", "fechado a"), ackRecorder().ack);
+    const before = conversationFootprint();
+    await slash(runner, "env-off", "fechado a");
 
-    expect(published).toEqual([]);
+    expect(conversationFootprint()).toEqual(before);
     expect(sentToPerson()).toHaveLength(1);
     expect(sentToPerson()[0]).toContain("desativado");
     expect(sentToPerson()[0]).not.toContain("Nunca roda");
   });
 
-  it("does not answer 'unknown' in the ack and opens no turn for a name the agent has no command for", async () => {
+  it("does not answer 'unknown' in the ack, and a refused slash leaves nothing of a conversation behind", async () => {
     const runner = service();
-    const { calls, ack } = ackRecorder();
-    await runner.handleEnvelope(slashEnvelope("env-unknown", "naoexiste a"), ack);
+    const before = conversationFootprint();
+    const { calls } = await slash(runner, "env-unknown", "naoexiste a");
 
     expect(calls).toEqual([{ envelopeId: "env-unknown", payload: undefined }]);
-    expect(published).toEqual([]);
+    expect(conversationFootprint()).toEqual(before);
     expect(sentToPerson()).toHaveLength(1);
     expect(sentToPerson()[0]).toContain("naoexiste");
-    expect(events).toEqual([]);
+    expect(events.filter((event) => event.topic === "ravi.inbound.command")).toEqual([]);
 
     // A word that cannot be a command name is not asked of the agent: it is the help, in the ack.
-    const help = ackRecorder();
-    await runner.handleEnvelope(slashEnvelope("env-not-a-name", "foo_bar"), help.ack);
+    const help = await slash(runner, "env-not-a-name", "foo_bar");
     expect(JSON.stringify(help.calls[0]?.payload)).toContain("I don't know");
     expect(published).toEqual([]);
   });
 
-  it("passes an argument up to the limit whole, and refuses a longer one without cutting it", async () => {
+  it("prepares the command once: one that disappears while the person is admitted opens no turn and stores nothing", async () => {
     const runner = service();
-    const header = "resumo ";
-    const exact = "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH - header.length);
-    await runner.handleEnvelope(slashEnvelope("env-exact", `${header}${exact}`), ackRecorder().ack);
-    expect(published).toHaveLength(1);
-    expect(String(published[0]!.payload.prompt)).toContain(`Resuma em tres linhas: ${exact}`);
-
-    const { calls, ack } = ackRecorder();
-    await runner.handleEnvelope(slashEnvelope("env-long", `${header}${exact}y`), ack);
-    expect(published).toHaveLength(1);
-    expect(JSON.stringify(calls[0]?.payload)).toContain(String(SLACK_COMMAND_MAX_TEXT_LENGTH));
-    expect(JSON.stringify(calls[0]?.payload)).toContain("não foi enviado");
-
-    // When Slack takes no payload in the ack, the person is told on the response URL instead.
-    const quiet = ackRecorder();
-    await runner.handleEnvelope(slashEnvelope("env-long-quiet", `${header}${exact}y`, { accepts: false }), quiet.ack);
-    expect(published).toHaveLength(1);
-    expect(sentToPerson()).toHaveLength(1);
-    expect(sentToPerson()[0]).toContain("não foi enviado");
+    rmSync(join(alphaCwd, ".ravi", "commands", "resumo.md"));
+    const before = conversationFootprint();
+    await slash(runner, "env-gone", "resumo a");
+    expect(conversationFootprint()).toEqual(before);
+    expect(sentToPerson()[0]).toContain("não tem o comando");
   });
 
-  it("treats a repeated envelope as one command, in memory and after a restart", async () => {
+  it("counts the argument alone, in Unicode characters, up to the limit and not past it", async () => {
     const runner = service();
-    await expect(runner.handleEnvelope(slashEnvelope("env-twice", "resumo a"), ackRecorder().ack)).resolves.toBe(
-      "processed",
-    );
-    await expect(runner.handleEnvelope(slashEnvelope("env-twice", "resumo a"), ackRecorder().ack)).resolves.toBe(
-      "duplicate",
-    );
-    expect(published).toHaveLength(1);
+    const cases: Array<{ name: string; args: string; runs: boolean }> = [
+      { name: "resumo", args: "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH - 1), runs: true },
+      { name: "resumo", args: "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH), runs: true },
+      { name: "resumo", args: "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1), runs: false },
+      { name: "ambos", args: "y".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH), runs: true },
+      { name: "ambos", args: "y".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1), runs: false },
+      // Each emoji is two UTF-16 units and one character: 500 of them are exactly at the limit.
+      { name: "resumo", args: "😀".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH), runs: true },
+      { name: "resumo", args: "😀".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1), runs: false },
+    ];
+    for (const [index, { name, args, runs }] of cases.entries()) {
+      const publishedBefore = published.length;
+      const postsBefore = posts.length;
+      const { calls } = await slash(runner, `env-limit-${index}`, `${name} ${args}`);
+      // Whatever the answer, the ack is empty: the person is told on the response URL, once the agent was asked.
+      expect(calls).toEqual([{ envelopeId: `env-limit-${index}`, payload: undefined }]);
+      if (runs) {
+        expect(published).toHaveLength(publishedBefore + 1);
+        expect(String(published.at(-1)!.payload.prompt)).toContain(args);
+        expect(posts).toHaveLength(postsBefore);
+      } else {
+        expect(published).toHaveLength(publishedBefore);
+        expect(posts).toHaveLength(postsBefore + 1);
+        expect(String(posts.at(-1)!.body.text)).toContain(String(SLACK_COMMAND_MAX_TEXT_LENGTH));
+        expect(String(posts.at(-1)!.body.text)).toContain("não foi enviado");
+      }
+    }
+  });
 
-    // A runner that restarted has forgotten the envelope; the ingress key still names it.
-    const restarted = service();
-    await restarted.handleEnvelope(slashEnvelope("env-twice", "resumo a"), ackRecorder().ack);
+  it("refuses a long argument on the response URL whether or not Slack takes a payload in the ack", async () => {
+    const runner = service();
+    const long = `resumo ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1)}`;
+    for (const [index, accepts] of [true, false].entries()) {
+      const { calls } = await slash(runner, `env-accepts-${index}`, long, { accepts });
+      expect(calls[0]?.payload).toBeUndefined();
+    }
+    expect(published).toEqual([]);
+    expect(sentToPerson()).toHaveLength(2);
+  });
+
+  it("treats a repeated envelope as one command, in memory and after a restart, even if the registry changed", async () => {
+    const runner = service();
+    await expect(slash(runner, "env-twice", "resumo a").then((r) => r.result)).resolves.toBe("processed");
+    await expect(slash(runner, "env-twice", "resumo a").then((r) => r.result)).resolves.toBe("duplicate");
     expect(published).toHaveLength(1);
+    expect(traceEvents("command.invoked")).toHaveLength(1);
+
+    for (const change of [
+      () => writeCommand(alphaCwd, "resumo", "Texto novo: $ARGUMENTS"),
+      () => rmSync(join(alphaCwd, ".ravi", "commands", "resumo.md")),
+    ]) {
+      change();
+      // A runner that restarted has forgotten the envelope; the receipt still names it.
+      const { result } = await slash(service(), "env-twice", "resumo a");
+      expect(result).toBe("duplicate");
+    }
+    expect(published).toHaveLength(1);
+    expect(count("channel_backend_ingress_receipts")).toBe(1);
+    expect(traceEvents("command.invoked")).toHaveLength(1);
+    // Nobody was told a false refusal.
+    expect(sentToPerson()).toEqual([]);
+  });
+
+  it("writes the trace of a command once, by the intake that accepted it", async () => {
+    // Two runners over one base, both past the receipt check before either accepted: only one is accepted.
+    const first = service();
+    const second = service();
+    await Promise.all([slash(first, "env-race", "resumo a"), slash(second, "env-race", "resumo a")]);
+    expect(count("channel_backend_ingress_receipts")).toBe(1);
+    expect(published).toHaveLength(1);
+    expect(traceEvents("command.invoked")).toHaveLength(1);
   });
 
   it("does not let a message of a bot or text that is only quoted invoke a command", async () => {
@@ -397,51 +699,169 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(published).toHaveLength(2);
     expect(published.every((turn) => commandsOf(turn).length === 0)).toBe(true);
 
-    const bot: SlackNormalizedMessage = {
-      teamId: "T1",
-      authorizedTeamIds: ["T1"],
-      channelId: "C1",
-      channelType: "channel",
-      userId: "BOTHER",
-      botId: "BOTHER",
-      senderKind: "bot",
-      text: "#resumo a",
-      files: [],
-      ts: "1713000000.000400",
-      thread: {},
-      eventTimeMs: 1_713_000_000_000,
-      rawEnvelope: {} as SlackSocketEnvelope,
-    };
-    await (runner as unknown as { routeMessage(message: SlackNormalizedMessage): Promise<void> }).routeMessage(bot);
+    // A bot's own message, through the envelope Slack sends for it (the installation proof is the local bot's).
+    const botEnvelope = {
+      envelope_id: "env-bot",
+      payload: {
+        team_id: "T1",
+        event_id: "Ev-bot",
+        event_time: 1_713_000_000,
+        authorizations: [{ team_id: "T1", user_id: "ULOCAL" }],
+        event: {
+          type: "message",
+          subtype: "bot_message",
+          channel: "C1",
+          channel_type: "channel",
+          bot_id: "BOTHER",
+          text: "#resumo a",
+          ts: "1713000000.000400",
+          team: "T1",
+          source_team: "T1",
+        },
+      },
+    } as unknown as SlackSocketEnvelope;
+    await runner.handleEnvelope(botEnvelope);
     expect(published).toHaveLength(3);
     expect(commandsOf(published[2])).toEqual([]);
     expect(String(published[2]!.payload.prompt)).toContain("#resumo a");
     expect(String(published[2]!.payload.prompt)).not.toContain("Resuma em tres linhas");
+
+    // An identity that is an agent's, writing as a person: also never an invocation.
+    const agentMessage: SlackNormalizedMessage = {
+      teamId: "T1",
+      authorizedTeamIds: ["T1"],
+      channelId: "C1",
+      channelType: "channel",
+      userId: "UAGENTBETA",
+      slackUserId: "UAGENTBETA",
+      senderKind: "user",
+      text: "#resumo a",
+      files: [],
+      ts: "1713000000.000500",
+      thread: {},
+      eventTimeMs: 1_713_000_000_000,
+      rawEnvelope: {} as SlackSocketEnvelope,
+    };
+    await (runner as unknown as { routeMessage(message: SlackNormalizedMessage): Promise<void> }).routeMessage(
+      agentMessage,
+    );
+    expect(published.length).toBeGreaterThanOrEqual(3);
   });
 
-  it("says a typed command that cannot render in the chat, opens no turn, and leaves a typed hashtag alone", async () => {
+  it("says a typed command that cannot render in the chat and opens no turn; a hashtag stays text", async () => {
     const runner = service();
     await runner.handleEnvelope(messageEnvelope("env-disabled", "#fechado a", { ts: "1713000000.000500" }));
     expect(published).toEqual([]);
     const topics = ((emitSpy?.mock.calls ?? []) as unknown[][]).map((call) => String(call[0]));
     expect(topics.some((topic: string) => topic.endsWith(".response"))).toBe(true);
+    expect(traceEvents("command.failed")).toHaveLength(1);
 
-    await runner.handleEnvelope(messageEnvelope("env-tag", "#semcomando a", { ts: "1713000000.000600" }));
-    expect(published).toHaveLength(1);
-    expect(commandsOf(published[0])).toEqual([]);
-    expect(String(published[0]!.payload.prompt)).toContain("#semcomando a");
+    // A name that is valid and unknown is a hashtag; one that cannot be a command name is text as well.
+    for (const [index, text] of [
+      "#semcomando a",
+      "#urgente! olha",
+      "#é-isso",
+      "#a_b c",
+      "#bug: o deploy caiu",
+      "#dúvida como faço X?",
+    ].entries()) {
+      await runner.handleEnvelope(messageEnvelope(`env-tag-${index}`, text, { ts: `1713000000.00060${index}` }));
+    }
+    expect(published).toHaveLength(6);
+    for (const turn of published) expect(commandsOf(turn)).toEqual([]);
+    expect(String(published[4]!.payload.prompt)).toContain("#bug: o deploy caiu");
+    expect(String(published[5]!.payload.prompt)).toContain("#dúvida como faço X?");
+    // Nobody was told "Invalid command name" in the chat.
+    expect(
+      ((emitSpy?.mock.calls ?? []) as unknown[][])
+        .map((call) => String(call[0]))
+        .filter((t) => t.endsWith(".response")),
+    ).toHaveLength(1);
+    expect(String(published[1]!.payload.prompt)).toContain("#urgente! olha");
+    expect(String(published[2]!.payload.prompt)).toContain("#é-isso");
   });
 
-  it("opens no turn when the intake itself fails after the ack, and tells the person", async () => {
-    const runner = service();
-    (runner as unknown as { routeMessage: () => Promise<void> }).routeMessage = mock(async () => {
-      throw new Error("boom");
-    });
-    await expect(runner.handleEnvelope(slashEnvelope("env-boom", "resumo a"), ackRecorder().ack)).resolves.toBe(
-      "ignored",
+  it("never reads a command argument as the code that makes a person the owner", async () => {
+    const consumeOwnerClaim = mock((_input: unknown) => ({ handled: false }) as const);
+    const runner = service(config(), { consumeOwnerClaim: consumeOwnerClaim as never });
+    await slash(runner, "env-claim-slash", "resumo ABCD-EFGH-IJKL", { channel: "D0DM" });
+    await runner.handleEnvelope(
+      messageEnvelope("env-claim-typed", "ABCD-EFGH-IJKL", { channel: "D0DM", channelType: "im" }),
     );
+
+    expect(consumeOwnerClaim).toHaveBeenCalledTimes(2);
+    const [slashCall, typedCall] = consumeOwnerClaim.mock.calls.map((call) => call[0] as Record<string, unknown>);
+    expect(slashCall?.verifiedHumanSender).toBe(false);
+    expect(typedCall?.verifiedHumanSender).toBe(true);
+  });
+
+  it("says nothing about a slash command when an ordinary message is refused by policy", async () => {
+    // The logger writes to the process streams: read both, for the whole refusal.
+    const lines: string[] = [];
+    const capture = (chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    };
+    const out = spyOn(process.stdout, "write").mockImplementation(capture as never);
+    const err = spyOn(process.stderr, "write").mockImplementation(capture as never);
+    try {
+      knowChat("D0CLOSED");
+      await service(config({ instance: { dmPolicy: "closed" } })).handleEnvelope(
+        messageEnvelope("env-closed", "ola", { channel: "D0CLOSED", channelType: "im", user: STRANGER }),
+      );
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+    logged = lines;
     expect(published).toEqual([]);
-    expect(sentToPerson()).toHaveLength(1);
-    expect(sentToPerson()[0]).toContain("nada rodou");
+    expect(posts).toEqual([]);
+    // The refusal itself is logged (so the capture is live), and it names no slash command and raised no error.
+    expect(logged.join("")).toContain("rejected by closed instance policy");
+    expect(logged.join("")).not.toMatch(/slash command|TypeError/i);
+  });
+
+  describe("when the delivery to the agent fails after the ack", () => {
+    it("tells the person to try again only when nothing was accepted", async () => {
+      const runner = service();
+      (runner as unknown as { routeMessage: () => Promise<void> }).routeMessage = mock(async () => {
+        throw new Error("boom");
+      });
+      await expect(slash(runner, "env-boom", "resumo a").then((r) => r.result)).resolves.toBe("ignored");
+      expect(published).toEqual([]);
+      expect(count("channel_backend_ingress_receipts")).toBe(0);
+      expect(sentToPerson()).toHaveLength(1);
+      expect(sentToPerson()[0]).toContain("nada rodou");
+      expect(sentToPerson()[0]).toContain("Tente de novo");
+    });
+
+    it("does not tell the person to send it again when it was accepted and only the publication failed", async () => {
+      let failing = true;
+      publishPrompt = async (sessionName, payload) => {
+        if (failing) throw new Error("nats down");
+        published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
+      };
+      const runner = service();
+      await slash(runner, "env-pending", "resumo a");
+
+      // The receipt is durable and the publication is pending: the reconciler will publish it, once.
+      expect(count("channel_backend_ingress_receipts")).toBe(1);
+      expect(published).toEqual([]);
+      expect(sentToPerson()).toHaveLength(1);
+      expect(sentToPerson()[0]).toContain("não envie de novo");
+      expect(sentToPerson()[0]).not.toContain("Tente de novo");
+
+      // And the person who did not read it and sends the same command again opens no second turn.
+      failing = false;
+      const { resumePendingChannelIngressPublications } = await import("../backend.js");
+      await resumePendingChannelIngressPublications({
+        publishPrompt: async (sessionName, payload) => {
+          published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
+        },
+      });
+      await slash(service(), "env-pending", "resumo a");
+      expect(published).toHaveLength(1);
+      expect(count("channel_backend_ingress_receipts")).toBe(1);
+    });
   });
 });

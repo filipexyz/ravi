@@ -41,7 +41,7 @@ Commands exist for short, repeatable workflows that do not need a full skill, ta
 - Command files SHOULD use lowercase ASCII filenames for portability.
 - The command token ends at the first whitespace character. The rest of the message is the raw argument string.
 - A syntactically valid `#command` token that is not registered MUST pass through as ordinary chat text.
-- A message starting with `#` followed by an invalid command token MUST fail with a clear command-name error. It MUST NOT silently fall back to normal chat.
+- A message starting with `#` followed by an invalid command token MUST fail with a clear command-name error and MUST NOT silently fall back to normal chat, except in a channel whose own spec says a hashtag there is ordinary text (Slack, spec `channels/slack/commands`).
 - A `#word` appearing later in a message is ordinary text, not a command invocation.
 
 Examples:
@@ -143,8 +143,10 @@ The durable user message and session trace MUST retain command metadata so the e
 - Commands MUST be user-invoked only. Agents MUST NOT auto-trigger commands by emitting `#name` text.
 - Commands MUST use the already resolved route/session/agent. They MUST NOT reroute messages on their own.
 - Channel inbound commands MUST be detected against the raw user text before Ravi adds channel envelope text such as `[WhatsApp ...] Sender:`.
-- Detection and rendering MUST be the one shared step of the core (`src/commands/inbound.ts`), which every channel calls after it resolved the route and the sender. A channel MUST NOT carry its own copy, and the step MUST NOT know a channel: the channel only decides who reaches it and where a failure is said.
-- A message of a bot or of an agent MUST NOT be an invocation, and neither is quoted or forwarded text: only what a person wrote at the start of their own message.
+- Detection and rendering MUST be the one shared step of the core (`src/commands/inbound.ts`), which every channel calls after it resolved the route and the sender. A channel MUST NOT carry its own copy, and the step MUST NOT know a channel: the channel only decides who reaches it and where a failure is said. The step reads and renders without recording anything; the trace of the command is written by the channel when its turn is accepted.
+- A message of a bot or of an agent MUST NOT be an invocation. Text that a person wrote after the start of their message, or quoted, is not one either: only what the person wrote at the start of their own message is. What the platform does not let Ravi tell apart is outside this rule: on WhatsApp a forwarded text arrives as the person's own text (the sidecar carries no forwarding mark), and is treated as such until that is carried (a known extension, see CHECKS).
+- The text a command is rendered from is what the person typed, character for character: mentions, spaces and line breaks are not rewritten before the command's arguments, metadata and trace are read.
+- A text that starts with `#` and a token that cannot be a command name fails with the name error (WhatsApp). A channel MAY instead leave it as the ordinary text it was typed as (Slack does, because a hashtag there is common speech).
 - A channel MAY offer another way to type the same invocation (Slack's `/<command> <name> [text]`). It is then the same message, from the same person, with that person's authority and the same agent, session, metadata and trace as `#<name> [text]`; a name that is not a command of the agent MUST open no turn and MUST be said to that person alone. The control words of the channel's own commands always win over a command with the same name.
 - Commands MUST obey the same queueing, debounce, interruption, task barrier, permissions, and provider rules as normal prompts.
 - Commands MUST NOT grant tools, bypass skill gates, change model/effort/thinking, or create runtime context keys.

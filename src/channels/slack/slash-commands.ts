@@ -18,7 +18,7 @@ import {
   isChatCommandStatic,
   parseChatCommandText,
 } from "../../chat-commands/parse.js";
-import { normalizeRaviCommandId, RaviCommandError } from "../../commands/index.js";
+import { RAVI_COMMAND_NAME_PATTERN, RaviCommandError } from "../../commands/index.js";
 import { cleanSlackId } from "./routing.js";
 
 export const SLACK_COMMAND_TOPIC = "ravi.inbound.command";
@@ -26,10 +26,14 @@ export const SLACK_COMMAND_ENVELOPE_TYPE = "slash_commands";
 export const SLACK_COMMAND_SOURCE = "slack.socket_mode";
 
 /**
- * What follows the command word, at most. A control subcommand needs far less and is cut to it; a
- * command of the agent is never cut: past it, the person is told and nothing runs.
+ * What follows the command word of a control, at most; a control needs far less and is cut to it.
+ * It is also the most a command of the agent may take as its argument, counted in Unicode characters
+ * (code points: an emoji is one), and that text is never cut: past the limit nothing runs and the
+ * person is told.
  */
 export const SLACK_COMMAND_MAX_TEXT_LENGTH = 500;
+/** Slack's own ceiling is lower; this only bounds what is held in memory. Past it the text is refused, never cut. */
+export const SLACK_COMMAND_RAW_TEXT_CAP = 4000;
 export const SLACK_COMMAND_DEFAULT_IDLE_HOURS = CHAT_COMMAND_DEFAULT_IDLE_HOURS;
 export const SLACK_COMMAND_MAX_IDLE_HOURS = CHAT_COMMAND_MAX_IDLE_HOURS;
 
@@ -46,7 +50,7 @@ export interface SlackCommandPayload {
   /** The command as typed, with its slash: `/ravi`. The name is configurable per instance. */
   readonly command: string;
   readonly text: string;
-  /** The text was longer than `SLACK_COMMAND_MAX_TEXT_LENGTH` and `text` is only its start. */
+  /** The text was longer than `SLACK_COMMAND_RAW_TEXT_CAP` and `text` is only its start. */
   readonly textTooLong?: true;
   readonly triggerId?: string;
   /** Held only by the runner, which stores it and publishes its id. */
@@ -144,38 +148,49 @@ function escapeBackticks(value: string): string {
 }
 
 /**
- * `/<command> <name> [args]` where `<name>` is not a control subcommand: a candidate for a Ravi
- * Command of the agent that answers in the chat. Whether it is one only the route's agent can say, so
- * the runner asks after it has acked and resolved the route; a word that cannot be a command name is
- * not a candidate and gets the help instead.
+ * `/<command> <name> [args]` where `<name>` is not a control word: a candidate for a Ravi Command of the
+ * agent that answers in the chat. Whether it is one only the route's agent can say, so the runner asks
+ * after it has acked and resolved the route; a word that cannot be a command name is not a candidate and
+ * gets the help instead. The name is the bare name: no `#`, no namespace.
  */
 export interface SlackAgentCommandInvocation {
-  /** The name as typed, without a leading `#`. Matched case-insensitively against the agent's commands. */
+  /** The name as typed. Matched case-insensitively against the agent's commands. */
   readonly name: string;
-  /** Everything after the name, as typed. */
+  /** What follows the name and the whitespace after it, exactly as typed. */
   readonly args: string;
+  /** The text after the command word, exactly as typed except for the whitespace before it. */
+  readonly text: string;
 }
 
-/** A control subcommand always wins over a command of the agent with the same name: it never reaches this. */
+/** A control word always wins over a command of the agent with the same name: it never reaches this. */
 export function parseSlackAgentCommandInvocation(text: string): SlackAgentCommandInvocation | null {
-  const parse = parseSlackCommandText(text);
-  if (parse.kind !== "unknown") return null;
-  const trimmed = text.trim();
-  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  const typed = text.trimStart();
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(typed);
   if (!match) return null;
-  const name = match[1].replace(/^#/, "");
-  try {
-    normalizeRaviCommandId(name);
-  } catch (error) {
-    if (error instanceof RaviCommandError) return null;
-    throw error;
-  }
-  return { name, args: (match[2] ?? "").trim() };
+  const name = match[1];
+  // The control grammar decides on the name itself: `Status` and `STÁTUS` are the control, `#status` is no name at all.
+  if (parseSlackCommandText(name).kind !== "unknown") return null;
+  if (!RAVI_COMMAND_NAME_PATTERN.test(name)) return null;
+  return { name, args: match[2] ?? "", text: typed };
 }
 
-/** What the runner types into the pipeline for a candidate: the same text a person would type as a message. */
+/** Unicode characters of the argument: what the limit counts. */
+export function slackAgentCommandArgsLength(invocation: SlackAgentCommandInvocation): number {
+  let length = 0;
+  for (const _ of invocation.args) length += 1;
+  return length;
+}
+
+export function slackAgentCommandArgsTooLong(invocation: SlackAgentCommandInvocation): boolean {
+  return slackAgentCommandArgsLength(invocation) > SLACK_COMMAND_MAX_TEXT_LENGTH;
+}
+
+/**
+ * What the runner types into the pipeline for a candidate: `#` and what the person typed, character for
+ * character, so the command parser sees the same text the message `#name args` would have given it.
+ */
 export function slackAgentCommandText(invocation: SlackAgentCommandInvocation): string {
-  return `#${invocation.name}${invocation.args ? ` ${invocation.args}` : ""}`;
+  return `#${invocation.text}`;
 }
 
 /**
@@ -209,20 +224,20 @@ export function slackCommandFailureForPeople(error: RaviCommandError): RaviComma
   }
 }
 
-/** Said only to the person who typed the command, in the ack or on the response URL. */
+/** Said only to the person who typed the command, on the response URL. */
 export function slackAgentCommandTooLongMessage(command: string): SlackCommandMessage {
   const name = SLACK_COMMAND_NAME_PATTERN.test(command) ? command : "/ravi";
   return slackCommandMessage(
-    `O texto depois de \`${name}\` passa de ${SLACK_COMMAND_MAX_TEXT_LENGTH} caracteres e não foi enviado a ninguém. Encurte, ou mande como mensagem normal começando com \`#nome\`.`,
+    `O argumento depois do nome do comando em \`${name}\` passa de ${SLACK_COMMAND_MAX_TEXT_LENGTH} caracteres e não foi enviado a ninguém. Encurte, ou mande como mensagem normal começando com \`#nome\`.`,
   );
 }
 
 /** The ack payload for a static answer, or nothing when the answer needs the daemon or the agent's route. */
 export function slackCommandAckPayload(payload: SlackCommandPayload): SlackCommandMessage | undefined {
   const parse = parseSlackCommandText(payload.text);
-  if (parseSlackAgentCommandInvocation(payload.text)) {
-    return payload.textTooLong ? slackAgentCommandTooLongMessage(payload.command) : undefined;
-  }
+  // A candidate gets an empty ack, whatever follows its name: the answer, a refusal for a long argument included,
+  // goes to the person on the response URL once the agent that answers here has been asked.
+  if (parseSlackAgentCommandInvocation(payload.text)) return undefined;
   if (!isSlackCommandAnsweredInAck(parse)) return undefined;
   return slackCommandHelpMessage(payload.command, {
     ...(parse.kind === "unknown" ? { unknown: parse.word } : {}),
@@ -249,7 +264,7 @@ export function readSlackCommandPayload(payload: unknown): SlackCommandPayload |
   const userId = slackId(record.user_id);
   const command = typeof record.command === "string" ? record.command.trim() : "";
   if (!teamId || !channelId || !userId || !SLACK_COMMAND_NAME_PATTERN.test(command)) return null;
-  const rawText = typeof record.text === "string" ? record.text.trim() : "";
+  const rawText = typeof record.text === "string" ? record.text : "";
   const enterpriseId = slackId(record.enterprise_id);
   const apiAppId = slackId(record.api_app_id);
   const triggerId = cleanSlackId(record.trigger_id);
@@ -259,8 +274,8 @@ export function readSlackCommandPayload(payload: unknown): SlackCommandPayload |
     channelId,
     userId,
     command,
-    text: rawText.slice(0, SLACK_COMMAND_MAX_TEXT_LENGTH),
-    ...(rawText.length > SLACK_COMMAND_MAX_TEXT_LENGTH ? { textTooLong: true as const } : {}),
+    text: rawText.slice(0, SLACK_COMMAND_RAW_TEXT_CAP),
+    ...(rawText.length > SLACK_COMMAND_RAW_TEXT_CAP ? { textTooLong: true as const } : {}),
     ...(enterpriseId ? { enterpriseId } : {}),
     ...(apiAppId ? { apiAppId } : {}),
     ...(triggerId ? { triggerId } : {}),
@@ -316,7 +331,8 @@ export function buildSlackCommandEvent(input: {
     channelId: payload.channelId,
     userId: payload.userId,
     command: payload.command,
-    text: payload.text,
+    // A control needs far less; what is published for the daemon is never an agent's text.
+    text: payload.text.trim().slice(0, SLACK_COMMAND_MAX_TEXT_LENGTH),
     ...(payload.triggerId ? { triggerId: payload.triggerId } : {}),
     ...(input.responseUrlId ? { responseUrlId: input.responseUrlId } : {}),
     ...(input.ackedWithHelp ? { ackedWithHelp: true } : {}),

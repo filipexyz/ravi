@@ -14,22 +14,21 @@
  */
 
 import type { AgentConfig } from "../router/types.js";
-import type { MessageContext, MessageTarget, RaviCommandPromptMetadata } from "../runtime/message-types.js";
+import type {
+  MessageContext,
+  MessageTarget,
+  RaviCommandPromptMetadata,
+  RuntimeLaunchPrompt,
+} from "../runtime/message-types.js";
 import { nats } from "../nats.js";
 import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
-import {
-  discoverRaviCommands,
-  expandRaviCommandPrompt,
-  normalizeRaviCommandId,
-  RaviCommandError,
-  resolveRaviCommand,
-} from "./index.js";
+import { expandRaviCommandPrompt, RaviCommandError } from "./index.js";
 
 const log = logger.child("commands:inbound");
 
 export interface InboundRaviCommandInput {
-  /** The text the person wrote: no channel header, no sender prefix, no quoted text. */
+  /** The text the person wrote: no channel header, no sender prefix, no quoted text, no rewritten mentions. */
   rawText: string;
   sessionName: string;
   sessionKey: string;
@@ -42,72 +41,89 @@ export type InboundRaviCommandExpansion =
   | { status: "ready"; content?: string; commands?: RaviCommandPromptMetadata[] }
   | { status: "failed"; failure: RaviCommandError };
 
+export interface PrepareInboundRaviCommandInput {
+  rawText: string;
+  agent: Pick<AgentConfig, "cwd"> & Partial<AgentConfig>;
+  /**
+   * What a message that starts with `#` and a name that cannot be a command name becomes. `fail` (the
+   * default) refuses it with the name error; `text` leaves it as the ordinary text it was typed as.
+   */
+  invalidName?: "fail" | "text";
+}
+
 /**
- * Expand the text when it opens with `#name` and `name` is a command of this
- * agent (or a global one). Text that is not an invocation, or names no command,
- * comes back unchanged. A command that cannot render (disabled, ambiguous, a bad
- * name) comes back as a failure: nothing opens a turn from it. Both outcomes are
- * traced; saying a failure to the person is the caller's, because where it is
- * said depends on how the text arrived.
+ * Render the text when it opens with `#name` and `name` is a command of this agent (or a global one).
+ * Text that is not an invocation, or names no command, comes back as `ready` with nothing to replace. A
+ * command that cannot render (disabled, ambiguous, a bad name) comes back as a failure: nothing opens a turn
+ * from it. This only reads: it records nothing and says nothing, so a channel may prepare the command before
+ * it has stored anything, trace it when the turn is accepted, and say a failure where it belongs.
  */
-export function expandInboundRaviCommand(input: InboundRaviCommandInput): InboundRaviCommandExpansion {
+export function prepareInboundRaviCommand(input: PrepareInboundRaviCommandInput): InboundRaviCommandExpansion {
   if (!input.rawText.trimStart().startsWith("#")) {
     return { status: "ready" };
   }
 
   try {
-    const expanded = expandRaviCommandPrompt(
-      {
-        prompt: input.rawText,
-        source: input.source,
-        context: input.context,
-      },
-      { agent: input.agent },
-    );
-    const commandMetadata = expanded.commands?.at(-1);
-    if (!commandMetadata) {
+    // Only `prompt` and `commands` are read or written by the expansion: the channel's source and context ride
+    // with the prompt it builds later.
+    const expanded = expandRaviCommandPrompt({ prompt: input.rawText } as RuntimeLaunchPrompt, {
+      agent: input.agent as AgentConfig,
+    });
+    if (!expanded.commands?.at(-1)) {
       return { status: "ready" };
     }
-
-    recordRuntimeTraceEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agent.id,
-      eventType: "command.invoked",
-      eventGroup: "command",
-      status: "expanded",
-      source: input.source,
-      messageId: input.context.messageId,
-      payloadJson: commandMetadata,
-    });
-
-    return {
-      status: "ready",
-      content: expanded.prompt,
-      commands: expanded.commands,
-    };
+    return { status: "ready", content: expanded.prompt, commands: expanded.commands };
   } catch (error) {
     if (error instanceof RaviCommandError) {
-      recordRuntimeTraceEvent({
-        sessionKey: input.sessionKey,
-        sessionName: input.sessionName,
-        agentId: input.agent.id,
-        eventType: "command.failed",
-        eventGroup: "command",
-        status: "failed",
-        source: input.source,
-        messageId: input.context.messageId,
-        error: error.message,
-        payloadJson: {
-          code: error.code,
-          commandId: error.commandId ?? null,
-          originalText: input.rawText,
-        },
-      });
+      if (error.code === "invalid_command_name" && input.invalidName === "text") return { status: "ready" };
       return { status: "failed", failure: error };
     }
     throw error;
   }
+}
+
+/** The trace of what `prepareInboundRaviCommand` decided: `command.invoked` for a command, `command.failed` for a failure. */
+export function traceInboundRaviCommand(input: InboundRaviCommandInput, expansion: InboundRaviCommandExpansion): void {
+  if (expansion.status === "failed") {
+    const error = expansion.failure;
+    recordRuntimeTraceEvent({
+      sessionKey: input.sessionKey,
+      sessionName: input.sessionName,
+      agentId: input.agent.id,
+      eventType: "command.failed",
+      eventGroup: "command",
+      status: "failed",
+      source: input.source,
+      messageId: input.context.messageId,
+      error: error.message,
+      payloadJson: {
+        code: error.code,
+        commandId: error.commandId ?? null,
+        originalText: input.rawText,
+      },
+    });
+    return;
+  }
+  const commandMetadata = expansion.commands?.at(-1);
+  if (!commandMetadata) return;
+  recordRuntimeTraceEvent({
+    sessionKey: input.sessionKey,
+    sessionName: input.sessionName,
+    agentId: input.agent.id,
+    eventType: "command.invoked",
+    eventGroup: "command",
+    status: "expanded",
+    source: input.source,
+    messageId: input.context.messageId,
+    payloadJson: commandMetadata,
+  });
+}
+
+/** Prepare and trace in one step, for a channel that has already resolved its session (WhatsApp). */
+export function expandInboundRaviCommand(input: InboundRaviCommandInput): InboundRaviCommandExpansion {
+  const expansion = prepareInboundRaviCommand({ rawText: input.rawText, agent: input.agent });
+  traceInboundRaviCommand(input, expansion);
+  return expansion;
 }
 
 /**
@@ -152,30 +168,4 @@ export async function emitInboundRaviCommandFailure(
         error: emitError,
       });
     });
-}
-
-export type AgentCommandLookup =
-  | { kind: "found"; id: string; disabled: boolean }
-  | { kind: "unknown" }
-  | { kind: "invalid"; failure: RaviCommandError };
-
-/**
- * Is `word` a Ravi Command of this agent? Read-only: nothing is rendered and
- * nothing is traced. A channel asks it before it spends anything on a typed
- * `/<command> <name>`, so a name that is not a command never reaches the intake
- * and never opens a turn.
- */
-export function lookupAgentRaviCommand(agent: Pick<AgentConfig, "cwd">, word: string): AgentCommandLookup {
-  try {
-    const id = normalizeRaviCommandId(word);
-    const registry = discoverRaviCommands({ agentCwd: agent.cwd });
-    const command = resolveRaviCommand(registry, id);
-    return command ? { kind: "found", id: command.id, disabled: command.disabled === true } : { kind: "unknown" };
-  } catch (error) {
-    if (error instanceof RaviCommandError) {
-      // An unusable name is not a command anybody has; an ambiguous one is, and is said as it is.
-      return error.code === "invalid_command_name" ? { kind: "unknown" } : { kind: "invalid", failure: error };
-    }
-    throw error;
-  }
 }

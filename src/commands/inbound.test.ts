@@ -13,7 +13,12 @@ import { getDb } from "../router/router-db.js";
 import type { AgentConfig } from "../router/types.js";
 import type { MessageContext, MessageTarget } from "../runtime/message-types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { emitInboundRaviCommandFailure, expandInboundRaviCommand, lookupAgentRaviCommand } from "./inbound.js";
+import {
+  emitInboundRaviCommandFailure,
+  expandInboundRaviCommand,
+  prepareInboundRaviCommand,
+  traceInboundRaviCommand,
+} from "./inbound.js";
 
 describe("shared inbound command step", () => {
   let stateDir: string | null = null;
@@ -93,14 +98,39 @@ describe("shared inbound command step", () => {
     expect(calls[1]?.[1]).toMatchObject({ error: result.failure.message, target: source });
   });
 
-  describe("lookupAgentRaviCommand", () => {
-    it("tells a command, a disabled one and an unknown name, and renders nothing", () => {
-      expect(lookupAgentRaviCommand(agent, "resumo")).toEqual({ kind: "found", id: "resumo", disabled: false });
-      expect(lookupAgentRaviCommand(agent, "RESUMO")).toEqual({ kind: "found", id: "resumo", disabled: false });
-      expect(lookupAgentRaviCommand(agent, "fechado")).toEqual({ kind: "found", id: "fechado", disabled: true });
-      expect(lookupAgentRaviCommand(agent, "naoexiste")).toEqual({ kind: "unknown" });
-      expect(lookupAgentRaviCommand(agent, "nome_ruim")).toEqual({ kind: "unknown" });
+  describe("prepareInboundRaviCommand", () => {
+    it("reads and renders, and records nothing: a channel traces when its turn is accepted", () => {
+      const prepared = prepareInboundRaviCommand({ rawText: "#resumo a reuniao", agent });
+      expect(prepared.status).toBe("ready");
+      if (prepared.status !== "ready") return;
+      expect(prepared.content).toContain("Resuma: a reuniao");
       expect(events("command.invoked")).toEqual([]);
+      traceInboundRaviCommand(input("#resumo a reuniao"), prepared);
+      expect(events("command.invoked")).toHaveLength(1);
+    });
+
+    it("tells a command, a disabled one and an unknown name", () => {
+      expect(prepareInboundRaviCommand({ rawText: "#RESUMO x", agent }).status).toBe("ready");
+      const disabled = prepareInboundRaviCommand({ rawText: "#fechado x", agent });
+      expect(disabled.status === "failed" && disabled.failure.code).toBe("disabled_command");
+      expect(prepareInboundRaviCommand({ rawText: "#naoexiste x", agent })).toEqual({ status: "ready" });
+    });
+
+    it("refuses a name that cannot be one by default and leaves it as text when the channel says so", () => {
+      for (const rawText of ["#nome_ruim x", "#urgente! x", "#é-isso"]) {
+        const refused = prepareInboundRaviCommand({ rawText, agent });
+        expect(refused.status === "failed" && refused.failure.code).toBe("invalid_command_name");
+        expect(prepareInboundRaviCommand({ rawText, agent, invalidName: "text" })).toEqual({ status: "ready" });
+      }
+      // The exception is only for a name that cannot be one: a disabled command still fails.
+      expect(prepareInboundRaviCommand({ rawText: "#fechado x", agent, invalidName: "text" }).status).toBe("failed");
+    });
+
+    it("keeps the text it was given, character for character", () => {
+      const rawText = "#resumo  a   b \n  c  ";
+      const prepared = prepareInboundRaviCommand({ rawText, agent });
+      if (prepared.status !== "ready") throw new Error("expected a command");
+      expect(prepared.commands?.[0]).toMatchObject({ originalText: rawText, arguments: "a   b \n  c  " });
     });
   });
 });

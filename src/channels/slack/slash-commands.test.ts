@@ -13,6 +13,9 @@ import {
   readSlackCommandPayload,
   SLACK_COMMAND_DEFAULT_IDLE_HOURS,
   SLACK_COMMAND_MAX_TEXT_LENGTH,
+  SLACK_COMMAND_RAW_TEXT_CAP,
+  slackAgentCommandArgsLength,
+  slackAgentCommandArgsTooLong,
   slackAgentCommandText,
   slackCommandAckPayload,
   slackCommandFailureForPeople,
@@ -122,30 +125,46 @@ describe("readSlackCommandPayload", () => {
     expect(readSlackCommandPayload(payload({ team_id: undefined }))).toBeNull();
   });
 
-  it("cuts a text no control needs, and says it was cut", () => {
-    const read = readSlackCommandPayload(payload({ text: "x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH * 3) }));
-    expect(read?.text.length).toBe(SLACK_COMMAND_MAX_TEXT_LENGTH);
+  it("holds the text as typed up to Slack's ceiling and cuts nothing a control or a command could read", () => {
+    const text = `  status   ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH * 2)}  `;
+    const read = readSlackCommandPayload(payload({ text }));
+    expect(read?.text).toBe(text);
+    expect(read?.textTooLong).toBeUndefined();
+  });
+
+  it("says a text past the ceiling was cut, and never passes the cut one as a command", () => {
+    const read = readSlackCommandPayload(payload({ text: `resumo ${"x".repeat(SLACK_COMMAND_RAW_TEXT_CAP)}` }));
+    expect(read?.text.length).toBe(SLACK_COMMAND_RAW_TEXT_CAP);
     expect(read?.textTooLong).toBe(true);
   });
 
-  it("does not mark a text that fits, to the last character", () => {
-    const read = readSlackCommandPayload(payload({ text: `  ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)}  ` }));
-    expect(read?.text.length).toBe(SLACK_COMMAND_MAX_TEXT_LENGTH);
-    expect(read?.textTooLong).toBeUndefined();
+  it("publishes a control for the daemon cut to what a control needs", () => {
+    const read = readSlackCommandPayload(payload({ text: `status ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH * 2)}` }))!;
+    const event = buildSlackCommandEvent({
+      payload: read,
+      accountId: "a",
+      routeAccountId: "a",
+      instanceId: "i",
+      ackedWithHelp: false,
+      receivedAt: 1,
+    });
+    expect(event.text.length).toBe(SLACK_COMMAND_MAX_TEXT_LENGTH);
   });
 });
 
 describe("parseSlackAgentCommandInvocation", () => {
-  it("takes the first word that is not a control as the name and the rest as typed", () => {
+  it("takes the first word that is not a control as the bare name and the rest exactly as typed", () => {
     expect(parseSlackAgentCommandInvocation("resumo a reuniao  de hoje")).toEqual({
       name: "resumo",
       args: "a reuniao  de hoje",
+      text: "resumo a reuniao  de hoje",
     });
-    expect(parseSlackAgentCommandInvocation("#Resumo")).toEqual({ name: "Resumo", args: "" });
-    expect(parseSlackAgentCommandInvocation("review-pr 123\nlinha dois")).toEqual({
+    expect(parseSlackAgentCommandInvocation("  review-pr 123\nlinha dois  ")).toEqual({
       name: "review-pr",
-      args: "123\nlinha dois",
+      args: "123\nlinha dois  ",
+      text: "review-pr 123\nlinha dois  ",
     });
+    expect(parseSlackAgentCommandInvocation("resumo")).toEqual({ name: "resumo", args: "", text: "resumo" });
   });
 
   it("never takes a control word, in any case or accent, as an invocation", () => {
@@ -155,6 +174,7 @@ describe("parseSlackAgentCommandInvocation", () => {
       "status",
       "Status",
       "STATUS x",
+      "STÁTUS",
       "threads",
       "stop",
       "close",
@@ -166,15 +186,38 @@ describe("parseSlackAgentCommandInvocation", () => {
     }
   });
 
-  it("takes nothing that cannot be a command name", () => {
-    for (const text of ["", "   ", "foo_bar", "a/b", "-x", "x".repeat(65)]) {
+  it("takes nothing that cannot be a bare command name, `#` and namespaces included", () => {
+    for (const text of [
+      "",
+      "   ",
+      "foo_bar",
+      "a/b",
+      "-x",
+      "x".repeat(65),
+      "#resumo",
+      "#Resumo",
+      "##resumo",
+      "#status",
+      "ns:resumo",
+    ]) {
       expect(parseSlackAgentCommandInvocation(text)).toBeNull();
     }
   });
 
-  it("writes the message a person would have typed", () => {
-    expect(slackAgentCommandText({ name: "resumo", args: "a b" })).toBe("#resumo a b");
-    expect(slackAgentCommandText({ name: "resumo", args: "" })).toBe("#resumo");
+  it("counts the argument in Unicode characters and nothing else", () => {
+    const at = (args: string) => parseSlackAgentCommandInvocation(`resumo ${args}`)!;
+    expect(slackAgentCommandArgsLength(at("😀".repeat(3)))).toBe(3);
+    expect(slackAgentCommandArgsTooLong(at("x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)))).toBe(false);
+    expect(slackAgentCommandArgsTooLong(at("x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1)))).toBe(true);
+    expect(slackAgentCommandArgsTooLong(at("😀".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)))).toBe(false);
+    // The name and the separator are not the argument: a long name does not shorten what may follow it.
+    const long = parseSlackAgentCommandInvocation(`${"n".repeat(64)} ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)}`)!;
+    expect(slackAgentCommandArgsTooLong(long)).toBe(false);
+  });
+
+  it("writes the message a person would have typed, character for character", () => {
+    const invocation = parseSlackAgentCommandInvocation("  resumo  a b \n  ")!;
+    expect(slackAgentCommandText(invocation)).toBe("#resumo  a b \n  ");
   });
 });
 
@@ -186,15 +229,13 @@ describe("the ack of a command of the agent", () => {
     expect(slackCommandAckPayload(read("naoexiste"))).toBeUndefined();
   });
 
-  it("still carries the help for a word that cannot be a command name", () => {
-    expect(JSON.stringify(slackCommandAckPayload(read("foo_bar")))).toContain("I don't know");
+  it("is empty for a candidate whose argument is too long as well: the person is told on the response URL", () => {
+    expect(slackCommandAckPayload(read(`resumo ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH + 1)}`))).toBeUndefined();
   });
 
-  it("refuses an argument past the limit in the ack, and does not run it", () => {
-    const ack = slackCommandAckPayload(read(`resumo ${"x".repeat(SLACK_COMMAND_MAX_TEXT_LENGTH)}`));
-    expect(ack?.response_type).toBe("ephemeral");
-    expect(ack?.text).toContain(String(SLACK_COMMAND_MAX_TEXT_LENGTH));
-    expect(ack?.text).toContain("não foi enviado");
+  it("still carries the help for a word that cannot be a command name", () => {
+    expect(JSON.stringify(slackCommandAckPayload(read("foo_bar")))).toContain("I don't know");
+    expect(JSON.stringify(slackCommandAckPayload(read("#status")))).toContain("I don't know");
   });
 });
 

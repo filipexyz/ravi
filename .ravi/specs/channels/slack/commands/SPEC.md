@@ -111,16 +111,22 @@ answered at once and privately.
 ### Runner (Socket Mode)
 
 - A `slash_commands` envelope MUST be acked first, inside Slack's 3 seconds.
-  Help, usage and an unknown word are static: the ack MUST carry their ephemeral
-  message when Slack accepts a payload in the ack (`accepts_response_payload`),
-  and every other command MUST get an empty ack.
+  For a control, help, usage and a word that cannot be a command name are static:
+  the ack MUST carry their ephemeral message when Slack accepts a payload in the
+  ack (`accepts_response_payload`), and every other control MUST get an empty ack.
+  A candidate for a command of the agent MUST always get an empty ack.
 - The envelope MUST NOT enter the durable Slack inbox. A control MUST NOT reach
   routing and MUST NOT publish a session prompt; an invocation of a command of
-  the agent MAY, only by the path "Invocation of a command of the agent" gives. A restart MUST NOT replay a command.
+  the agent MAY, only by the path "Invocation of a command of the agent" gives.
+  A restart MUST NOT replay a command.
 - A repeated `envelope_id` MUST NOT be published twice, and MUST NOT open a second
-  turn: a command is named by its envelope (or, lacking one, its `trigger_id`; with
-  neither it does not run), so a repeat after the in-memory window or a restart
-  meets the same ingress key as the first.
+  turn: a command of the agent is named by its envelope (or, lacking one, its
+  `trigger_id`; with neither it does not run), so a repeat after the in-memory
+  window or a restart meets the same ingress key as the first. A repeat MUST be
+  recognised by that receipt BEFORE the agent's registry is read, anything is traced
+  or the person is answered: a registry that changed since the first run MUST NOT turn
+  a command that already opened its turn into a refusal, and the trace of the command
+  MUST be written once, by the intake that accepted it, never by a repeat.
 - Socket Mode has no request signature: the event arrives on a WebSocket
   authenticated by the app token. The runner MUST instead verify, after the ack,
   that the command's `team_id` is the workspace of this instance's own bot
@@ -150,36 +156,75 @@ answered at once and privately.
 - The first word after the command name decides the class, using the grammar of the
   controls (`src/chat-commands/parse.ts`). A control word, with any case or accent
   the grammar folds, is a control and never an invocation. Any other word that is a
-  valid command name (spec `commands`) is a candidate; one that is not is "unknown"
-  as before.
+  valid BARE command name (spec `commands`: no `#`, no namespace) is a candidate; one
+  that is not (`#status`, `##resumo`, `/resumo`, `ns:resumo`) is no candidate and is
+  answered with the help, as an unknown word.
 - A candidate MUST get an empty ack, inside the 3 seconds, before the registry is
   read. It MUST NOT be answered "unknown" before the agent was asked.
 - The runner MUST then verify the origin as for a control, and MUST hand the
   command to the intake of a message: a message of the person Slack says typed it,
-  in the chat it was typed in, whose text is `#<name> [text]`, with no thread
-  (Slack gives a slash command none). Route, owner guard, policy, contact and the
-  permission ceiling are the message's, and the turn is the person's, never the
-  agent's. The command MUST NOT be published for the daemon.
-- The agent that answers is the route's, the way a message resolves it. Whether
-  `<name>` is a command of that agent MUST be read before the session is committed
-  and before anything is stored: a name that is not one, a disabled one and an
-  ambiguous one MUST open no turn and MUST be said, privately, to the person.
+  in the chat it was typed in, whose text is `#` and what the person typed after the
+  command name, character for character. A slash command is typed in no thread, so
+  none is named. Route, owner guard, policy, contact and the permission ceiling are
+  the message's, and the turn is the person's, never the agent's. The command MUST NOT
+  be published for the daemon.
+- The runner MUST refuse, before anything else is stored, a conversation the app is
+  not in. A slash command is typed in any conversation its person can see, including a
+  private channel the bot was never added to and a DM between two other people, and
+  none of them is a conversation the operator opened to the bot. Two checks, in order
+  and both required: Ravi already knows the conversation (a chat record, which a
+  message the bot received would have created; no network), and, after the ack, Slack
+  says the app is in it now (`conversations.info`: `is_member` for a channel; for a DM,
+  `is_im` and the other party is the person who typed it). Any doubt (no answer, an
+  error, a timeout, a client without the call) MUST refuse: closed, never open. A
+  confirmed answer MAY be remembered for a minute. The kind of conversation (DM or
+  not) MUST be the stored one, not a guess from the shape of its id. A refusal MUST
+  say one neutral sentence on the response URL and leave no chat record, review
+  request, message, session or receipt of its own.
+- The agent that answers is the route's, the way a message resolves it. The command
+  MUST be prepared ONCE, after the person is admitted and before the session is
+  committed or anything of the conversation is stored (no message, receipt, session,
+  subscription or event): a name that is not a command of that agent, a disabled one
+  and an ambiguous one MUST open no turn and MUST be said, privately, to the person.
+  What was prepared is what the turn carries; it MUST NOT be looked up again.
+- The only records a refusal may leave are technical ones: the response handle of the
+  command and the chat record the route is matched against (which a message of that
+  chat would create as well), plus, for a person the route holds for review, the held
+  review a typed message of theirs would open. Never a message, receipt, session,
+  subscription, trace or event of the conversation.
 - Anything that does not become a turn MUST be said only to the person who typed
   it, on the response URL, and MUST NOT reach the chat, the agent or its session.
   A chat the person is not admitted in MUST get one neutral sentence that names
   nothing of the route, the agent or its commands; a command's name and what it
-  does MUST be said only to a person the route admitted.
-- What follows the name MUST NOT be cut. Up to 500 characters (`SLACK_COMMAND_MAX_TEXT_LENGTH`)
-  it is the command's argument as typed; past that nothing runs and the person is
-  told, in the ack when Slack takes one and on the response URL otherwise.
+  does MUST be said only to a person the route admitted. A failure MUST NOT carry a
+  path of the agent's workspace.
+- What follows the name MUST NOT be cut. The argument is what follows the name and
+  the whitespace after it, measured in Unicode characters (code points: an emoji is
+  one), without the name or the separator: up to 500 (`SLACK_COMMAND_MAX_TEXT_LENGTH`)
+  it is the command's argument as typed; past that nothing runs and the person is told
+  on the response URL, whether or not Slack takes a payload in the ack. The text is
+  read whole up to `SLACK_COMMAND_RAW_TEXT_CAP`; a control is published for the daemon
+  cut to 500.
+- What the person typed MUST reach the renderer, the command's metadata and the trace
+  as typed (spaces, line breaks, mentions as `<@U…>`); only text meant for a reader,
+  never the command's, has mentions rewritten to names.
+- When the delivery to the agent fails after the ack, the person MUST be told to try
+  again only if nothing was accepted. A command whose ingress receipt exists is going
+  to run (its publication is retried by the reconciler) and the person MUST be told
+  not to send it again.
 - The turn carries the command's metadata (`commands`) and the trace event
   `command.invoked`, as the message would. It has no `sourceMessageId`: no Slack
   message exists to react to or anchor a status on.
 - A message typed with `#<name>` is expanded by the same shared step
   (`src/commands/inbound.ts`) after the route and the sender are resolved and before
-  the channel adds its header. A message of a bot or of an agent is never an
-  invocation. A command that fails to render (disabled, ambiguous, a bad name) is
-  said in the chat, as on WhatsApp.
+  the channel adds its header, from the text the person wrote. A message of a bot or
+  of an agent is never an invocation. A command that fails to render (disabled,
+  ambiguous) is said in the chat, as on WhatsApp. In Slack a `#word` that cannot be
+  a command name (`#urgente!`, `#é-isso`) is ordinary text, as it was before: only
+  WhatsApp refuses it.
+- A run of a cloud agent bound to a Slack thread answers to its person's messages in
+  that thread. A slash command has no thread, so none of its text reaches a run;
+  were Slack to give it a thread, that interception is the place to review.
 
 ### Daemon: the engine and this adapter
 
