@@ -370,38 +370,20 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     sessionKey = session.sessionKey;
     sessionName = session.name ?? session.sessionKey;
   } catch (error) {
-    // The chat exists already. The store may have failed after writing the session (on the
-    // read-back), so the session's absence is said only when a fresh read proves it.
-    const cause = error instanceof Error ? error.message : String(error);
-    let persisted: boolean | null;
-    try {
-      persisted = deps.sessionNameTaken(name);
-    } catch (readError) {
-      log.warn("Clone could not read whether the session was written", {
-        chatId: provisioned.chatId,
-        name,
-        error: readError,
-      });
-      persisted = null;
-    }
-    if (persisted === false) {
-      throw new SessionCloneError(
-        "CLONE_PROVISION_FAILED",
-        `The chat ${provisioned.chatId} exists, but the session ${name} was not created and no recap was sent: ${cause}`,
-        provisioned.chatId,
-      );
-    }
-    if (persisted === null) {
-      throw new SessionCloneError(
-        "CLONE_PROVISION_FAILED",
-        `The chat ${provisioned.chatId} exists, but I could not confirm whether the session ${name} was created; no recap was sent: ${cause}`,
-        provisioned.chatId,
-      );
-    }
-    // The session was written: go on as if the store had answered.
-    log.warn("Clone session written but its read-back failed; going on", { chatId: provisioned.chatId, name, cause });
-    sessionKey = provisioned.sessionKey;
-    sessionName = name;
+    // The chat exists already. Whether the store wrote the session before failing is not
+    // known here, so nothing is claimed about it and no recap is sent.
+    log.warn("Clone session not confirmed; the chat exists and no recap was sent", {
+      chatId: provisioned.chatId,
+      name,
+      error,
+    });
+    throw new SessionCloneError(
+      "CLONE_PROVISION_FAILED",
+      `The chat ${provisioned.chatId} exists, but I could not confirm whether the session ${name} was created; no recap was sent: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      provisioned.chatId,
+    );
   }
   // The chat and the session exist from here on: a seed that could not be confirmed is a
   // partial success, never a refusal (a refusal made people clone again and get a duplicate).

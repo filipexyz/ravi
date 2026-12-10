@@ -261,7 +261,7 @@ async function defaultCloneAccess(): Promise<InheritedCommandAccess | undefined>
 }
 
 /** A refusal of the core, said as facts: its code and its own message. */
-function refusedClone(cause: SessionCloneError): ChatCommandCloneOutcome {
+export function refusedClone(cause: SessionCloneError): ChatCommandCloneOutcome {
   return {
     kind: "refused",
     code: cause.code,
