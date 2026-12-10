@@ -109,11 +109,12 @@ ravi apps allow <app-id> --agent <agent> --execute
 - Operacao `script` com `input.dir` (ex.: `--posts posts`) le so uma pasta
   dentro do seu diretorio de trabalho, sem links simbolicos. Erros
   `APP_SCRIPT_*` dizem o que corrigir.
-- Se o app declara `credentials`, o cartao do dono mostra o provedor
-  (`credential provider <id>`) antes das operacoes, e uma atualizacao que
-  passa a declarar ou deixa de declarar um provedor conta como mudanca de
-  permissao. Um app cujo `engines.ravi` esta versao do Ravi nao satisfaz e
-  recusado com `APP_ENGINE_MISMATCH`, tambem na instalacao por pasta.
+- Se o app declara `credentials`, o cartao do dono mostra todos os
+  provedores (`credential provider <id>`) antes das operacoes, e uma
+  atualizacao que passa a declarar ou deixa de declarar um provedor conta como
+  mudanca de permissao. Um app cujo `engines.ravi` esta versao do Ravi nao
+  satisfaz e recusado com `APP_ENGINE_MISMATCH`, tambem na instalacao por
+  pasta.
 - Nao copie pastas para `~/.ravi/apps`: depois que a loja e usada, pasta sem
   recibo nao carrega. Ferramentas de escrita de arquivo do agente tambem nao
   escrevem ali.

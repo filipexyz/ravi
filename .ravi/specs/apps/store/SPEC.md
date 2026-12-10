@@ -168,11 +168,13 @@ can do without the operator's explicit, per-agent decision.
   tree hash, the manifest id and version, and that the derived class and grants
   (`connections` included) equal the ones the index shows.
 - A provider added to or dropped from `grants.connections` is a change of
-  grants. The owner's card lists it first, as `credential provider <id>`, ahead
-  of context and operations, so the card's cap on listed entries never hides
-  it; the terminal plan prints `credentials: <providers>`. The diff of
-  providers is computed apart from `grantsDiff`, whose shape the `update` and
-  `rollback` results already declare.
+  grants. The owner's card names every one, as `credential provider <id>`,
+  ahead of context and operations, and caps only those other entries, so no
+  number of providers or operations hides a provider; the terminal plan prints
+  `credentials: <providers>`. The diff of providers is computed apart from
+  `grantsDiff`, whose shape the `update` and `rollback` results already
+  declare, and the plan carries it apart from `grantsAdded` and
+  `grantsRemoved` (`credentialProviders`).
 - `engines.ravi` binds installs: from the official index only a version whose
   range the running Ravi satisfies is picked, and an install from a folder
   refuses a range the running Ravi does not satisfy with
