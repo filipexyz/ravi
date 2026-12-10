@@ -39,12 +39,6 @@
   with the installed package cwd preserved. A filename collision MUST fail
   before the existing runner is deleted. PM2 name/namespace collisions MUST
   also fail before rebind mutations and preserve unrelated process PIDs.
-  `src/pm2.test.ts` MUST also prove the strict read: a failed read tried once
-  more, the reason in its error (exit status and PM2's last error line, not a
-  warning before it; no answer in time; more than the output limit), the limits
-  it runs with (30 s strict, 10 s display, 64 MiB), a read from a working directory that was
-  removed, a list over 1 MiB, and the directory it reads from (the home
-  directory, or `/` when there is none or it is missing).
 - `daemon start --json` MUST launch with the same Bun executable and cleared
   runtime/session environment as text mode; quiet lifecycle execution MUST NOT
   depend on launcher variables already existing in the caller environment.
@@ -137,65 +131,11 @@
     and none without a receipt, to the same release or from a checkout;
   - the previous release's CLI environment without target routing or runtime
     context;
-  - a rollback (`ravi update --rollback`) that stops the target, restores
-    under the locks, reinstalls the exact previous release and starts the
-    daemon, then the runner, through its CLI; the manual commands when the
-    reinstall fails; nothing restored while a stopped process is alive, with
-    exact commands that move the live WAL and shared memory aside before a
-    snapshot file comes back; with PM2 unreadable at the stop, nothing removed
-    (a snapshot or not; never by name); refused before any stop while a
-    pre-PM2 service is present or a halted update is recorded; the
-    previous release's CLI    previous release's CLI not run while PM2 lists a `ravi` registration (its
-    daemon start) or an app or namespace named `bun` (its runner start);
-  - every PM2 mutation verified (`src/pm2.test.ts`): by pm_id, the measured
-    incarnation (pid, start, namespace), refused with nothing run on another
-    incarnation, on an app or namespace named like the number, on a script path
-    that resolves to the number, or on a PM2 it cannot read; done only once the
-    entry is gone (delete) or listed stopped (stop);
-    collateral named; unknown when PM2 cannot be read after; a start refused on
-    a script PM2 would read as another app or namespace, or on a registered
-    name; the daemon's adoption stopping the one runner by pm_id and nothing on
-    a homonym or several runners, and its resumption starting and removing it
-    by pm_id, nothing on a homonym;
-  - every removal before the target guarded: a runner PM2 started again
-    after the checks left alone (`failed`, nothing stopped); after a waypoint,
-    a runner that was stopped kept when the daemon's boot record does not name
-    the waypoint (another release or none), kept when its own does not, and a
-    refused removal of it recorded; the second pass checking the daemon again
-    when it starts; with no rollback plan, a coordinated restart whose
-    predecessor PM2 refuses to remove recorded with PM2's answer and what runs,
-    a predecessor PM2 started again left alone, and a first removal refused
-    recorded with nothing stopped; the restart removing nothing but the entry
-    its own start registered (an arrival after the start left alone), and, in
-    `src/cli/commands/daemon-restart-supervision.test.ts`, frozen at the first
-    ambiguity: no other daemon started after the successor is lost, the
-    successor kept when the intake cannot be stopped, the arrivals' cleanup
-    stopped at the first removal refused; after a waypoint, a runner that was
-    online kept when its boot record is not the waypoint's;
-  - an update that halts, never rolling back by itself: the target that never
-    gets ready (the snapshot kept, `failed` with the recovery record: phase,
-    release, method, snapshot, the processes measured before the stop, what
-    was removed, what PM2 listed), a stop that fails part way (refused, thrown,
-    or a delete that may have run while PM2 cannot be read: an unknown part,
-    never "nothing changed"), the first removal refused (nothing stopped,
-    PM2's answer, no snapshot), a snapshot that cannot be taken, the waypoint
-    that fails or throws, and the second pass that fails, each recording the
-    snapshot taken before the waypoint; the CLI's error for each recorded
-    outcome (`supervisorOutcomeFailure`); the installs run from `/` when the
-    home directory is gone; a waypoint refused before any stop while a pre-PM2
-    service is present; the waypoint's CLI not run while PM2 lists something
-    under the name it starts;
-  - the halted update recorded for good: the first halt's record and
-    snapshot kept, a later attempt only appended; the steps by hand printed by
-    `ravi update --status` (without reading PM2) and kept in `RECOVERY.txt`
-    (each Ravi process by pm_id with its name and pid, the `mv -n` restore,
-    the install and start), with no start of an older release when there is no
-    snapshot; every command pointing to it until read and again after a new
-    halt; set aside once an update converges; `ravi update --rollback` refusing
-    while it is recorded;
-  - the supervisor's entry leaving the package directory before the
-    supervisor runs, only for a supervisor (not for the empty value its
-    children get), and the CLI entry running the supervisor only through it;
+  - a rollback that stops the target, restores under the locks, reinstalls the
+    exact previous release and starts the daemon, then the runner, through its
+    CLI; the manual commands when the reinstall fails; nothing restored while
+    a stopped process is alive, with exact commands that move the live WAL and
+    shared memory aside before a snapshot file comes back;
   - a release older than the schema phase records proven by its receipt and
     the window;
   - a restored daemon that never reaches `ready` (with its boot receipt) and a
@@ -203,46 +143,53 @@
     error inside a step ending as a failure of that step; the commands of a
     restore that stopped handed over before the install and start;
   - a supervisor with a rollback plan that stops both before starting the
-    target, snapshots, halts when the target never gets ready, records
-    `converged` and keeps the snapshot otherwise, and refuses
+    target, snapshots, rolls back and records `rolled-back` when the target
+    never gets ready, records `converged` and keeps the snapshot otherwise,
+    records `rollback-failed` when the rollback itself throws, and refuses
     `UPDATE_SNAPSHOT_SPACE` before any PM2 mutation.
 - `bun test src/update-rollback.test.ts` MUST also prove the waypoint: the rule
   (the waypoint 3.261113.3, never 3.261113.2, only for a pre-fence state
-  prepared by an older release than 3.261113.2 or none); the hop that installs it, starts both processes through its CLI with
-  no runtime context, waits for the prepared state and reinstalls the target,
-  stopping at the step that failed (an error inside a step included), waiting
-  for the waypoint's daemon to be ready before the runner, and installing
-  outside the package directory; the prepared state counted only with the
-  markers and a boot record of both processes from the waypoint; and in the
-  supervisor, the waypoint taken by itself then the update to the target; for
-  a daemon with no boot record, the release from PM2's record or
-  `--running-release` with every guard (launcher, no version, not a release,
-  a release that writes receipts, PM2 and the flag disagreeing; a receipt
-  decides alone and the flag is reported as not used), the rollback proving it
-  by PM2's record (the daemon's version and PID, the runner's package), the
-  release a rollback would install again probed in the registry before any
-  stop (update and `--rollback`) with the installer's credential for that host
-  only (`~/.npmrc`'s `_authToken`, `_auth`, `username` with `_password` first,
-  even over a bunfig token for the same registry, then bun's install registry
-  token or user and password, then `user:password@` taken off the address;
-  another host's credential never sent; a 401 or 403 naming the credential,
-  never its value; a quoted `~/.npmrc` value read without its quotes; a
-  pathological `~/.npmrc` read in linear time; a bunfig escape that is not a
-  character refused before any request; every credential value, the Basic
-  header's included, taken out of a request error that quotes it), the processes checked again after the probe (a PM2
-  restart refused as `UPDATE_RUNTIME_CHANGED`, recorded through the
-  supervisor's entry; a failed read tried once more), and the refusal
-  asking for `--running-release` only when that settles it; no
-  waypoint without a snapshot (the update halts with nothing started), the
-  snapshot taken before the waypoint kept through the second pass, a warning
-  when a stopped runner ran for the waypoint, a second pass that returns before
-  it began recorded, a waypoint that throws or fails, a target that fails after
-  the waypoint, or a second pass whose own snapshot cannot be taken, halting
-  with the release and the snapshot from before the update as the way back
-  (never the waypoint's), a runner that was stopped staying stopped, a second
-  waypoint not taken, a target that cannot be installed again leaving the
-  waypoint running, and a refusal before any stop without a rollback or as a
-  downgrade.
+  prepared by an older release than 3.261113.2 or none); the hop function that
+  installs it, starts both processes through its CLI with no runtime context,
+  waits for the prepared state and reinstalls the target, stopping at the step
+  that failed (an error inside a step included), waiting for the waypoint's
+  daemon to be ready before the runner, and installing outside the package
+  directory; the prepared state counted only with the markers and a boot
+  record of both processes from the waypoint; in the supervisor, an update
+  that would go through the waypoint refused before any stop and before the
+  hop, for a daemon with a boot record, without one, and with
+  `--running-release`, in Portuguese with the steps by hand ("refuses an
+  update that would go through the waypoint, before any stop: the operator
+  takes it by hand"); a daemon with no boot record judged from PM2's record or
+  `--running-release` with every guard (launcher, no version, not a release, a
+  release that writes receipts, PM2 and the flag disagreeing); the release a
+  rollback would install again probed in the registry before any stop (update
+  and `--rollback`) with the installer's credential for that host only
+  (`~/.npmrc`'s `_authToken`, `_auth`, `username` with `_password` first, even
+  over a bunfig token for the same registry, then bun's install registry token
+  or user and password, then `user:password@` taken off the address; another
+  host's credential never sent; a 401 or 403 naming the credential, never its
+  value; a quoted `~/.npmrc` value read without its quotes; a pathological
+  `~/.npmrc` read in linear time; a bunfig escape that is not a character
+  refused before any request; every credential value, the Basic header's
+  included, taken out of a request error that quotes it), the processes
+  checked again after the probe (a PM2 restart refused as
+  `UPDATE_RUNTIME_CHANGED`, recorded through the supervisor's entry; a failed
+  read tried once more); an update that can roll back and `ravi update
+  --rollback` refused before any stop while a pre-PM2 service is present
+  ("refuses an update that can roll back, before any stop, while a pre-PM2
+  service is present", "refuses before any stop while a pre-PM2 service is
+  present"); and the supervisor's entry leaving the package directory before
+  it runs, only for a supervisor request, the CLI entry running the supervisor
+  only through it ("update supervisor working directory").
+- `bun test src/pm2.test.ts` MUST also prove the strict PM2 read: a failed read
+  tried once more after its delay, a display read tried once and showing no
+  processes, the reason in its error (PM2's last error line, no answer in
+  time, more than the output limit), the limits it runs with (30 s strict,
+  10 s display, 64 MiB), a read from a working directory that was removed, a
+  list over 1 MiB, and the directory it reads from (the home directory, or `/`
+  when there is none or it is missing) ("strict PM2 read",
+  "stableWorkingDirectory", "describePm2ReadFailure", "pm2JlistOptions").
 - `bun test src/update-rollback.test.ts` MUST also prove `ravi update
   --rollback`: the plan back from the last update's target with its snapshot,
   the refusals before any stop (no snapshot, already restored, a missing

@@ -36,8 +36,6 @@ import {
   unexpectedErrorToContractError,
 } from "./agent-contract.js";
 import { runUpdateSupervisorEntry } from "../managed-runtime-rebind.js";
-import { pendingUpdateResultNotice } from "../update-result-notice.js";
-import { getRaviStateDir } from "../utils/paths.js";
 import type { RaviUpdateOptions } from "./commands/update.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
 import { configureCliLogging } from "./logging.js";
@@ -176,7 +174,6 @@ program
   .option("--stable", "Switch to stable releases (npm @latest tag)")
   .option("--rollback", "Go back to the release before the last update, with its state (a preview; add --execute)")
   .option("--execute", "Apply --rollback")
-  .option("--status", "Print the last update's recorded result: what runs and the commands to recover")
   .option(
     "--running-release <release>",
     "The release the running daemon was started with, when it wrote no boot record (lets the update take a waypoint)",
@@ -187,7 +184,7 @@ program
     // From a turn, the daemon runs it (`ravi daemon update`): it checks that the turn is the operator's own, hands the
     // install to a detached worker and reports the outcome to the session after the restart. --rollback stays a
     // terminal command.
-    if (runsForRuntimeContext() && !options.rollback && !options.execute && !options.status) {
+    if (runsForRuntimeContext() && !options.rollback && !options.execute) {
       const leaf = program.commands
         .find((command) => command.name() === "daemon")
         ?.commands.find((command) => command.name() === "update");
@@ -433,16 +430,6 @@ async function bootstrapCli(): Promise<void> {
   }
   // The update supervisor starts in the package directory the update replaces: the entry leaves it first.
   if (await runUpdateSupervisorEntry()) return;
-  // An update that stopped part way waits for its operator: every command says so until `ravi update --status` ran.
-  // Not inside a runtime context (agents) nor in the processes PM2 runs.
-  if (
-    !process.env.RAVI_CONTEXT_KEY &&
-    !(process.argv[3] === "run" && (process.argv[2] === "daemon" || process.argv[2] === "channels")) &&
-    !(process.argv[2] === "update" && process.argv.includes("--status"))
-  ) {
-    const notice = pendingUpdateResultNotice(getRaviStateDir());
-    if (notice) console.error(notice);
-  }
 
   // A runtime context never runs an app alias in-process: it goes through
   // `apps run`, which the gateway authorizes (command access, write-after-read).

@@ -96,12 +96,6 @@ export type SupervisedDaemonRestartDeps = {
   detachTimeoutMs?: number;
   pollMs?: number;
   confirmations?: number;
-  /**
-   * The update supervisor's mode: stop at the first ambiguity instead of cleaning up. The arrivals' cleanup stops at
-   * the first removal refused; a failed intake stop keeps the successor; a lost successor is not replaced by another
-   * start. `ravi daemon restart` keeps its own recovery.
-   */
-  freezeOnAmbiguity?: boolean;
 };
 
 type TimingDeps = Required<Pick<SupervisedDaemonRestartDeps, "wait" | "now" | "pollMs" | "confirmations">> & {
@@ -192,9 +186,7 @@ export async function performSupervisedDaemonRestart(
 
   const cleanupUnsupervisedArrivals = async (): Promise<void> => {
     for (const process of named()) {
-      if (beforeIds.has(process.pmId)) continue;
-      // Frozen: one refused removal ends the cleanup; what is left is reported, not guessed at.
-      if ((await deletePmId(process.pmId)) !== 0 && deps.freezeOnAmbiguity) return;
+      if (!beforeIds.has(process.pmId)) await deletePmId(process.pmId);
     }
   };
 
@@ -309,19 +301,6 @@ export async function performSupervisedDaemonRestart(
   }
 
   if (replaceRunning && deps.beforePredecessorStop && (await deps.beforePredecessorStop()) !== 0) {
-    if (deps.freezeOnAmbiguity)
-      return result({
-        ok: false,
-        changed: true,
-        code: "intake_stop_failed",
-        message:
-          "Restart stopped: channel intake could not be stopped before schema cutover; the successor and the predecessor were both left as they are.",
-        predecessorPmIds,
-        successorPmId,
-        predecessorPreserved: true,
-        saveStatus: saveBeforeStop,
-        deletedPmIds,
-      });
     await deletePmId(successorPmId);
     const restoredSave = await deps.save();
     return result({
@@ -388,18 +367,6 @@ export async function performSupervisedDaemonRestart(
       await cleanupUnsupervisedArrivals();
       return preserved(successorPmId, saveBeforeStop);
     }
-    if (deps.freezeOnAmbiguity)
-      return result({
-        ok: false,
-        changed: true,
-        code: "successor_lost",
-        message: "Restart stopped: the successor exited when the previous daemon stopped; no other daemon was started.",
-        predecessorPmIds,
-        successorPmId,
-        predecessorPreserved: false,
-        saveStatus: saveBeforeStop,
-        deletedPmIds,
-      });
     assertRuntimeMaintenanceInactive();
     const recoveryStatus = await deps.start({ force: false });
     let recovered: ManagedDaemonProcess | undefined;

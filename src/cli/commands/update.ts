@@ -15,21 +15,13 @@ import {
   type ManagedRuntimeTarget,
 } from "../../managed-runtime.js";
 import {
-  type ManagedRuntimeSupervisorOutcome,
   managedRuntimeSnapshot,
   runManagedRuntimeRebindSupervisor,
   UPDATE_IN_PROGRESS,
   updateSupervisorRunning,
 } from "../../managed-runtime-rebind.js";
 import {
-  acknowledgeUpdateSupervisorResult,
-  formatUpdateSupervisorResult,
-  type HaltedUpdate,
-  haltRunbook,
-  readHaltedUpdate,
   globalInstallMethodOf,
-  readUpdateSupervisorResult,
-  type UpdateSupervisorResult,
   updateSupervisorResultPath,
   planOperatorRollback,
   isRaviRelease,
@@ -78,8 +70,6 @@ export interface RaviUpdateOptions {
   /** Back to the release before the last update, with its state (preview unless `execute`). */
   rollback?: boolean;
   execute?: boolean;
-  /** Print the last update's recorded result (what runs, what to do next) and mark it read. */
-  status?: boolean;
   /**
    * The release the running daemon was started with, when it wrote no boot record (before 3.261104.2): lets the
    * update take the waypoint with a rollback to it. Checked against PM2's record when that one is usable.
@@ -688,8 +678,17 @@ async function reconcileManagedRuntime(
   });
   // The supervisor refused before stopping anything: its reason is the result.
   if (supervisor.refusal) fail(supervisor.refusal.message, supervisorRefusalCode(supervisor.refusal.code));
-  const failure = supervisorOutcomeFailure(supervisor, getRaviStateDir());
-  if (failure) fail(failure.message, failure.code);
+  // The target did not converge and the supervisor rolled back (or tried): that is the result.
+  const result = supervisor.converged ? null : supervisor.result;
+  if (result?.outcome === "rolled-back") fail(result.message, "UPDATE_ROLLED_BACK");
+  if (result?.outcome === "rollback-failed") {
+    fail(
+      `${result.message}` +
+        (supervisor.logPath ? ` Supervisor log: ${supervisor.logPath}.` : "") +
+        nextSteps(result.commands, updateSupervisorResultPath(getRaviStateDir())),
+      "UPDATE_ROLLBACK_FAILED",
+    );
+  }
   // A successfully exited bundle may not implement this supervisor protocol.
   // Independently verify the live successors before claiming convergence.
   const currentProcesses = readManagedProcesses();
@@ -710,28 +709,6 @@ async function reconcileManagedRuntime(
   return {
     restarted: managedRuntimeSnapshot(previousProcesses).some((process) => process.status === "online"),
     runtime: { managed: true, rebound: true, bundlePath: target.bundlePath, cwd: target.cwd, version: target.version },
-  };
-}
-
-/**
- * The error a supervisor that did not converge left for the CLI, from its recorded result: rolled back, a rollback
- * that failed, or an update it ended itself (`failed`: a stop that failed, a waypoint that left the state prepared),
- * whose message names what runs and what to do, PM2's own answer included. Null without a result.
- */
-export function supervisorOutcomeFailure(
-  supervisor: Pick<ManagedRuntimeSupervisorOutcome, "converged" | "result" | "logPath">,
-  stateDir: string,
-): { message: string; code: string } | null {
-  const result = supervisor.converged ? null : supervisor.result;
-  if (!result) return null;
-  if (result.outcome === "rolled-back") return { message: result.message, code: "UPDATE_ROLLED_BACK" };
-  if (result.outcome !== "rollback-failed" && result.outcome !== "failed") return null;
-  return {
-    message:
-      `${result.message}` +
-      (supervisor.logPath ? ` Supervisor log: ${supervisor.logPath}.` : "") +
-      nextSteps(result.commands, updateSupervisorResultPath(stateDir)),
-    code: result.outcome === "failed" ? "UPDATE_FAILED" : "UPDATE_ROLLBACK_FAILED",
   };
 }
 
@@ -824,21 +801,6 @@ function assertUpdateSelectors(options: RaviUpdateOptions): void {
   }
   if (options.execute && !options.rollback) {
     fail("--execute applies only to --rollback.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
-  }
-  if (
-    options.status &&
-    (options.rollback ||
-      options.next ||
-      options.stable ||
-      options.version ||
-      options.expectedIntegrity ||
-      options.runningRelease)
-  ) {
-    fail(
-      "--status only reads the last update's result; it takes no other option but --json.",
-      "USAGE_ERROR",
-      CONTRACT_EXIT_USAGE,
-    );
   }
   if (options.runningRelease !== undefined) {
     if (options.rollback) {
@@ -1348,42 +1310,6 @@ function readDaemonTreePosition(
  * through the update's own rollback (`update-rollback.ts`). A preview unless `--execute`; only from a terminal,
  * because it stops the daemon; one update at a time (`<state>/updates/update.lock`).
  */
-export type RaviUpdateStatusResult = {
-  success: true;
-  mode: "status";
-  result: UpdateSupervisorResult | null;
-  halted: HaltedUpdate | null;
-  text: string;
-};
-
-/**
- * `ravi update --status`: the last update's recorded result, read from the state (not from a daemon that may be down,
- * nor from a CLI that may have returned before its supervisor ended), and marked read.
- */
-function printUpdateStatus(options: RaviUpdateOptions, env: NodeJS.ProcessEnv): RaviUpdateStatusResult {
-  assertUpdateSelectors(options);
-  const stateDir = resolve(getRaviStateDir(env));
-  const halted = readHaltedUpdate(stateDir);
-  const result = readUpdateSupervisorResult(0, stateDir);
-  // A halted update comes first: its steps are what the operator runs, by hand; the last result follows.
-  const parts = [
-    ...(halted ? [haltRunbook(stateDir, halted).join("\n")] : []),
-    result
-      ? formatUpdateSupervisorResult(result, stateDir)
-      : `No update supervisor result is recorded in ${updateSupervisorResultPath(stateDir)}.`,
-  ];
-  const text = parts.join("\n\n");
-  try {
-    acknowledgeUpdateSupervisorResult(stateDir);
-  } catch {
-    // no-cause: Reading the result is what matters; the notice on later commands keeps showing.
-  }
-  const status: RaviUpdateStatusResult = { success: true, mode: "status", result, halted, text };
-  if (options.json) console.log(JSON.stringify(status));
-  else console.log(text);
-  return status;
-}
-
 async function runOperatorRollback(
   options: RaviUpdateOptions,
   deps: UpdateExecutionDeps,
@@ -1514,17 +1440,9 @@ async function runOperatorRollback(
 export async function runUpdate(
   options: RaviUpdateOptions = {},
   deps: UpdateExecutionDeps = {},
-): Promise<RaviUpdateResult | RaviUpdateHandoff | RaviUpdateRollbackResult | RaviUpdateStatusResult> {
+): Promise<RaviUpdateResult | RaviUpdateHandoff | RaviUpdateRollbackResult> {
   const reporter = createReporter(options.json === true);
   const env = deps.env ?? process.env;
-  // `--status` only reads the state: it must answer when PM2 does not (that is when it is needed most).
-  if (options.status) {
-    try {
-      return printUpdateStatus(options, env);
-    } catch (error) {
-      failUpdate(options, error);
-    }
-  }
   let position: DaemonTreePosition = { inside: false, daemonCwd: null };
   try {
     position = readDaemonTreePosition(options, deps, env);

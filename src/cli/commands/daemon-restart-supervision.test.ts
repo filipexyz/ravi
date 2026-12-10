@@ -31,8 +31,6 @@ function harness(input: {
     calls: string[],
   ) => "waiting" | "owned" | "ready" | null;
   onWait?: (processes: ManagedDaemonProcess[], calls: string[]) => void;
-  freezeOnAmbiguity?: boolean;
-  intakeStopStatus?: number;
 }) {
   const calls: string[] = [];
   const processes = input.processes.map((process) => ({ ...process }));
@@ -93,15 +91,6 @@ function harness(input: {
         confirmations: 2,
         mustBeDetached: input.mustBeDetached,
         isInsidePredecessorTree: () => input.insideTree === true,
-        freezeOnAmbiguity: input.freezeOnAmbiguity,
-        ...(input.intakeStopStatus === undefined
-          ? {}
-          : {
-              beforePredecessorStop: () => {
-                calls.push("stop intake");
-                return input.intakeStopStatus!;
-              },
-            }),
       }),
   };
 }
@@ -371,42 +360,5 @@ describe("performSupervisedDaemonRestart", () => {
     });
     expect(result.message).toContain("replacement did not reach readiness");
     expect(test.calls.filter((call) => call === "save")).toHaveLength(1);
-  });
-});
-
-describe("performSupervisedDaemonRestart frozen at the first ambiguity (the update supervisor)", () => {
-  it("starts no other daemon after the successor is lost", async () => {
-    const test = harness({ processes: [{ ...predecessor }], dropSuccessorOnDelete: true, freezeOnAmbiguity: true });
-    const result = await test.run();
-    expect(result).toMatchObject({ ok: false, code: "successor_lost" });
-    expect(test.calls).not.toContain("start force=false");
-  });
-
-  it("keeps the successor when the intake cannot be stopped", async () => {
-    const test = harness({ processes: [{ ...predecessor }], intakeStopStatus: 1, freezeOnAmbiguity: true });
-    const result = await test.run();
-    expect(result).toMatchObject({ ok: false, code: "intake_stop_failed", successorPmId: 5 });
-    expect(test.calls).toContain("stop intake");
-    expect(test.calls).not.toContain("delete 5");
-    expect(test.calls).not.toContain("delete 4");
-  });
-
-  it("stops the arrivals' cleanup at the first removal refused", async () => {
-    for (const freeze of [false, true]) {
-      const test = harness({
-        processes: [{ ...predecessor }],
-        deleteStatus: 1,
-        freezeOnAmbiguity: freeze,
-        // No successor ever gets ready, and another ravi entry arrives meanwhile: two arrivals to clean up.
-        schemaPhase: (_process, processes) => {
-          if (!processes.some((process) => process.pmId === 6))
-            processes.push({ name: "ravi", pmId: 6, pid: 600, status: "online" });
-          return null;
-        },
-      });
-      await test.run();
-      const deletes = test.calls.filter((call) => call.startsWith("delete"));
-      expect(deletes, String(freeze)).toEqual(freeze ? ["delete 5"] : ["delete 5", "delete 6"]);
-    }
   });
 });

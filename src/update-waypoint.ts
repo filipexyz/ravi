@@ -12,6 +12,7 @@
  */
 
 import { unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
@@ -21,13 +22,7 @@ import {
   resolveManagedRuntimeTargetFromPackageRoot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
-import {
-  CHANNELS_PM2_PROCESS_NAME,
-  PM2_PROCESS_NAME,
-  type Pm2Process,
-  pm2StartRefusal,
-  stableWorkingDirectory,
-} from "./pm2.js";
+import { CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
 import { readLastRuntimeBootReceipt } from "./runtime-process-identity.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { compareRaviVersions, readPreparedStateRelease } from "./update-preflight.js";
@@ -43,8 +38,6 @@ type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean };
 
 export type WaypointHopDependencies = {
   stateDir: string;
-  /** Where the installs run: a directory no install replaces (tests). */
-  workingDirectory?: () => string;
   /** The release the state goes through (FENCE_ADOPTION_WAYPOINT_RELEASE, 3.261113.3). */
   waypoint: string;
   /** The release the update installs after the waypoint. */
@@ -149,7 +142,7 @@ async function hopSteps(
       deps.method === "bun"
         ? ["install", "-g", "--force", `ravi.bot@${release}`]
         : ["install", "-g", `ravi.bot@${release}`],
-      { cwd: (deps.workingDirectory ?? stableWorkingDirectory)(), env, stream: false },
+      { cwd: homedir(), env, stream: false },
     );
     const installed = resolveTarget(deps.packageRoot);
     if (result.success && installed?.version === release) return { installed, detail: "" };
@@ -204,16 +197,6 @@ async function hopSteps(
     // The runner starts only beside the daemon that was ready: PM2 may have put another one in its place since.
     if (name === CHANNELS_PM2_PROCESS_NAME && !daemonReady(deps.getProcesses()))
       return failed("start", `the daemon of Ravi ${waypoint} was not the ready one anymore before the runner started`);
-    // The waypoint's own CLI starts it, and that code is not this one's: it must find nothing under that name to
-    // remove or reuse (its runner start removes a "stale" one by name).
-    let listed: Pm2Process[];
-    try {
-      listed = deps.getProcesses();
-    } catch (cause) {
-      return failed("start", `PM2 could not be read before starting ${name} (${(cause as Error).message})`);
-    }
-    const refusal = pm2StartRefusal(listed, name, name, waypointTarget.cwd);
-    if (refusal) return failed("start", `${name} was not started with Ravi ${waypoint}: ${refusal}`);
     log(`starting ${name} with Ravi ${waypoint}`);
     const started = await deps.run(deps.bunPath, [waypointTarget.bundlePath, command, "start"], {
       cwd: waypointTarget.cwd,

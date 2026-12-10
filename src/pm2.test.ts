@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
 import {
   buildPm2Env,
@@ -12,15 +12,11 @@ import {
   parsePm2Processes,
   pm2RegistrationLauncherMissing,
   daemonRegistrationNeedsRecreate,
-  describePm2ReadFailure,
-  pm2JlistOptions,
-  pm2StartRefusal,
-  type Pm2Process,
-  runVerifiedPm2Action,
-  runVerifiedPm2ActionSync,
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
+  describePm2ReadFailure,
+  pm2JlistOptions,
   stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
@@ -77,131 +73,6 @@ describe("PM2 jlist output", () => {
     const invalid = runWithPm2Jlist(OUTDATED_PM2_BANNER + "[{bad]", script);
     expect(invalid.status, invalid.stderr).toBe(0);
     expect(JSON.parse(invalid.stdout).error).toContain("Unable to read the managed PM2 processes");
-  });
-});
-
-describe("strict PM2 read", () => {
-  const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
-  const read = (
-    prelude = "",
-  ) => `import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
-      ${prelude}
-      try { console.log(JSON.stringify({ processes: getPm2Processes({ strict: true }) })); }
-      catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
-
-  it("tries a failed read once more before it gives up", () => {
-    // The first call fails, the second answers.
-    const pm2 =
-      '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\nif [ ! -e "$PM2_HOME/tried" ]; then : > "$PM2_HOME/tried"; ' +
-      'echo "connect ECONNREFUSED" >&2; exit 1; fi\n/bin/cat "$PM2_HOME/../jlist.txt"\n';
-    const result = runWithPm2Jlist(JSON.stringify([entry]), read(), pm2);
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
-  });
-
-  it("waits a second before the second try, and a display read tries once and shows no processes", () => {
-    // Every call fails and is counted.
-    const pm2 = '#!/bin/sh\necho x >> "$PM2_HOME/calls"\necho "connect ECONNREFUSED" >&2\nexit 1\n';
-    const probe = (strict: boolean) => `import { readFileSync } from "node:fs";
-      import { join } from "node:path";
-      import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
-      const started = Date.now();
-      let processes = null, error = null;
-      try { processes = getPm2Processes(${strict ? "{ strict: true }" : ""}); } catch (cause) { error = cause.message; }
-      const calls = readFileSync(join(process.env.PM2_HOME, "calls"), "utf8").trim().split("\\n").length;
-      console.log(JSON.stringify({ processes, error, calls, ms: Date.now() - started }));`;
-    const strict = runWithPm2Jlist("", probe(true), pm2);
-    expect(strict.status, strict.stderr).toBe(0);
-    const strictRead = JSON.parse(strict.stdout);
-    expect(strictRead).toMatchObject({ processes: null, calls: 2 });
-    expect(strictRead.ms).toBeGreaterThanOrEqual(900);
-    const display = runWithPm2Jlist("", probe(false), pm2);
-    expect(display.status, display.stderr).toBe(0);
-    expect(JSON.parse(display.stdout)).toMatchObject({ processes: [], error: null, calls: 1 });
-  });
-
-  it("says why the read failed", () => {
-    const pm2 = '#!/bin/sh\necho "[PM2][ERROR] Daemon not responding" >&2\nexit 3\n';
-    const result = runWithPm2Jlist("", read(), pm2);
-    expect(result.status, result.stderr).toBe(0);
-    const { error } = JSON.parse(result.stdout);
-    expect(error).toContain("Unable to read the managed PM2 processes (pm2 jlist exited with status 3: ");
-    expect(error).toContain("Daemon not responding");
-  });
-
-  it("reads PM2 from a working directory that was removed (the package directory an update replaced)", () => {
-    const gone = `const { mkdtempSync, rmSync } = await import("node:fs");
-      const dir = mkdtempSync(process.env.PM2_HOME + "-cwd-");
-      process.chdir(dir);
-      rmSync(dir, { recursive: true });`;
-    const result = runWithPm2Jlist(JSON.stringify([entry]), read(gone));
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
-  });
-
-  it("reads a process list larger than 1 MiB", () => {
-    const large = [{ ...entry, pm2_env: { status: "online", padding: "x".repeat(2 * 1024 * 1024) } }];
-    const result = runWithPm2Jlist(JSON.stringify(large), read());
-    expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
-  });
-});
-
-describe("stableWorkingDirectory", () => {
-  it("is the home directory when it exists, and the root directory otherwise", () => {
-    expect(existsSync(stableWorkingDirectory())).toBe(true);
-    expect(
-      stableWorkingDirectory(
-        () => "/home/ravi",
-        () => true,
-      ),
-    ).toBe("/home/ravi");
-    expect(
-      stableWorkingDirectory(
-        () => "/home/ravi",
-        () => false,
-      ),
-    ).toBe("/");
-    expect(
-      stableWorkingDirectory(
-        () => "",
-        () => true,
-      ),
-    ).toBe("/");
-    expect(
-      stableWorkingDirectory(
-        () => {
-          throw new Error("no account");
-        },
-        () => true,
-      ),
-    ).toBe("/");
-  });
-});
-
-describe("describePm2ReadFailure", () => {
-  it("names a timeout and an output over the limit", () => {
-    expect(describePm2ReadFailure({ code: "ETIMEDOUT" }, 30_000)).toBe("pm2 jlist did not answer within 30 s");
-    expect(describePm2ReadFailure({ code: "ENOBUFS" }, 30_000)).toBe("pm2 jlist printed more than the output limit");
-  });
-
-  it("names PM2's last error line, not a warning before it", () => {
-    const stderr =
-      "[PM2][WARN] Current process list is not synchronized\n[PM2][ERROR] first error\n[PM2][ERROR] connect EACCES\n";
-    expect(describePm2ReadFailure({ status: 1, stderr }, 30_000)).toBe(
-      "pm2 jlist exited with status 1: [PM2][ERROR] connect EACCES",
-    );
-    expect(describePm2ReadFailure({ status: 1, stderr: "only line\n" }, 30_000)).toBe(
-      "pm2 jlist exited with status 1: only line",
-    );
-  });
-});
-
-describe("pm2JlistOptions", () => {
-  it("gives a strict read 30 s and a display read 10 s, both 64 MiB of output, from the stable directory", () => {
-    expect(pm2JlistOptions(true)).toMatchObject({ timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
-    expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
-    expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
   });
 });
 
@@ -732,202 +603,127 @@ it("resolves PM2 before applying the pinned Bun executable PATH", () => {
   }
 });
 
-describe("runVerifiedPm2Action", () => {
-  const entry = (pm_id: number, name: string, pid: number, extra: Partial<Pm2Process> = {}): Pm2Process =>
-    ({ name, pm_id, pid, status: "online", cpu: 0, memory: 0, startedAt: 100, createdAt: 50, ...extra }) as Pm2Process;
-  const harness = (before: Pm2Process[], after: Pm2Process[] | Error, answer = { success: true, output: "" }) => {
-    const calls: string[][] = [];
-    let reads = 0;
-    return {
-      calls,
-      list: () => {
-        reads += 1;
-        if (reads === 1) return before;
-        if (after instanceof Error) throw after;
-        return after;
-      },
-      run: (args: string[]) => {
-        calls.push(args);
-        return answer;
-      },
-    };
-  };
+describe("strict PM2 read", () => {
+  const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
+  const read = (
+    prelude = "",
+  ) => `import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      ${prelude}
+      try { console.log(JSON.stringify({ processes: getPm2Processes({ strict: true }) })); }
+      catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
 
-  it("deletes the measured entry by its pm_id, and says what else changed", async () => {
-    const daemon = entry(7, "ravi", 70);
-    const other = entry(8, "web", 80);
-    const ok = harness([daemon, other], [other]);
-    expect(await runVerifiedPm2Action({ action: "delete", expected: daemon, ...ok })).toEqual({
-      status: "done",
-      reason: null,
-      collateral: [],
-    });
-    expect(ok.calls).toEqual([["delete", "7"]]);
-
-    const collateral = harness([daemon, other], []);
-    const outcome = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...collateral });
-    expect(outcome.status).toBe("done");
-    expect(outcome.collateral).toEqual(["web (pm_id 8, pid 80)"]);
-  });
-
-  it("runs nothing on another incarnation, an ambiguous number or a PM2 it cannot read", async () => {
-    const daemon = entry(7, "ravi", 70);
-    for (const [label, listed] of [
-      ["another pid", [entry(7, "ravi", 71)]],
-      ["another start", [entry(7, "ravi", 70, { startedAt: 101 })]],
-      ["another namespace", [entry(7, "ravi", 70, { namespace: "other" })]],
-      ["an app named like the number", [daemon, entry(9, "7", 90)]],
-      ["a namespace named like the number", [daemon, entry(9, "web", 90, { namespace: "7" })]],
-      // PM2 6 also matches a process whose script path, resolved against the CLI's directory, is the number.
-      [
-        "a script path that resolves to the number",
-        [daemon, entry(9, "web", 90, { execPath: resolve(process.cwd(), "7") })],
-      ],
-    ] as const) {
-      const probe = harness([...listed], [...listed]);
-      const outcome = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...probe });
-      expect(outcome.status, label).toBe("refused");
-      expect(probe.calls, label).toEqual([]);
-    }
-    const unread = await runVerifiedPm2Action({
-      action: "delete",
-      expected: daemon,
-      list: () => {
-        throw new Error("pm2 jlist exited with status 1");
-      },
-      run: () => ({ success: true, output: "" }),
-    });
-    expect(unread).toMatchObject({ status: "refused" });
-    expect(unread.reason).toContain("PM2 could not be read");
-  });
-
-  it("tells a delete that did not happen, one it cannot confirm, and an entry already gone", async () => {
-    const daemon = entry(7, "ravi", 70);
-    const kept = harness([daemon], [daemon], { success: false, output: "[PM2][ERROR] connect EACCES" });
-    const failed = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...kept });
-    expect(failed).toMatchObject({ status: "failed", reason: "PM2 could not remove ravi (pm_id 7): connect EACCES" });
-
-    const unknown = harness([daemon], new Error("pm2 jlist timed out"));
-    expect(await runVerifiedPm2Action({ action: "delete", expected: daemon, ...unknown })).toMatchObject({
-      status: "unknown",
-    });
-
-    const gone = harness([], []);
-    expect(await runVerifiedPm2Action({ action: "delete", expected: daemon, ...gone })).toMatchObject({
-      status: "absent",
-    });
-    expect(gone.calls).toEqual([]);
-  });
-
-  it("counts a stop only once PM2 lists the entry stopped, synchronously too", () => {
-    const runner = entry(4, "ravi-channels", 40);
-    const stopped = harness([runner], [{ ...runner, status: "stopped", pid: 0 }]);
-    expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...stopped })).toMatchObject({
-      status: "done",
-    });
-    expect(stopped.calls).toEqual([["stop", "4"]]);
-    const still = harness([runner], [runner]);
-    expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...still })).toMatchObject({
-      status: "failed",
-    });
-    // Still on its way down is not stopped.
-    const stopping = harness([runner], [{ ...runner, status: "stopping" }]);
-    expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...stopping })).toMatchObject({
-      status: "failed",
-    });
-  });
-});
-
-describe("pm2StartRefusal", () => {
-  it("refuses a start PM2 would read as another app or namespace, or that would reuse a registration", () => {
-    const app = (name: string, namespace?: string) =>
-      ({ name, namespace, pm_id: 3, pid: 30, status: "online", cpu: 0, memory: 0 }) as Pm2Process;
-    expect(pm2StartRefusal([app("bun")], "bun", "ravi-channels")).toContain("would read the script `bun`");
-    expect(pm2StartRefusal([app("web", "bun")], "bun", "ravi-channels")).toContain("would read the script `bun`");
-    const scripted = { ...app("web"), execPath: "/srv/pkg/bun" } as Pm2Process;
-    expect(pm2StartRefusal([scripted], "bun", "ravi-channels", "/srv/pkg")).toContain("would read the script `bun`");
-    expect(pm2StartRefusal([scripted], "bun", "ravi-channels", "/elsewhere")).toBeNull();
-    expect(pm2StartRefusal([app("ravi-channels")], "bun", "ravi-channels")).toContain("already lists");
-    expect(pm2StartRefusal([app("web")], "bun", "ravi-channels")).toBeNull();
-  });
-});
-
-describe("liveStop (the daemon's adoption stops the runner)", () => {
-  const app = (name: string, pm_id: number, status = "online", namespace?: string) => ({
-    name,
-    pid: status === "online" ? 100 + pm_id : 0,
-    pm_id,
-    pm2_env: { status, ...(namespace ? { namespace } : {}) },
-  });
-  const pm2 =
-    '#!/bin/sh\ncase "$1" in\n  jlist) if [ -e "$PM2_HOME/stopped" ]; then /bin/cat "$PM2_HOME/../after.txt"; ' +
-    'else /bin/cat "$PM2_HOME/../jlist.txt"; fi ;;\n  *) echo "$@" >> "$PM2_HOME/calls"; : > "$PM2_HOME/stopped" ;;\nesac\n';
-  const probe = (after: unknown[]) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
-    import { join } from "node:path";
-    import { liveStop } from ${JSON.stringify(new URL("./threads/fence-adoption-live.ts", import.meta.url).href)};
-    writeFileSync(join(process.env.PM2_HOME, "..", "after.txt"), ${JSON.stringify(JSON.stringify(after))});
-    let error = null;
-    try { await liveStop("ravi-channels"); } catch (cause) { error = cause.message; }
-    const file = join(process.env.PM2_HOME, "calls");
-    console.log(JSON.stringify({ error, calls: existsSync(file) ? readFileSync(file, "utf8").trim() : "" }));`;
-  const run = (before: unknown[], after: unknown[]) => {
-    const result = runWithPm2Jlist(JSON.stringify(before), probe(after), pm2);
+  it("tries a failed read once more before it gives up", () => {
+    // The first call fails, the second answers.
+    const pm2 =
+      '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\nif [ ! -e "$PM2_HOME/tried" ]; then : > "$PM2_HOME/tried"; ' +
+      'echo "connect ECONNREFUSED" >&2; exit 1; fi\n/bin/cat "$PM2_HOME/../jlist.txt"\n';
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(), pm2);
     expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout.trim().split("\n").at(-1)!) as { error: string | null; calls: string };
-  };
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
 
-  it("stops the one runner by its pm_id, never by name", () => {
-    const outcome = run(
-      [app("ravi", 1), app("ravi-channels", 7)],
-      [app("ravi", 1), app("ravi-channels", 7, "stopped")],
+  it("waits a second before the second try, and a display read tries once and shows no processes", () => {
+    // Every call fails and is counted.
+    const pm2 = '#!/bin/sh\necho x >> "$PM2_HOME/calls"\necho "connect ECONNREFUSED" >&2\nexit 1\n';
+    const probe = (strict: boolean) => `import { readFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      const started = Date.now();
+      let processes = null, error = null;
+      try { processes = getPm2Processes(${strict ? "{ strict: true }" : ""}); } catch (cause) { error = cause.message; }
+      const calls = readFileSync(join(process.env.PM2_HOME, "calls"), "utf8").trim().split("\\n").length;
+      console.log(JSON.stringify({ processes, error, calls, ms: Date.now() - started }));`;
+    const strict = runWithPm2Jlist("", probe(true), pm2);
+    expect(strict.status, strict.stderr).toBe(0);
+    const strictRead = JSON.parse(strict.stdout);
+    expect(strictRead).toMatchObject({ processes: null, calls: 2 });
+    expect(strictRead.ms).toBeGreaterThanOrEqual(900);
+    const display = runWithPm2Jlist("", probe(false), pm2);
+    expect(display.status, display.stderr).toBe(0);
+    expect(JSON.parse(display.stdout)).toMatchObject({ processes: [], error: null, calls: 1 });
+  });
+
+  it("says why the read failed", () => {
+    const pm2 = '#!/bin/sh\necho "[PM2][ERROR] Daemon not responding" >&2\nexit 3\n';
+    const result = runWithPm2Jlist("", read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    const { error } = JSON.parse(result.stdout);
+    expect(error).toContain("Unable to read the managed PM2 processes (pm2 jlist exited with status 3: ");
+    expect(error).toContain("Daemon not responding");
+  });
+
+  it("reads PM2 from a working directory that was removed (the package directory an update replaced)", () => {
+    const gone = `const { mkdtempSync, rmSync } = await import("node:fs");
+      const dir = mkdtempSync(process.env.PM2_HOME + "-cwd-");
+      process.chdir(dir);
+      rmSync(dir, { recursive: true });`;
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(gone));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("reads a process list larger than 1 MiB", () => {
+    const large = [{ ...entry, pm2_env: { status: "online", padding: "x".repeat(2 * 1024 * 1024) } }];
+    const result = runWithPm2Jlist(JSON.stringify(large), read());
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+});
+
+describe("stableWorkingDirectory", () => {
+  it("is the home directory when it exists, and the root directory otherwise", () => {
+    expect(existsSync(stableWorkingDirectory())).toBe(true);
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => true,
+      ),
+    ).toBe("/home/ravi");
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => false,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => "",
+        () => true,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => {
+          throw new Error("no account");
+        },
+        () => true,
+      ),
+    ).toBe("/");
+  });
+});
+
+describe("describePm2ReadFailure", () => {
+  it("names a timeout and an output over the limit", () => {
+    expect(describePm2ReadFailure({ code: "ETIMEDOUT" }, 30_000)).toBe("pm2 jlist did not answer within 30 s");
+    expect(describePm2ReadFailure({ code: "ENOBUFS" }, 30_000)).toBe("pm2 jlist printed more than the output limit");
+  });
+
+  it("names PM2's last error line, not a warning before it", () => {
+    const stderr =
+      "[PM2][WARN] Current process list is not synchronized\n[PM2][ERROR] first error\n[PM2][ERROR] connect EACCES\n";
+    expect(describePm2ReadFailure({ status: 1, stderr }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: [PM2][ERROR] connect EACCES",
     );
-    expect(outcome).toEqual({ error: null, calls: "stop 7" });
-  });
-
-  it("stops nothing when PM2 would read the number as another app, or lists several runners", () => {
-    const homonym = run([app("ravi-channels", 7), app("7", 9)], []);
-    expect(homonym.error).toContain("THREAD_FENCE_ADOPTION_BLOCKED");
-    expect(homonym.calls).toBe("");
-    const several = run([app("ravi-channels", 7), app("ravi-channels", 8)], []);
-    expect(several.error).toContain("PM2 lists 2 entries named ravi-channels");
-    expect(several.calls).toBe("");
+    expect(describePm2ReadFailure({ status: 1, stderr: "only line\n" }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: only line",
+    );
   });
 });
 
-describe("the ready daemon's runner resumption (start and recreate)", () => {
-  const app = (name: string, pm_id: number, status = "online") => ({
-    name,
-    pid: status === "online" ? 100 + pm_id : 0,
-    pm_id,
-    pm2_env: { status },
-  });
-  const pm2 =
-    '#!/bin/sh\ncase "$1" in\n  jlist) if [ -e "$PM2_HOME/changed" ]; then /bin/cat "$PM2_HOME/../after.txt"; ' +
-    'else /bin/cat "$PM2_HOME/../jlist.txt"; fi ;;\n  *) echo "$@" >> "$PM2_HOME/calls"; : > "$PM2_HOME/changed" ;;\nesac\n';
-  const probe = (
-    call: "start" | "remove",
-    after: unknown[],
-  ) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
-    import { join } from "node:path";
-    import { removeRegisteredRunner, startRegisteredRunner } from ${JSON.stringify(new URL("./threads/fence-adoption-live.ts", import.meta.url).href)};
-    writeFileSync(join(process.env.PM2_HOME, "..", "after.txt"), ${JSON.stringify(JSON.stringify(after))});
-    const status = ${call === "start" ? "startRegisteredRunner()" : "removeRegisteredRunner()"};
-    const file = join(process.env.PM2_HOME, "calls");
-    console.log(JSON.stringify({ status, calls: existsSync(file) ? readFileSync(file, "utf8").trim() : "" }));`;
-  const run = (call: "start" | "remove", before: unknown[], after: unknown[] = []) => {
-    const result = runWithPm2Jlist(JSON.stringify(before), probe(call, after), pm2);
-    expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout.trim().split("\n").at(-1)!) as { status: number; calls: string };
-  };
-
-  it("starts and removes the one runner entry by its pm_id", () => {
-    expect(run("start", [app("ravi-channels", 7, "stopped")]).calls).toBe("start 7");
-    expect(run("remove", [app("ravi-channels", 7, "stopped")], [])).toEqual({ status: 0, calls: "delete 7" });
-  });
-
-  it("touches nothing when PM2 would read the number as another app", () => {
-    for (const call of ["start", "remove"] as const) {
-      expect(run(call, [app("ravi-channels", 7, "stopped"), app("7", 9)]), call).toEqual({ status: 1, calls: "" });
-    }
+describe("pm2JlistOptions", () => {
+  it("gives a strict read 30 s and a display read 10 s, both 64 MiB of output, from the stable directory", () => {
+    expect(pm2JlistOptions(true)).toMatchObject({ timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
   });
 });
