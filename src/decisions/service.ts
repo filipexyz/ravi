@@ -727,6 +727,21 @@ function checkVerifiedOwnerAnswer(
   return { source: null, scope, replaced: null, role: "owner_card" };
 }
 
+/**
+ * A chosen option is recorded only at the revision whose options were read: if the question was asked again since
+ * (its options may have changed), the answer is refused as stale instead of recording a text nobody saw.
+ */
+export function assertChosenAtSeenRevision(
+  seen: Pick<Decision, "revision">,
+  current: Pick<Decision, "revision">,
+  options: Pick<DecisionAnswerOptions, "chosen">,
+): void {
+  if (options.chosen !== undefined && current.revision !== seen.revision)
+    throw new DecisionError("DECISION_STALE_CARD", "The question changed while the answer was being recorded.", {
+      exitCode: 2,
+    });
+}
+
 export async function answerDecision(
   id: string,
   text: string,
@@ -750,12 +765,9 @@ export async function answerDecision(
   const result = decisionWrite((db) => {
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);
-    // The option is resolved again against the question this transaction answers: a re-ask changes the choices.
+    // An option is answered at the revision it was read at: a re-ask in between (another process) refuses it.
+    assertChosenAtSeenRevision(decision, current, options);
     const chosen = resolveChosenAnswer(current, text, options);
-    if (chosen && chosen.text !== text)
-      throw new DecisionError("DECISION_STALE_CARD", "The question changed while the answer was being recorded.", {
-        exitCode: 2,
-      });
     // Rechecked against the decision this transaction commits: its owner or scope may have changed since.
     const { source, scope, replaced, role } = checkDecisionAnswer(current, sourceMessage, options, text);
     const owner = options.verifiedOwner;

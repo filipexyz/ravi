@@ -112,11 +112,11 @@ export function buildSlackDecisionAnswerModal(
   question: string,
   options: { offerOrg: boolean; choice?: DecisionChoice | null } = { offerOrg: true },
 ): Record<string, unknown> {
-  const shown =
-    question.trim().length > QUESTION_MAX_LENGTH
-      ? `${question.trim().slice(0, QUESTION_MAX_LENGTH - 1)}…`
-      : question.trim();
   const choice = options.choice ?? null;
+  // With a choice, the stored text repeats the options: the heading is only the question (at most 280), and each
+  // option comes whole in its own block below, so nothing is cut.
+  const heading = choice ? choice.question.trim() : question.trim();
+  const shown = heading.length > QUESTION_MAX_LENGTH ? `${heading.slice(0, QUESTION_MAX_LENGTH - 1)}…` : heading;
   return {
     type: "modal",
     callback_id: SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
@@ -173,14 +173,13 @@ export function buildSlackDecisionAnswerModal(
 function choiceBlocks(choice: DecisionChoice): Record<string, unknown>[] {
   const riskNote = (risk: string) =>
     risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
+  // One block per option, never cut: label (75) + full text (500) + risk note fit one block's 3000 characters, and
+  // at most 6 options + the recommendation stay far under Slack's 100 blocks.
   const details = choice.options.map((option) => `• ${option.label}: ${option.fullText}${riskNote(option.risk)}`);
   if (choice.recommendation) details.push(`Recomendação: ${choice.recommendation.text}`);
   const needsConfirmation = choice.options.some(decisionOptionNeedsConfirmation);
   return [
-    {
-      type: "section",
-      text: { type: "plain_text", text: details.join("\n").slice(0, QUESTION_MAX_LENGTH), emoji: false },
-    },
+    ...details.map((text) => ({ type: "section", text: { type: "plain_text", text, emoji: false } })),
     {
       type: "input",
       block_id: SLACK_DECISION_ANSWER_CHOICE_BLOCK,

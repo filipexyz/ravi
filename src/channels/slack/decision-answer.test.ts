@@ -430,6 +430,32 @@ describe("the form of a question with options", () => {
     expect(text.label.text).toBe("Outra resposta");
   });
 
+  it("never cuts an option: six options of 500 characters, the last irreversible, each whole in its own block", () => {
+    const long = (n: number) => `${String(n).repeat(3)} ${"x".repeat(490)} fim${n}`.slice(0, 500);
+    const big: DecisionChoice = {
+      kind: "single",
+      question: "Q".repeat(280),
+      options: [1, 2, 3, 4, 5, 6].map((n) => ({
+        id: `o${n}`,
+        label: `Opção ${n} ${"l".repeat(60)}`.slice(0, 75),
+        fullText: long(n),
+        risk: n === 6 ? ("irreversible" as const) : ("none" as const),
+      })),
+      recommendation: { text: "R".repeat(280), optionId: null },
+    };
+    const blocks = buildSlackDecisionAnswerModal(FORM, "ignorado quando há escolha", { offerOrg: false, choice: big })
+      .blocks as Record<string, any>[];
+    const texts = blocks.filter((block) => block.type === "section").map((block) => String(block.text.text));
+    for (const text of texts) expect(text.length).toBeLessThanOrEqual(3000);
+    // The heading is only the question: the options are not shown twice.
+    expect(texts[0]).toBe("Q".repeat(280));
+    for (const option of big.options) {
+      expect(texts.filter((text) => text.includes(option.fullText))).toHaveLength(1);
+    }
+    expect(texts.some((text) => text.includes(`${big.options[5]!.fullText} (irreversível)`))).toBe(true);
+    expect(texts.some((text) => text.includes(`Recomendação: ${"R".repeat(280)}`))).toBe(true);
+  });
+
   it("without options the form is the one it always was", () => {
     const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false }).blocks as Record<string, any>[];
     expect(blocks.some((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)).toBe(false);

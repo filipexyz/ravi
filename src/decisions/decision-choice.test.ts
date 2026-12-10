@@ -17,7 +17,7 @@ import {
   type DecisionChoice,
 } from "./question.js";
 import { REAL_DECISION_ASKS_ANONYMIZED } from "./question-real-asks.fixture.js";
-import { askDecision, answerDecision, resolveDecisionOrigin } from "./service.js";
+import { askDecision, answerDecision, assertChosenAtSeenRevision, resolveDecisionOrigin } from "./service.js";
 import { getDecision } from "./store.js";
 import type { DecisionOrigin } from "./types.js";
 
@@ -238,6 +238,19 @@ describe("a stored choice", () => {
     expect(plain.decision.revision).toBe(revised.decision.revision + 1);
   });
 
+  it("a decision recorded as text gains its choice, once, as a new revision when asked again with one", async () => {
+    // A decision open from before this version has no stored choice; the same text asked again with its choice
+    // (e.g. the same `report --options`) is a new revision, so a form opened on the old revision answers stale.
+    const origin = await thread();
+    const legacy = await askWithChoice(origin, null);
+    expect(legacy.decision.choice).toBeNull();
+    const gained = await askWithChoice(origin, CHOICE);
+    expect(gained.decision.revision).toBe(legacy.decision.revision + 1);
+    expect(gained.decision.choice).toEqual(CHOICE);
+    const again = await askWithChoice(origin, CHOICE);
+    expect(again.decision.revision).toBe(gained.decision.revision);
+  });
+
   it("refuses a question text that is not the one its choice generates", async () => {
     const origin = await thread();
     await expect(askWithChoice(origin, CHOICE, "Faço o deploy?")).rejects.toMatchObject({
@@ -320,5 +333,16 @@ describe("answering by option", () => {
     await expect(
       runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen: "o1" })),
     ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
+  });
+});
+
+describe("an option answered at the revision it was read at", () => {
+  it("a re-ask between reading the options and recording the answer refuses it as stale", () => {
+    expect(() => assertChosenAtSeenRevision({ revision: 1 }, { revision: 2 }, { chosen: "hoje" })).toThrow(
+      expect.objectContaining({ code: "DECISION_STALE_CARD" }),
+    );
+    expect(() => assertChosenAtSeenRevision({ revision: 2 }, { revision: 2 }, { chosen: "hoje" })).not.toThrow();
+    // A free-text answer is not pinned to the options it did not use.
+    expect(() => assertChosenAtSeenRevision({ revision: 1 }, { revision: 2 }, {})).not.toThrow();
   });
 });
