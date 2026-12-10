@@ -376,7 +376,12 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     let persisted: boolean | null;
     try {
       persisted = deps.sessionNameTaken(name);
-    } catch {
+    } catch (readError) {
+      log.warn("Clone could not read whether the session was written", {
+        chatId: provisioned.chatId,
+        name,
+        error: readError,
+      });
       persisted = null;
     }
     if (persisted === false) {
