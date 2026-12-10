@@ -626,8 +626,8 @@ export async function rebindManagedRuntimeProcesses(
     );
   };
 
-  // Checked again right before the first stop: a pre-PM2 service that appeared since the first check (during the
-  // registry probe, say) refuses here, with nothing stopped yet.
+  // Checked again after the registry probe: a pre-PM2 service that appeared since the first check refuses here, with
+  // nothing stopped yet. Best effort: the PM2 reads of the removals below run after this check.
   if (rollbackPlan) {
     const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
     if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
@@ -779,7 +779,7 @@ export async function rebindManagedRuntimeProcesses(
     try {
       outcome = await (dependencies.rollBack ?? rollBackUpdate)({
         // The update stopped both processes before this rollback: its messages say so.
-        updateStopped: "os processos do Ravi",
+        updateStopped: "os processos anteriores do Ravi (daemon e runner)",
         stateDir,
         plan: rollbackPlan,
         manifest,

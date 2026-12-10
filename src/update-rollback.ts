@@ -266,9 +266,9 @@ export function legacyServiceRefusal(files: string[], alreadyStopped: string | n
     `${UPDATE_LEGACY_SERVICE}: existe um serviço do Ravi anterior ao PM2 (${files.join(", ")}). O \`ravi daemon ` +
     "start` da release anterior, que um rollback usa, para e apaga esse serviço. " +
     (alreadyStopped
-      ? `O update já tinha parado ${alreadyStopped} antes desta checagem; o rollback não continuou e nada mais foi ` +
-        "removido nem iniciado: o Ravi está parado. Remova esse serviço você mesmo e escale ao operador antes de " +
-        "iniciar qualquer coisa."
+      ? `O update já tinha removido ${alreadyStopped} antes desta checagem; os processos da nova versão podem estar ` +
+        "online. O rollback não continuou: não removeu nem iniciou nada. Veja o que roda com `ravi daemon status` e " +
+        "`pm2 jlist`, remova esse serviço você mesmo e escale ao operador antes de iniciar ou parar qualquer coisa."
       : "Nada foi parado. Remova esse serviço você mesmo (ou confirme que não está em uso e apague o arquivo) e " +
         "rode o comando de novo.")
   );
@@ -867,8 +867,11 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
       pidAlive: deps.pidAlive,
       env: deps.env,
       stabilityWindowMs: deps.stabilityWindowMs,
+      legacyServices: deps.legacyServices,
     });
   } catch (cause) {
+    // A pre-PM2 service found as the rollback begins is a refusal, recorded with its own code, not a failed rollback.
+    if (cause instanceof UpdateLegacyServiceError) throw cause;
     outcome = {
       ok: false,
       step: "unknown",
@@ -1139,6 +1142,8 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
   try {
     return await rollBackSteps();
   } catch (cause) {
+    // The typed refusal of `ravi update --rollback`, before any removal, goes to its supervisor as it is.
+    if (cause instanceof UpdateLegacyServiceError) throw cause;
     // Whatever escapes a step still ends as a recorded failure that names the step and the commands.
     let commands: string[];
     try {
@@ -1232,11 +1237,15 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
 
     // 1. Stop the target. Only a process that is gone cannot write after the restore.
     step = "stop";
-    // The previous release's `ravi daemon start` stops and deletes a pre-PM2 service: checked again right before the
-    // first removal, which does not happen while one is there (or cannot be checked).
+    // The previous release's `ravi daemon start` stops and deletes a pre-PM2 service: checked again as the rollback
+    // begins (best effort: the PM2 reads below run after this check), and nothing is removed while one is there.
     const legacy = (deps.legacyServices ?? legacyServiceFiles)();
-    if (legacy.length > 0)
-      return failed("stop", legacyServiceRefusal(legacy, deps.updateStopped ?? null), ["ravi daemon status"]);
+    if (legacy.length > 0) {
+      // `ravi update --rollback` (nothing stopped yet): the typed refusal, which its supervisor records with its code.
+      // An automatic rollback (the update already removed processes): a failure that says what the update did.
+      if (!deps.updateStopped) throw new UpdateLegacyServiceError(legacy);
+      return failed("stop", legacyServiceRefusal(legacy, deps.updateStopped), ["ravi daemon status", "pm2 jlist"]);
+    }
     log(
       manifest
         ? `stopping Ravi ${manifest.targetRelease} to restore the state Ravi ${plan.previousRelease} wrote`

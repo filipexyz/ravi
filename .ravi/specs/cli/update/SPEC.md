@@ -149,32 +149,38 @@ CLI that run installed.
   `/etc/systemd/system/ravi.service`). A path counts as absent only when the
   filesystem says so (ENOENT, ENOTDIR); one that cannot be inspected counts as
   present (fail closed). While one is present, an update that can roll back
-  MUST refuse before any stop, checked when the plan is made and again before
-  its stop; `ravi update --rollback` MUST refuse when the command plans (its
-  preview and its run), when its supervisor plans again, and after that
-  supervisor's registry probe; each refusal publishes the error code
-  `UPDATE_LEGACY_SERVICE` (the supervisor records it as its refusal, and the
-  command reports that code) with a message in Portuguese saying to remove that
-  service first. Known limit: these checks are best effort. Between the last
-  one and the first PM2 removal there are PM2 reads (with their timeout and
-  retry), a window of milliseconds to seconds that only a redesign closes; the
-  rollback checks once more at its first removal and stops there. When that
-  check stops an automatic rollback, after the update already stopped the
-  processes, its message says so and that Ravi is down; it never says that
-  nothing was stopped. (`update-rollback.test.ts`:
-  "finds a service file, says absent only when the filesystem says so, and
-  fails closed otherwise"; "refuses an update that can roll back, before any
-  stop, while a pre-PM2 service is present"; "checks the pre-PM2 service again
-  right before the first stop"; "refuses with UPDATE_LEGACY_SERVICE as its
-  code, in the plan and through the command"; "removes nothing while a pre-PM2
-  service is present at its first removal"; "records a pre-PM2 service as a
-  refusal the command reports with its code"; "publishes UPDATE_LEGACY_SERVICE
-  at every moment of the refusal: preview, run, and from the supervisor";
-  "records a pre-PM2 service found by the rollback's supervisor as its refusal,
-  with its code"; "records the refusal when the pre-PM2 service appears during
-  the supervisor's registry probe"; "says what the update had already stopped
-  when the service stops its automatic rollback"; "tells its automatic rollback
-  that the update already stopped the processes".)
+  MUST refuse with `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans and
+  again after its registry probe. `ravi update --rollback` MUST refuse with
+  `UPDATE_LEGACY_SERVICE`, nothing removed, when the command plans (its preview
+  and its run), when its supervisor plans again, after that supervisor's
+  registry probe, and as the rollback begins; the supervisor records it as its
+  refusal and the command reports that code. Each such message, in Portuguese,
+  says nothing was stopped and to remove that service first. An automatic
+  rollback that finds the service as it begins removes and starts nothing and
+  records `rollback-failed` (step `stop`), whose message says the update had
+  already removed the previous processes (daemon and runner), that the new
+  release's processes may be online, and to check `ravi daemon status` and
+  `pm2 jlist` and escalate; it never says that Ravi is down nor that nothing
+  was stopped. Known limit: these checks are best effort; the PM2 reads (up to
+  about 2 min with retry) run after the last check, and a service created in
+  that window is not seen. (`update-rollback.test.ts`: "finds a service file,
+  says absent only when the filesystem says so, and fails closed otherwise";
+  "refuses an update that can roll back, before any stop, while a pre-PM2
+  service is present"; "checks the pre-PM2 service again after the registry
+  probe, with nothing removed"; "refuses with UPDATE_LEGACY_SERVICE as its
+  code, in the plan and through the command"; "refuses before any stop while a
+  pre-PM2 service is present"; "records a pre-PM2 service as a refusal the
+  command reports with its code"; "publishes UPDATE_LEGACY_SERVICE at every
+  moment of the refusal: preview, run, and from the supervisor"; "records a
+  pre-PM2 service found by the rollback's supervisor as its refusal, with its
+  code"; "records the refusal when the pre-PM2 service appears during the
+  supervisor's registry probe"; "records the typed refusal when the service
+  appears as the rollback itself begins, after every earlier check"; "refuses
+  with the typed refusal, removing nothing, when `ravi update --rollback` finds
+  the service as its rollback begins"; "says what the update removed, and that
+  the new release may be online, when the service stops its automatic
+  rollback"; "tells its automatic rollback that the update already stopped the
+  processes".)
 - The supervisor starts in the package directory of the release the CLI
   installed, which a global install replaces (on Linux it is then deleted, and
   every command spawned from it fails). Its entry (`runUpdateSupervisorEntry`)

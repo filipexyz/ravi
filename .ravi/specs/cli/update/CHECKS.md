@@ -180,24 +180,31 @@
   read tried once more); a pre-PM2 service found on disk, absent only when the
   filesystem says so and present when its path cannot be inspected ("finds a
   service file, says absent only when the filesystem says so, and fails closed
-  otherwise"); an update that can roll back and `ravi update --rollback`
-  refused before any stop while one is present, checked again right before the
-  first stop or removal, with the code `UPDATE_LEGACY_SERVICE` in the plan,
-  through the command and recorded as the supervisor's refusal ("refuses an
-  update that can roll back, before any stop, while a pre-PM2 service is
-  present", "checks the pre-PM2 service again right before the first stop",
-  "refuses before any stop while a pre-PM2 service is present", "refuses with
+  otherwise"); an update that can roll back refused with
+  `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans and again after its
+  registry probe ("refuses an update that can roll back, before any stop,
+  while a pre-PM2 service is present", "checks the pre-PM2 service again after
+  the registry probe, with nothing removed"); `ravi update --rollback` refused
+  with that code, nothing removed, in the command's plan, through the command,
+  by its supervisor's plan, after the supervisor's registry probe and as the
+  rollback begins, recorded as the supervisor's refusal ("refuses before any
+  stop while a pre-PM2 service is present", "refuses with
   UPDATE_LEGACY_SERVICE as its code, in the plan and through the command",
-  "removes nothing while a pre-PM2 service is present at its first removal",
   "records a pre-PM2 service as a refusal the command reports with its code",
   "publishes UPDATE_LEGACY_SERVICE at every moment of the refusal: preview,
   run, and from the supervisor", "records a pre-PM2 service found by the
   rollback's supervisor as its refusal, with its code", "records the refusal
-  when the pre-PM2 service appears during the supervisor's registry probe");
-  the message of a refusal that stops an automatic rollback after the update's
-  stops saying so ("says what the update had already stopped when the service
+  when the pre-PM2 service appears during the supervisor's registry probe",
+  "records the typed refusal when the service appears as the rollback itself
+  begins, after every earlier check", "refuses with the typed refusal,
+  removing nothing, when `ravi update --rollback` finds the service as its
+  rollback begins"); an automatic rollback stopped by the service, which
+  removes nothing and says the update had removed the previous processes and
+  the new release's may be online, never that Ravi is down ("says what the
+  update removed, and that the new release may be online, when the service
   stops its automatic rollback", "tells its automatic rollback that the update
-  already stopped the processes");
+  already stopped the processes"); these checks are best effort: the PM2 reads
+  (up to about 2 min with retry) run after the last check;
   the supervisor's entry leaving the package directory before it runs, only
   for a supervisor request, the CLI entry running the supervisor only through
   it ("update supervisor working directory"); and the state directory kept:

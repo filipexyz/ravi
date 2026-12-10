@@ -793,25 +793,41 @@ describe("update rollback", () => {
     expect(outcome.commands).toEqual(["ravi daemon start", "ravi channels start", "ravi daemon status"]);
   });
 
-  it("removes nothing while a pre-PM2 service is present at its first removal", async () => {
+  it("refuses with the typed refusal, removing nothing, when `ravi update --rollback` finds the service as its rollback begins", async () => {
     const { deps, calls } = rollbackFixture();
-    const outcome = await rollBackUpdate({ ...deps, legacyServices: () => ["/etc/systemd/system/ravi.service"] });
-    expect(outcome).toMatchObject({ ok: false, step: "stop" });
-    if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.message).toContain("UPDATE_LEGACY_SERVICE");
+    const refusal = await rollBackUpdate({ ...deps, legacyServices: () => ["/etc/systemd/system/ravi.service"] }).then(
+      () => null,
+      (error: Error & { code?: string }) => error,
+    );
+    expect(refusal).toBeInstanceOf(UpdateLegacyServiceError);
+    expect(refusal?.code).toBe("UPDATE_LEGACY_SERVICE");
+    expect(refusal?.message).toContain("Nada foi parado");
     expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
   });
 
-  it("says what the update had already stopped when the service stops its automatic rollback", async () => {
-    const { deps } = rollbackFixture();
-    const legacy = () => ["/etc/systemd/system/ravi.service"];
-    const afterStops = await rollBackUpdate({ ...deps, legacyServices: legacy, updateStopped: "os processos do Ravi" });
-    if (afterStops.ok) throw new Error("unreachable");
-    expect(afterStops.message).toContain("O update já tinha parado os processos do Ravi antes desta checagem");
-    expect(afterStops.message).not.toContain("Nada foi parado");
-    const before = await rollBackUpdate({ ...deps, legacyServices: legacy });
-    if (before.ok) throw new Error("unreachable");
-    expect(before.message).toContain("Nada foi parado");
+  it("says what the update removed, and that the new release may be online, when the service stops its automatic rollback", async () => {
+    // A late failure: the update removed its predecessors and started the target, whose processes PM2 still lists
+    // online when the check stops the automatic rollback.
+    const { deps, calls } = rollbackFixture();
+    const online = deps.getProcesses().filter((process) => process.status === "online");
+    expect(online.length).toBeGreaterThan(0);
+    const outcome = await rollBackUpdate({
+      ...deps,
+      legacyServices: () => ["/etc/systemd/system/ravi.service"],
+      updateStopped: "os processos anteriores do Ravi (daemon e runner)",
+    });
+    expect(outcome).toMatchObject({ ok: false, step: "stop" });
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.message).toContain(
+      "O update já tinha removido os processos anteriores do Ravi (daemon e runner) antes desta checagem",
+    );
+    expect(outcome.message).toContain("os processos da nova versão podem estar online");
+    expect(outcome.message).not.toContain("está parado");
+    expect(outcome.message).not.toContain("Nada foi parado");
+    expect(outcome.commands).toEqual(["ravi daemon status", "pm2 jlist"]);
+    // Nothing was removed: what runs keeps running, as the message says it may.
+    expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
+    expect(deps.getProcesses().filter((process) => process.status === "online")).toEqual(online);
   });
 
   it("hands over the commands that finish a restore that stopped, then the previous release", async () => {
@@ -1045,7 +1061,7 @@ describe("update supervisor with a rollback plan", () => {
     }
   });
 
-  it("checks the pre-PM2 service again right before the first stop", async () => {
+  it("checks the pre-PM2 service again after the registry probe, with nothing removed", async () => {
     // Absent at the first check, present by the time the stop comes (it appeared during the registry probe).
     const fixture = supervisorFixture({ targetNeverReady: false });
     let checks = 0;
@@ -1082,7 +1098,7 @@ describe("update supervisor with a rollback plan", () => {
         },
       }),
     ).toBe(false);
-    expect(told).toBe("os processos do Ravi");
+    expect(told).toBe("os processos anteriores do Ravi (daemon e runner)");
   });
 
   it("records a converged update and keeps its snapshot", async () => {
@@ -2050,6 +2066,39 @@ describe("ravi update --rollback", () => {
     }
     expect(rolledBack).toEqual([]);
     expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_LEGACY_SERVICE");
+  });
+
+  it("records the typed refusal when the service appears as the rollback itself begins, after every earlier check", async () => {
+    // The command's plan, the supervisor's plan and the check after the registry probe pass; the service appears as
+    // the rollback begins. The rollback refuses before any removal, and the supervisor records the refusal (no
+    // rollback-failed result): the command then publishes UPDATE_LEGACY_SERVICE.
+    const { stateDir, processes, manifest } = operatorRollbackFixture();
+    let checks = 0;
+    const runs: string[] = [];
+    const recorded: unknown[] = [];
+    const refused = await superviseOperatorRollback({
+      legacyServices: () => (++checks >= 3 ? ["/etc/systemd/system/ravi.service"] : []),
+      stateDir,
+      snapshotId: manifest!.id,
+      getProcesses: () => processes,
+      run: async (command, args) => {
+        runs.push([command, ...args].join(" "));
+        return { success: true, output: "" };
+      },
+      bunPath: "/usr/local/bin/bun",
+      pidAlive: () => false,
+      releaseAvailable: async () => ({ ok: true as const }),
+      recordResult: (_stateDir, result) => {
+        recorded.push(result);
+      },
+    }).then(
+      () => null,
+      (error: Error & { code?: string }) => error,
+    );
+    expect(checks).toBe(3);
+    expect(refused?.code).toBe("UPDATE_LEGACY_SERVICE");
+    expect(runs.filter((command) => command.startsWith("pm2 delete"))).toEqual([]);
+    expect(recorded).toEqual([]);
   });
 
   it("holds the update lock for the rollback: refused while another supervisor holds it, free after", async () => {

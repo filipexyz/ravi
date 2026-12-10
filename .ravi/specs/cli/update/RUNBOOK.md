@@ -102,10 +102,12 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   start`, which a rollback runs, stops and deletes it, so an update that can
   roll back and `ravi update --rollback` refuse before anything stops. Remove
   that service yourself (or confirm it is unused and delete the file), then run
-  the command again. The check is best effort: a service created while the
-  command runs can slip in between the last check and the first stop. If the
-  message says the update had already stopped the processes, Ravi is down:
-  remove the service and escalate before starting anything.
+  the command again. The check is best effort: the PM2 reads (up to about 2 min
+  with retry) run after the last check, so a service created in that window is
+  not seen. If the message says the update had already removed the previous
+  processes, the new release's processes may be online: see what runs with
+  `ravi daemon status` and `pm2 jlist`, remove the service yourself, and
+  escalate to the operator before starting or stopping anything.
 - "Unable to read the managed PM2 processes (<reason>)": the supervisor read PM2
   twice, 30 s each, and failed. The reason says whether `pm2 jlist` did not
   answer, printed more than 64 MiB, or exited with an error (its last line). Run
