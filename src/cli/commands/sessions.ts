@@ -70,11 +70,7 @@ import { ensureSessionCloneProvisioners } from "../../channels/session-clone-pro
 import { SESSION_CLONE_SEED_BUDGET_MS, SESSION_CLONE_SEED_RETRY_DELAYS_MS } from "../../sessions/clone-seed-retry.js";
 import { nats } from "../../nats.js";
 import { SESSION_MODEL_CHANGED_TOPIC, type SessionModelChangedEvent } from "../../session-control.js";
-import {
-  isSessionPromptPublishTimeoutError,
-  type PublishSessionPromptOptions,
-  publishSessionPrompt,
-} from "../../omni/session-stream.js";
+import { type PublishSessionPromptOptions, publishSessionPrompt } from "../../omni/session-stream.js";
 import {
   isPromptPublishTimeout,
   THREAD_SEND_BUDGET_MS,
@@ -2674,7 +2670,7 @@ export function sessionCloneSeedPublisher(
         return;
       } catch (error) {
         const wait = SESSION_CLONE_SEED_RETRY_DELAYS_MS[attempt];
-        if (!isSessionPromptPublishTimeoutError(error) || wait === undefined || now() + wait >= deadlineAt) throw error;
+        if (!isPromptPublishTimeout(error) || wait === undefined || now() + wait >= deadlineAt) throw error;
         await delay(wait);
       }
     }
