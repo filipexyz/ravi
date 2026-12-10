@@ -77,9 +77,8 @@ with their ids and the `ravi triggers set <id> replySession <channel-session>`
 way out), an open question (`THREAD_DECISIONS_PENDING`), a pending return
 (`THREAD_PARENT_RETURN_PENDING`), or the code of any other refusal.
 
-A slash command can be typed inside a thread, but its payload carries no thread
-(no `thread_ts`). The commands act on the session of the DM or channel they are
-typed in, wherever in it, and name a thread by
+The commands act on the session of the DM or channel they are typed in, and name
+a thread by
 argument (`status <thread>`, `close <thread>`, `stop <thread>`). Closing and
 stopping a thread are these typed commands and nothing else: the card of a thread
 carries no Fechar or Parar button, and the "..." menu of a message carries no close

@@ -171,15 +171,15 @@ describe("the help", () => {
     expect(text).toContain("`/ravi stop <thread>`");
   });
 
-  it("never says Slack refuses a command typed inside a thread, and says what happens instead", () => {
+  it("claims nothing about what Slack accepts in a thread, and only tells to name the thread", () => {
     const { text } = slackCommandHelpMessage("/ravi");
 
     expect(text).not.toMatch(/does not accept|não aceita/i);
-    expect(text).toContain("typed inside a thread still acts on the session of the channel or the DM");
-    expect(text).toContain("name the thread");
+    expect(text).not.toMatch(/payload|thread_ts/i);
+    expect(text).toContain("name the thread when you mean one");
   });
 
-  it("reads a command typed inside a thread as the channel's: its payload thread is not a target", () => {
+  it("reads the channel of the command as its target, whatever thread field a payload carries", () => {
     const read = readSlackCommandPayload({
       team_id: "T0B9FP1H2JE",
       channel_id: "C0CPJ45QEHZ",
@@ -343,6 +343,7 @@ describe("the false platform limit is not written anywhere in the product", () =
       const text = readFileSync(join(import.meta.dir, "../../../", file), "utf8");
       expect(text).not.toMatch(/Slack does not (accept|run|let)[^.]*(inside|within) a thread/i);
       expect(text).not.toMatch(/Slack não aceita comandos dentro de uma thread/i);
+      expect(text).not.toMatch(/payload carries no thread|payload has no thread|no `thread_ts`/i);
     }
   });
 });

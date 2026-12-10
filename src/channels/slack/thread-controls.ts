@@ -96,7 +96,7 @@ export function retiredControlAnswer(action: SlackRetiredControlTap["action"]): 
   const stop = `\`${SLACK_CLICK_COMMAND_NAME} stop <thread>\``;
   const status = `\`${SLACK_CLICK_COMMAND_NAME} status <thread>\``;
   const which = action === "close" ? close : action === "stop" ? stop : `${close} ou ${stop}`;
-  return `Os botões Fechar e Parar saíram. Digite o comando no canal, na DM ou dentro da thread: ele age na sessão do canal ou da DM, então nomeie a thread. Use ${which}; ${status} mostra o estado. Nada foi feito agora.`;
+  return `Os botões Fechar e Parar saíram. Use ${which}, indicando a thread pelo nome; ${status} mostra o estado. Nada foi feito agora.`;
 }
 
 export interface SlackThreadControlsDeps {
