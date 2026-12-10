@@ -123,10 +123,14 @@ answered at once and privately.
   turn: a command of the agent is named by its envelope (or, lacking one, its
   `trigger_id`; with neither it does not run), so a repeat after the in-memory
   window or a restart meets the same ingress key as the first. A repeat MUST be
-  recognised by that receipt BEFORE the agent's registry is read, anything is traced
-  or the person is answered: a registry that changed since the first run MUST NOT turn
-  a command that already opened its turn into a refusal, and the trace of the command
-  MUST be written once, by the intake that accepted it, never by a repeat.
+  recognised by that receipt BEFORE anything else of business: before the
+  conversation is checked (a Slack that cannot say whether the app is still there, or
+  says it left, MUST NOT turn the answer to a command that already opened its turn into
+  "it was not sent"), before the agent's registry is read, before anything is traced or
+  answered. An accepted repeat is silent. The trace of the command MUST follow the
+  durable acceptance (the receipt), not the first publication, and MUST be written once:
+  a turn whose publication failed and was retried by the reconciler has its trace, and
+  a repeat adds none.
 - Socket Mode has no request signature: the event arrives on a WebSocket
   authenticated by the app token. The runner MUST instead verify, after the ack,
   that the command's `team_id` is the workspace of this instance's own bot
@@ -181,8 +185,11 @@ answered at once and privately.
   not) MUST be the stored one, not a guess from the shape of its id. A refusal MUST
   say one neutral sentence on the response URL and leave no chat record, review
   request, message, session or receipt of its own.
-- The agent that answers is the route's, the way a message resolves it. The command
-  MUST be prepared ONCE, after the person is admitted and before the session is
+- The agent that answers is the route's, the way a message resolves it, and a thread
+  opened with `create-thread --agent` runs as that agent, not as the route's: the
+  command MUST be prepared from the agent that will actually answer, resolved without
+  committing the session, and MUST NOT be sent to any other (fail closed: no turn).
+  The command MUST be prepared ONCE, after the person is admitted and before the session is
   committed or anything of the conversation is stored (no message, receipt, session,
   subscription or event): a name that is not a command of that agent, a disabled one
   and an ambiguous one MUST open no turn and MUST be said, privately, to the person.

@@ -35,8 +35,10 @@ import {
   type InboundRaviCommandExpansion,
   prepareInboundRaviCommand,
   traceInboundRaviCommand,
+  traceInboundRaviCommandOnce,
 } from "../../commands/inbound.js";
 import { isExplicitSessionAttach } from "../../router/route-sticky-attach.js";
+import { chosenThreadChildAgentId } from "../../threads/child-agent.js";
 import { evaluateOwnerDmGuard } from "../owner-dm-guard.js";
 import { pendingReviewEvents } from "../pending-review-event.js";
 import { resolveSubscriptionPrecedence } from "../subscription-precedence.js";
@@ -1247,13 +1249,20 @@ export class SlackSocketModeService {
       return "ignored";
     }
 
-    // Only a conversation Ravi already knows: one the bot is in, because a message there reached it. A slash command
-    // is typed in any conversation its person can see, which includes a private channel the bot was never added to
-    // and a DM between two other people. The kind of conversation is the stored one, not a guess from its id.
     const instanceId = resolveSlackInstanceAliases(
       this.getRouterConfig(),
       this.options.instanceId ?? this.options.accountId,
     ).canonical;
+    const receiptKey = slackIngressIdempotencyKey(instanceId, command.channelId, slashMessageTs(envelopeKey));
+    // The command was taken before (this runner forgot it, or another one has it): it is recognised by its receipt
+    // before ANY answer of business is given, the refusals of the conversation included. It is not looked up, traced
+    // or answered a second time: a registry that changed, or a Slack that cannot say whether the app is still here,
+    // cannot turn the answer to a command that already opened its turn into "it was not sent".
+    if (dbGetChannelBackendIngressReceipt(instanceId, receiptKey)) return "duplicate";
+
+    // Only a conversation Ravi already knows: one the bot is in, because a message there reached it. A slash command
+    // is typed in any conversation its person can see, which includes a private channel the bot was never added to
+    // and a DM between two other people. The kind of conversation is the stored one, not a guess from its id.
     const knownChat = dbFindChat({ channel: "slack", instanceId, platformChatId: command.channelId });
     if (!knownChat) {
       log.info("Slack slash command refused: Ravi does not know this conversation", {
@@ -1278,28 +1287,12 @@ export class SlackSocketModeService {
     const message = this.normalizeSlashCommandAsMessage(command, agentCommand, envelope, envelopeKey, receivedAt, {
       isDirectMessage: knownChat.chatType === "dm",
     });
-    // The command was taken before (this runner forgot it, or another one has it): it is not looked up, traced or
-    // answered a second time, and a registry that changed since cannot turn the first answer into a refusal.
-    if (
-      dbGetChannelBackendIngressReceipt(
-        instanceId,
-        slackIngressIdempotencyKey(instanceId, command.channelId, message.ts),
-      )
-    ) {
-      return "duplicate";
-    }
-
     try {
       await this.routeMessage(message, invocation);
     } catch (error) {
       // The command was acked and an empty ack shows nothing: say what became of it. What was durably accepted
       // is going to run, and telling the person to send it again would make it run twice.
-      const accepted = Boolean(
-        dbGetChannelBackendIngressReceipt(
-          instanceId,
-          slackIngressIdempotencyKey(instanceId, command.channelId, message.ts),
-        ),
-      );
+      const accepted = Boolean(dbGetChannelBackendIngressReceipt(instanceId, receiptKey));
       log.warn("Slack slash command could not be delivered to the agent", {
         accountId: this.options.accountId,
         accepted,
@@ -1344,7 +1337,7 @@ export class SlackSocketModeService {
       text: slackAgentCommandText(invocation),
       files: [],
       // Not a Slack message: no `ts` names it. The same command typed again has the same envelope, and so the same id.
-      ts: `slash.${slackBackendDigest([envelopeKey]).slice(0, 16)}`,
+      ts: slashMessageTs(envelopeKey),
       thread: {},
       ...(envelope.envelope_id ? { envelopeId: envelope.envelope_id } : {}),
       eventTimeMs: receivedAt,
@@ -2659,7 +2652,13 @@ export class SlackSocketModeService {
     // It reads what the person wrote (not the text with mentions rewritten for reading), and never a bot's or an
     // agent's words. In Slack a `#word` that cannot be a command name is just text.
     const commandRawText = leadingPrefix ? leadingPrefix.body : message.text;
-    const commandAgent = routerConfig.agents[matched.agentId];
+    // The agent that will answer, as committing the route would choose it: a thread opened with `create-thread
+    // --agent` runs as that agent, not as the route's. Read without committing anything.
+    const chosenChildAgentId = routeThreadId
+      ? chosenThreadChildAgentId(previewCommittedSessionKey(matched, { threadId: routeThreadId }))
+      : null;
+    const commandAgentId = chosenChildAgentId ?? matched.agentId;
+    const commandAgent = routerConfig.agents[commandAgentId];
     const commandExpansion: InboundRaviCommandExpansion =
       commandAgent && message.senderKind === "user" && cloudChatActor.actorType !== "agent"
         ? prepareInboundRaviCommand({ rawText: commandRawText, agent: commandAgent, invalidName: "text" })
@@ -2900,6 +2899,22 @@ export class SlackSocketModeService {
       ...actorIdentity,
     };
 
+    // Fail closed: a command prepared from one agent is never sent to another. The agent committing the route chose
+    // is the one it was prepared from, unless something changed in between; then nothing is sent.
+    if (
+      commandExpansion.status === "ready" &&
+      commandExpansion.content !== undefined &&
+      resolved.agent.id !== commandAgentId
+    ) {
+      log.warn("Slack command not sent: the agent that answers is not the one it was prepared from", {
+        channelId: message.channelId,
+        preparedAgentId: commandAgentId,
+        agentId: resolved.agent.id,
+      });
+      if (invocation) await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
+      return;
+    }
+
     const commandInput = {
       rawText: commandRawText,
       sessionName,
@@ -2967,8 +2982,11 @@ export class SlackSocketModeService {
         publishPrompt: this.publishPrompt,
       },
     );
-    // The trace of the command is the turn's: written once, by the intake that accepted it, never by a repeat.
-    if (ingress.disposition === "accepted") traceInboundRaviCommand(commandInput, commandExpansion);
+    // The trace of the command follows the durable acceptance (its receipt), not the first publication: a turn whose
+    // publication failed and is retried later by the reconciler is traced as well, and a repeat adds nothing.
+    if (dbGetChannelBackendIngressReceipt(instanceId, backendIdentity.idempotencyKey)) {
+      traceInboundRaviCommandOnce(commandInput, commandExpansion);
+    }
     if (ingress.disposition === "rejected") {
       const code = `slack_channel_backend_${ingress.error?.code.toLowerCase() ?? "rejected"}`;
       if (ingress.error && TERMINAL_INGRESS_CODES.has(ingress.error.code)) {
@@ -3877,6 +3895,11 @@ function slackBackendContent(message: SlackNormalizedMessage, files: readonly Pr
 /** The key the ingress of a Slack message is accepted under: what names a repeat of it. */
 function slackIngressIdempotencyKey(instanceId: string, channelId: string, ts: string): string {
   return `slack_ingress_${slackBackendDigest([instanceId, channelId, ts])}`;
+}
+
+/** What names a slash command where a Slack message would have its `ts`: derived from the envelope, so a repeat has it too. */
+function slashMessageTs(envelopeKey: string): string {
+  return `slash.${slackBackendDigest([envelopeKey]).slice(0, 16)}`;
 }
 
 function slackBackendDigest(parts: readonly string[]): string {

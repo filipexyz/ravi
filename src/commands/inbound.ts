@@ -21,6 +21,7 @@ import type {
   RuntimeLaunchPrompt,
 } from "../runtime/message-types.js";
 import { nats } from "../nats.js";
+import { getDb } from "../router/router-db.js";
 import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 import { expandRaviCommandPrompt, RaviCommandError } from "./index.js";
@@ -117,6 +118,26 @@ export function traceInboundRaviCommand(input: InboundRaviCommandInput, expansio
     messageId: input.context.messageId,
     payloadJson: commandMetadata,
   });
+}
+
+/**
+ * `traceInboundRaviCommand`, once for a message: a second call for the same message of the same session writes
+ * nothing. The channel calls it for every attempt that found the turn durably accepted (the first, a repeat, a
+ * retried publication), and the trace is the first one's.
+ */
+export function traceInboundRaviCommandOnce(
+  input: InboundRaviCommandInput,
+  expansion: InboundRaviCommandExpansion,
+): void {
+  const messageId = input.context.messageId;
+  if (messageId) {
+    const eventType = expansion.status === "failed" ? "command.failed" : "command.invoked";
+    const seen = getDb()
+      .prepare("SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ? AND message_id = ? LIMIT 1")
+      .get(input.sessionKey, eventType, messageId);
+    if (seen) return;
+  }
+  traceInboundRaviCommand(input, expansion);
 }
 
 /** Prepare and trace in one step, for a channel that has already resolved its session (WhatsApp). */

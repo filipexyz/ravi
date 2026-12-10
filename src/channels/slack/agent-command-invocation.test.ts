@@ -19,12 +19,18 @@ import {
   listAccountPendingContacts,
 } from "../../contacts.js";
 import { nats } from "../../nats.js";
-import { getSessionByName } from "../../router/index.js";
+import { getOrCreateSession, getSessionByName } from "../../router/index.js";
 import { dbUpsertChat, getDb } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import type { RouterConfig } from "../../router/types.js";
 import { buildRuntimeRequestContext } from "../../runtime/runtime-request-context.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import {
+  claimSlackThreadCreation,
+  completeSlackThreadCreation,
+  createSlackThreadLifecycle,
+  markSlackThreadRootDelivered,
+} from "./thread-lifecycle-store.js";
 import { SLACK_COMMAND_MAX_TEXT_LENGTH } from "./slash-commands.js";
 import { SlackSocketModeService, type SlackSocketModeServiceOptions } from "./socket-mode.js";
 import type { SlackNormalizedMessage, SlackSocketEnvelope } from "./types.js";
@@ -216,7 +222,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   function messageEnvelope(
     id: string,
     text: string,
-    input: { channel?: string; channelType?: string; user?: string; ts?: string } = {},
+    input: { channel?: string; channelType?: string; user?: string; ts?: string; threadTs?: string } = {},
   ): SlackSocketEnvelope {
     return {
       envelope_id: id,
@@ -225,6 +231,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         event_id: `Ev-${id}`,
         event_time: 1_713_000_000,
         event: {
+          ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
           type: "message",
           channel: input.channel ?? "C1",
           channel_type: input.channelType ?? "channel",
@@ -682,6 +689,63 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(sentToPerson()).toEqual([]);
   });
 
+  it("recognises a command already accepted before it asks Slack anything, even if Slack now says the app left", async () => {
+    await slash(service(), "env-replay", "resumo a");
+    expect(published).toHaveLength(1);
+    posts.length = 0;
+
+    // After a restart, with Slack failing, saying nothing, or saying the app is no longer there.
+    const answers: Array<() => Promise<unknown>> = [
+      async () => {
+        throw new Error("timed out");
+      },
+      async () => ({ ok: true, channel: { is_member: false } }),
+    ];
+    for (const answer of answers) {
+      conversationInfo = answer;
+      const { result } = await slash(service(), "env-replay", "resumo a");
+      expect(result).toBe("duplicate");
+    }
+    expect(published).toHaveLength(1);
+    expect(sentToPerson()).toEqual([]);
+    expect(traceEvents("command.invoked")).toHaveLength(1);
+  });
+
+  it("answers a thread as the agent the thread was opened with, and never sends one agent's command to another", async () => {
+    const runner = service();
+    await runner.handleEnvelope(messageEnvelope("env-parent", "oi", { ts: "1713000000.000650" }));
+    const parentName = published[0]!.sessionName;
+    const parent = getSessionByName(parentName)!;
+    const threadTs = "1713000000.000700";
+    const threadKey = `${parent.sessionKey}:thread:${threadTs}`;
+    const lifecycle = createSlackThreadLifecycle({
+      parentSessionKey: parent.sessionKey,
+      parentSessionName: parentName,
+      accountId: ACCOUNT,
+      instanceId: ACCOUNT,
+      platformChatId: "C1",
+      initialPrompt: "review",
+      childAgentId: "beta",
+    });
+    markSlackThreadRootDelivered({ requestId: lifecycle.requestId, providerThreadId: threadTs });
+    const claim = claimSlackThreadCreation({ requestId: lifecycle.requestId });
+    completeSlackThreadCreation({
+      requestId: lifecycle.requestId,
+      claimId: claim!.creationClaimId!,
+      childSessionKey: threadKey,
+      childSessionName: `${parentName}-beta-child`,
+      threadCanonicalChatId: "chat_thread_beta",
+    });
+    getOrCreateSession(threadKey, "beta", betaCwd, { name: `${parentName}-beta-child` });
+
+    await runner.handleEnvelope(messageEnvelope("env-child", "#ambos pergunta", { ts: "1713000000.000710", threadTs }));
+    const turn = published.at(-1)!;
+    // The route is alpha's; the thread runs as beta: beta's command, in beta's session, and never alpha's template.
+    expect(String(turn.payload.prompt)).toContain("BETA responde: pergunta");
+    expect(published.map((p) => String(p.payload.prompt)).join("\n")).not.toContain("ALPHA responde");
+    expect(turn.sessionName).toBe(`${parentName}-beta-child`);
+  });
+
   it("writes the trace of a command once, by the intake that accepted it", async () => {
     // Two runners over one base, both past the receipt check before either accepted: only one is accepted.
     const first = service();
@@ -847,6 +911,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       // The receipt is durable and the publication is pending: the reconciler will publish it, once.
       expect(count("channel_backend_ingress_receipts")).toBe(1);
       expect(published).toEqual([]);
+      // And the command is traced from the durable acceptance, not from the publication that failed.
+      expect(traceEvents("command.invoked")).toHaveLength(1);
       expect(sentToPerson()).toHaveLength(1);
       expect(sentToPerson()[0]).toContain("não envie de novo");
       expect(sentToPerson()[0]).not.toContain("Tente de novo");
@@ -862,6 +928,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       await slash(service(), "env-pending", "resumo a");
       expect(published).toHaveLength(1);
       expect(count("channel_backend_ingress_receipts")).toBe(1);
+      // One trace for the command, whether published at once, republished by the reconciler or repeated.
+      expect(traceEvents("command.invoked")).toHaveLength(1);
     });
   });
 });
