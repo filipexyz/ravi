@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { getOrCreateSession } from "../../router/sessions.js";
+import { getOrCreateSession, getSessionByName } from "../../router/sessions.js";
+import { buildSessionRecap } from "../../sessions/recap.js";
+import { runSessionClone, SessionCloneError } from "../../sessions/clone.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../context.js";
 import { SessionCommands, sessionCloneSummaryLines } from "./sessions.js";
@@ -77,5 +79,59 @@ describe("ravi sessions clone --execute output", () => {
       "Cloned main → ravi-music (chat C0CS87TG708)",
       "  context: 20 messages, secrets masked",
     ]);
+  });
+});
+
+describe("runSessionClone on the real session store", () => {
+  it("does not send the origin's recap to another session that took the clone's name meanwhile", async () => {
+    const origin = getOrCreateSession("agent:main:main", "main", "/tmp/main", { name: "main" });
+    const from = { ...origin, lastChannel: "testchat", lastTo: "room-1", lastAccountId: "acct" };
+    const seeds: string[] = [];
+    let caught: unknown;
+    try {
+      await runSessionClone(
+        { origin: from, name: "x", messages: 20, inviteActorIds: [], execute: true },
+        {
+          loadRecap: () =>
+            buildSessionRecap({
+              session: from,
+              tailLimit: 40,
+              history: {
+                available: true,
+                source: "chat-db",
+                totalMessages: 1,
+                messages: [{ role: "user", text: "SEGREDO-DA-ORIGEM", time: "10:00" }],
+              },
+            }),
+          sessionNameTaken: (name) => getSessionByName(name) !== null,
+          createSession: ({ sessionKey, agentId, agentCwd, name }) =>
+            getOrCreateSession(sessionKey, agentId, agentCwd, { name }),
+          publishSeed: async (input) => {
+            seeds.push(`${input.sessionName}|${input.prompt}`);
+          },
+          provisioner: () => ({
+            channel: "testchat",
+            provision: async () => {
+              // Someone else takes the name while the chat is provisioned.
+              getOrCreateSession("agent:other:elsewhere", "other", "/tmp/other", { name: "x" });
+              return {
+                chatId: "room-2",
+                sessionKey: "agent:main:testchat:group:room-2",
+                source: { channel: "testchat", accountId: "acct", chatId: "room-2" },
+                invited: 0,
+                inviteFailed: false,
+              };
+            },
+          }),
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SessionCloneError);
+    expect((caught as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
+    expect((caught as SessionCloneError).chatId).toBe("room-2");
+    expect(seeds).toEqual([]);
+    expect(getSessionByName("x")?.sessionKey).toBe("agent:other:elsewhere");
   });
 });
