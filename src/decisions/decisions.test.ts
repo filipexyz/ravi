@@ -190,7 +190,7 @@ describe("generic decisions and managed threads", () => {
     expect(decision.askedBy).toBe(getSession(origin.sessionKey!)!.name!);
     const parent = { context: caller("decision-parent").context };
     const answered = await runWithContext(parent, () => answerDecision(decision.id, "Recorded outcome"));
-    expect(answered.answeredBy).toBe("decision-parent");
+    expect(answered.answeredBy).toBe("decision-parent [answerer:parent]");
     const payload = JSON.parse(
       (
         getDb()
@@ -261,7 +261,7 @@ describe("generic decisions and managed threads", () => {
     expect(getDecision(decision.id)!.askedBy).toBeNull();
   });
 
-  it("requires modify as well as read access for a non-parent session", async () => {
+  it("a non-parent session never answers: read hides nothing, and modify on the thread is not authority over its questions", async () => {
     const origin = await thread();
     const sibling = await thread("2");
     const { decision } = await askDecision(origin, { key: "k", ask: "Question" });
@@ -272,9 +272,11 @@ describe("generic decisions and managed threads", () => {
       code: "DECISION_NOT_FOUND",
     });
     allowed.context!.capabilities.push({ permission: "modify", objectType: "session", objectId: origin.sessionKey! });
-    expect(
-      (await runWithContext(allowed, () => answerDecision(decision.id, "Explicit authorized outcome"))).status,
-    ).toBe("answered");
+    // Before 05/12 this answered: a session that may modify the waiting thread recorded an outcome nobody decided.
+    await expect(
+      runWithContext(allowed, () => answerDecision(decision.id, "Explicit authorized outcome")),
+    ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+    expect(getDecision(decision.id)!.status).toBe("open");
   });
 
   it("claims concurrent deliveries once and keeps closure blocked during admission", async () => {
