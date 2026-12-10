@@ -23,6 +23,7 @@
  */
 
 import { createInterface } from "node:readline";
+import { z } from "zod";
 import type { ChildProcess } from "node:child_process";
 import { buildRuntimeCredentialProfileEnv } from "./credential-profile-env.js";
 import { classifyAnthropicSecretShape } from "./credential-secret-shape.js";
@@ -70,9 +71,10 @@ export interface RuntimeCredentialLiveStatus {
 }
 
 /** A JSON-RPC error the app-server returned instead of a result. */
+/** A JSON-RPC failure: the error code, or `malformed` when the response itself is not valid JSON-RPC. */
 export interface CodexRpcError {
   code: number | null;
-  message: string;
+  malformed?: boolean;
 }
 
 export interface CodexAccountSnapshot {
@@ -106,76 +108,15 @@ const CACHE_TTL_MS = 60_000;
 const MAX_RATE_LIMIT_CACHE_MS = 60 * 60_000;
 const KILL_GRACE_MS = 2_000;
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-/**
- * Claude usage windows this reader knows, plus the `seven_day_*` family. Any
- * other key in the answer is ignored, never counted. A Map, not an object
- * literal: an inherited name such as `toString` must not look like a window.
- */
-const CLAUDE_WINDOW_MINUTES = new Map<string, number>([
-  ["five_hour", 300],
-  ["seven_day", 10_080],
-]);
-
-/** `seven_day_*` keys are shown as window names, so only a short lowercase suffix counts; any other key is ignored. */
-const SEVEN_DAY_FAMILY = /^seven_day_[a-z0-9_]{1,40}$/;
-
-function claudeWindowMinutes(name: string): number | null {
-  return CLAUDE_WINDOW_MINUTES.get(name) ?? (SEVEN_DAY_FAMILY.test(name) ? 10_080 : null);
-}
-
-/**
- * Marks an answer that carries usage fields in a shape this reader does not
- * know. One such field makes the whole read `unknown_shape`: a half-read answer
- * would let the operator trust a percentage or a permission that was guessed.
- */
-interface ShapeCheck {
-  invalid: string | null;
-}
-
-function rejectShape(check: ShapeCheck, reason: string): null {
-  check.invalid ??= reason;
-  return null;
-}
-
-/** A used percentage the provider sent: a finite number from 0 to 100. Anything else is an unknown shape. */
-function readPercent(value: unknown, field: string, check: ShapeCheck): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) {
-    return rejectShape(check, `${field} is not a percentage from 0 to 100`);
-  }
-  return value;
-}
-
-/** An optional positive number (minutes, epoch seconds). Absent or null is null; any other value is an unknown shape. */
-function readOptionalPositive(value: unknown, field: string, check: ShapeCheck): number | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return rejectShape(check, `${field} is not a positive number`);
-  }
-  return value;
-}
-
 /** Largest epoch milliseconds a JavaScript Date can hold (±100 million days). */
 const MAX_DATE_MS = 8.64e15;
-
-/**
- * A reset time in epoch seconds. Absent or null is null; otherwise it must be a
- * positive number whose milliseconds a Date can hold, or the answer is an unknown
- * shape (a value like 1e20 would otherwise pass as a reading and break the text output).
- */
-function readOptionalEpochSeconds(value: unknown, field: string, check: ShapeCheck): number | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value * 1000 > MAX_DATE_MS) {
-    return rejectShape(check, `${field} is not a time in epoch seconds`);
-  }
-  return value * 1000;
-}
 
 const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * An ISO 8601 instant with an explicit offset and a real calendar date: other
- * strings the JavaScript parser accepts ("March 1, 2027", "2027-02-30") are an
- * unknown shape, not a reset time.
+ * strings the JavaScript parser accepts ("March 1, 2027", "2027-02-30") are not
+ * reset times.
  */
 export function parseIsoInstantMs(value: string): number | null {
   const match = ISO_INSTANT.exec(value);
@@ -185,7 +126,9 @@ export function parseIsoInstantMs(value: string): number | null {
   const month = Number(mo);
   const day = Number(d);
   if (month < 1 || month > 12 || Number(h) > 23 || Number(mi) > 59 || Number(sec ?? "0") > 59) return null;
-  const calendar = new Date(Date.UTC(year, month - 1, day));
+  const calendar = new Date(0);
+  // setUTCFullYear keeps years 0–99 as written (Date.UTC would move them to 1900–1999).
+  calendar.setUTCFullYear(year, month - 1, day);
   if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
     return null;
   }
@@ -193,35 +136,177 @@ export function parseIsoInstantMs(value: string): number | null {
   return Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS ? ms : null;
 }
 
-function readOptionalBoolean(value: unknown, field: string, check: ShapeCheck): boolean | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "boolean") return rejectShape(check, `${field} is not a boolean`);
-  return value;
-}
+// ============================================================
+// Provider answer schemas: the ONE validation of each answer.
+//
+// Every provider answer is parsed against a strict schema (allowlist: an
+// unknown key, a missing required key, a wrong type or a value out of range
+// fails the whole answer) BEFORE any field is read. The mappers below read only
+// the parsed object; an answer that does not match is `unknown_shape` with no
+// windows, no credits and no permission. Fields this reader never reads are
+// declared too (as "any JSON" when the provider gives them no fixed form), so
+// the allowlist stays exact.
+// ============================================================
 
-/**
- * Provider strings that reach the output (limit ids, plan, limit-reached type,
- * account type) are short identifiers: no spaces, no line breaks, no free text.
- * Anything else is an unknown shape, so a crafted value cannot fake lines in the
- * text output or carry free text into it.
- */
+/** Strings that reach the output (limit ids, window names) are short identifiers: no spaces, no line breaks. */
 const PROVIDER_TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 const CREDIT_BALANCE = /^-?\d{1,15}(?:\.\d{1,10})?$/;
-const ACCOUNT_EMAIL = /^[^\s@]{1,64}@[A-Za-z0-9.-]{1,253}$/;
+/** No spaces, no control characters, one `@`. */
+const ACCOUNT_EMAIL = /^[^\s@\p{Cc}]{1,64}@[A-Za-z0-9.-]{1,253}$/u;
 
-function readOptionalToken(value: unknown, field: string, check: ShapeCheck): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string" || !PROVIDER_TOKEN.test(value)) {
-    return rejectShape(check, `${field} is not a short identifier`);
-  }
-  return value;
-}
+const percentSchema = z.number().min(0).max(100);
+const tokenSchema = z.string().regex(PROVIDER_TOKEN);
+const shortTextSchema = z.string().max(200);
 
-function readOptionalMatching(value: unknown, pattern: RegExp, field: string, check: ShapeCheck): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string" || !pattern.test(value))
-    return rejectShape(check, `${field} is not in the expected form`);
-  return value;
+// Codex app-server protocol v2 (`codex app-server generate-ts`, codex-cli 0.174.0).
+const codexPlanTypeSchema = z.enum([
+  "free",
+  "go",
+  "plus",
+  "pro",
+  "prolite",
+  "promax",
+  "team",
+  "self_serve_business_prolite",
+  "self_serve_business_usage_based",
+  "business",
+  "ent26",
+  "enterprise_cbp_automation",
+  "enterprise_cbp_usage_based",
+  "enterprise",
+  "edu",
+  "edu_plus",
+  "edu_pro",
+  "sci",
+  "sci_plus",
+  "unknown",
+]);
+const codexReachedTypeSchema = z.enum([
+  "rate_limit_reached",
+  "workspace_owner_credits_depleted",
+  "workspace_member_credits_depleted",
+  "workspace_owner_usage_limit_reached",
+  "workspace_member_usage_limit_reached",
+]);
+const codexWindowSchema = z.strictObject({
+  usedPercent: percentSchema,
+  windowDurationMins: z.number().positive().nullable().optional(),
+  // Epoch seconds whose milliseconds a Date can hold.
+  resetsAt: z
+    .number()
+    .positive()
+    .max(MAX_DATE_MS / 1000)
+    .nullable()
+    .optional(),
+});
+const codexCreditsSchema = z.strictObject({
+  hasCredits: z.boolean(),
+  unlimited: z.boolean(),
+  balance: z.string().regex(CREDIT_BALANCE).nullable().optional(),
+});
+const codexSpendLimitSchema = z.strictObject({
+  limit: shortTextSchema,
+  used: shortTextSchema,
+  remainingPercent: z.number(),
+  resetsAt: z.number(),
+});
+const codexSnapshotSchema = z.strictObject({
+  limitId: tokenSchema.nullable().optional(),
+  limitName: shortTextSchema.nullable().optional(),
+  normalModelSlug: shortTextSchema.nullable().optional(),
+  primary: codexWindowSchema.nullable().optional(),
+  secondary: codexWindowSchema.nullable().optional(),
+  credits: codexCreditsSchema.nullable().optional(),
+  individualLimit: codexSpendLimitSchema.nullable().optional(),
+  spendControlReached: z.boolean().nullable().optional(),
+  planType: codexPlanTypeSchema.nullable().optional(),
+  rateLimitReachedType: codexReachedTypeSchema.nullable().optional(),
+});
+const codexRateLimitsSchema = z.strictObject({
+  ordinaryUsageAllowed: z.boolean().nullable().optional(),
+  rateLimits: codexSnapshotSchema,
+  // A bucket key becomes a window name when the bucket has no limitId, so it is a token too.
+  rateLimitsByLimitId: z.record(tokenSchema, codexSnapshotSchema).nullable().optional(),
+  // Never read: reset-credit details and the backend's banner.
+  rateLimitResetCredits: z.unknown().optional(),
+  accountId: shortTextSchema.nullable().optional(),
+  rateLimitUpsell: z.unknown().optional(),
+});
+const codexAccountSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("apiKey") }),
+  z.strictObject({
+    type: z.literal("chatgpt"),
+    email: z.string().regex(ACCOUNT_EMAIL).nullable().optional(),
+    planType: codexPlanTypeSchema,
+    workspaceName: shortTextSchema.nullable().optional(),
+  }),
+  z.strictObject({ type: z.literal("amazonBedrock"), usesCodexManagedCredentials: z.boolean() }),
+  z.strictObject({ type: z.literal("gcp") }),
+]);
+const codexAccountResponseSchema = z.strictObject({
+  account: codexAccountSchema.nullable(),
+  userId: shortTextSchema.nullable().optional(),
+  requiresOpenaiAuth: z.boolean().optional(),
+});
+
+// Claude usage endpoint (undocumented): the window keys Claude Code itself knows.
+const CLAUDE_WINDOWS = [
+  ["five_hour", 300],
+  ["seven_day", 10_080],
+  ["seven_day_oauth_apps", 10_080],
+  ["seven_day_opus", 10_080],
+  ["seven_day_sonnet", 10_080],
+  ["seven_day_overage_included", 10_080],
+  ["seven_day_omelette", 10_080],
+  ["seven_day_cowork", 10_080],
+] as const;
+const isoInstantSchema = z.string().refine((value) => parseIsoInstantMs(value) !== null);
+const claudeWindowSchema = z
+  .strictObject({ utilization: percentSchema.nullable(), resets_at: isoInstantSchema.nullable().optional() })
+  // No utilization is only valid for a window the account has not started (no reset either).
+  .refine((window) => window.utilization !== null || window.resets_at == null);
+const claudeUsageSchema = z.strictObject({
+  ...Object.fromEntries(CLAUDE_WINDOWS.map(([name]) => [name, claudeWindowSchema.nullable().optional()])),
+  // Never read: the extra-usage (overage) block.
+  extra_usage: z.unknown().optional(),
+}) as z.ZodType<Partial<Record<(typeof CLAUDE_WINDOWS)[number][0], z.infer<typeof claudeWindowSchema> | null>>>;
+
+/** Field names this module's schemas declare; any other path segment is a provider key and is not echoed. */
+const DECLARED_FIELDS = new Set<string>([
+  ...Object.keys(codexWindowSchema.shape),
+  ...Object.keys(codexCreditsSchema.shape),
+  ...Object.keys(codexSpendLimitSchema.shape),
+  ...Object.keys(codexSnapshotSchema.shape),
+  ...Object.keys(codexRateLimitsSchema.shape),
+  "account",
+  "type",
+  "email",
+  "planType",
+  "workspaceName",
+  "usesCodexManagedCredentials",
+  "userId",
+  "requiresOpenaiAuth",
+  ...CLAUDE_WINDOWS.map(([name]) => name),
+  "utilization",
+  "resets_at",
+  "extra_usage",
+]);
+
+/**
+ * Names where an answer left its schema by field path only: declared field
+ * names and positions, never a key, id or text the provider chose (provider
+ * keys show as `*`).
+ */
+function describeShapeIssue(error: z.ZodError): string {
+  const issue = error.issues[0];
+  if (!issue) return "unknown";
+  const path = issue.path
+    .map((segment) =>
+      typeof segment === "number" ? `[${segment}]` : DECLARED_FIELDS.has(String(segment)) ? String(segment) : "*",
+    )
+    .join(".");
+  const what = issue.code === "unrecognized_keys" ? "an undeclared key" : issue.code.replaceAll("_", " ");
+  return path ? `${what} at ${path}` : what;
 }
 
 /**
@@ -363,13 +448,18 @@ export function mapCodexSnapshot(
   snapshot: CodexAccountSnapshot,
   checkedAt: number,
 ): RuntimeCredentialLiveStatus {
-  // The account identity is validated like any usage field. An identity in an
-  // unknown shape is dropped from error answers and makes a read unknown_shape.
-  const accountCheck: ShapeCheck = { invalid: null };
-  const account = readCodexAccountIdentity(snapshot.account, accountCheck);
-  const maskedAccount =
-    account && !accountCheck.invalid ? { type: account.type, email: maskEmail(account.email) } : null;
-  const accountPlan = accountCheck.invalid ? null : (account?.plan ?? null);
+  // The account answer is parsed once; an account in an unknown shape is never shown.
+  // `undefined` means the account was not part of this snapshot (the real reader always
+  // sets either the result or an error); any value present is parsed.
+  const accountParse =
+    snapshot.accountError || snapshot.account === undefined
+      ? null
+      : codexAccountResponseSchema.safeParse(snapshot.account);
+  const account = accountParse?.success ? accountParse.data.account : null;
+  const maskedAccount = account
+    ? { type: account.type, email: account.type === "chatgpt" ? maskEmail(account.email ?? null) : null }
+    : null;
+  const accountPlan = account?.type === "chatgpt" ? account.planType : null;
   const withAccount = (status: RuntimeCredentialLiveStatus): RuntimeCredentialLiveStatus => ({
     ...status,
     account: maskedAccount,
@@ -377,88 +467,52 @@ export function mapCodexSnapshot(
   });
 
   if (snapshot.rateLimitsError) {
-    const rpc = snapshot.rateLimitsError;
     return withAccount(
-      errorStatus(
-        credential,
-        checkedAt,
-        "provider_error",
-        `the Codex app-server refused the usage read${rpc.code !== null ? ` (code ${rpc.code})` : ""}`,
-        true,
-      ),
+      errorStatus(credential, checkedAt, "provider_error", describeRpcFailure("usage", snapshot.rateLimitsError), true),
     );
   }
   if (snapshot.accountError) {
-    // A refused account read is a failed read even when the rate limits came back:
-    // the answer would otherwise drop the code and show no account as if none existed.
-    const rpc = snapshot.accountError;
+    // A refused or malformed account answer is a failed read even when the rate limits came back.
     return errorStatus(
       credential,
       checkedAt,
       "provider_error",
-      `the Codex app-server refused the account read${rpc.code !== null ? ` (code ${rpc.code})` : ""}`,
+      describeRpcFailure("account", snapshot.accountError),
       true,
     );
   }
-  const limits = asRecord(snapshot.rateLimits);
-  const rate = asRecord(limits?.rateLimits);
-  if (!rate) {
+  if (accountParse && !accountParse.success) {
+    return errorStatus(
+      credential,
+      checkedAt,
+      "unknown_shape",
+      `the Codex app-server answered the account read in a shape this reader does not know (${describeShapeIssue(accountParse.error)})`,
+      false,
+    );
+  }
+  const limitsParse = codexRateLimitsSchema.safeParse(snapshot.rateLimits);
+  if (!limitsParse.success) {
     return withAccount(
       errorStatus(
         credential,
         checkedAt,
         "unknown_shape",
-        "the Codex app-server answered without the rate-limit snapshot this reader knows",
+        `the Codex app-server answered the usage read in a shape this reader does not know (${describeShapeIssue(limitsParse.error)})`,
         false,
       ),
     );
   }
-
-  // Every bucket is read in full (windows, credits, flags) before anything is
-  // chosen for display: a bucket that is deduplicated or not shown still has to
-  // be in a known shape, or the whole answer is unknown. Diagnostics name the
-  // bucket by its role and position, never by a key the provider chose.
-  const check: ShapeCheck = { invalid: null };
-  const main = readCodexBucket(rate, "the main limit", check);
+  // From here on only the parsed object is read.
+  const limits = limitsParse.data;
+  const main = limits.rateLimits;
   const mainLimitId = main.limitId ?? "codex";
-  const windows: RuntimeCredentialLiveWindow[] = codexWindows(mainLimitId, main);
-  const rawByLimitId = limits?.rateLimitsByLimitId;
-  const byLimitId = asRecord(rawByLimitId);
-  if (rawByLimitId !== undefined && rawByLimitId !== null && !byLimitId) {
-    rejectShape(check, "the per-limit buckets are not an object");
-  }
-  let position = 0;
-  for (const [limitId, raw] of Object.entries(byLimitId ?? {})) {
-    position += 1;
-    if (raw === null || raw === undefined) continue;
-    const role = `per-limit bucket ${position}`;
-    const bucketRecord = asRecord(raw);
-    if (!bucketRecord) {
-      rejectShape(check, `${role} is not an object`);
-      continue;
-    }
-    const bucket = readCodexBucket(bucketRecord, role, check);
-    const name = bucket.limitId ?? limitId;
+  const windows = codexWindows(mainLimitId, main);
+  for (const [key, bucket] of Object.entries(limits.rateLimitsByLimitId ?? {})) {
+    const name = bucket.limitId ?? key;
     if (name === mainLimitId) continue;
     windows.push(...codexWindows(name, bucket));
   }
-  const credits = main.credits;
-  const usageAllowed = readOptionalBoolean(limits?.ordinaryUsageAllowed, "the usage permission", check);
-  const reachedType = main.reachedType;
-  const spendControl = main.spendControl;
-  const plan = main.plan;
-  if (accountCheck.invalid) rejectShape(check, accountCheck.invalid);
-  if (check.invalid) {
-    return withAccount(
-      errorStatus(
-        credential,
-        checkedAt,
-        "unknown_shape",
-        `the Codex app-server answered usage in a shape this reader does not know (${check.invalid})`,
-        false,
-      ),
-    );
-  }
+  const credits = main.credits ?? null;
   if (windows.length === 0 && !credits) {
     return withAccount(
       errorStatus(
@@ -470,95 +524,43 @@ export function mapCodexSnapshot(
       ),
     );
   }
-  const limitReached = reachedType ?? (spendControl === true ? "spend_control_reached" : null);
+  const limitReached =
+    main.rateLimitReachedType ?? (main.spendControlReached === true ? "spend_control_reached" : null);
   return {
     ...baseStatus(credential, checkedAt),
     account: maskedAccount,
-    plan: plan ?? accountPlan,
+    plan: main.planType ?? accountPlan,
     windows,
     // The backend's own permission. Null means it did not say; it is never inferred from percentages.
-    usageAllowed,
+    usageAllowed: limits.ordinaryUsageAllowed ?? null,
     limitReached,
-    credits,
+    credits: credits
+      ? { hasCredits: credits.hasCredits, unlimited: credits.unlimited, balance: credits.balance ?? null }
+      : null,
   };
 }
 
-function readCodexAccountIdentity(
-  raw: unknown,
-  check: ShapeCheck,
-): { type: string | null; email: string | null; plan: string | null } | null {
-  if (raw === undefined || raw === null) return null;
-  const root = asRecord(raw);
-  if (!root) return rejectShape(check, "the account answer is not an object");
-  const inner = root.account;
-  if (inner === undefined || inner === null) return null;
-  const account = asRecord(inner);
-  if (!account) return rejectShape(check, "the account is not an object");
-  return {
-    type: readOptionalToken(account.type, "the account type", check),
-    email: readOptionalMatching(account.email, ACCOUNT_EMAIL, "the account e-mail", check),
-    plan: readOptionalToken(account.planType, "the account plan", check),
-  };
-}
-
-interface CodexBucket {
-  limitId: string | null;
-  slots: Array<{ suffix: string; window: Omit<RuntimeCredentialLiveWindow, "name"> }>;
-  credits: RuntimeCredentialLiveStatus["credits"];
-  plan: string | null;
-  reachedType: string | null;
-  spendControl: boolean | null;
-}
-
-/** Validates every field this reader knows in one rate-limit snapshot (the main one or a per-limit bucket). */
-function readCodexBucket(bucket: Record<string, unknown>, role: string, check: ShapeCheck): CodexBucket {
-  const limitId = readOptionalToken(bucket.limitId, `${role}: limit id`, check);
-  const slots: CodexBucket["slots"] = [];
-  for (const [slot, suffix] of [
-    ["primary", ""],
-    ["secondary", ":secondary"],
+function codexWindows(limitName: string, snapshot: z.infer<typeof codexSnapshotSchema>): RuntimeCredentialLiveWindow[] {
+  const windows: RuntimeCredentialLiveWindow[] = [];
+  for (const [window, suffix] of [
+    [snapshot.primary, ""],
+    [snapshot.secondary, ":secondary"],
   ] as const) {
-    const raw = bucket[slot];
-    if (raw === undefined || raw === null) continue;
-    const window = asRecord(raw);
-    const field = `${role}: ${slot} window`;
-    if (!window) {
-      rejectShape(check, `${field} is not an object`);
-      continue;
-    }
-    const usedPercent = readPercent(window.usedPercent, `${field} used percent`, check);
-    const windowMinutes = readOptionalPositive(window.windowDurationMins, `${field} length`, check);
-    const resetAt = readOptionalEpochSeconds(window.resetsAt, `${field} reset time`, check);
-    slots.push({ suffix, window: { usedPercent, windowMinutes, resetAt } });
+    if (!window) continue;
+    windows.push({
+      name: `${limitName}${suffix}`,
+      usedPercent: window.usedPercent,
+      windowMinutes: window.windowDurationMins ?? null,
+      resetAt: window.resetsAt == null ? null : window.resetsAt * 1000,
+    });
   }
-  return {
-    limitId,
-    slots,
-    credits: readCodexCredits(bucket.credits, role, check),
-    plan: readOptionalToken(bucket.planType, `${role}: plan`, check),
-    reachedType: readOptionalToken(bucket.rateLimitReachedType, `${role}: limit-reached type`, check),
-    spendControl: readOptionalBoolean(bucket.spendControlReached, `${role}: spend-control flag`, check),
-  };
+  return windows;
 }
 
-function codexWindows(limitName: string, bucket: CodexBucket): RuntimeCredentialLiveWindow[] {
-  return bucket.slots.map(({ suffix, window }) => ({ name: `${limitName}${suffix}`, ...window }));
-}
-
-/**
- * The credit balance, only when both flags are booleans. An empty or renamed
- * object is an unknown shape: `hasCredits: false` must come from the provider,
- * never from a missing field.
- */
-function readCodexCredits(raw: unknown, role: string, check: ShapeCheck): RuntimeCredentialLiveStatus["credits"] {
-  if (raw === undefined || raw === null) return null;
-  const credits = asRecord(raw);
-  if (!credits) return rejectShape(check, `${role}: credits are not an object`);
-  if (typeof credits.hasCredits !== "boolean" || typeof credits.unlimited !== "boolean") {
-    return rejectShape(check, `${role}: credits have no hasCredits/unlimited booleans`);
-  }
-  const balance = readOptionalMatching(credits.balance, CREDIT_BALANCE, `${role}: credit balance`, check);
-  return { hasCredits: credits.hasCredits, unlimited: credits.unlimited, balance };
+/** The code only: the provider's error text is never copied into the answer. */
+function describeRpcFailure(read: "account" | "usage", failure: CodexRpcError): string {
+  if (failure.malformed) return `the Codex app-server answered the ${read} read with a malformed JSON-RPC response`;
+  return `the Codex app-server refused the ${read} read${failure.code !== null ? ` (code ${failure.code})` : ""}`;
 }
 
 /** The binding the Claude runtime reads its token from; another env binding only when that one is absent. */
@@ -651,38 +653,32 @@ export function mapClaudeUsage(
       response.status >= 500,
     );
   }
-  const body = asRecord(response.body);
-  const check: ShapeCheck = { invalid: null };
-  const windows: RuntimeCredentialLiveWindow[] = [];
-  let position = 0;
-  for (const [name, raw] of Object.entries(body ?? {})) {
-    const minutes = claudeWindowMinutes(name);
-    if (minutes === null || raw === null || raw === undefined) continue;
-    position += 1;
-    // Named by position, never by the key: a `seven_day_*` suffix is chosen by the provider.
-    const role = `known window ${position}`;
-    const window = asRecord(raw);
-    if (!window) {
-      rejectShape(check, `${role} is not an object`);
-      continue;
-    }
-    // A window the account has not started (no utilization and no reset) carries no usage.
-    if (window.utilization === null && (window.resets_at === null || window.resets_at === undefined)) continue;
-    const usedPercent = readPercent(window.utilization, `${role}: utilization`, check);
-    const resetAt = readClaudeReset(window.resets_at, `${role}: reset time`, check);
-    windows.push({ name, usedPercent, windowMinutes: minutes, resetAt });
-  }
-  if (check.invalid || windows.length === 0) {
-    // An empty object, renamed fields, a utilization that is not a percentage or only
-    // unknown keys: we cannot tell how much is used, so this is not an answer, and
-    // certainly not "nothing used".
+  const parsed = claudeUsageSchema.safeParse(response.body);
+  if (!parsed.success) {
     return errorStatus(
       credential,
       checkedAt,
       "unknown_shape",
-      check.invalid
-        ? `the provider answered usage in a shape this reader does not know (${check.invalid})`
-        : "the provider answered without a usage window this reader knows",
+      `the provider answered usage in a shape this reader does not know (${describeShapeIssue(parsed.error)})`,
+      false,
+    );
+  }
+  // From here on only the parsed object is read, in the fixed window order.
+  const windows: RuntimeCredentialLiveWindow[] = [];
+  for (const [name, minutes] of CLAUDE_WINDOWS) {
+    const window = parsed.data[name];
+    // A window the account has not started (no utilization, no reset) carries no usage.
+    if (!window || window.utilization === null) continue;
+    const resetAt = window.resets_at == null ? null : parseIsoInstantMs(window.resets_at);
+    windows.push({ name, usedPercent: window.utilization, windowMinutes: minutes, resetAt });
+  }
+  if (windows.length === 0) {
+    // An empty object or only windows not started: not an answer, and certainly not "nothing used".
+    return errorStatus(
+      credential,
+      checkedAt,
+      "unknown_shape",
+      "the provider answered without a usage window this reader knows",
       false,
     );
   }
@@ -695,13 +691,6 @@ export function mapClaudeUsage(
     usageAllowed: !exhausted,
     limitReached: exhausted ? "rate_limit_reached" : null,
   };
-}
-
-function readClaudeReset(value: unknown, field: string, check: ShapeCheck): number | null {
-  if (value === undefined || value === null) return null;
-  const parsed = typeof value === "string" ? parseIsoInstantMs(value) : null;
-  if (parsed === null) return rejectShape(check, `${field} is not an ISO date`);
-  return parsed;
 }
 
 function claudeErrorCode(body: unknown): string | null {
@@ -740,7 +729,9 @@ async function fetchClaudeUsageFromApi(input: {
 export function parseRetryAfterSeconds(header: string | null): number | null {
   const value = header?.trim();
   if (!value || !/^\d+$/.test(value)) return null;
-  return Number(value);
+  const seconds = Number(value);
+  // A wait whose milliseconds are not a safe integer is unusable (and would print as Infinity).
+  return Number.isSafeInteger(seconds * 1000) ? seconds : null;
 }
 
 /**
@@ -784,12 +775,16 @@ export async function readCodexAccountFromAppServer(
       // no-cause: the app-server also prints non-JSON log lines; skipping one is not an error.
       return;
     }
-    const id = typeof message?.id === "number" ? message.id : null;
+    if (!message || !("id" in message) || "method" in message) return; // notifications and server requests
+    const id = typeof message.id === "number" ? message.id : null;
     const entry = id !== null ? pending.get(id) : undefined;
-    if (id !== null && entry) {
-      pending.delete(id);
-      entry.resolve(message!);
+    if (id === null || !entry) {
+      // A response to an id this reader never sent (or a non-numeric id) is a broken conversation.
+      failAll(new Error("the Codex app-server answered a request id this reader did not send"));
+      return;
     }
+    pending.delete(id);
+    entry.resolve(message);
   });
   let nextId = 1;
   const request = (method: string, params?: unknown) =>
@@ -800,19 +795,20 @@ export async function readCodexAccountFromAppServer(
       child.stdin!.write(`${JSON.stringify(params === undefined ? { id, method } : { id, method, params })}\n`);
     });
   try {
-    const init = await request("initialize", { clientInfo: { name: "ravi-credentials-usage", version: "1" } });
-    const initError = rpcError(init);
-    if (initError) {
-      return { accountError: initError, rateLimitsError: initError };
+    const init = readRpcResponse(
+      await request("initialize", { clientInfo: { name: "ravi-credentials-usage", version: "1" } }),
+    );
+    if (init.error) {
+      return { accountError: init.error, rateLimitsError: init.error };
     }
     child.stdin!.write(`${JSON.stringify({ method: "initialized" })}\n`);
-    const account = await request("account/read", {});
-    const rateLimits = await request("account/rateLimits/read");
+    const account = readRpcResponse(await request("account/read", {}));
+    const rateLimits = readRpcResponse(await request("account/rateLimits/read"));
     return {
       account: account.result,
-      accountError: rpcError(account),
+      accountError: account.error,
       rateLimits: rateLimits.result,
-      rateLimitsError: rpcError(rateLimits),
+      rateLimitsError: rateLimits.error,
     };
   } finally {
     input.signal.removeEventListener("abort", onAbort);
@@ -821,10 +817,28 @@ export async function readCodexAccountFromAppServer(
   }
 }
 
-function rpcError(message: Record<string, unknown>): CodexRpcError | null {
-  const error = asRecord(message.error);
-  if (!error) return null;
-  return { code: asNumber(error.code), message: asString(error.message) ?? "no message" };
+const rpcErrorObjectSchema = z.strictObject({
+  code: z.number().int(),
+  message: z.string().optional(),
+  data: z.unknown().optional(),
+});
+const rpcResponseSchema = z.union([
+  // A missing key fails even for z.unknown(): `{id}` alone is malformed.
+  z.strictObject({ jsonrpc: z.literal("2.0").optional(), id: z.number(), result: z.unknown() }),
+  z.strictObject({ jsonrpc: z.literal("2.0").optional(), id: z.number(), error: rpcErrorObjectSchema }),
+]);
+
+/**
+ * Validates the JSON-RPC envelope before its result is read: exactly one of
+ * `result` or an `error` object with an integer code. Anything else (an `error`
+ * that is a string or null, `error` beside `result`, no `result`) is a malformed
+ * response, which fails the read; it is never taken as "no error".
+ */
+function readRpcResponse(message: Record<string, unknown>): { result: unknown; error: CodexRpcError | null } {
+  const parsed = rpcResponseSchema.safeParse(message);
+  if (!parsed.success) return { result: undefined, error: { code: null, malformed: true } };
+  if ("error" in parsed.data) return { result: undefined, error: { code: parsed.data.error.code } };
+  return { result: parsed.data.result, error: null };
 }
 
 /** SIGTERM to the child's process group, SIGKILL after a grace period if it is still there. */
@@ -927,8 +941,4 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
-}
-
-function asNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }

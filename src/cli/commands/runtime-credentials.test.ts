@@ -567,12 +567,21 @@ describe("runtime credentials agent-first contract", () => {
         label: "second",
         windows: [{ name: "codex", usedPercent: 30, windowMinutes: 300, resetAt: 1_800_000_000_000 }],
       },
+      {
+        ...base,
+        credentialId: "rc_c",
+        label: "third",
+        windows: [
+          { name: "codex", usedPercent: 40, windowMinutes: 300, resetAt: Date.parse("+010000-01-01T00:05:00.000Z") },
+        ],
+      },
     ] as never;
     try {
       const captured = await captureConsoleAsync(() => commands.usage(undefined, false));
       expect(captured.output).toContain("first");
       expect(captured.output).toContain("resets ?");
       expect(captured.output).toContain("second");
+      expect(captured.output).toContain("+010000-01-01 00:05 UTC");
       expect(captured.output).toContain("30% used");
     } finally {
       liveStatusOverride = null;

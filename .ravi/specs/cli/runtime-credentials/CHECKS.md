@@ -41,7 +41,15 @@
   permission, limit-reached type or spend-control flag of the wrong type;
   missing utilization next to a valid or exhausted window; only an inherited
   name such as `toString`; only windows not started; array or null body);
-  every per-limit bucket validated before dedup (a bucket repeating the main
+  the JSON-RPC envelope through the real reader with a fake app-server (error
+  object with code, error string, error null, error beside result, no result,
+  non-integer code, undeclared key, a response to an id never sent) as
+  `provider_error`, never a read; every key outside the Claude window allowlist
+  (including `toString` and new `seven_day_*` names) as `unknown_shape`; a null
+  per-limit bucket, a bucket key that is not an identifier, an e-mail with a
+  control character, an account plan outside the protocol, undeclared keys at
+  any level; years 0–99 kept; an oversized `Retry-After` as null with a valid
+  answer; every per-limit bucket validated before dedup (a bucket repeating the main
   id with a window above 100, another bucket with empty credits, a
   deduplicated bucket with a broken flag); a Codex reset past what a Date can
   hold; Claude reset times that are free-form, a day that does not exist, hour
@@ -49,7 +57,7 @@
   breaks (limit id, plan, account type, e-mail) and a non-decimal balance; no
   provider key, id or RPC text in any diagnostic (sentinel test);
   0 and 100 kept as readings; an account without a limit read from its
-  credit flags; window allowlist by own name; binding choice; disabled credential not
+  credit flags; strict window allowlist; binding choice; disabled credential not
   probed; cache key per secret source; command deadline; and, with a fake
   `codex` on PATH, that a timeout or an early answer leaves no process of the
   app-server's group alive (SIGTERM, then SIGKILL when TERM is ignored).
@@ -71,7 +79,7 @@
   opaque tokens.
 - Each guard above has a mutant that turns a test red (removing the group
   kill, the SIGKILL escalation, `detached`, the unknown-shape branches, the
-  allowlist, the own-name window lookup, each shape check of a usage field,
+  allowlist, each schema rule (strictness, ranges, tokens, enums, envelope),
   the account-error branch, the empty-id guard, the disabled check, the cache key, the deadline, the exit
   listener, the RPC error, or declaring `usage` as `read/low`).
 

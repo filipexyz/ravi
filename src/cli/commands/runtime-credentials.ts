@@ -721,7 +721,8 @@ function formatLiveTime(ms: number | null): string {
   if (ms === null) return "?";
   const date = new Date(ms);
   if (!Number.isFinite(date.getTime())) return "?";
-  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  // Cut at the "T", not at a fixed width: years past 9999 are written with six digits and a sign.
+  return `${date.toISOString().replace(/T(\d{2}:\d{2}).*$/, " $1")} UTC`;
 }
 
 function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {

@@ -282,6 +282,53 @@ describe("codex live status", () => {
       { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: { nested: true } } } },
     ],
     ["an account answer that is a string", { ...withRate({ primary: { usedPercent: 20 } }), account: "chatgpt" }],
+    [
+      "a per-limit bucket that is null",
+      withRate({ primary: { usedPercent: 10 } }, { rateLimitsByLimitId: { other: null } }),
+    ],
+    [
+      "a bucket key that is not an identifier and no limit id",
+      withRate(
+        { primary: { usedPercent: 10 } },
+        { rateLimitsByLimitId: { "fixture@example.test": { primary: { usedPercent: 5 } } } },
+      ),
+    ],
+    [
+      "an account e-mail with a control character",
+      {
+        ...withRate({ primary: { usedPercent: 20 } }),
+        account: { account: { type: "chatgpt", email: "\u0000a@b.c", planType: "pro" } },
+      },
+    ],
+    [
+      "an account plan outside the protocol while the main plan is valid",
+      {
+        ...withRate({ planType: "pro", primary: { usedPercent: 20 } }),
+        account: { account: { type: "chatgpt", planType: "pro plan" } },
+      },
+    ],
+    ["an undeclared key in a window", withRate({ primary: { usedPercent: 20, extra: 1 } })],
+    ["an undeclared key in a snapshot", withRate({ primary: { usedPercent: 20 }, surprise: 1 })],
+    [
+      "an undeclared key in a per-limit bucket",
+      withRate(
+        { primary: { usedPercent: 20 } },
+        { rateLimitsByLimitId: { other: { primary: { usedPercent: 5 }, surprise: 1 } } },
+      ),
+    ],
+    [
+      "an undeclared key in the account answer",
+      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: null, surprise: 1 } },
+    ],
+    [
+      "an undeclared key in the account",
+      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: "apiKey", surprise: 1 } } },
+    ],
+    [
+      "an account type outside the protocol",
+      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: "other" } } },
+    ],
+    ["an undeclared key at the top", withRate({ primary: { usedPercent: 20 } }, { surprise: true })],
   ] as const) {
     it(`reports usage with ${label} as an unknown shape, before any bucket is chosen`, async () => {
       const status = await readCodexSnapshot(snapshot as Record<string, unknown>);
@@ -502,6 +549,56 @@ describe("codex app-server child", () => {
     expect(status.account).toEqual({ type: "chatgpt", email: "pe***@example.com" });
     expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
   });
+
+  for (const [label, accountLine, code, fragment] of [
+    [
+      "an error object with a code",
+      `{"id":2,"error":{"code":-32101,"message":"acct-sentinel-7f3a"}}`,
+      "provider_error",
+      "code -32101",
+    ],
+    ["an error that is a string", `{"id":2,"error":"acct-sentinel-7f3a"}`, "provider_error", "malformed"],
+    ["an error that is null", `{"id":2,"error":null}`, "provider_error", "malformed"],
+    [
+      "an error beside a result",
+      `{"id":2,"error":{"code":-1},"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}}}`,
+      "provider_error",
+      "malformed",
+    ],
+    ["no result and no error", `{"id":2}`, "provider_error", "malformed"],
+    ["an error code that is not an integer", `{"id":2,"error":{"code":"x"}}`, "provider_error", "malformed"],
+    [
+      "an unknown envelope key",
+      `{"id":2,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}},"extra":1}`,
+      "provider_error",
+      "malformed",
+    ],
+    [
+      "a response to an id it never sent",
+      `{"id":9,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}}}`,
+      "provider_error",
+      "did not send",
+    ],
+  ] as const) {
+    it(`fails the read when the account answer is ${label}, never reads it as no error`, async () => {
+      const fake = fakeCodex(
+        [
+          'read l; echo \'{"id":1,"result":{}}\'',
+          `read l; read l; echo '${accountLine}'`,
+          `read l; echo '{"id":3,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":10}}}}'`,
+          "exec sleep 300",
+        ].join("\n"),
+      );
+      const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
+      expect(status.error?.code).toBe(code);
+      expect(status.error?.message).toContain(fragment);
+      expect(status.usageAllowed).toBeNull();
+      expect(status.windows).toEqual([]);
+      expect(JSON.stringify(status)).not.toContain("sentinel");
+      expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+      expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
+    });
+  }
 });
 
 describe("claude live status", () => {
@@ -630,15 +727,37 @@ describe("claude live status", () => {
     });
   }
 
-  it("ignores seven_day_* keys that are not a short lowercase suffix", async () => {
+  it("reports a window key outside the allowlist as an unknown shape, never ignored or shown", async () => {
+    for (const key of [
+      "seven_day_Opus\nusage blocked",
+      `seven_day_${"x".repeat(41)}`,
+      "seven_day_new_model",
+      "toString",
+    ]) {
+      const status = await readClaudeBody({
+        five_hour: { utilization: 12, resets_at: null },
+        [key]: { utilization: 99, resets_at: null },
+      });
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.windows).toEqual([]);
+      expect(status.usageAllowed).toBeNull();
+      expect(JSON.stringify(status)).not.toContain(key.slice(10, 20) || key);
+    }
+  });
+
+  it("reports a window with no utilization but a reset time as an unknown shape", async () => {
     const status = await readClaudeBody({
-      five_hour: { utilization: 12, resets_at: null },
-      "seven_day_Opus\nusage blocked": { utilization: 99, resets_at: null },
-      [`seven_day_${"x".repeat(41)}`]: { utilization: 99, resets_at: null },
+      five_hour: { utilization: 20, resets_at: null },
+      seven_day: { utilization: null, resets_at: "2027-01-20T13:00:00Z" },
     });
+    expect(status.error?.code).toBe("unknown_shape");
+    expect(status.usageAllowed).toBeNull();
+  });
+
+  it("keeps years 0 to 99 as written in a reset time", async () => {
+    const status = await readClaudeBody({ five_hour: { utilization: 20, resets_at: "0099-01-01T12:00:00Z" } });
     expect(status.error).toBeNull();
-    expect(status.windows.map((window) => window.name)).toEqual(["five_hour"]);
-    expect(status.usageAllowed).toBe(true);
+    expect(new Date(status.windows[0]?.resetAt ?? Number.NaN).getUTCFullYear()).toBe(99);
   });
 
   it("accepts ISO instants with Z, an offset and fractional seconds", async () => {
@@ -651,20 +770,6 @@ describe("claude live status", () => {
       Date.parse("2027-01-15T10:00:00.123+03:00"),
       Date.parse("2028-02-29T23:59:59Z"),
     ]);
-  });
-
-  it("reads only the known window when an inherited name comes along", async () => {
-    const status = await readClaudeBody({
-      toString: { utilization: 99, resets_at: null },
-      constructor: { utilization: 99, resets_at: null },
-      five_hour: { utilization: 12, resets_at: "2027-01-15T10:00:00Z" },
-    });
-    expect(status.error).toBeNull();
-    expect(status.windows).toEqual([
-      { name: "five_hour", usedPercent: 12, windowMinutes: 300, resetAt: Date.parse("2027-01-15T10:00:00Z") },
-    ]);
-    expect(status.usageAllowed).toBe(true);
-    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
   });
 
   it("skips a window the account has not started and keeps the bounds 0 and 100 as real readings", async () => {
@@ -793,6 +898,23 @@ describe("claude live status", () => {
     expect((await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps)).error?.code).toBe("unsupported");
     expect((await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps)).error?.code).toBe("unsupported");
     expect(calls).toBe(1);
+  });
+
+  it("keeps a Retry-After too large to hold in milliseconds unknown, and the answer valid", async () => {
+    expect(parseRetryAfterSeconds("9".repeat(400))).toBeNull();
+    expect(parseRetryAfterSeconds(String(Number.MAX_SAFE_INTEGER))).toBeNull();
+    expect(parseRetryAfterSeconds("3600")).toBe(3600);
+    const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({
+        status: 429,
+        retryAfterSeconds: parseRetryAfterSeconds("9".repeat(400)),
+        body: null,
+      }),
+    });
+    expect(status.error?.retryAfterMs).toBeNull();
+    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(JSON.parse(JSON.stringify(status))).success).toBe(true);
   });
 
   it("keeps retry-after unknown when the provider does not send it", async () => {
