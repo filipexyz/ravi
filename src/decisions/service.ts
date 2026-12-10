@@ -4,8 +4,7 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { canAccessSession, canModifySession, getScopeContext, isScopeEnforced } from "../permissions/scope.js";
 import { assertNoUserOverlayAutomationWrite } from "../permissions/user-overlay-automation.js";
 import { resolveSession } from "../router/sessions.js";
-import { getContext, hasRuntimeInvocationContext } from "../cli/context.js";
-import { operatorTerminalIsInteractive } from "../permissions/break-glass.js";
+import { hasRuntimeInvocationContext } from "../cli/context.js";
 import { readSpawnedAutomationPrincipal } from "../runtime/turn-origin.js";
 import {
   dbFindChat,
@@ -408,18 +407,21 @@ export function resolveDecisionAnswerSource(
   };
 }
 
-/** The local operator at the terminal: no agent, no runtime context, and the operator's own authority. */
+/**
+ * The local operator at the terminal: no agent, no runtime context, and the operator's own authority.
+ *
+ * Known restriction: the terminal that resolves the local default credential (`~/.ravi/credentials.json`, an
+ * admin-bootstrap key bound to `bootstrap`) carries an agent id and a context id, so it is NOT recognized here. A
+ * "default credential plus a TTY" rule was tried and dropped: the CLI also marks a runtime credential as the default
+ * and a TTY is only a probe, so the rule could not tell the installation's bootstrap from an agent's credential.
+ * Recognizing the operator by the credential's ISSUED origin in the daemon's registry (admin-bootstrap), never by
+ * default/TTY, is the correct direction and a separate change.
+ */
 export function isLocalOperatorCaller(): boolean {
   const ctx = getScopeContext();
   // Same bar as delivery recovery: a runtime invocation or a daemon-spawned automation (shell cron or trigger
   // included) is never the operator at the terminal, whatever its owner.
   if (hasRuntimeInvocationContext() || readSpawnedAutomationPrincipal()) return false;
-  // The operator's own terminal resolves the local default credential (`~/.ravi/credentials.json`, an admin-bootstrap
-  // key bound to `bootstrap`), so it carries a context id and an agent id: that is the operator's hand, not an agent
-  // turn (same rule as break-glass, credentials and voice). Only an INTERACTIVE terminal counts: a shell with no TTY
-  // that resolves the same file (a full-access agent that dropped its RAVI_* env), a gateway caller and an agent
-  // runtime stay what they are.
-  if (getContext()?.contextOrigin === "default-credential" && operatorTerminalIsInteractive()) return true;
   return !ctx.agentId && !ctx.contextId && !ctx.sessionKey && !ctx.sessionName && !isScopeEnforced(ctx);
 }
 

@@ -1137,11 +1137,11 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(answered.answeredBy).toBe("operator [answerer:operator]");
   });
 
-  // N1 (review of 73e7c2b): the operator's terminal resolves ~/.ravi/credentials.json (an admin-bootstrap key bound
-  // to `bootstrap`), so it carries a context id and an agent id even though it is the operator's own hand. The same
-  // rule as break-glass, credentials and voice: only the INTERACTIVE terminal on the default credential counts.
-  describe("the operator's terminal on its default credential", () => {
-    // What the daemon issues for the operator's default credential: an admin-bootstrap key bound to `bootstrap`.
+  // The operator's terminal on the local default credential (an admin-bootstrap key bound to `bootstrap`) carries a
+  // context id and an agent id. A "default credential plus a TTY" recognition was tried and dropped (B6 of the
+  // review of 8025f1a: the CLI also marks a runtime credential as the default, and the TTY is only a probe), so that
+  // caller is outside the owner side like any other and answers through the parent, the card or a source message.
+  describe("the operator's terminal on its default credential is not the operator (known restriction)", () => {
     const bootstrapKey = {
       contextId: "ctx_op",
       kind: "admin-bootstrap",
@@ -1154,95 +1154,57 @@ describe("only the decision's owner side answers a thread decision", () => {
       context: bootstrapKey,
       agentId: "bootstrap",
     };
-
-    it("answers a thread decision as the operator", async () => {
-      const decision = await ask(await thread("t-op"), "term-op");
-      const restore = setInteractiveTerminalProbeForTests(() => true);
+    const withTty = async <T>(isTty: boolean, fn: () => Promise<T>): Promise<T> => {
+      const restore = setInteractiveTerminalProbeForTests(() => isTty);
       try {
-        const answered = await runWithContext(terminal, () => answerDecision(decision.id, "ok"));
-        expect(answered.answeredBy).toBe("agent:bootstrap [answerer:operator]");
+        return await fn();
       } finally {
         restore();
       }
-    });
+    };
 
-    it("is refused when the same credential comes from a shell with no TTY, or through the gateway", async () => {
-      const decision = await ask(await thread("t-nop"), "term-nop");
-      let restore = setInteractiveTerminalProbeForTests(() => false);
-      try {
-        await expect(runWithContext(terminal, () => answerDecision(decision.id, "ok"))).rejects.toMatchObject({
-          code: "DECISION_ANSWERER_NOT_OWNER",
-        });
-      } finally {
-        restore();
-      }
-      restore = setInteractiveTerminalProbeForTests(() => true);
-      try {
+    for (const isTty of [true, false]) {
+      it(`is refused as an outsider ${isTty ? "with" : "without"} a TTY: the decision stays open`, async () => {
+        const decision = await ask(await thread(`t-term-${isTty}`), `term-${isTty}`);
         await expect(
-          runWithContext(
-            { transport: "gateway", contextId: "ctx_op", context: bootstrapKey, agentId: "bootstrap" },
-            () => answerDecision(decision.id, "ok"),
-          ),
+          withTty(isTty, () => runWithContext(terminal, () => answerDecision(decision.id, "ok"))),
         ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
-      } finally {
-        restore();
-      }
-      expect(getDecision(decision.id)!.status).toBe("open");
-    });
+        expect(getDecision(decision.id)!.status).toBe("open");
+      });
+    }
 
-    // N2 (security review of 96c1295): being the operator also means the operator's other powers on a decision. The
-    // same recognition lets the terminal widen a decision to the org and replace a wide one, which the local
-    // operator without a context always could; the SPEC and the PR say so, and this case holds them to it.
-    it("widens to the org and replaces a wide decision, as the local operator always could", async () => {
-      const origin = await thread("t-wide");
-      const old = await operatorAnswer(origin, "old-wide", "org");
-      const next = await ask(origin, "new-wide");
-      const restore = setInteractiveTerminalProbeForTests(() => true);
-      try {
-        const answered = await runWithContext(terminal, () =>
-          answerDecision(next.id, "Troca", undefined, undefined, {
-            scope: parseDecisionScope("org"),
-            supersedes: old.id,
-          }),
-        );
-        expect(answered.scope).toEqual({ type: "org", id: null });
-        expect(getDecision(old.id)?.status).toBe("superseded");
-      } finally {
-        restore();
-      }
-    });
-
-    it("neither widens nor replaces a wide decision from a shell with no TTY", async () => {
-      const origin = await thread("t-wide-nop");
-      const old = await operatorAnswer(origin, "old-wide-nop", "org");
-      const next = await ask(origin, "new-wide-nop");
-      const restore = setInteractiveTerminalProbeForTests(() => false);
-      try {
-        await expect(
+    it("neither widens to the org nor replaces a wide decision", async () => {
+      const origin = await thread("t-term-wide");
+      const old = await operatorAnswer(origin, "old-term-wide", "org");
+      const next = await ask(origin, "new-term-wide");
+      await expect(
+        withTty(true, () =>
           runWithContext(terminal, () =>
             answerDecision(next.id, "Troca", undefined, undefined, {
               scope: parseDecisionScope("org"),
               supersedes: old.id,
             }),
           ),
-        ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
-      } finally {
-        restore();
-      }
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
       expect(getDecision(old.id)?.status).toBe("answered");
       expect(getDecision(next.id)?.status).toBe("open");
     });
 
-    it("an agent session with a TTY-looking shell is still no operator", async () => {
-      const decision = await ask(await thread("t-agent"), "term-agent");
-      const restore = setInteractiveTerminalProbeForTests(() => true);
-      try {
-        await expect(runWithContext(outsider(), () => answerDecision(decision.id, "ok"))).rejects.toMatchObject({
-          code: "DECISION_ANSWERER_NOT_OWNER",
-        });
-      } finally {
-        restore();
-      }
+    it("through the gateway, or as an agent session, is refused too", async () => {
+      const decision = await ask(await thread("t-term-gw"), "term-gw");
+      await expect(
+        withTty(true, () =>
+          runWithContext(
+            { transport: "gateway", contextId: "ctx_op", context: bootstrapKey, agentId: "bootstrap" },
+            () => answerDecision(decision.id, "ok"),
+          ),
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+      await expect(
+        withTty(true, () => runWithContext(outsider(), () => answerDecision(decision.id, "ok"))),
+      ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+      expect(getDecision(decision.id)!.status).toBe("open");
     });
   });
 
