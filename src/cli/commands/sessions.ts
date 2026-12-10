@@ -69,7 +69,11 @@ import {
 import { ensureSessionCloneProvisioners } from "../../channels/session-clone-provisioners.js";
 import { nats } from "../../nats.js";
 import { SESSION_MODEL_CHANGED_TOPIC, type SessionModelChangedEvent } from "../../session-control.js";
-import { publishSessionPrompt } from "../../omni/session-stream.js";
+import {
+  isSessionPromptPublishTimeoutError,
+  type PublishSessionPromptOptions,
+  publishSessionPrompt,
+} from "../../omni/session-stream.js";
 import {
   isPromptPublishTimeout,
   THREAD_SEND_BUDGET_MS,
@@ -2636,16 +2640,51 @@ function loadSessionReadTranscript(session: SessionEntry, maxMessages: number): 
   };
 }
 
-/** How the CLI delivers a clone's seed: always through the no-authority seed turn (clone-seed-turn.ts). */
+/**
+ * How long a clone keeps trying to deliver its seed. The prompt stream keeps a message id for its
+ * age (60 s): every attempt inside this budget carries the same id, so a retry never queues twice.
+ */
+export const SESSION_CLONE_SEED_BUDGET_MS = 45_000;
+/** Waits between seed attempts: a busy daemon needs seconds, not milliseconds. */
+export const SESSION_CLONE_SEED_RETRY_DELAYS_MS = [1_000, 3_000, 6_000] as const;
+
+type SessionCloneSeedTransport = (
+  sessionName: string,
+  payload: Record<string, unknown>,
+  options?: PublishSessionPromptOptions,
+) => Promise<void>;
+
+/**
+ * How the CLI delivers a clone's seed: always through the no-authority seed turn (clone-seed-turn.ts).
+ * The chat and session already exist when this runs, so a busy prompt stream is retried instead of
+ * failing the clone: the seed has a stable message id (one per new session), and only a publish
+ * timeout is retried, never a refusal.
+ */
 export function sessionCloneSeedPublisher(
   requestedBy: RuntimeTurnOriginPrincipal,
-  transport: (sessionName: string, payload: Record<string, unknown>) => Promise<void> = publishSessionPrompt,
+  transport: SessionCloneSeedTransport = publishSessionPrompt,
+  timing: { now?: () => number; delay?: (ms: number) => Promise<void> } = {},
 ): SessionCloneDeps["publishSeed"] {
+  const now = timing.now ?? Date.now;
+  const delay = timing.delay ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   return async ({ sessionKey, agentId, sessionName, prompt, source }) => {
-    await transport(
-      sessionName,
-      buildSessionCloneSeedTurn({ agentId, sessionKey, sessionName, prompt, source, requestedBy }),
-    );
+    const payload = buildSessionCloneSeedTurn({ agentId, sessionKey, sessionName, prompt, source, requestedBy });
+    const deadlineAt = now() + SESSION_CLONE_SEED_BUDGET_MS;
+    const options: PublishSessionPromptOptions = {
+      messageId: `clone-seed:${sessionKey}`,
+      repeatable: true,
+      deadlineAt,
+    };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await transport(sessionName, payload, options);
+        return;
+      } catch (error) {
+        const wait = SESSION_CLONE_SEED_RETRY_DELAYS_MS[attempt];
+        if (!isSessionPromptPublishTimeoutError(error) || wait === undefined || now() + wait >= deadlineAt) throw error;
+        await delay(wait);
+      }
+    }
   };
 }
 
@@ -7422,7 +7461,15 @@ export class SessionCommands {
       });
     } catch (error) {
       if (error instanceof SessionCloneError) {
-        throw new CliExpectedError(error.message, error.code, error.code === "CLONE_PROVISION_FAILED" ? 1 : 2);
+        const failedAfterWrites = error.code === "CLONE_PROVISION_FAILED" || error.code === "CLONE_SEED_NOT_DELIVERED";
+        throw new CliExpectedError(
+          error.message,
+          error.code,
+          failedAfterWrites ? 1 : 2,
+          error.code === "CLONE_SEED_NOT_DELIVERED"
+            ? "The new chat already answers: do not clone again (the name is taken). Paste the context the new session needs into the new chat."
+            : undefined,
+        );
       }
       throw error;
     }

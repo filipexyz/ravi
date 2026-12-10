@@ -49,6 +49,9 @@ A person copies the session they are in into a new chat with a name they choose:
 - No grant of the origin chat is copied. The new chat starts with none, so a person turn there gets the minimum (#953) and the asker acts with their own grants.
 - `/ravi clone` MUST ask the person for access to the origin session AND for the mutating capability `sessions clone` declares (read from the CLI metadata, as `close` and `stop` do); without that metadata, or with a non-mutating one, it MUST be refused.
 - A failure after the chat exists MUST say so (chat id and session name) instead of looking like nothing happened.
+- A seed that does not arrive MUST NOT be reported as a failed clone: the chat is routed and the session exists, so the chat answers. It MUST be refused as `CLONE_SEED_NOT_DELIVERED`, carrying the chat id, the session name and whether the seed may still arrive (the publish may have reached the stream). On 10/12 a busy daemon timed out the prompt stream's setup check once, the clone said `CLONE_PROVISION_FAILED` ("could not clone"), and the new channel did answer.
+- The CLI's seed publisher MUST give the seed a stable message id (`clone-seed:<session key>`) and retry a prompt-stream timeout (`PROMPT_PUBLISH_TIMEOUT`, any phase) inside a budget shorter than the stream's message-id window (60 s), so a retry never queues the seed twice. Any other error MUST NOT be retried.
+- What a person reads for a clone that did not finish MUST be one whole sentence in Portuguese with what happened, what exists and what to do; the core's own message is for operators and is logged, never shown truncated.
 
 ## Slack
 

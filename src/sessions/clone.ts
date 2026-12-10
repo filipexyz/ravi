@@ -37,14 +37,26 @@ export type SessionCloneErrorCode =
   | "CLONE_NAME_TAKEN"
   | "CLONE_CHANNEL_UNSUPPORTED"
   | "CLONE_ORIGIN_UNBOUND"
-  | "CLONE_PROVISION_FAILED";
+  | "CLONE_PROVISION_FAILED"
+  /** The chat and the session exist and answer; only the copied context did not reach them. */
+  | "CLONE_SEED_NOT_DELIVERED";
+
+/** What exists after a clone stopped half way: the caller can point the person at it. */
+export interface SessionCloneCreated {
+  readonly chatId: string;
+  readonly sessionName: string;
+  /** False when the seed is known not to be queued; true when it may still arrive. */
+  readonly seedMayArrive: boolean;
+}
 
 export class SessionCloneError extends Error {
   constructor(
     readonly code: SessionCloneErrorCode,
     message: string,
+    readonly created?: SessionCloneCreated,
+    options?: { cause?: unknown },
   ) {
-    super(message);
+    super(message, options);
     this.name = "SessionCloneError";
   }
 }
@@ -360,11 +372,17 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
       source: provisioned.source,
     });
   } catch (error) {
+    // The chat is routed and the session row exists: a message there is answered. Only the copied
+    // context is missing, so this is not "could not clone", and repeating the clone would hit the
+    // taken name. Say what exists and whether the context may still arrive.
+    const seedMayArrive = (error as { mayHaveRun?: unknown } | null)?.mayHaveRun === true;
     throw new SessionCloneError(
-      "CLONE_PROVISION_FAILED",
-      `The chat ${provisioned.chatId} and session ${sessionName} exist, but the context was not delivered: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      "CLONE_SEED_NOT_DELIVERED",
+      `The chat ${provisioned.chatId} and session ${sessionName} exist and answer, but the copied context ${
+        seedMayArrive ? "may not have been" : "was not"
+      } delivered: ${error instanceof Error ? error.message : String(error)}`,
+      { chatId: provisioned.chatId, sessionName, seedMayArrive },
+      { cause: error },
     );
   }
   return {

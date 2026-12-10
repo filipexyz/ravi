@@ -343,7 +343,28 @@ describe("runSessionClone", () => {
       expect(error).toBeInstanceOf(SessionCloneError);
       expect((error as SessionCloneError).message).toContain("room-2");
       expect((error as SessionCloneError).message).toContain("exist");
+      // Not "could not clone": the chat answers, only the copied context is missing.
+      expect((error as SessionCloneError).code).toBe("CLONE_SEED_NOT_DELIVERED");
+      expect((error as SessionCloneError).created).toEqual({
+        chatId: "room-2",
+        sessionName: "x",
+        seedMayArrive: false,
+      });
     }
+  });
+
+  it("says the context may still arrive when the publish may have reached the stream", async () => {
+    const { deps } = fakes({
+      publishSeed: async () => {
+        throw Object.assign(new Error("not confirmed"), { mayHaveRun: true });
+      },
+    });
+    const error = await runSessionClone(
+      { origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true },
+      deps,
+    ).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).code).toBe("CLONE_SEED_NOT_DELIVERED");
+    expect((error as SessionCloneError).created?.seedMayArrive).toBe(true);
   });
 });
 

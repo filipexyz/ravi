@@ -75,14 +75,31 @@ function refusalText(name: string, code: string, message: string): string {
   return `I could not close ${label} (\`${code}\`).`;
 }
 
-function cloneRefusalText(code: string, message: string, command: string): string {
+/**
+ * A clone that did not finish, said to the person in Portuguese: what happened, what exists and what
+ * to do. The core's own message (English, for operators) is logged by the engine, never shown here.
+ */
+function cloneRefusalText(
+  code: string,
+  command: string,
+  created?: { readonly chatId: string; readonly sessionName: string },
+): string {
   if (code === "CLONE_NAME_INVALID") {
-    return `That name does not work for a channel: use lowercase letters, digits, \`-\` or \`_\` (up to 80), like \`${command} clone pesquisa-voz\`.`;
+    return `Esse nome não serve para um canal: use letras minúsculas, números, \`-\` ou \`_\` (até 80), como \`${command} clone pesquisa-voz\`.`;
   }
-  if (code === "CLONE_NAME_TAKEN") return "A session with that name already exists. Pick another name.";
-  if (code === "CLONE_CHANNEL_UNSUPPORTED") return "Cloning is not available for this chat yet.";
-  if (code === "CLONE_ORIGIN_UNBOUND") return "This session is not bound to a chat, so there is nothing to clone into.";
-  return `I could not clone this session (\`${code}\`): ${oneLine(message)}`;
+  if (code === "CLONE_NAME_TAKEN") return "Já existe uma sessão com esse nome. Escolha outro.";
+  if (code === "CLONE_CHANNEL_UNSUPPORTED") return "Ainda não dá para clonar a sessão deste chat.";
+  if (code === "CLONE_ORIGIN_UNBOUND") return "Esta sessão não está ligada a um chat, então não há o que clonar.";
+  if (code === "CLONE_SEED_NOT_DELIVERED" && created) {
+    return [
+      `Criei <#${created.chatId}> (sessão \`${escapeMrkdwn(created.sessionName)}\`) e o canal já responde, mas o contexto desta conversa não chegou lá: o Ravi estava sobrecarregado.`,
+      "Não clone de novo (o nome já está em uso). Se a sessão nova precisar do contexto, cole um resumo no canal.",
+    ].join("\n");
+  }
+  if (code === "CLONE_PROVISION_FAILED") {
+    return `Não consegui criar o canal do clone (\`${escapeMrkdwn(code)}\`): nada foi copiado. Tente de novo em alguns minutos; se um canal com esse nome já apareceu, use outro nome.`;
+  }
+  return `Não consegui clonar esta sessão (\`${escapeMrkdwn(code)}\`). Tente de novo em alguns minutos.`;
 }
 
 /** The Slack message for one result. `command` is the command as typed, with its slash: `/ravi`. */
@@ -257,7 +274,7 @@ export function renderSlackCommandResult(result: ChatCommandResult, command: str
     }
 
     case "clone_refused":
-      return slackCommandMessage(cloneRefusalText(result.code, result.message, command));
+      return slackCommandMessage(cloneRefusalText(result.code, command, result.created));
 
     case "failed":
       return slackCommandMessage("I could not run that right now. Try again in a moment.");

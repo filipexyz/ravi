@@ -262,7 +262,12 @@ async function defaultCloneAccess(): Promise<InheritedCommandAccess | undefined>
 
 /** A refusal of the core, said as facts: its code and its own message. */
 function refusedClone(cause: SessionCloneError): ChatCommandCloneOutcome {
-  return { kind: "refused", code: cause.code, message: cause.message };
+  return {
+    kind: "refused",
+    code: cause.code,
+    message: cause.message,
+    ...(cause.created ? { created: { chatId: cause.created.chatId, sessionName: cause.created.sessionName } } : {}),
+  };
 }
 
 /** `/ravi clone <name>`: the same runner as `ravi sessions clone --execute`, inviting the person who asked. */

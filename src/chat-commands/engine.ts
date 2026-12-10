@@ -249,7 +249,13 @@ export type ChatCommandResult =
       readonly redacted: boolean;
       readonly inviteFailed: boolean;
     }
-  | { readonly kind: "clone_refused"; readonly code: string; readonly message: string }
+  | {
+      readonly kind: "clone_refused";
+      readonly code: string;
+      readonly message: string;
+      /** What exists when the clone stopped after creating the chat: the reply points at it. */
+      readonly created?: { readonly chatId: string; readonly sessionName: string };
+    }
   | { readonly kind: "failed" };
 
 /** What a channel adapter provides for one command. */
@@ -302,7 +308,12 @@ export type ChatCommandCloneOutcome =
       readonly redacted: boolean;
       readonly inviteFailed: boolean;
     }
-  | { readonly kind: "refused"; readonly code: string; readonly message: string };
+  | {
+      readonly kind: "refused";
+      readonly code: string;
+      readonly message: string;
+      readonly created?: { readonly chatId: string; readonly sessionName: string };
+    };
 
 /** What tests replace. Every default reads the real stores. */
 export interface ChatCommandDeps {
@@ -807,9 +818,21 @@ async function run(
         actorId: channel.origin.actorId,
       });
       if (outcome.kind === "refused") {
+        const failedAfterWrites =
+          outcome.code === "CLONE_PROVISION_FAILED" || outcome.code === "CLONE_SEED_NOT_DELIVERED";
+        // The audit carries only the code; the cause is what diagnosing a half-made clone needs.
+        if (failedAfterWrites) log.warn("Clone stopped", { code: outcome.code, cause: outcome.message });
         return {
-          result: { kind: "clone_refused", code: outcome.code, message: outcome.message },
-          outcome: { decision: outcome.code === "CLONE_PROVISION_FAILED" ? "error" : "info", code: outcome.code },
+          result: {
+            kind: "clone_refused",
+            code: outcome.code,
+            message: outcome.message,
+            ...(outcome.created ? { created: outcome.created } : {}),
+          },
+          outcome: {
+            decision: failedAfterWrites ? "error" : "info",
+            code: outcome.code,
+          },
         };
       }
       return {

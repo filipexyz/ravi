@@ -54,9 +54,33 @@ describe("/ravi clone in Slack", () => {
     );
     expect(invalid.text).toContain("/ravi clone pesquisa-voz");
     const taken = renderSlackCommandResult({ kind: "clone_refused", code: "CLONE_NAME_TAKEN", message: "" }, "/ravi");
-    expect(taken.text).toContain("already exists");
+    expect(taken.text).toContain("Já existe");
     const denied = renderSlackCommandResult({ kind: "not_authorized_command", operation: "clone" }, "/ravi");
     expect(denied.text).toContain("clone sessions");
+  });
+
+  it("points at the new chat when only the context did not arrive, in Portuguese and whole", () => {
+    const message = renderSlackCommandResult(
+      {
+        kind: "clone_refused",
+        code: "CLONE_SEED_NOT_DELIVERED",
+        message:
+          "The chat C0NEW and session pesquisa exist and answer, but the copied context was not delivered: x".repeat(4),
+        created: { chatId: "C0NEW", sessionName: "pesquisa" },
+      },
+      "/ravi",
+    );
+    expect(message.text).toContain("<#C0NEW>");
+    expect(message.text).toContain("já responde");
+    expect(message.text).toContain("Não clone de novo");
+    expect(message.text).not.toContain("could not");
+    expect(message.text).not.toContain("…");
+    const failed = renderSlackCommandResult(
+      { kind: "clone_refused", code: "CLONE_PROVISION_FAILED", message: "Slack did not return the new channel id." },
+      "/ravi",
+    );
+    expect(failed.text).toContain("Não consegui criar o canal");
+    expect(failed.text).not.toContain("Slack did not return");
   });
 
   it("lists clone in the help and explains its usage", () => {
