@@ -83,21 +83,10 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   later than the update's start: the file keeps the previous update's result
   until this one records its own), and do not restart anything while the
   update runs.
-- `UPDATE_ROLLED_BACK` naming the waypoint: 3.261113.3 did not install, start,
-  prepare the state or hold, and the release that wrote the state runs again on
-  its own state. Report the step from the message.
-- `UPDATE_ROLLED_BACK` with "no snapshot ... could be taken": neither the target
-  nor (when the state needed one) the waypoint was started, and the release that
-  wrote the state runs again on it, untouched. On the second pass after a
-  waypoint (the message says the waypoint prepared the state) the target was
-  not started either, but the waypoint had written the state: the release from
-  before the update runs again on the snapshot taken before the waypoint, and
-  what the waypoint wrote is in the `candidate/` directory the message names.
-  Fix what the warning names (a process that did not exit, a store still
-  owned, a copy error), then run the update again. If that rollback failed,
-  the result says why: a stopped process never exited (nothing starts beside
-  it; run the commands once it is gone), or the release could not be
-  installed or started again (run the commands when the registry answers).
+- An update never rolls back by itself. Whatever fails after its first stop
+  (the waypoint, the snapshot, a stop part way, the target) ends as
+  `UPDATE_FAILED` with "does not roll back by itself": the update changed
+  nothing more after that point. Follow "An update that halted" below.
 - A runner that was stopped ran while the waypoint took its boot record, and
   could process queued inbound and outbound messages meanwhile; the result's
   warnings say so.
@@ -114,19 +103,12 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   when the registry answers.
 - After the waypoint and the update to the target, two snapshots are kept until
   the next update. The one taken before the waypoint, of the release that wrote
-  the state, is where the update itself rolls back to when the target fails
-  after the waypoint. The second pass's own, of 3.261113.3's state, is the
-  newest: a later `ravi update --rollback` uses it and brings 3.261113.3 back
-  (a valid release on the state it prepared), not the release from before the
-  update. To go back to that release afterwards, restore the snapshot taken
+  the state, is the way back an update that halted after the waypoint records.
+  The second pass's own, of 3.261113.3's state, is the newest: after a
+  converged update, `ravi update --rollback` uses it and brings 3.261113.3
+  back (a valid release on the state it prepared), not the release from before
+  the update. To go back to that release afterwards, restore the snapshot taken
   before the waypoint by hand; its directory is in the `converged` result.
-- `UPDATE_ROLLED_BACK` after the waypoint ("What the waypoint Ravi 3.261113.3,
-  and Ravi <target> if it started, wrote ..."): the target failed after the
-  waypoint, and the release from before the update runs again on its state
-  from before the waypoint, with the runner only if it was online then. It is
-  not 3.261113.3: what the waypoint and the target wrote is in the
-  `candidate/` directory the message names. Fix what failed, then run the
-  update again (it takes the waypoint again).
 - `UPDATE_FAILED` with "PM2 no longer ran the waypoint's processes": between
   the waypoint and the update to the target, PM2 started the daemon again (from
   the target just installed, say) or its release could not be verified. That
@@ -151,21 +133,15 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   did not finish, PM2's last answer and what PM2 lists. Start what is missing
   (`ravi daemon start`, `ravi channels start`) before running it again; with
   two daemons listed, remove the one the message names as not stopped.
-- `UPDATE_ROLLED_BACK` with "could not stop the running processes ... after it
-  had stopped ravi-channels": the stop failed part way, so the update brought
-  the release from before it back (on its untouched state, or after a waypoint
-  on the snapshot taken before it), the runner included when it was online. If
-  that rollback failed too, `UPDATE_ROLLBACK_FAILED` names the step and the
-  commands. With an update that cannot roll back, `UPDATE_FAILED` names what
-  stopped: start what is missing (`ravi daemon start`, `ravi channels start`).
+- `UPDATE_FAILED` with "could not stop the running processes ... after it had
+  stopped ravi-channels": the stop failed part way and the update halted there,
+  with the runner (or what it names) already removed. Follow "An update that
+  halted".
 - "Unable to read the managed PM2 processes (<reason>)": the supervisor read
   PM2 twice, 30 s each, and failed. The reason says whether `pm2 jlist` did not
   answer, printed more than 64 MiB, or exited with an error (its last line).
-  Run `pm2 jlist` from the home directory to see the same thing. During a
-  rollback with a snapshot, both processes were then removed by name and the
-  rollback went on; a removal that failed for another reason than "not found"
-  stopped it at step `stop` with nothing restored, and the commands it names
-  finish it.
+  Run `pm2 jlist` from the home directory to see the same thing. A rollback
+  that cannot read PM2 at its stop removes nothing: it never removes by name.
 - `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
   to is not in the registry the installer reads (or it did not answer), so the
   update stopped nothing. The message names that registry (without any
@@ -180,6 +156,10 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   the registry, so the update stopped nothing and took no snapshot (a process
   started now runs the installed package). Run `ravi daemon status`, then the
   same `ravi update` again.
+- `UPDATE_LEGACY_SERVICE`: the state needs the waypoint, whose `ravi daemon
+  start` stops and deletes a pre-PM2 service (the launchd agent or the systemd
+  unit the message names). Nothing was stopped. Remove that service yourself
+  (or confirm it is unused and delete the file), then run the update again.
 - `UPDATE_WAYPOINT_REQUIRED`: the update could not take the waypoint by itself
   (a source checkout, a running release not older than the waypoint, or a
   daemon with no boot record whose release it could not tell). Nothing was
@@ -192,16 +172,66 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   the version PM2 recorded. That is weaker than a boot record (no digest of the
   bundle); `supervisor.log` says which evidence the update used.
 
+## An update that halted
+
+The update stopped part way and changed nothing more. The way back is yours to
+run, after you look. On a Linux host this procedure has not been rehearsed end to
+end yet (see the PR #1418 and the SPEC): the release that carries it stays on
+hold for Linux customers until it has.
+
+1. `ravi update --status` (from the terminal, with the `ravi` installed now).
+   It prints what the update recorded: where it stopped, what it removed, what
+   PM2 listed then, the snapshot to go back to and the commands. Any other
+   `ravi` command prints one line pointing here until you have read it. An
+   older CLI may have printed only "did not converge" and returned before the
+   supervisor ended: the record is in `<state>/updates/supervisor-result.json`
+   either way.
+2. `pm2 jlist`: compare with what `--status` says PM2 listed. The way back stops
+   exactly the Ravi processes the update left (the same pm_id and pid). If PM2
+   lists another one (something started it since), find out what before going
+   on: the recovery refuses it, and you decide whether that process may be
+   stopped.
+3. `ravi update --rollback`: the preview. It names the release it goes back to,
+   the snapshot (before the waypoint, when one was taken, never the
+   waypoint's), and each process it stops (name, pm_id, pid). It needs no
+   daemon running. It refuses, stopping nothing, when:
+   - the update took no snapshot: nothing new started on the state except what
+     PM2 may have started by itself. Check `ravi daemon status`; if the state's
+     release is the previous one, install it (`<method> install -g
+     ravi.bot@<previous>`) and start it (`ravi daemon start`, then `ravi
+     channels start` if the runner was online). Otherwise escalate: do not
+     start an older release on a state a newer one may have written;
+   - a pre-PM2 service is present (`~/Library/LaunchAgents/sh.ravi.daemon.plist`
+     or `/etc/systemd/system/ravi.service`): the previous release's `ravi
+     daemon start` would stop and delete it. Remove it yourself (it is your
+     call whether it is in use), then preview again;
+   - PM2 lists a Ravi process the update did not leave (step 2).
+4. `ravi update --rollback --execute`: it stops exactly the processes the
+   preview listed (each by its pm_id, checked again right before), restores the
+   snapshot under the store locks (what the target and the waypoint wrote goes
+   to `candidate/`), installs the previous release, starts it through its own
+   CLI (only with nothing left under the names it starts, and no app or
+   namespace named `bun`), and holds it for the stability window. It runs in
+   the update supervisor: a closed terminal does not cut it. If it fails, the
+   step and the commands are in the result (`ravi update --status` again).
+5. `ravi daemon status`, then report the failure with
+   `<state>/updates/supervisor.log` before trying that target again.
+
+The waypoint's processes may still be online when an update halts after it (in
+the Linux lab, a halt while the waypoint started left its daemon up). They keep
+serving on the state the waypoint prepared until step 4 stops them; nothing
+forces you to go back at once.
+
 ## Going back by hand
 
 - `ravi update --rollback` shows the way back to the release before the last
-  update: the release it leaves, the one it restores, the snapshot's time and
-  where what was written since then is kept. Add `--execute` to do it, from a
-  terminal. It works only from the release that update installed, and only
-  once per snapshot.
+  update: the release it leaves, the one it restores, the snapshot's time,
+  the processes it stops and where what was written since then is kept. Add
+  `--execute` to do it, from a terminal. After a converged update it works
+  only from the release that update installed; after a halted one, from the
+  record (above). Only once per snapshot.
 - With `--execute` the rollback runs in the update supervisor, which goes on
-  if the terminal closes: then read `<state>/updates/supervisor-result.json`
-  (and `<state>/updates/supervisor.log`) before acting.
+  if the terminal closes: then read `ravi update --status` before acting.
 - `UPDATE_IN_PROGRESS` from `ravi update --rollback`: an update supervisor still
   runs (an update, or a rollback whose command was cut). Do not run anything by
   hand: wait for `<state>/updates/supervisor-result.json`, and follow
@@ -209,9 +239,10 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `UPDATE_ROLLBACK_UNAVAILABLE`: this run stopped nothing; the message says why
   (no snapshot, already restored, a snapshot copy that is gone, unreadable or
   not its size, a source checkout, a daemon on another release, a `ravi` from another
-  install than the daemon's, or a caller inside the daemon's tree). For the
-  last two, run `ravi update --rollback` from a terminal with the `ravi` of the
-  daemon's install. It says Ravi is not running
+  install than the daemon's, a pre-PM2 service, a process the halted update did
+  not leave, or a caller inside the daemon's tree). For a `ravi` from another
+  install or a caller in the daemon's tree, run `ravi update --rollback` from a
+  terminal with the `ravi` of the daemon's install. It says Ravi is not running
   under PM2 only when no supervisor holds the update lock: then an earlier
   rollback was cut after its stop. Run the commands it gives, one per line and
   in order, with nothing started meanwhile. The preview prints them and writes
@@ -220,7 +251,7 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 
 ## Rollback
 
-- `UPDATE_ROLLED_BACK`: the target did not converge, and the previous release
+- `UPDATE_ROLLED_BACK` (from `ravi update --rollback`): the previous release
   runs again on its state as of the snapshot: its daemon reached `ready` and
   both processes held for the stability window. `<state>/updates/supervisor-result.json`
   names the window that left the live state and where the target's files are
@@ -229,7 +260,8 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   had in that window (a message sent, a cron run) are not undone and may
   happen again under the previous release. Report the failure with
   `<state>/updates/supervisor.log` before trying that target again.
-- `UPDATE_ROLLBACK_FAILED`: run the commands in the message, in order. The step
+- `UPDATE_ROLLBACK_FAILED` (from `ravi update --rollback`): run the commands in
+  the message, in order. The step
   says what the rollback left:
   - `stop`: nothing was restored. The commands stop both processes, move every
     live file of each store aside (WAL and shared memory too), put the
@@ -245,8 +277,8 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   - `unknown`: the rollback itself failed. `restore.json` says whether the
     state was restored; read it before running anything.
 - A CLI older than this change may report "did not converge" while the
-  supervisor is still rolling back. Wait for `supervisor-result.json` before
-  acting.
+  supervisor still runs or after it halted. Wait for `supervisor-result.json`
+  (`ravi update --status`) before acting.
 - `UPDATE_SNAPSHOT_SPACE`: nothing was stopped. Free the space the message
   names (the state disk, or the disk of a store that lives elsewhere) and run
   the update again. Do not delete `<state>/updates/snapshots/` while an update

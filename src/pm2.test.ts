@@ -14,6 +14,10 @@ import {
   daemonRegistrationNeedsRecreate,
   describePm2ReadFailure,
   pm2JlistOptions,
+  pm2StartRefusal,
+  type Pm2Process,
+  runVerifiedPm2Action,
+  runVerifiedPm2ActionSync,
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
@@ -726,4 +730,191 @@ it("resolves PM2 before applying the pinned Bun executable PATH", () => {
     else process.env.PATH = originalPath;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("runVerifiedPm2Action", () => {
+  const entry = (pm_id: number, name: string, pid: number, extra: Partial<Pm2Process> = {}): Pm2Process =>
+    ({ name, pm_id, pid, status: "online", cpu: 0, memory: 0, startedAt: 100, createdAt: 50, ...extra }) as Pm2Process;
+  const harness = (before: Pm2Process[], after: Pm2Process[] | Error, answer = { success: true, output: "" }) => {
+    const calls: string[][] = [];
+    let reads = 0;
+    return {
+      calls,
+      list: () => {
+        reads += 1;
+        if (reads === 1) return before;
+        if (after instanceof Error) throw after;
+        return after;
+      },
+      run: (args: string[]) => {
+        calls.push(args);
+        return answer;
+      },
+    };
+  };
+
+  it("deletes the measured entry by its pm_id, and says what else changed", async () => {
+    const daemon = entry(7, "ravi", 70);
+    const other = entry(8, "web", 80);
+    const ok = harness([daemon, other], [other]);
+    expect(await runVerifiedPm2Action({ action: "delete", expected: daemon, ...ok })).toEqual({
+      status: "done",
+      reason: null,
+      collateral: [],
+    });
+    expect(ok.calls).toEqual([["delete", "7"]]);
+
+    const collateral = harness([daemon, other], []);
+    const outcome = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...collateral });
+    expect(outcome.status).toBe("done");
+    expect(outcome.collateral).toEqual(["web (pm_id 8, pid 80)"]);
+  });
+
+  it("runs nothing on another incarnation, an ambiguous number or a PM2 it cannot read", async () => {
+    const daemon = entry(7, "ravi", 70);
+    for (const [label, listed] of [
+      ["another pid", [entry(7, "ravi", 71)]],
+      ["another start", [entry(7, "ravi", 70, { startedAt: 101 })]],
+      ["another namespace", [entry(7, "ravi", 70, { namespace: "other" })]],
+      ["an app named like the number", [daemon, entry(9, "7", 90)]],
+      ["a namespace named like the number", [daemon, entry(9, "web", 90, { namespace: "7" })]],
+    ] as const) {
+      const probe = harness([...listed], [...listed]);
+      const outcome = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...probe });
+      expect(outcome.status, label).toBe("refused");
+      expect(probe.calls, label).toEqual([]);
+    }
+    const unread = await runVerifiedPm2Action({
+      action: "delete",
+      expected: daemon,
+      list: () => {
+        throw new Error("pm2 jlist exited with status 1");
+      },
+      run: () => ({ success: true, output: "" }),
+    });
+    expect(unread).toMatchObject({ status: "refused" });
+    expect(unread.reason).toContain("PM2 could not be read");
+  });
+
+  it("tells a delete that did not happen, one it cannot confirm, and an entry already gone", async () => {
+    const daemon = entry(7, "ravi", 70);
+    const kept = harness([daemon], [daemon], { success: false, output: "[PM2][ERROR] connect EACCES" });
+    const failed = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...kept });
+    expect(failed).toMatchObject({ status: "failed", reason: "PM2 could not remove ravi (pm_id 7): connect EACCES" });
+
+    const unknown = harness([daemon], new Error("pm2 jlist timed out"));
+    expect(await runVerifiedPm2Action({ action: "delete", expected: daemon, ...unknown })).toMatchObject({
+      status: "unknown",
+    });
+
+    const gone = harness([], []);
+    expect(await runVerifiedPm2Action({ action: "delete", expected: daemon, ...gone })).toMatchObject({
+      status: "absent",
+    });
+    expect(gone.calls).toEqual([]);
+  });
+
+  it("counts a stop only once PM2 lists the entry stopped, synchronously too", () => {
+    const runner = entry(4, "ravi-channels", 40);
+    const stopped = harness([runner], [{ ...runner, status: "stopped", pid: 0 }]);
+    expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...stopped })).toMatchObject({
+      status: "done",
+    });
+    expect(stopped.calls).toEqual([["stop", "4"]]);
+    const still = harness([runner], [runner]);
+    expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...still })).toMatchObject({
+      status: "failed",
+    });
+  });
+});
+
+describe("pm2StartRefusal", () => {
+  it("refuses a start PM2 would read as another app or namespace, or that would reuse a registration", () => {
+    const app = (name: string, namespace?: string) =>
+      ({ name, namespace, pm_id: 3, pid: 30, status: "online", cpu: 0, memory: 0 }) as Pm2Process;
+    expect(pm2StartRefusal([app("bun")], "bun", "ravi-channels")).toContain("would read the script `bun`");
+    expect(pm2StartRefusal([app("web", "bun")], "bun", "ravi-channels")).toContain("would read the script `bun`");
+    expect(pm2StartRefusal([app("ravi-channels")], "bun", "ravi-channels")).toContain("already lists");
+    expect(pm2StartRefusal([app("web")], "bun", "ravi-channels")).toBeNull();
+  });
+});
+
+describe("liveStop (the daemon's adoption stops the runner)", () => {
+  const app = (name: string, pm_id: number, status = "online", namespace?: string) => ({
+    name,
+    pid: status === "online" ? 100 + pm_id : 0,
+    pm_id,
+    pm2_env: { status, ...(namespace ? { namespace } : {}) },
+  });
+  const pm2 =
+    '#!/bin/sh\ncase "$1" in\n  jlist) if [ -e "$PM2_HOME/stopped" ]; then /bin/cat "$PM2_HOME/../after.txt"; ' +
+    'else /bin/cat "$PM2_HOME/../jlist.txt"; fi ;;\n  *) echo "$@" >> "$PM2_HOME/calls"; : > "$PM2_HOME/stopped" ;;\nesac\n';
+  const probe = (after: unknown[]) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { liveStop } from ${JSON.stringify(new URL("./threads/fence-adoption-live.ts", import.meta.url).href)};
+    writeFileSync(join(process.env.PM2_HOME, "..", "after.txt"), ${JSON.stringify(JSON.stringify(after))});
+    let error = null;
+    try { await liveStop("ravi-channels"); } catch (cause) { error = cause.message; }
+    const file = join(process.env.PM2_HOME, "calls");
+    console.log(JSON.stringify({ error, calls: existsSync(file) ? readFileSync(file, "utf8").trim() : "" }));`;
+  const run = (before: unknown[], after: unknown[]) => {
+    const result = runWithPm2Jlist(JSON.stringify(before), probe(after), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout.trim().split("\n").at(-1)!) as { error: string | null; calls: string };
+  };
+
+  it("stops the one runner by its pm_id, never by name", () => {
+    const outcome = run(
+      [app("ravi", 1), app("ravi-channels", 7)],
+      [app("ravi", 1), app("ravi-channels", 7, "stopped")],
+    );
+    expect(outcome).toEqual({ error: null, calls: "stop 7" });
+  });
+
+  it("stops nothing when PM2 would read the number as another app, or lists several runners", () => {
+    const homonym = run([app("ravi-channels", 7), app("7", 9)], []);
+    expect(homonym.error).toContain("THREAD_FENCE_ADOPTION_BLOCKED");
+    expect(homonym.calls).toBe("");
+    const several = run([app("ravi-channels", 7), app("ravi-channels", 8)], []);
+    expect(several.error).toContain("PM2 lists 2 entries named ravi-channels");
+    expect(several.calls).toBe("");
+  });
+});
+
+describe("the ready daemon's runner resumption (start and recreate)", () => {
+  const app = (name: string, pm_id: number, status = "online") => ({
+    name,
+    pid: status === "online" ? 100 + pm_id : 0,
+    pm_id,
+    pm2_env: { status },
+  });
+  const pm2 =
+    '#!/bin/sh\ncase "$1" in\n  jlist) if [ -e "$PM2_HOME/changed" ]; then /bin/cat "$PM2_HOME/../after.txt"; ' +
+    'else /bin/cat "$PM2_HOME/../jlist.txt"; fi ;;\n  *) echo "$@" >> "$PM2_HOME/calls"; : > "$PM2_HOME/changed" ;;\nesac\n';
+  const probe = (
+    call: "start" | "remove",
+    after: unknown[],
+  ) => `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { removeRegisteredRunner, startRegisteredRunner } from ${JSON.stringify(new URL("./threads/fence-adoption-live.ts", import.meta.url).href)};
+    writeFileSync(join(process.env.PM2_HOME, "..", "after.txt"), ${JSON.stringify(JSON.stringify(after))});
+    const status = ${call === "start" ? "startRegisteredRunner()" : "removeRegisteredRunner()"};
+    const file = join(process.env.PM2_HOME, "calls");
+    console.log(JSON.stringify({ status, calls: existsSync(file) ? readFileSync(file, "utf8").trim() : "" }));`;
+  const run = (call: "start" | "remove", before: unknown[], after: unknown[] = []) => {
+    const result = runWithPm2Jlist(JSON.stringify(before), probe(call, after), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout.trim().split("\n").at(-1)!) as { status: number; calls: string };
+  };
+
+  it("starts and removes the one runner entry by its pm_id", () => {
+    expect(run("start", [app("ravi-channels", 7, "stopped")]).calls).toBe("start 7");
+    expect(run("remove", [app("ravi-channels", 7, "stopped")], [])).toEqual({ status: 0, calls: "delete 7" });
+  });
+
+  it("touches nothing when PM2 would read the number as another app", () => {
+    for (const call of ["start", "remove"] as const) {
+      expect(run(call, [app("ravi-channels", 7, "stopped"), app("7", 9)]), call).toEqual({ status: 1, calls: "" });
+    }
+  });
 });

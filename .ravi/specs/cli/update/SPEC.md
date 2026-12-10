@@ -180,12 +180,10 @@ CLI that run installed.
     runner that was stopped goes only when PM2 lists exactly one whose boot
     record names the waypoint, by that entry's pm_id; otherwise nothing is
     removed and `failed` says so, and a removal PM2 refuses records `failed`
-    saying that runner may still run. It differs from any update in where it rolls back to: never to the
-    waypoint, but to the release that wrote the state before the update, with
-    the snapshot taken before the waypoint and the processes from before the
-    update (the runner online only if it was), once the waypoint's processes it
-    stopped have exited. What the waypoint and the target wrote stays in
-    `candidate/`, and the result says so. That pass
+    saying that runner may still run. When that pass halts, its recovery
+    record names the release, the snapshot (the one taken before the
+    waypoint, never the waypoint's) and the processes from before the update.
+    That pass
     MUST keep the snapshot taken before the waypoint until the next update,
     and its space check MUST NOT count that kept snapshot as room,
     and record whatever ends it, also a return before it could roll back. A runner
@@ -194,8 +192,9 @@ CLI that run installed.
     taken, and a pass that stops before it begins MUST be recorded as
     `failed`, with the waypoint running on the state it prepared.
   A waypoint that fails to install, start, prepare the state or hold, or
-  throws, MUST roll back to the release that wrote the state (its snapshot and its exact
-  release), and the result says the waypoint failed. A target that cannot be
+  throws, halts the update (below): the result says the waypoint failed, and
+  its recovery record names the release that wrote the state and its snapshot.
+  The waypoint's processes stay as they are (online, if it got that far). A target that cannot be
   installed again leaves the waypoint running on the state it prepared, and the
   result names the commands to install the target and retry, the install first:
   the package directory may hold no runnable bundle.
@@ -263,77 +262,66 @@ CLI that run installed.
   The manifest is written last. Only the latest update's snapshot is kept, in
   `<state>/updates/snapshots/<id>/`.
 - A snapshot that cannot be taken after the stop MUST NOT start the target, on
-  any update that can roll back (the second pass after a waypoint included),
-  and the result is `rolled-back`, saying why. On a first pass the release
-  that wrote the state MUST come back on it by itself, with nothing to
-  restore. On the second pass the waypoint already wrote the state: the
-  release from before the update MUST come back through the snapshot taken
-  before the waypoint, and what the waypoint wrote stays in `candidate/`.
-- When the target does not converge, does not stay up for the stability
-  window, or the rebind fails after the snapshot, the supervisor MUST roll
-  back:
-  - remove both processes from PM2 and confirm they exited. They go by the
-    `pm_id` of each entry PM2 lists. When PM2 cannot be read there (the strict
-    read below failed twice) and the rollback has a snapshot, they go by name
-    (`pm2 delete ravi-channels`, then `pm2 delete ravi`): a name PM2 answers
-    "not found" is gone, and any other failure MUST end the rollback at step
-    `stop` with nothing restored or started; the store locks taken before the
-    restore prove no daemon still owns the state. By name PM2 also removes a
-    duplicate entry, and with no process of that name every process of a
-    namespace called so (state-boundary forbids it to `ravi daemon start`,
-    which can read the list); the rollback accepts it only here, where the
-    list cannot be read and both names have to go. Without a snapshot an
-    unreadable PM2 MUST end the rollback at `stop` with nothing removed;
-  - under the store locks, put the snapshot back with renames on each disk:
-    the snapshot copy of a store on another disk is first copied next to it
-    (a failure there moves nothing); then, store by store, the live files
-    (including `-wal`, `-shm` and any store the target created) move aside on
-    their own disk (`<snapshot>/candidate/`, or `.ravi-update-candidate-<id>/`
-    next to a store on another disk), and the snapshot files move into place.
-    `restore.json` MUST list every move and whether it was done, updated after
-    each one; a restore that stops MUST end the rollback with commands (`mv -n`)
-    that finish it, followed by the install and start of the previous release;
-  - settle thread fence leftovers;
-  - reinstall the previous exact release with the same installer;
-  - start the daemon, then the channel runner if it was online, through that
-    release's own CLI (`daemon start`, `channels start`), without target
-    routing or runtime context;
-  - count the daemon only once it reached the schema phase `ready` (its boot
-    receipt is written before that); a release older than 3.261109.1 records
-    no schema phase, so there its boot receipt and the window decide. Then
-    save PM2, verify both identities
-    against that release, and hold them for the stability window
-    (`RAVI_UPDATE_STABILITY_WINDOW_MS`, 30 s by default, also when the CLI
-    declared no budget). A daemon that never gets ready, or a process that
-    restarts in the window, MUST end as `rollback-failed`, not `rolled-back`.
-- A rollback MUST NOT delete what the target wrote: its files stay in
-  `candidate/` until the next update. One snapshot MUST NOT be restored twice
-  (`restore.json`).
-- Every process the supervisor removes before the target runs MUST be one the
-  update checked: the same pm_id and pid as its reads before any stop (after
-  a waypoint, the entries checked after it). An entry PM2 started again, or
-  another process under the name, is left alone, and the stop fails naming it.
-  The stop before the target MUST NOT be assumed to be all or nothing. A
-  removal that PM2 refuses or that throws says why (PM2's answer, its own tags
-  taken off, redacted); an entry no longer listed after a failed delete is
-  gone, as wanted. What stopped is what this update's own deletes removed (a
-  delete that may have run while PM2 cannot be read counts as unknown, never
-  as nothing), not what PM2 changed by itself. With nothing stopped it records
-  `failed`, the running release keeps serving and no snapshot is taken; with
-  anything stopped, an update that can roll back MUST roll back (to the
-  release on its untouched state, or after a waypoint to the release and
-  snapshot from before the update) and the result MUST NOT say that nothing
+  any update that can roll back (the second pass after a waypoint included):
+  the update halts there (below).
+- The supervisor MUST NOT roll back by itself. When the target does not
+  converge, does not stay up for the stability window, or the rebind throws
+  after the snapshot; when the waypoint fails or throws; when the snapshot
+  cannot be taken; or when a stop fails part way, the update **halts**: it
+  stops, removes, restores, reinstalls and starts nothing more, and records
+  `failed` with a `recovery` record: the phase (`stop`, `snapshot`, `waypoint`,
+  `second-pass`, `target`), the release to go back to and how it was installed
+  (before the waypoint, when one was taken), whether the runner was online, the
+  snapshot of that release's state (after a waypoint, the one taken before it,
+  never the waypoint's), when the update began and the release that had
+  prepared the state then, the Ravi processes measured before the first stop
+  (name, pm_id, pid, namespace, start), what this update's own deletes removed
+  and confirmed, and what PM2 listed when it halted (or that it could not be
+  read). The message says the update does not roll back by itself; the commands
+  are `ravi update --status`, `ravi update --rollback` (the preview) and
+  `ravi update --rollback --execute`. A restart's own successor that never got
+  ready is removed by that restart (it arrived after its own start) before the
+  halt; nothing else is.
+- What the target or the waypoint wrote stays in the live state until a
+  recovery restores the snapshot, which moves it to `candidate/`, kept until
+  the next update. One snapshot MUST NOT be restored twice (`restore.json`).
+- Every PM2 mutation the supervisor makes, and those of the rollback below
+  and of the daemon's adoption and runner resumption, MUST go by the pm_id of
+  an entry read again right before it (`runVerifiedPm2Action`): the same
+  incarnation the caller measured (name, pid, namespace and, when known,
+  start), and no other process named, or in a namespace named, like that
+  number (PM2 reads a number as a name, then a namespace, before an id; in PM2
+  6.0.14 this hits another app without any race). Right after, the entry MUST
+  be gone (delete) or stopped (stop), and every other process PM2 listed
+  before MUST still be listed (and online, if it was): anything else is
+  reported as collateral. Never by name. An entry PM2 started again, or
+  another process under the name, is left alone, and the step fails naming
+  it. A delete that may have run while PM2 cannot be read afterwards counts as
+  unknown, never as nothing.
+- The stop before the target removes only processes the update measured. What
+  stopped is what this update's own deletes removed and confirmed, not what PM2
+  changed by itself. With nothing stopped the update records `failed`, the
+  running release keeps serving from memory (the installed package is already
+  the target; the message says so) and no snapshot is taken; with anything
+  stopped (or unknown), it halts and the result MUST NOT say that nothing
   changed.
-- An update that cannot roll back MUST record `failed` for every end but
-  convergence: a stop that failed (what it stopped, or that nothing was), a
+- An update that cannot roll back (no plan) MUST record `failed` for every end
+  but convergence: a stop that failed (what it stopped, or that nothing was), a
   coordinated restart that did not finish (the runner removed and the
   predecessor still up, say), a replacement that did not converge or threw.
   The result names why, PM2's last refusal, what PM2 lists now and the
-  commands to look. In a coordinated restart the runner and the predecessor
-  go only while they are the processes the update checked (same pm_id and
-  pid); the restart's own arrivals are its to remove. The CLI MUST fail with
-  a `failed` result's message and commands (`UPDATE_FAILED`), not a generic
-  one.
+  commands to look. In a coordinated restart the runner and the predecessor go
+  only as the processes the update measured; anything else only if it arrived
+  after the restart's own start. The CLI MUST fail with a `failed` result's
+  message and commands (`UPDATE_FAILED`), not a generic one.
+- Another release's CLI (the waypoint's, and in a recovery the previous
+  release's) runs code this one does not control: before it runs, PM2 MUST
+  list nothing under the name it starts, and no app or namespace named like
+  the script it starts (`bun` for a runner before 3.261113.3); and while a
+  pre-PM2 service is present (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,
+  `/etc/systemd/system/ravi.service`, which every release's `ravi daemon
+  start` stops and deletes), a waypoint MUST refuse before any stop
+  (`UPDATE_LEGACY_SERVICE`) and a recovery MUST refuse before any stop.
 - The supervisor starts in the package directory of the release the CLI
   installed, which the waypoint's and the rollback's installs replace (on Linux
   it is then deleted, and every command spawned from it fails). Its entry
@@ -345,24 +333,50 @@ CLI that run installed.
   1 s, and MUST fail closed naming the reason: no answer in time, more than the
   output limit, or PM2's exit status with its last error line. A display read
   (not strict) tries once, with the same directory and output limit and a 10 s
-  timeout, and shows no processes when PM2 cannot be read. A name PM2
-  answers "not found" in a rollback is gone only on PM2's exact answer for that
-  name with no other error line beside it.
+  timeout, and shows no processes when PM2 cannot be read.
 - The supervisor MUST record `<state>/updates/supervisor-result.json`
-  (`converged`, `rolled-back`, `rollback-failed` or `failed`) with the snapshot
-  time, the restore time and where the target's files are. A failed rollback
-  also records its step and the manual commands for the state it left; an
-  error thrown inside a step MUST end as a failure of that step, and one
-  thrown by the rollback itself as `rollback-failed` at step `unknown`, with
-  where to read what it did. The commands for a rollback that stopped before
-  any restore MUST move every live file of each store aside (WAL and shared
-  memory included) before a snapshot file comes back. The CLI
-  waits up to 15 min and fails with `UPDATE_ROLLED_BACK` or
-  `UPDATE_ROLLBACK_FAILED` from that record. A CLI that stops waiting earlier
-  reports a generic failure, and the record still holds the outcome.
+  (`converged`, `failed`, and, for `ravi update --rollback`, `rolled-back` or
+  `rollback-failed`) with the snapshot, the restore time and where the
+  target's files went, and for a halted update its `recovery` record. The CLI
+  waits up to 15 min and fails from that record (`UPDATE_FAILED`,
+  `UPDATE_ROLLED_BACK`, `UPDATE_ROLLBACK_FAILED`). A CLI may stop waiting
+  earlier, and a CLI of an older release prints only a generic failure: the
+  record is what outlives both. `ravi update --status` MUST print it (outcome,
+  message, phase, what was removed, what PM2 listed, the snapshot, the commands
+  in order, where the record and the supervisor log are) and mark it read;
+  until then every `ravi` command outside a runtime context and outside the
+  processes PM2 runs MUST print one line on stderr pointing to
+  `ravi update --status` while the last result is `failed` or
+  `rollback-failed`.
+
+- Pending, not proven yet: the two Linux rehearsals of this protocol (PR
+  #1418), on a disposable Ubuntu 24.04 with PM2 6.0.14 and 7.1.4, the update
+  started by the CLI of 3.260927.5: (1) the branch observed in the lab, the
+  waypoint online and PM2 unreadable to the supervisor, ending in a halt and
+  the recovery of `ravi update --status` and `ravi update --rollback`; (2) the
+  target failing after the waypoint, ending the same way. Each must show no
+  third-party process touched, the halt recorded, the guide reaching a new
+  shell, the snapshot from before the waypoint restored, the previous release
+  healthy (daemon and runner) and still there after a reboot. Until both pass,
+  the release that carries this protocol stays on hold for Linux customers.
 
 ## Operator rollback (`ravi update --rollback`)
 
+- After an update that halted (its last result is `failed` with a `recovery`
+  record), `ravi update --rollback` MUST plan from that record, not from the
+  newest snapshot nor from a running daemon: the snapshot it names (before the
+  waypoint, when one was taken), the release and install it names, and exactly
+  the Ravi processes PM2 lists now, each of which MUST be one the update left
+  (the same pm_id and pid as in `listedAtHalt`; when PM2 could not be read at
+  the halt, a process running from that install). It MUST refuse before any
+  stop when the record has no snapshot (the result's own commands start
+  nothing on a state that may have changed), when the snapshot is of another
+  release, gone, used or unusable, when a pre-PM2 service is present, or when
+  PM2 lists a Ravi process the update did not leave. The preview MUST list each
+  process it stops (name, pm_id, pid), and the run MUST stop exactly those
+  (`stopOnly`): another entry stops it before any removal. A release before
+  boot receipts (3.261104.2) comes back proven by PM2's record. It requires
+  no daemon running.
 - After an update that took a waypoint and converged, the last update is the
   second pass (from the waypoint to the target), and its snapshot is the newest:
   `ravi update --rollback` brings the waypoint 3.261113.3 back on the state it
@@ -372,7 +386,8 @@ CLI that run installed.
   Only a failure inside that update rolls back past the waypoint.
 - `ravi update --rollback` MUST go back to the release before the last update,
   with its state as of that update's snapshot, through the update's own
-  rollback: stop both processes, restore under the store locks, reinstall
+  rollback: stop both processes (each by its pm_id, verified, never by name;
+  a PM2 that cannot be read removes nothing), restore under the store locks, reinstall
   the exact previous release in the same global install, start it through
   its own CLI, and hold it for the stability window. With `--execute` all of
   it MUST run in the update supervisor, the same detached process as an

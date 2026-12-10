@@ -129,7 +129,7 @@ export async function liveStop(name: MaintenanceProcess["name"]): Promise<void> 
 }
 
 /** `pm2 start <pm_id>` of the one runner entry, refused when PM2 would read the number as another process. */
-function startRegisteredRunner(): number {
+export function startRegisteredRunner(): number {
   const { entry } = soleRegistration("ravi-channels");
   if (!entry) return 1;
   const before = getPm2Processes({ strict: true });
@@ -138,7 +138,7 @@ function startRegisteredRunner(): number {
 }
 
 /** Removes the one runner entry by pm_id, verified; 0 when there is none. */
-function removeRegisteredRunner(): number {
+export function removeRegisteredRunner(): number {
   const entries = getPm2Processes({ strict: true }).filter((entry) => entry.name === "ravi-channels");
   if (entries.length === 0) return 0;
   if (entries.length > 1) return 1;

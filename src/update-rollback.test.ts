@@ -38,10 +38,12 @@ import { runUpdate, supervisorOutcomeFailure } from "./cli/commands/update.js";
 import { redactDiagnosticText } from "./utils/error-diagnostic.js";
 import { requiredFenceAdoptionWaypoint, UPDATE_WAYPOINT_REQUIRED } from "./update-preflight.js";
 import { hopThroughWaypoint, type WaypointHopDependencies, waypointPreparedState } from "./update-waypoint.js";
+import { pendingUpdateResultNotice } from "./update-result-notice.js";
 import {
   globalInstallMethodOf,
   previousReleaseCliEnv,
   readUpdateSupervisorResult,
+  recordUpdateSupervisorResult,
   resolveUnreceiptedRollbackPlan,
   resolveUpdateRollbackPlan,
   planOperatorRollback,
@@ -476,6 +478,13 @@ describe("update supervisor working directory", () => {
     expect(order).toEqual([]);
   });
 
+  it("is the CLI entry that shows an update waiting for its operator, outside agents and PM2's processes", () => {
+    const entry = readFileSync(join(import.meta.dir, "cli", "index.ts"), "utf8");
+    expect(entry).toContain("const notice = pendingUpdateResultNotice(getRaviStateDir());");
+    expect(entry).toContain("!process.env.RAVI_CONTEXT_KEY &&");
+    expect(entry).toMatch(/\.option\("--status", /);
+  });
+
   it("is left from the CLI entry, which runs the supervisor only through that entry", () => {
     const entry = readFileSync(join(import.meta.dir, "cli", "index.ts"), "utf8");
     expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) return;/);
@@ -695,6 +704,58 @@ describe("update rollback", () => {
     expect(outcome.commands).toEqual(["pm2 jlist", "ravi daemon start", "ravi channels start", "ravi daemon status"]);
   });
 
+  it("removes nothing when PM2 cannot be read at the stop, with a snapshot too: no name is ever a target", async () => {
+    const { deps, calls, order } = rollbackFixture({ unreadableUntilRestored: true });
+    const outcome = await rollBackUpdate(deps);
+    expect(outcome).toMatchObject({ ok: false, step: "stop", restoredAt: null });
+    expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
+    expect(order).not.toContain("restore");
+  });
+
+  it("stops exactly what a previewed rollback listed, and nothing when PM2 lists something else", async () => {
+    const { deps, calls } = rollbackFixture();
+    const listed = deps.getProcesses();
+    const outcome = await rollBackUpdate({
+      ...deps,
+      stopOnly: listed.map((process) => (process.name === "ravi" ? { ...process, pid: process.pid + 1 } : process)),
+    });
+    expect(outcome).toMatchObject({ ok: false, step: "stop" });
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.message).toContain("which the rollback did not plan to stop, so nothing was removed");
+    expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
+
+    const exact = rollbackFixture();
+    const planned = exact.deps.getProcesses();
+    expect(await rollBackUpdate({ ...exact.deps, stopOnly: planned })).toMatchObject({ ok: true });
+    // By pm_id, the runner first, each one listed.
+    const id = (name: string) => String(planned.find((process) => process.name === name)!.pm_id);
+    expect(exact.calls.filter((call) => call.args[0] === "delete").map((call) => call.args)).toEqual([
+      ["delete", id("ravi-channels")],
+      ["delete", id("ravi")],
+    ]);
+  });
+
+  it("does not run the previous release's CLI while PM2 lists something it could remove or reuse", async () => {
+    const arrival = (fields: Partial<Pm2Process>) =>
+      ({ pm_id: 9, pid: 90, status: "stopped", cpu: 0, memory: 0, ...fields }) as Pm2Process;
+    for (const [label, extra, step] of [
+      ["a ravi registration", arrival({ name: "ravi" }), "daemon"],
+      ["an app named bun", arrival({ name: "bun" }), "channels"],
+      ["a namespace named bun", arrival({ name: "web", namespace: "bun" }), "channels"],
+    ] as const) {
+      const { deps, calls } = rollbackFixture();
+      const outcome = await rollBackUpdate({
+        ...deps,
+        // It appears once the rollback removed the target's processes.
+        getProcesses: () =>
+          calls.some((call) => call.args[0] === "delete") ? [...deps.getProcesses(), extra] : deps.getProcesses(),
+      });
+      expect(outcome, label).toMatchObject({ ok: false, step: "start" });
+      const starts = calls.filter((call) => call.args[2] === "start").map((call) => call.args[1]);
+      expect(starts, label).toEqual(step === "daemon" ? [] : ["daemon"]);
+    }
+  });
+
   it("does not remove anything by name when there is no snapshot and PM2 cannot be read", async () => {
     const { deps, calls } = rollbackFixture({ unreadableUntilRestored: true, untouched: true });
     const outcome = await rollBackUpdate(deps);
@@ -765,10 +826,6 @@ describe("update supervisor with a rollback plan", () => {
     const events: string[] = [];
     let time = 0;
     let nextPmId = 3;
-    const rolledBack: (UpdateSnapshotManifest | null)[] = [];
-    const rolledBackPlans: UpdateRollbackPlan[] = [];
-    const rolledBackPids: (number[] | undefined)[] = [];
-    const rolledBackProcesses: { name: string; status: string; pid: number }[][] = [];
     // The release the daemon's boot record names, as production's plan reads it: the waypoint once it ran.
     let daemonRelease = "3.1.0";
     const run = async (_command: string, args: string[]) => {
@@ -824,20 +881,6 @@ describe("update supervisor with a rollback plan", () => {
           }),
           storePaths: () => [ravi],
           planSnapshot: (plan) => planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1e12 }),
-          rollBack: async (dependencies) => {
-            rolledBack.push(dependencies.manifest);
-            rolledBackPlans.push(dependencies.plan);
-            rolledBackPids.push(dependencies.stoppedPids);
-            rolledBackProcesses.push(
-              dependencies.previousProcesses.map(({ name, status, pid }) => ({ name, status, pid })),
-            );
-            return {
-              ok: true,
-              target: install.target,
-              restoredAt: "2026-11-19T20:01:00.000Z",
-              candidateDir: join(stateDir, "candidate"),
-            };
-          },
           run,
           ...overrides,
         },
@@ -860,10 +903,6 @@ describe("update supervisor with a rollback plan", () => {
     return {
       stateDir,
       events,
-      rolledBack,
-      rolledBackPlans,
-      rolledBackPids,
-      rolledBackProcesses,
       rebind,
       run,
       bringUp,
@@ -877,7 +916,6 @@ describe("update supervisor with a rollback plan", () => {
 
     expect(await fixture.rebind()).toBe(false);
     expect(fixture.events.slice(0, 3)).toEqual(["delete:ravi-channels", "delete:ravi", "start:ravi"]);
-    expect(fixture.rolledBack).toEqual([]);
     const manifest = readUpdateSnapshot(fixture.stateDir, readdirSync(updateSnapshotsDir(fixture.stateDir))[0]!);
     expect(manifest.files.map((file) => file.name)).toEqual(["0-ravi.db"]);
     expect(existsSync(join(updateSnapshotsDir(fixture.stateDir), manifest.id, "manifest.json"))).toBe(true);
@@ -920,7 +958,6 @@ describe("update supervisor with a rollback plan", () => {
     const since = Date.now() - 1_000;
 
     expect(await fixture.rebind()).toBe(true);
-    expect(fixture.rolledBack).toHaveLength(0);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "converged", previousRelease: "3.1.0" });
     expect(existsSync(join(updateSnapshotsDir(fixture.stateDir), result!.snapshotId!, "files", "0-ravi.db"))).toBe(
@@ -1007,10 +1044,24 @@ describe("update supervisor with a rollback plan", () => {
     ).toBe(false);
     // The first pass, the handoff check after the waypoint, and the second pass.
     expect(plans).toEqual(["3.1.0", "3.261113.3", "3.261113.3"]);
-    expect(fixture.rolledBack).toEqual([]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0", snapshotId: firstSnapshot });
     expect(result?.message).toContain("does not roll back by itself");
+  });
+
+  it("refuses a waypoint before any stop while a pre-PM2 service is there", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    await expect(
+      fixture.rebind({
+        assertPrepared: () => "adopt-on-start",
+        preparedStateRelease: () => null,
+        legacyServices: () => ["/etc/systemd/system/ravi.service"],
+        hopThroughWaypoint: async () => {
+          throw new Error("the waypoint must not run");
+        },
+      }),
+    ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
+    expect(fixture.events).toEqual([]);
   });
 
   it("stops nothing on the second pass when PM2 no longer runs the waypoint's daemon, and says what runs", async () => {
@@ -1042,7 +1093,6 @@ describe("update supervisor with a rollback plan", () => {
       ).toBe(false);
       // Nothing after the waypoint stopped, removed or started a process; nothing rolled back.
       expect(fixture.events.slice(eventsAtHandoff)).toEqual([]);
-      expect(fixture.rolledBack).toEqual([]);
       expect(fixture.processes().map((process) => process.name)).toEqual(["ravi", "ravi-channels"]);
       const result = readUpdateSupervisorResult(since, fixture.stateDir);
       expect(result).toMatchObject({ outcome: "failed" });
@@ -1181,7 +1231,6 @@ describe("update supervisor with a rollback plan", () => {
       }),
     ).toBe(false);
     expect(fixture.events).toEqual([]);
-    expect(fixture.rolledBack).toEqual([]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed" });
     expect(result?.message).toContain("PM2 lists ravi-channels pm_id 2 pid 777, not a process this update checked");
@@ -1208,7 +1257,6 @@ describe("update supervisor with a rollback plan", () => {
         },
       }),
     ).toBe(false);
-    expect(fixture.rolledBack).toEqual([]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0" });
     expect(result?.message).toContain("after it had stopped an unknown part of them");
@@ -1256,6 +1304,49 @@ describe("update supervisor with a rollback plan", () => {
     expect(left).toMatchObject({ outcome: "failed" });
     expect(left?.message).toContain(
       "PM2 lists ravi (pm_id 1, pid 999) under that pm_id, not the ravi (pm_id 1, pid 10) measured",
+    );
+  });
+
+  it("stops nothing when PM2 would read a Ravi pm_id as another app: no race needed", async () => {
+    // PM2 6 reads `pm2 delete 2` as the app or namespace named "2" first.
+    for (const homonym of [{ name: "2" }, { name: "web", namespace: "2" }]) {
+      const fixture = supervisorFixture({ targetNeverReady: false });
+      const since = Date.now() - 1_000;
+      const other = { ...fixture.processes()[0]!, pm_id: 30, pid: 300, ...homonym };
+      expect(
+        await fixture.rebind({
+          getProcesses: () => [...fixture.processes().map((process) => ({ ...process })), other],
+        }),
+      ).toBe(false);
+      expect(fixture.events).toEqual([]);
+      const result = readUpdateSupervisorResult(since, fixture.stateDir);
+      expect(result).toMatchObject({ outcome: "failed" });
+      expect(result?.message).toContain("PM2 would read 2 as");
+      expect(result?.message).toContain("Nothing was stopped");
+    }
+  });
+
+  it("leaves a daemon another operation registered during a coordinated restart", async () => {
+    // A ravi entry the update never measured appears before the restart's own start: the restart lists it as a
+    // predecessor, and the update refuses to remove it.
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    const since = Date.now() - 1_000;
+    let reads = 0;
+    const stranger = { ...fixture.processes()[0]!, pm_id: 50, pid: 500 };
+    expect(
+      await fixture.rebind({
+        rollbackPlan: () => null,
+        getProcesses: () => {
+          reads += 1;
+          const listed = fixture.processes().map((process) => ({ ...process }));
+          return reads > 1 && !fixture.events.includes("delete:stranger") ? [...listed, stranger] : listed;
+        },
+      }),
+    ).toBe(false);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({ outcome: "failed" });
+    expect(result?.message).toContain(
+      "pm_id 50 pid 500, which neither this update measured nor its own start registered",
     );
   });
 
@@ -1315,7 +1406,6 @@ describe("update supervisor with a rollback plan", () => {
       expect(fixture.events, kind).toEqual(["delete:ravi-channels"]);
       // The release that wrote the state comes back on it untouched (no snapshot was taken), once both stopped
       // processes are gone.
-      expect(fixture.rolledBack, kind).toEqual([]);
       expect(readdirSync(updateSnapshotsDir(fixture.stateDir))).toEqual([]);
       const result = readUpdateSupervisorResult(since, fixture.stateDir);
       expect(result, kind).toMatchObject({ outcome: "failed", previousRelease: "3.1.0" });
@@ -1345,7 +1435,6 @@ describe("update supervisor with a rollback plan", () => {
       }),
     ).toBe(true);
     expect(fixture.events.slice(0, 2)).toEqual(["delete:ravi-channels", "delete:ravi"]);
-    expect(fixture.rolledBack).toEqual([]);
   });
 
   it("says nothing was stopped, with PM2's answer, when the first removal fails", async () => {
@@ -1360,7 +1449,6 @@ describe("update supervisor with a rollback plan", () => {
       }),
     ).toBe(false);
     expect(fixture.events).toEqual([]);
-    expect(fixture.rolledBack).toEqual([]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0" });
     expect(result?.message).toContain("PM2 could not remove ravi-channels (pm_id 2): connect EACCES");
@@ -1392,7 +1480,6 @@ describe("update supervisor with a rollback plan", () => {
             : fixture.run(command, args),
       }),
     ).toBe(false);
-    expect(fixture.rolledBack).toEqual([]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0", snapshotId: firstSnapshot });
     expect(result?.message).toContain("after it had stopped ravi-channels");
@@ -1454,7 +1541,6 @@ describe("update supervisor with a rollback plan", () => {
         hopThroughWaypoint: async () => ({ ok: false, step: "start", message: "ravi did not come up" }),
       }),
     ).toBe(false);
-    expect(fixture.rolledBack).toEqual([]);
     expect(fixture.events).not.toContain("start:ravi");
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0" });
@@ -1479,7 +1565,6 @@ describe("update supervisor with a rollback plan", () => {
     ).toBe(false);
     // Not left stopped: the release that wrote the state comes back on it, with nothing to restore, and only once
     // the processes it stopped (pids 10 and 20) have exited.
-    expect(fixture.rolledBack).toEqual([]);
     expect(fixture.events).toEqual(["delete:ravi-channels", "delete:ravi"]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0", snapshotId: null });
@@ -1499,7 +1584,6 @@ describe("update supervisor with a rollback plan", () => {
         },
       }),
     ).toBe(false);
-    expect(thrown.rolledBack).toEqual([]);
 
     const second = supervisorFixture({ targetNeverReady: false });
     const since = Date.now() - 1_000;
@@ -1603,7 +1687,6 @@ describe("update supervisor with a rollback plan", () => {
     ).toBe(false);
     // Stopped, not replaced: no start of the target, and the rollback with nothing to restore.
     expect(fixture.events).toEqual(["delete:ravi-channels", "delete:ravi"]);
-    expect(fixture.rolledBack).toEqual([]);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed", previousRelease: "3.1.0" });
     expect(result?.message).toContain(
@@ -1867,7 +1950,6 @@ describe("update supervisor with a rollback plan", () => {
     expect(fixture.events.filter((event) => event.startsWith("start:"))).toEqual([]);
     // Not the waypoint on its state: the release from before the update, from the snapshot taken before the
     // waypoint, once the waypoint's own processes have exited.
-    expect(fixture.rolledBack).toEqual([]);
     const first = readdirSync(updateSnapshotsDir(fixture.stateDir)).sort()[0];
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({
@@ -2006,7 +2088,6 @@ describe("update supervisor with a rollback plan", () => {
         hopThroughWaypoint: async () => ({ ok: false, step: "reinstall-target", message: "registry unreachable" }),
       }),
     ).toBe(false);
-    expect(fixture.rolledBack).toHaveLength(0);
     const result = readUpdateSupervisorResult(since, fixture.stateDir);
     expect(result).toMatchObject({ outcome: "failed" });
     // The install may hold anything after a failed install: the commands begin by installing the target.
@@ -2048,7 +2129,6 @@ describe("update supervisor with a rollback plan", () => {
         hopThroughWaypoint: async () => ({ ok: false, step: "start", message: "ravi did not come up" }),
       }),
     ).toBe(false);
-    expect(fixture.rolledBack).toEqual([]);
     expect(readUpdateSupervisorResult(0, fixture.stateDir)?.recovery).toMatchObject({ previousRelease: "3.261101.2" });
   });
 
@@ -2243,6 +2323,29 @@ describe("update waypoint", () => {
     expect(resolveManagedRuntimeTargetFromPackageRoot(install.root)?.version).toBe("3.2.0");
   });
 
+  it("does not run the waypoint's CLI while PM2 lists something under the name it starts", async () => {
+    // The waypoint's own `channels start` removes a "stale" runner by name: it must find none, nor a daemon entry.
+    for (const name of ["ravi", "ravi-channels"] as const) {
+      const { deps, calls } = waypointFixture();
+      const leftover = { name, pm_id: 40, pid: 0, status: "stopped", cpu: 0, memory: 0 } as Pm2Process;
+      const outcome = await hopThroughWaypoint({
+        ...deps,
+        getProcesses: () => {
+          const listed = deps.getProcesses();
+          // Present from the start for the daemon; for the runner, once the daemon is up.
+          return name === "ravi" || listed.some((process) => process.name === "ravi") ? [...listed, leftover] : listed;
+        },
+      });
+      expect(outcome, name).toMatchObject({ ok: false, step: "start" });
+      if (outcome.ok) throw new Error("unreachable");
+      expect(outcome.message).toContain(`${name} was not started with Ravi ${deps.waypoint}`);
+      expect(
+        calls.some((call) => call.endsWith(name === "ravi" ? "daemon start" : "channels start")),
+        name,
+      ).toBe(false);
+    }
+  });
+
   it("waits for the waypoint's daemon to be ready before the runner, and installs outside the package", async () => {
     const waiting = waypointFixture({ phase: "waiting" });
     expect(await hopThroughWaypoint(waiting.deps)).toMatchObject({ ok: false, step: "start" });
@@ -2382,6 +2485,145 @@ function operatorRollbackFixture(input: { running?: string; restored?: boolean; 
   for (const process of processes) boot(stateDir, process, bundle, input.running ?? "3.2.0");
   return { stateDir, install, processes, manifest };
 }
+
+/** An update that stopped after a waypoint: snapshot A (of 3.1.0) and the newer one of the waypoint's state. */
+function haltedUpdateFixture(input: { leftPid?: number; noSnapshot?: boolean } = {}) {
+  const base = operatorRollbackFixture();
+  const { stateDir, processes, manifest } = base;
+  // The waypoint's snapshot, newer than A: a recovery must not take it.
+  const waypointSnapshot = takeUpdateSnapshot({
+    stateDir,
+    stores: [join(stateDir, "ravi.db")],
+    method: "copy",
+    previousRelease: "3.261113.3",
+    targetRelease: "3.2.0",
+    keep: manifest!.id,
+  });
+  const identity = (process: Pm2Process) => ({
+    name: process.name,
+    pmId: process.pm_id,
+    pid: process.pid,
+    namespace: process.namespace ?? null,
+    createdAt: process.createdAt ?? null,
+    status: process.status,
+  });
+  recordUpdateSupervisorResult(stateDir, {
+    outcome: "failed",
+    targetRelease: "3.2.0",
+    previousRelease: "3.1.0",
+    snapshotId: input.noSnapshot ? null : manifest!.id,
+    snapshotAt: null,
+    restoredAt: null,
+    candidateDir: null,
+    message: "Ravi 3.2.0 did not converge. The update stopped there and changed nothing more.",
+    commands: ["ravi update --status", "ravi update --rollback", "ravi update --rollback --execute"],
+    warnings: [],
+    recovery: {
+      phase: "second-pass",
+      previousRelease: "3.1.0",
+      method: "bun",
+      packageRoot: base.install.root,
+      channelsOnline: true,
+      snapshotId: input.noSnapshot ? null : manifest!.id,
+      startedAt: 1,
+      preparedRelease: null,
+      inventory: processes.map(identity),
+      removed: ["ravi-channels (pm_id 2)", "ravi (pm_id 1)"],
+      listedAtHalt: processes.map((process) => ({
+        ...identity(process),
+        pid: process.name === "ravi" && input.leftPid !== undefined ? input.leftPid : process.pid,
+      })),
+    },
+  });
+  return { ...base, waypointSnapshot };
+}
+
+describe("ravi update --rollback after an update that stopped part way", () => {
+  it("plans from the recorded result: the snapshot from before the waypoint and exactly what the update left", () => {
+    const { stateDir, processes, manifest, waypointSnapshot } = haltedUpdateFixture();
+    expect(readdirSync(updateSnapshotsDir(stateDir)).sort()).toEqual([manifest!.id, waypointSnapshot.id].sort());
+    const planned = planOperatorRollback({ stateDir, processes, legacyServices: () => [] });
+
+    expect(planned.manifest.id).toBe(manifest!.id);
+    expect(planned.plan).toMatchObject({
+      previousRelease: "3.1.0",
+      method: "bun",
+      channelsOnline: true,
+      evidence: "pm2",
+    });
+    expect(planned.stopOnly.map((process) => [process.name, process.pm_id, process.pid])).toEqual([
+      ["ravi", 1, 10],
+      ["ravi-channels", 2, 20],
+    ]);
+    expect(planned.recovering).toMatchObject({ phase: "second-pass" });
+  });
+
+  it("hands the guide through the state: `ravi update --status` prints it, and every command says so until then", async () => {
+    const { stateDir } = haltedUpdateFixture();
+    // What an older CLI that returned before the supervisor ended never printed.
+    const notice = pendingUpdateResultNotice(stateDir);
+    expect(notice).toContain("ended as failed and needs you: run `ravi update --status`");
+    const logs: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((line: unknown) => {
+      logs.push(String(line));
+    });
+    try {
+      const status = await runUpdate({ status: true }, { env: { RAVI_STATE_DIR: stateDir } });
+      expect(status).toMatchObject({ mode: "status", result: { outcome: "failed" } });
+    } finally {
+      log.mockRestore();
+    }
+    const text = logs.join("\n");
+    expect(text).toContain("Last update: failed");
+    expect(text).toContain("Stopped at: second-pass.");
+    expect(text).toContain("PM2 listed then: ravi pm_id 1 pid 10 online; ravi-channels pm_id 2 pid 20 online.");
+    expect(text).toContain("Snapshot to go back to:");
+    expect(text).toContain("  ravi update --rollback --execute");
+    // Read: the next commands stop pointing to it.
+    expect(pendingUpdateResultNotice(stateDir)).toBeNull();
+    // A converged update needs nothing.
+    recordUpdateSupervisorResult(stateDir, {
+      outcome: "converged",
+      targetRelease: "3.2.0",
+      previousRelease: "3.1.0",
+      snapshotId: null,
+      snapshotAt: null,
+      restoredAt: null,
+      candidateDir: null,
+      message: "converged",
+      commands: [],
+      warnings: [],
+    });
+    expect(pendingUpdateResultNotice(stateDir)).toBeNull();
+  });
+
+  it("refuses before any stop: a process the update did not leave, a pre-PM2 service, no snapshot, a used one", () => {
+    const changed = haltedUpdateFixture({ leftPid: 99 });
+    expect(() =>
+      planOperatorRollback({ stateDir: changed.stateDir, processes: changed.processes, legacyServices: () => [] }),
+    ).toThrow("which the update did not leave");
+
+    const legacy = haltedUpdateFixture();
+    expect(() =>
+      planOperatorRollback({
+        stateDir: legacy.stateDir,
+        processes: legacy.processes,
+        legacyServices: () => ["/etc/systemd/system/ravi.service"],
+      }),
+    ).toThrow("pre-PM2 service (/etc/systemd/system/ravi.service)");
+
+    const none = haltedUpdateFixture({ noSnapshot: true });
+    expect(() =>
+      planOperatorRollback({ stateDir: none.stateDir, processes: none.processes, legacyServices: () => [] }),
+    ).toThrow("it took no snapshot to go back to");
+
+    const used = haltedUpdateFixture();
+    writeFileSync(join(updateSnapshotsDir(used.stateDir), used.manifest!.id, "restore.json"), '{"phase":"restored"}\n');
+    expect(() =>
+      planOperatorRollback({ stateDir: used.stateDir, processes: used.processes, legacyServices: () => [] }),
+    ).toThrow("was already restored");
+  });
+});
 
 describe("ravi update --rollback", () => {
   it("plans the way back to the release before the last update, from its target", () => {

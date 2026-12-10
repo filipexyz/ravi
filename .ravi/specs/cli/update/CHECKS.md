@@ -137,37 +137,56 @@
     and none without a receipt, to the same release or from a checkout;
   - the previous release's CLI environment without target routing or runtime
     context;
-  - a rollback that stops the target, restores under the locks, reinstalls the
-    exact previous release and starts the daemon, then the runner, through its
-    CLI; the manual commands when the reinstall fails; nothing restored while
-    a stopped process is alive, with exact commands that move the live WAL and
-    shared memory aside before a snapshot file comes back; with a snapshot and
-    PM2 unreadable at the stop, both removed by name (runner first), a name
-    PM2 answers "not found" taken as gone (only its exact answer for that name,
-    no other error line, no other name), any other failed removal ending at
-    `stop` with nothing restored or started, and without a snapshot nothing
-    removed by name;
+  - a rollback (`ravi update --rollback`) that stops the target, restores
+    under the locks, reinstalls the exact previous release and starts the
+    daemon, then the runner, through its CLI; the manual commands when the
+    reinstall fails; nothing restored while a stopped process is alive, with
+    exact commands that move the live WAL and shared memory aside before a
+    snapshot file comes back; with PM2 unreadable at the stop, nothing removed
+    (a snapshot or not; never by name); exactly the previewed processes
+    stopped, by pm_id, runner first, and nothing when PM2 lists another; the
+    previous release's CLI not run while PM2 lists a `ravi` registration (its
+    daemon start) or an app or namespace named `bun` (its runner start);
+  - every PM2 mutation verified (`src/pm2.test.ts`): by pm_id, the measured
+    incarnation (pid, start, namespace), refused with nothing run on another
+    incarnation, on an app or namespace named like the number, or on a PM2 it
+    cannot read; done only once the entry is gone (delete) or stopped (stop);
+    collateral named; unknown when PM2 cannot be read after; a start refused on
+    a script PM2 would read as another app or namespace, or on a registered
+    name; the daemon's adoption stopping the one runner by pm_id and nothing on
+    a homonym or several runners, and its resumption starting and removing it
+    by pm_id, nothing on a homonym, and not taking a runner online on another
+    bundle as the one it stopped;
   - every removal before the target guarded: a runner PM2 started again
     after the checks left alone (`failed`, nothing stopped); after a waypoint,
     a runner that was stopped kept when the daemon's boot record does not name
     the waypoint (another release or none), kept when its own does not, and a
     refused removal of it recorded; the second pass checking the daemon again
-    when it starts; a delete that may have run while PM2 cannot be read rolled
-    back as unknown; with no rollback plan, a coordinated restart whose
+    when it starts; with no rollback plan, a coordinated restart whose
     predecessor PM2 refuses to remove recorded with PM2's answer and what runs,
     a predecessor PM2 started again left alone, and a first removal refused
     recorded with nothing stopped;
-  - a stop that fails: the first removal refused (`failed`, nothing stopped,
-    PM2's answer in the message, no snapshot), the daemon's removal refused,
-    thrown or unreadable once the runner is gone (rolled back on the untouched
-    state, the message naming what stopped, never "nothing changed"), an entry
-    gone between the read and the delete taken as removed, the same failure on
-    the second pass rolled back to the release and snapshot from before the
-    update, and one with no rollback plan recorded as `failed` with what
-    stopped; a second pass whose daemon's boot record no longer names the
-    waypoint (another release, or none) stopping nothing and recording
-    `failed`; the CLI's error for each recorded outcome (`supervisorOutcomeFailure`);
-    the installs run from `/` when the home directory is gone;
+  - an update that halts, never rolling back by itself: the target that never
+    gets ready (the snapshot kept, `failed` with the recovery record: phase,
+    release, method, snapshot, the processes measured before the stop, what
+    was removed, what PM2 listed), a stop that fails part way (refused, thrown,
+    or a delete that may have run while PM2 cannot be read: an unknown part,
+    never "nothing changed"), the first removal refused (nothing stopped,
+    PM2's answer, no snapshot), a snapshot that cannot be taken, the waypoint
+    that fails or throws, and the second pass that fails, each recording the
+    snapshot taken before the waypoint; the CLI's error for each recorded
+    outcome (`supervisorOutcomeFailure`); the installs run from `/` when the
+    home directory is gone; a waypoint refused before any stop while a pre-PM2
+    service is present; the waypoint's CLI not run while PM2 lists something
+    under the name it starts;
+  - the recovery after a halt (`ravi update --rollback`): planned from the
+    recorded result (the snapshot from before the waypoint, not the newest;
+    exactly the processes the update left; PM2's record proving a release
+    before boot receipts), refused before any stop for a process the update
+    did not leave, a pre-PM2 service, no snapshot or a used one; and the
+    guide handed through the state: `ravi update --status` prints the record
+    and marks it read, every command (outside agents and PM2's processes)
+    points to it until then, and a converged update points nowhere;
   - the supervisor's entry leaving the package directory before the
     supervisor runs, only for a supervisor (not for the empty value its
     children get), and the CLI entry running the supervisor only through it;
@@ -178,9 +197,8 @@
     error inside a step ending as a failure of that step; the commands of a
     restore that stopped handed over before the install and start;
   - a supervisor with a rollback plan that stops both before starting the
-    target, snapshots, rolls back and records `rolled-back` when the target
-    never gets ready, records `converged` and keeps the snapshot otherwise,
-    records `rollback-failed` when the rollback itself throws, and refuses
+    target, snapshots, halts when the target never gets ready, records
+    `converged` and keeps the snapshot otherwise, and refuses
     `UPDATE_SNAPSHOT_SPACE` before any PM2 mutation.
 - `bun test src/update-rollback.test.ts` MUST also prove the waypoint: the rule
   (the waypoint 3.261113.3, never 3.261113.2, only for a pre-fence state
@@ -209,19 +227,14 @@
   restart refused as `UPDATE_RUNTIME_CHANGED`, recorded through the
   supervisor's entry; a failed read tried once more), and the refusal
   asking for `--running-release` only when that settles it; no
-  waypoint without a snapshot (the release that wrote the state brought back on
-  it, untouched; in the rollback, nothing restored and nothing started while a
-  stopped process lives), the snapshot taken before the waypoint kept through
-  the second pass, a warning when a stopped runner ran for the waypoint, a
-  second pass that returns before it could roll back recorded, a waypoint that throws
-  rolled back, a target that fails after the waypoint, or a second pass whose
-  own snapshot cannot be taken, rolled back to the release, the snapshot and
-  the processes from before the update (not to the waypoint), after the waypoint's stopped processes exited, with a message
-  naming what the waypoint and the target wrote, a second pass that stops
-  before it begins recorded, a runner
-  that was stopped staying stopped, a second waypoint not taken, a failed
-  waypoint rolled back to the release that
-  wrote the state, a target that cannot be installed again leaving the
+  waypoint without a snapshot (the update halts with nothing started), the
+  snapshot taken before the waypoint kept through the second pass, a warning
+  when a stopped runner ran for the waypoint, a second pass that returns before
+  it began recorded, a waypoint that throws or fails, a target that fails after
+  the waypoint, or a second pass whose own snapshot cannot be taken, halting
+  with the release and the snapshot from before the update as the way back
+  (never the waypoint's), a runner that was stopped staying stopped, a second
+  waypoint not taken, a target that cannot be installed again leaving the
   waypoint running, and a refusal before any stop without a rollback or as a
   downgrade.
 - `bun test src/update-rollback.test.ts` MUST also prove `ravi update

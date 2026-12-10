@@ -359,6 +359,14 @@ describe("channel runner after the upgrade (ready daemon)", () => {
     expect(r.calls).toEqual([]);
     expect(readChannelsStoppedForUpgrade(f.stateDir)).toBeNull();
   });
+
+  it("does not take a runner online on another bundle as the one the upgrade stopped", async () => {
+    const f = fixture();
+    await adoptThreadFenceAtBoot(f.host);
+    const r = resumeHost(f, [runner("/old/release/dist/bundle/index.js", true)]);
+    expect(resumeChannelsAfterUpgrade(r.host)).toBe("started");
+    expect(r.calls).toEqual(["recreate"]);
+  });
 });
 
 describe("lifecycle commands settle adoption leftovers (death without catch)", () => {

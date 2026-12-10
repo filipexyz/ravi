@@ -674,6 +674,8 @@ export function planOperatorRollback(input: {
   installMethod?: GlobalInstallMethod | null;
   /** Keep the commands of a rollback cut short in `finish-by-hand.txt` (an executing run; never the preview). */
   keepCommands?: boolean;
+  /** The pre-PM2 service files present (`legacyServiceFiles`; tests). */
+  legacyServices?: () => string[];
 }): OperatorRollbackPlan {
   // An update that stopped part way recorded what it left: the recovery plans from that record, not from the newest
   // snapshot (after a waypoint that one is the waypoint's state) nor from a daemon that may not run.
