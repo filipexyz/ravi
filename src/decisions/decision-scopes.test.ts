@@ -882,7 +882,9 @@ describe("independent review of c67913f (#1030)", () => {
  * Who may answer a thread's decision (05/12 incident: `nba-console`, a session of the broad `main` agent, answered
  * `dec_861e…` of another session's thread with the text of its own question, and the thread received it as recorded).
  * Being able to modify the waiting session is not authority over its questions: only the thread's parent session,
- * the decision's own human owner (verified card or bound source message), or the local operator answer it.
+ * A thread's decision is answered by its parent session (which may cite the owner's `--source-message`) or by the
+ * owner on the verified card; the operator's terminal on the default credential is refused; the source alone
+ * authorizes nobody.
  */
 describe("a task decision keeps its short human answers (B5)", () => {
   // A task is created by an agent and owned by a human; its owner answers "ok" to "Manter o horário?". The
@@ -1153,10 +1155,9 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(answered.answeredBy).toBe("operator [answerer:operator]");
   });
 
-  // The operator's terminal on the local default credential (an admin-bootstrap key bound to `bootstrap`) carries a
-  // context id and an agent id. A "default credential plus a TTY" recognition was tried and dropped (B6 of the
-  // review of 8025f1a: the CLI also marks a runtime credential as the default, and the TTY is only a probe), so that
-  // caller is outside the owner side like any other and answers through the parent (which may cite the owner's message) or the card; a source message cited from here is evidence, not a role.
+  // The terminal on the local default credential (an admin-bootstrap key bound to `bootstrap`) carries a context id and
+  // an agent id and is refused like any caller outside the owner side (B6 of the review of 8025f1a); a valid owner
+  // source cited from it does not change that.
   describe("the operator's terminal on its default credential is not the operator (known restriction)", () => {
     const bootstrapKey = {
       contextId: "ctx_op",
@@ -1207,10 +1208,11 @@ describe("only the decision's owner side answers a thread decision", () => {
       expect(getDecision(next.id)?.status).toBe("open");
     });
 
-    it("citing the owner's message from the terminal does not authorize it, and the refusal names the real paths", async () => {
+    it("a valid owner source cited from the terminal does not authorize it; the refusal is the one sentence", async () => {
       const decision = await ask(await thread("t-term-src"), "term-src");
+      const real = ownerSays(`${decision.id}: ok`);
       const error = await withTty(true, () =>
-        runWithContext(terminal, () => answerDecision(decision.id, "ok", undefined, "msg-not-needed")),
+        runWithContext(terminal, () => answerDecision(decision.id, "ok", undefined, real.id)),
       ).catch((e) => e);
       expect(error).toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
       expect(error.message).toMatch(
