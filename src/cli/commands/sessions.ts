@@ -138,10 +138,14 @@ import { getRuntimeModelPreset } from "../../runtime/model-preset-store.js";
 import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../command-access.js";
 import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import {
+  decisionChoiceFromQuestion,
   decisionHeadline,
+  formatDecisionChoice,
   formatDecisionQuestion,
+  parseDecisionChoice,
   resolveDecisionQuestion,
   splitDecisionOptions,
+  type DecisionChoice,
 } from "../../decisions/question.js";
 import { askDecisionForWait } from "../../decisions/service.js";
 import { retireDecisionIfWaitFails } from "../../decisions/store.js";
@@ -9516,6 +9520,12 @@ export class SessionCommands {
       description: "With --awaiting decision and --ask: what this thread recommends",
     })
     recommend?: string,
+    @Option({
+      flags: "--choice-json <json>",
+      description:
+        'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice {"kind":"single"|"yes_no","question":"...","options":[{"id":"a","label":"<=75","fullText":"...","risk":"none"|"irreversible"|"unknown"}],"recommendation":{"text":"...","optionId":"a"|null}}',
+    })
+    choiceJson?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
@@ -9536,18 +9546,31 @@ export class SessionCommands {
         2,
       );
     }
+    if (choiceJson !== undefined && awaitingKind !== "decision")
+      throw new CliExpectedError("--choice-json only applies with --awaiting decision", "USAGE_ERROR", 2);
+    if (choiceJson !== undefined && (ask !== undefined || optionsText !== undefined || recommend !== undefined))
+      throw new CliExpectedError(
+        "--choice-json carries the question, the options and the recommendation; do not pass --ask, --options or --recommend with it",
+        "USAGE_ERROR",
+        2,
+      );
     // The question is settled before anything is published: a refused question sends no report and opens no wait.
-    const decisionQuestion =
-      awaitingKind === "decision"
-        ? formatDecisionQuestion(
-            resolveDecisionQuestion({
-              ask: ask ?? null,
-              options,
-              recommend: recommend ?? null,
-              report: decodeLiteralLineBreaks(message),
-            }),
-          )
-        : null;
+    // With --options, the same choices are also kept as data (risk unknown); the text stays what it always was.
+    let decisionQuestion: string | null = null;
+    let decisionChoice: DecisionChoice | null = null;
+    if (awaitingKind === "decision" && choiceJson !== undefined) {
+      decisionChoice = parseDecisionChoice(choiceJson);
+      decisionQuestion = formatDecisionChoice(decisionChoice);
+    } else if (awaitingKind === "decision") {
+      const resolved = resolveDecisionQuestion({
+        ask: ask ?? null,
+        options,
+        recommend: recommend ?? null,
+        report: decodeLiteralLineBreaks(message),
+      });
+      decisionQuestion = formatDecisionQuestion(resolved);
+      decisionChoice = decisionChoiceFromQuestion(resolved);
+    }
     if (ref?.trim() && awaitingKind === undefined) {
       throw new CliExpectedError("--ref only applies with --awaiting", "USAGE_ERROR", 2);
     }
@@ -9706,7 +9729,9 @@ export class SessionCommands {
       try {
         // The question is the short one resolved above, never the report: the report is the parent's context.
         pendingHandoff.decisionId = (
-          await askDecisionForWait(session.sessionKey, pendingHandoff.ref, decisionQuestion!)
+          await askDecisionForWait(session.sessionKey, pendingHandoff.ref, decisionQuestion!, {
+            choice: decisionChoice,
+          })
         ).id;
       } catch (error) {
         logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {

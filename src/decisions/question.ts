@@ -134,3 +134,201 @@ export function splitDecisionOptions(text: string | null | undefined): string[] 
     .map((choice) => choice.trim())
     .filter(Boolean);
 }
+
+// ---------------------------------------------------------------------------
+// Structured choice (card v2, PR1): one canonical representation that generates the question text.
+// ---------------------------------------------------------------------------
+
+/** What a button or a radio option can show; the full text is what is accepted and recorded. */
+export const DECISION_OPTION_LABEL_MAX = 75;
+/** The full text of a choice: an irreversible one must say the action, the target and the consequence. */
+export const DECISION_OPTION_FULL_TEXT_MAX = 500;
+const OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const IRREVERSIBLE_MARK = " (irreversível)";
+
+/**
+ * `none`: nothing hard to undo. `irreversible`: choosing it leads to an effect that cannot be undone. `unknown`: the
+ * asker did not say (every choice built from `--options` is unknown). Anything but `none` asks for confirmation.
+ */
+export type DecisionChoiceRisk = "none" | "irreversible" | "unknown";
+
+export interface DecisionChoiceOption {
+  /** Unique and stable within the revision; what an answer names. */
+  id: string;
+  /** What a button or radio shows (up to 75 characters). */
+  label: string;
+  /** What is shown in full before recording, and what the answer records. */
+  fullText: string;
+  risk: DecisionChoiceRisk;
+}
+
+export interface DecisionChoice {
+  /** `single`: one of the options; `yes_no`: exactly two. "Another answer" in free text is always available. */
+  kind: "single" | "yes_no";
+  question: string;
+  options: DecisionChoiceOption[];
+  /**
+   * Only a visual highlight: never preselected, never executed. Kept whole; it points at an option only when the
+   * asker said so (equal text marks nothing).
+   */
+  recommendation: { text: string; optionId: string | null } | null;
+}
+
+const CHOICE_KEYS = new Set(["kind", "question", "options", "recommendation"]);
+const OPTION_KEYS = new Set(["id", "label", "fullText", "risk"]);
+const RECOMMENDATION_KEYS = new Set(["text", "optionId"]);
+
+function choiceError(message: string): CliExpectedError {
+  return new CliExpectedError(`--choice-json: ${message}`, "DECISION_CHOICE_INVALID", 2);
+}
+
+function plainRecord(value: unknown, what: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw choiceError(`${what} must be an object.`);
+  return value as Record<string, unknown>;
+}
+
+function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: string): void {
+  // A field this version does not know (multi, date, number, expiration, ...) is refused, never ignored.
+  const unknown = Object.keys(value).filter((key) => !allowed.has(key));
+  if (unknown.length) throw choiceError(`${what} has fields this version does not accept: ${unknown.join(", ")}.`);
+}
+
+function boundedText(value: unknown, max: number, what: string, required = true): string {
+  if (value === undefined || value === null) {
+    if (required) throw choiceError(`${what} is required.`);
+    return "";
+  }
+  if (typeof value !== "string") throw choiceError(`${what} must be text.`);
+  const text = oneLine(value);
+  if (required && !text) throw choiceError(`${what} is empty.`);
+  if (text.length > max) throw choiceError(`${what} has ${text.length} characters; keep it to ${max}.`);
+  return text;
+}
+
+/**
+ * Validates a structured choice: the JSON a thread passes with `--choice-json`. Every field is checked and every
+ * unknown one refused; nothing is guessed from text.
+ */
+export function parseDecisionChoice(raw: string): DecisionChoice {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    const invalid = new CliExpectedError(
+      `--choice-json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      "DECISION_CHOICE_INVALID",
+      2,
+    );
+    invalid.cause = error;
+    throw invalid;
+  }
+  const input = plainRecord(value, "the choice");
+  onlyKeys(input, CHOICE_KEYS, "the choice");
+  const kind = input.kind ?? "single";
+  if (kind !== "single" && kind !== "yes_no")
+    throw choiceError(`kind ${JSON.stringify(kind)} is not accepted in this version; use "single" or "yes_no".`);
+  const question = boundedText(input.question, DECISION_QUESTION_MAX, "question");
+  if (!Array.isArray(input.options) || input.options.length < 2 || input.options.length > DECISION_OPTIONS_MAX)
+    throw choiceError(`options must list 2 to ${DECISION_OPTIONS_MAX} choices.`);
+  if (kind === "yes_no" && input.options.length !== 2) throw choiceError('a "yes_no" choice has exactly 2 options.');
+  const seen = new Set<string>();
+  const options = input.options.map((entry, index) => {
+    const what = `options[${index}]`;
+    const option = plainRecord(entry, what);
+    onlyKeys(option, OPTION_KEYS, what);
+    if (typeof option.id !== "string" || !OPTION_ID.test(option.id))
+      throw choiceError(
+        `${what}.id must be 1 to 32 lowercase letters, digits, "_" or "-", starting with a letter or digit.`,
+      );
+    if (seen.has(option.id)) throw choiceError(`${what}.id ${JSON.stringify(option.id)} is repeated.`);
+    seen.add(option.id);
+    const label = boundedText(option.label, DECISION_OPTION_LABEL_MAX, `${what}.label`);
+    const fullText = boundedText(option.fullText ?? option.label, DECISION_OPTION_FULL_TEXT_MAX, `${what}.fullText`);
+    const risk = option.risk ?? "unknown";
+    if (risk !== "none" && risk !== "irreversible" && risk !== "unknown")
+      throw choiceError(`${what}.risk must be "none", "irreversible" or "unknown".`);
+    return { id: option.id, label, fullText, risk } satisfies DecisionChoiceOption;
+  });
+  let recommendation: DecisionChoice["recommendation"] = null;
+  if (input.recommendation !== undefined && input.recommendation !== null) {
+    const rec = plainRecord(input.recommendation, "recommendation");
+    onlyKeys(rec, RECOMMENDATION_KEYS, "recommendation");
+    const text = boundedText(rec.text, DECISION_RECOMMENDATION_MAX, "recommendation.text");
+    const optionId = rec.optionId ?? null;
+    if (optionId !== null && (typeof optionId !== "string" || !seen.has(optionId)))
+      throw choiceError("recommendation.optionId must name one of the options.");
+    recommendation = { text, optionId };
+  }
+  return { kind, question, options, recommendation };
+}
+
+/** Shortens a full text to what a button shows. */
+function labelFrom(fullText: string): string {
+  return fullText.length > DECISION_OPTION_LABEL_MAX
+    ? `${fullText.slice(0, DECISION_OPTION_LABEL_MAX - 1)}…`
+    : fullText;
+}
+
+/**
+ * The choice a wait asked with `--options`: the same choices as data, in order, with stable ids (`o1`, `o2`, ...),
+ * risk `unknown` (the asker did not say) and the recommendation kept whole and pointing at no option. Null when the
+ * question has no options. Its text is byte for byte the text `formatDecisionQuestion` gives the same input.
+ */
+export function decisionChoiceFromQuestion(question: DecisionQuestion): DecisionChoice | null {
+  if (question.options.length < 2) return null;
+  return {
+    kind: "single",
+    question: question.question,
+    options: question.options.map((fullText, index) => ({
+      id: `o${index + 1}`,
+      label: labelFrom(fullText),
+      fullText,
+      risk: "unknown",
+    })),
+    recommendation: question.recommendation ? { text: question.recommendation, optionId: null } : null,
+  };
+}
+
+/** The stored question text a choice generates: what every reader without structure sees. */
+export function formatDecisionChoice(choice: DecisionChoice): string {
+  return formatDecisionQuestion({
+    question: choice.question,
+    options: choice.options.map((option) =>
+      option.risk === "irreversible" ? `${option.fullText}${IRREVERSIBLE_MARK}` : option.fullText,
+    ),
+    recommendation: choice.recommendation?.text ?? null,
+  });
+}
+
+/** The canonical serialization: field order fixed, so two equal choices compare equal as text. */
+export function serializeDecisionChoice(choice: DecisionChoice): string {
+  return JSON.stringify({
+    kind: choice.kind,
+    question: choice.question,
+    options: choice.options.map((option) => ({
+      id: option.id,
+      label: option.label,
+      fullText: option.fullText,
+      risk: option.risk,
+    })),
+    recommendation: choice.recommendation
+      ? { text: choice.recommendation.text, optionId: choice.recommendation.optionId }
+      : null,
+  });
+}
+
+/** A stored choice read back; null for a row without one or with one this version cannot read. */
+export function readStoredDecisionChoice(raw: string | null | undefined): DecisionChoice | null {
+  if (!raw) return null;
+  try {
+    return parseDecisionChoice(raw);
+  } catch {
+    // no-cause: A stored choice this version cannot read leaves the question as plain text, never a guessed choice.
+    return null;
+  }
+}
+
+/** Whether recording this option needs the person to confirm its full effect first. */
+export function decisionOptionNeedsConfirmation(option: DecisionChoiceOption): boolean {
+  return option.risk !== "none";
+}

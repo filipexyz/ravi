@@ -1,0 +1,324 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { runWithContext, type ToolContext } from "../cli/context.js";
+import { getDb, dbUpsertChat } from "../router/router-db.js";
+import { getOrCreateSession, getSession } from "../router/index.js";
+import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "../channels/slack/thread-lifecycle-store.js";
+import { finalizeSlackThreadCreation } from "../channels/slack/thread-lifecycle.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import {
+  DECISION_OPTION_LABEL_MAX,
+  decisionChoiceFromQuestion,
+  formatDecisionChoice,
+  formatDecisionQuestion,
+  parseDecisionChoice,
+  parseDecisionQuestion,
+  readStoredDecisionChoice,
+  serializeDecisionChoice,
+  type DecisionChoice,
+} from "./question.js";
+import { REAL_DECISION_ASKS_ANONYMIZED } from "./question-real-asks.fixture.js";
+import { askDecision, answerDecision, resolveDecisionOrigin } from "./service.js";
+import { getDecision } from "./store.js";
+import type { DecisionOrigin } from "./types.js";
+
+const CHOICE: DecisionChoice = {
+  kind: "single",
+  question: "Faço o deploy da 3.261210 hoje?",
+  options: [
+    { id: "hoje", label: "Sim, hoje à noite", fullText: "Sim: publicar a 3.261210 no next hoje às 22h", risk: "none" },
+    {
+      id: "apagar",
+      label: "Apagar a release velha",
+      fullText: "Apagar a tag 3.261209.6 do npm (não volta: quem já instalou fica sem caminho de volta)",
+      risk: "irreversible",
+    },
+    { id: "esperar", label: "Esperar a revisão", fullText: "Esperar a revisão da #1418", risk: "unknown" },
+  ],
+  recommendation: { text: "Esperar a revisão, porque o rollback ainda não foi provado em Linux", optionId: "esperar" },
+};
+
+describe("structured choice: the text it generates", () => {
+  it("every real question round-trips byte for byte, and its options as data generate the very same text", () => {
+    let structured = 0;
+    let withChoice = 0;
+    for (const ask of REAL_DECISION_ASKS_ANONYMIZED) {
+      const question = parseDecisionQuestion(ask);
+      if (!question) continue; // a free-form question stays text: nothing is guessed from it
+      structured++;
+      expect(formatDecisionQuestion(question)).toBe(ask);
+      const choice = decisionChoiceFromQuestion(question);
+      if (question.options.length < 2) {
+        expect(choice).toBeNull();
+        continue;
+      }
+      withChoice++;
+      expect(formatDecisionChoice(choice!)).toBe(ask);
+      // The recommendation is kept whole and points at no option, even when its text equals one.
+      expect(choice!.recommendation?.optionId ?? null).toBeNull();
+      expect(choice!.options.every((option) => option.risk === "unknown")).toBe(true);
+      expect(choice!.options.every((option) => option.label.length <= DECISION_OPTION_LABEL_MAX)).toBe(true);
+    }
+    expect(REAL_DECISION_ASKS_ANONYMIZED.length).toBe(40);
+    expect(structured).toBeGreaterThanOrEqual(30);
+    expect(withChoice).toBeGreaterThanOrEqual(25);
+  });
+
+  it("a choice generates the question, its options in full, the irreversible mark and the recommendation", () => {
+    expect(formatDecisionChoice(CHOICE)).toBe(
+      [
+        "Faço o deploy da 3.261210 hoje?",
+        "Opções:",
+        "- Sim: publicar a 3.261210 no next hoje às 22h",
+        "- Apagar a tag 3.261209.6 do npm (não volta: quem já instalou fica sem caminho de volta) (irreversível)",
+        "- Esperar a revisão da #1418",
+        "Recomendação: Esperar a revisão, porque o rollback ainda não foi provado em Linux",
+      ].join("\n"),
+    );
+  });
+
+  it("serializes canonically: the same choice reads back equal and in the same field order", () => {
+    const text = serializeDecisionChoice(CHOICE);
+    expect(readStoredDecisionChoice(text)).toEqual(CHOICE);
+    expect(serializeDecisionChoice(readStoredDecisionChoice(text)!)).toBe(text);
+    expect(readStoredDecisionChoice("{not json")).toBeNull();
+    expect(readStoredDecisionChoice(null)).toBeNull();
+  });
+});
+
+describe("--choice-json is validated, never guessed", () => {
+  const valid = JSON.stringify(CHOICE);
+  const refuse = (value: unknown, message: RegExp) => {
+    let caught: unknown;
+    try {
+      parseDecisionChoice(typeof value === "string" ? value : JSON.stringify(value));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: "DECISION_CHOICE_INVALID", exitCode: 2 });
+    expect((caught as Error).message).toMatch(message);
+  };
+
+  it("accepts a valid choice as given", () => {
+    expect(parseDecisionChoice(valid)).toEqual(CHOICE);
+  });
+
+  it("defaults: kind single, fullText from the label, risk unknown, no recommendation", () => {
+    expect(
+      parseDecisionChoice(
+        JSON.stringify({
+          question: "Q?",
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: "single",
+      question: "Q?",
+      options: [
+        { id: "a", label: "A", fullText: "A", risk: "unknown" },
+        { id: "b", label: "B", fullText: "B", risk: "unknown" },
+      ],
+      recommendation: null,
+    });
+  });
+
+  it("refuses what this version does not accept or cannot read", () => {
+    refuse("{oops", /not valid JSON/);
+    refuse({ ...CHOICE, multi: true }, /does not accept: multi/);
+    refuse({ ...CHOICE, kind: "multi" }, /kind "multi" is not accepted/);
+    refuse(
+      { ...CHOICE, options: [{ ...CHOICE.options[0], expires: 1 }, CHOICE.options[1]] },
+      /does not accept: expires/,
+    );
+    refuse({ ...CHOICE, options: [CHOICE.options[0]] }, /2 to 6/);
+    refuse({ ...CHOICE, options: Array.from({ length: 7 }, (_, i) => ({ id: `o${i}`, label: "x" })) }, /2 to 6/);
+    refuse({ ...CHOICE, kind: "yes_no" }, /exactly 2/);
+    refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], id: "hoje" }] }, /repeated/);
+    refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], id: "Upper" }] }, /lowercase/);
+    refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], label: "x".repeat(76) }] }, /75/);
+    refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], risk: "low" }] }, /risk must be/);
+    refuse({ ...CHOICE, recommendation: { text: "x", optionId: "nada" } }, /must name one of the options/);
+    refuse({ ...CHOICE, question: "" }, /question is empty/);
+    refuse([], /must be an object/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stored choice and answers by option (isolated state)
+// ---------------------------------------------------------------------------
+
+let state: string | null = null;
+beforeEach(async () => {
+  state = await createIsolatedRaviState("ravi-decision-choice-");
+});
+afterEach(async () => {
+  await cleanupIsolatedRaviState(state);
+  state = null;
+});
+
+function caller(sessionKey: string, agentId = "main"): ToolContext {
+  const session = getSession(sessionKey);
+  return {
+    agentId,
+    sessionKey,
+    sessionName: session?.name ?? sessionKey,
+    context: {
+      contextId: `ctx_${sessionKey}`,
+      contextKey: "fixture",
+      kind: "agent-runtime",
+      agentId,
+      sessionKey,
+      sessionName: session?.name ?? sessionKey,
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "decisions" }],
+      createdAt: Date.now(),
+    },
+  };
+}
+
+async function thread(): Promise<DecisionOrigin> {
+  getOrCreateSession("decision-parent", "main", state!, { name: "decision-parent", chatType: "channel" });
+  const root = dbUpsertChat({
+    channel: "slack",
+    instanceId: "fixture-slack",
+    platformChatId: "C123",
+    chatType: "channel",
+  });
+  createSlackThreadLifecycle({
+    requestId: "thread-choice",
+    parentSessionKey: "decision-parent",
+    parentSessionName: "decision-parent",
+    accountId: "fixture-slack",
+    instanceId: "fixture-slack",
+    platformChatId: "C123",
+    rootCanonicalChatId: root.id,
+    initialPrompt: "Choose\nChoose a release.",
+  });
+  markSlackThreadRootDelivered({
+    requestId: "thread-choice",
+    providerThreadId: "1713000000.000001",
+    canonicalRootMessageId: "root-1",
+  });
+  const result = await finalizeSlackThreadCreation("thread-choice", {
+    publishPrompt: async () => {},
+    publishEvent: async () => {},
+  });
+  return resolveDecisionOrigin(undefined, result.childSessionName!);
+}
+
+async function askWithChoice(
+  origin: DecisionOrigin,
+  choice: DecisionChoice | null,
+  ask = formatDecisionChoice(CHOICE),
+) {
+  return runWithContext(caller(origin.sessionKey!), () =>
+    askDecision(origin, { key: "release", ask, choice, ownerType: "agent", ownerId: "main", blocks: true }),
+  );
+}
+
+describe("a stored choice", () => {
+  it("is kept beside the question; the same text with a different choice is a new revision", async () => {
+    const origin = await thread();
+    const first = await askWithChoice(origin, CHOICE);
+    expect(first.decision.choice).toEqual(CHOICE);
+    expect(first.decision.ask).toBe(formatDecisionChoice(CHOICE));
+    const again = await askWithChoice(origin, CHOICE);
+    expect(again.created).toBe(false);
+    expect(again.decision.revision).toBe(first.decision.revision);
+    // Only the recommended option changes: the text is identical, the card would not be.
+    const changed: DecisionChoice = { ...CHOICE, recommendation: { ...CHOICE.recommendation!, optionId: "hoje" } };
+    expect(formatDecisionChoice(changed)).toBe(formatDecisionChoice(CHOICE));
+    const revised = await askWithChoice(origin, changed);
+    expect(revised.decision.revision).toBe(first.decision.revision + 1);
+    expect(revised.decision.choice?.recommendation?.optionId).toBe("hoje");
+    // Back to plain text: the choice is dropped, also a new revision.
+    const plain = await askWithChoice(origin, null);
+    expect(plain.decision.choice).toBeNull();
+    expect(plain.decision.revision).toBe(revised.decision.revision + 1);
+  });
+
+  it("refuses a question text that is not the one its choice generates", async () => {
+    const origin = await thread();
+    await expect(askWithChoice(origin, CHOICE, "Faço o deploy?")).rejects.toMatchObject({
+      code: "DECISION_INVALID_ASK",
+    });
+  });
+
+  it("a task decision takes no structured choice in this version", async () => {
+    await expect(
+      askDecision(
+        { type: "task", id: "task-x", chatId: null, sessionKey: null },
+        {
+          key: "k",
+          ask: formatDecisionChoice(CHOICE),
+          choice: CHOICE,
+        },
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_INVALID_ASK" });
+  });
+});
+
+describe("answering by option", () => {
+  const parent = () => caller("decision-parent");
+
+  it("records the option's full text and its id, and the waiting thread is told which option", async () => {
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, CHOICE);
+    const answered = await runWithContext(parent(), () =>
+      answerDecision(decision.id, "", undefined, undefined, { chosen: "hoje" }),
+    );
+    expect(answered.answer).toBe("Sim: publicar a 3.261210 no next hoje às 22h");
+    expect(answered.answerChoiceId).toBe("hoje");
+    expect(getDecision(decision.id)?.answerChoiceId).toBe("hoje");
+    const payload = getDb()
+      .query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
+      .get(decision.id) as { payload_json: string };
+    expect(JSON.parse(payload.payload_json).prompt).toContain('"chosen":"hoje"');
+  });
+
+  it("an option with risk other than none needs the confirmation; with it, it records", async () => {
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, CHOICE);
+    for (const chosen of ["apagar", "esperar"])
+      await expect(
+        runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen })),
+      ).rejects.toMatchObject({ code: "DECISION_RISK_NOT_CONFIRMED", exitCode: 2 });
+    expect(getDecision(decision.id)?.status).toBe("open");
+    const answered = await runWithContext(parent(), () =>
+      answerDecision(decision.id, "", undefined, undefined, { chosen: "apagar", riskConfirmed: true }),
+    );
+    expect(answered.answerChoiceId).toBe("apagar");
+    expect(answered.answer).toContain("não volta");
+  });
+
+  it("refuses an option the question does not offer, and another text passed with an option", async () => {
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, CHOICE);
+    await expect(
+      runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen: "nada" })),
+    ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
+    await expect(
+      runWithContext(parent(), () =>
+        answerDecision(decision.id, "outra coisa", undefined, undefined, { chosen: "hoje" }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
+    expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
+  it("a free-text answer still works on a question with options, and records no option", async () => {
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, CHOICE);
+    const answered = await runWithContext(parent(), () => answerDecision(decision.id, "Nem uma nem outra: amanhã"));
+    expect(answered.answer).toBe("Nem uma nem outra: amanhã");
+    expect(answered.answerChoiceId).toBeNull();
+  });
+
+  it("a question without options has nothing to choose", async () => {
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, null, "Faço o deploy?");
+    await expect(
+      runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen: "o1" })),
+    ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
+  });
+});

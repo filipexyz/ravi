@@ -13,11 +13,16 @@ import {
   SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
   SLACK_DECISION_ANSWER_TEXT_ACTION,
   SLACK_DECISION_ANSWER_TEXT_BLOCK,
+  SLACK_DECISION_ANSWER_CHOICE_ACTION,
+  SLACK_DECISION_ANSWER_CHOICE_BLOCK,
+  SLACK_DECISION_ANSWER_CONFIRM_ACTION,
+  SLACK_DECISION_ANSWER_CONFIRM_BLOCK,
 } from "./decision-answer.js";
 import { buildSlackThreadCard, SLACK_DECISION_ANSWER_ACTION_ID } from "./thread-card.js";
 import type { OwnerCardAnswerInput, OwnerCardAnswerOutcome } from "../../decisions/owner-card.js";
 import type { DecisionCardForm } from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
+import type { DecisionChoice } from "../../decisions/question.js";
 
 const FORM = { decisionId: "dec_abc123", revision: 2, channelId: "C123", threadTs: "1713000000.000100" };
 const SLACK = { accountId: "fixture-slack", instanceId: "fixture-slack" };
@@ -377,6 +382,133 @@ describe("the submitted form", () => {
     const { sent, deps } = answerDeps({ outcome: { kind: "refused", reason: "not_owner" } });
     await handleSlackDecisionAnswerSubmission(submission(), deps);
     expect(String(sent[0]!.text)).toContain("Só a pessoa responsável");
+    expect(sent[0]!.privateTo).toEqual(["UOWNER"]);
+  });
+});
+
+const CHOICE: DecisionChoice = {
+  kind: "single",
+  question: "Qual modelo?",
+  options: [
+    { id: "sonnet", label: "Sonnet", fullText: "Sonnet 5.5 para a thread", risk: "none" },
+    { id: "apagar", label: "Apagar", fullText: "Apagar as sessões antigas", risk: "irreversible" },
+    { id: "talvez", label: "Talvez", fullText: "Talvez depois", risk: "unknown" },
+  ],
+  recommendation: { text: "Sonnet", optionId: "sonnet" },
+};
+
+function choiceValues(input: { answer?: string; choice?: string | null; confirmed?: boolean }) {
+  return {
+    ...stateValues(input.answer ?? "", "origin"),
+    [SLACK_DECISION_ANSWER_CHOICE_BLOCK]: {
+      [SLACK_DECISION_ANSWER_CHOICE_ACTION]: input.choice ? { selected_option: { value: input.choice } } : {},
+    },
+    [SLACK_DECISION_ANSWER_CONFIRM_BLOCK]: {
+      [SLACK_DECISION_ANSWER_CONFIRM_ACTION]: { selected_options: input.confirmed ? [{ value: "confirmed" }] : [] },
+    },
+  };
+}
+
+describe("the form of a question with options", () => {
+  it("shows the options as radio buttons, the full text of each, the confirmation box and an optional other answer", () => {
+    const modal = buildSlackDecisionAnswerModal(FORM, "Qual modelo?", { offerOrg: false, choice: CHOICE });
+    const blocks = modal.blocks as Record<string, any>[];
+    const radios = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!;
+    expect(radios.element.type).toBe("radio_buttons");
+    expect(radios.element.initial_option).toBeUndefined();
+    expect(radios.element.options.map((option: { value: string }) => option.value)).toEqual([
+      "n:sonnet",
+      "c:apagar",
+      "c:talvez",
+    ]);
+    const details = JSON.stringify(blocks);
+    expect(details).toContain("Apagar: Apagar as sessões antigas (irreversível)");
+    expect(details).toContain("Recomendação: Sonnet");
+    expect(blocks.some((block) => block.block_id === SLACK_DECISION_ANSWER_CONFIRM_BLOCK)).toBe(true);
+    const text = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_TEXT_BLOCK)!;
+    expect(text.optional).toBe(true);
+    expect(text.label.text).toBe("Outra resposta");
+  });
+
+  it("without options the form is the one it always was", () => {
+    const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false }).blocks as Record<string, any>[];
+    expect(blocks.some((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)).toBe(false);
+    expect(blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_TEXT_BLOCK)!.optional).toBeUndefined();
+  });
+
+  it("only safe options skip the confirmation box", () => {
+    const safe = { ...CHOICE, options: CHOICE.options.map((option) => ({ ...option, risk: "none" as const })) };
+    const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false, choice: safe }).blocks as Record<
+      string,
+      any
+    >[];
+    expect(blocks.some((block) => block.block_id === SLACK_DECISION_ANSWER_CONFIRM_BLOCK)).toBe(false);
+  });
+
+  const envelope = (values: Record<string, unknown>) =>
+    ({
+      envelope_id: "env-9",
+      payload: {
+        type: "view_submission",
+        view: { callback_id: SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID, state: { values } },
+      },
+    }) as never;
+
+  it("keeps the draft for an option and a text together, for neither, for an unconfirmed risk and for a value it never offered", () => {
+    expect(
+      slackDecisionAnswerFormErrors(envelope(choiceValues({ answer: "outra", choice: "n:sonnet" }))),
+    ).toHaveProperty(SLACK_DECISION_ANSWER_TEXT_BLOCK);
+    expect(slackDecisionAnswerFormErrors(envelope(choiceValues({})))).toHaveProperty(SLACK_DECISION_ANSWER_TEXT_BLOCK);
+    expect(slackDecisionAnswerFormErrors(envelope(choiceValues({ choice: "c:apagar" })))).toHaveProperty(
+      SLACK_DECISION_ANSWER_CONFIRM_BLOCK,
+    );
+    expect(slackDecisionAnswerFormErrors(envelope(choiceValues({ choice: "x:Apagar!" })))).toHaveProperty(
+      SLACK_DECISION_ANSWER_CHOICE_BLOCK,
+    );
+  });
+
+  it("lets a safe option, a confirmed risky option and another answer through", () => {
+    expect(slackDecisionAnswerFormErrors(envelope(choiceValues({ choice: "n:sonnet" })))).toBeNull();
+    expect(slackDecisionAnswerFormErrors(envelope(choiceValues({ choice: "c:apagar", confirmed: true })))).toBeNull();
+    expect(slackDecisionAnswerFormErrors(envelope(choiceValues({ answer: "nenhuma" })))).toBeNull();
+  });
+
+  const chosenSubmission = (values: Record<string, unknown>) => ({ ...submission(), stateValues: values });
+
+  it("reads the chosen option and the confirmation, and marks a value it never offered", () => {
+    expect(
+      parseSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "c:apagar", confirmed: true }))),
+    ).toMatchObject({ chosen: "apagar", riskConfirmed: true, answer: "" });
+    expect(parseSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ answer: "outra" })))).toMatchObject({
+      chosen: null,
+      riskConfirmed: false,
+      answer: "outra",
+    });
+    expect(parseSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "apagar" })))?.chosen).toBe(
+      "invalid",
+    );
+  });
+
+  it("hands the core the option id, not the prefix the form used, and the core decides the risk", async () => {
+    const { calls, deps } = answerDeps();
+    // The prefix `n:` only spares the form's own check: the core still reads the option's stored risk.
+    await handleSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "n:apagar" })), deps);
+    expect(calls[0]).toMatchObject({ chosen: "apagar", riskConfirmed: false, answer: "" });
+  });
+
+  it("refuses a value it never offered without asking the core, and says why privately", async () => {
+    const { calls, sent, deps } = answerDeps();
+    expect(
+      await handleSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "apagar" })), deps),
+    ).toEqual({ kind: "refused", reason: "invalid_choice" });
+    expect(calls).toEqual([]);
+    expect(sent[0]!.privateTo).toEqual(["UOWNER"]);
+  });
+
+  it("tells the person privately when the core asks for the confirmation", async () => {
+    const { sent, deps } = answerDeps({ outcome: { kind: "refused", reason: "risk_not_confirmed" } });
+    await handleSlackDecisionAnswerSubmission(chosenSubmission(choiceValues({ choice: "n:apagar" })), deps);
+    expect(String(sent[0]!.text).length).toBeGreaterThan(10);
     expect(sent[0]!.privateTo).toEqual(["UOWNER"]);
   });
 });

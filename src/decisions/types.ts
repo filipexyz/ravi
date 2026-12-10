@@ -1,3 +1,5 @@
+import type { DecisionChoice } from "./question.js";
+
 export type DecisionStatus = "open" | "answered" | "superseded";
 export type DecisionOwnerType = "human" | "agent" | "unassigned";
 
@@ -30,11 +32,15 @@ export interface Decision {
   ownerType: DecisionOwnerType;
   ownerId: string | null;
   ask: string;
+  /** The structured choice the question text was generated from; null for a free-text question. */
+  choice: DecisionChoice | null;
   askedBy: string | null;
   askedAt: number;
   /** When the current wording of the question was asked; a source must not predate it. */
   revisedAt: number;
   answer: string | null;
+  /** The option the answer chose, when it chose one; the answer text is that option's full text. */
+  answerChoiceId: string | null;
   answeredBy: string | null;
   answeredAt: number | null;
   blocks: boolean;
@@ -51,6 +57,8 @@ export interface Decision {
 export interface DecisionAsk {
   key: string;
   ask: string;
+  /** The structured choice; when present, `ask` must be the text it generates. */
+  choice?: DecisionChoice | null;
   ownerType?: DecisionOwnerType;
   ownerId?: string | null;
   blocks?: boolean;

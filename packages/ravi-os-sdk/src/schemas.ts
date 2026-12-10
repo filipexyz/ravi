@@ -72634,6 +72634,14 @@ export const DecisionsAnswerInputSchema = {
       "description": "Additional provenance only; never authority",
       "type": "string"
     },
+    "chosen": {
+      "description": "The option chosen, by id, from the question's structured choice; records that option's full text",
+      "type": "string"
+    },
+    "confirmRisk": {
+      "description": "Needed with --chosen when the option's risk is irreversible or unknown: its full effect was read",
+      "type": "boolean"
+    },
     "execute": {
       "description": "Required for a thread: queues work in the waiting session",
       "type": "boolean"
@@ -72689,6 +72697,16 @@ export const DecisionsAnswerReturnSchema = {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -72727,6 +72745,97 @@ export const DecisionsAnswerReturnSchema = {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -72883,10 +72992,12 @@ export const DecisionsAnswerReturnSchema = {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -72994,6 +73105,10 @@ export const DecisionsAskInputSchema = {
       "description": "Blocks work; a human-owned task decision derives parked",
       "type": "boolean"
     },
+    "choiceJson": {
+      "description": "Structured choice instead of --ask (thread decisions): {\"kind\":\"single\"|\"yes_no\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"<=75\",\"fullText\":\"...\",\"risk\":\"none\"|\"irreversible\"|\"unknown\"}],\"recommendation\":{\"text\":\"...\",\"optionId\":\"a\"|null}}; the question text is generated from it",
+      "type": "string"
+    },
     "execute": {
       "description": "Required for a thread: publishes the question",
       "type": "boolean"
@@ -73042,6 +73157,16 @@ export const DecisionsAskReturnSchema = {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -73080,6 +73205,97 @@ export const DecisionsAskReturnSchema = {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -73236,10 +73452,12 @@ export const DecisionsAskReturnSchema = {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -73389,6 +73607,16 @@ export const DecisionsListReturnSchema = {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -73427,6 +73655,97 @@ export const DecisionsListReturnSchema = {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -73583,10 +73902,12 @@ export const DecisionsListReturnSchema = {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -73703,6 +74024,16 @@ export const DecisionsResolveDeliveryReturnSchema = {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -73741,6 +74072,97 @@ export const DecisionsResolveDeliveryReturnSchema = {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -73897,10 +74319,12 @@ export const DecisionsResolveDeliveryReturnSchema = {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -74035,6 +74459,16 @@ export const DecisionsRetryReturnSchema = {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -74073,6 +74507,97 @@ export const DecisionsRetryReturnSchema = {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -74229,10 +74754,12 @@ export const DecisionsRetryReturnSchema = {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -74363,6 +74890,16 @@ export const DecisionsShowReturnSchema = {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -74401,6 +74938,97 @@ export const DecisionsShowReturnSchema = {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -74557,10 +75185,12 @@ export const DecisionsShowReturnSchema = {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -74756,6 +75386,16 @@ export const DecisionsSupersedeReturnSchema = {
             }
           ]
         },
+        "answerChoiceId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "answeredAt": {
           "anyOf": [
             {
@@ -74794,6 +75434,97 @@ export const DecisionsSupersedeReturnSchema = {
         },
         "blocks": {
           "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "single",
+                    "yes_no"
+                  ],
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fullText": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "risk": {
+                        "enum": [
+                          "none",
+                          "irreversible",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "fullText",
+                      "risk"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "recommendation": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "optionId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text",
+                        "optionId"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "question",
+                "options",
+                "recommendation"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "type": "number"
@@ -74950,10 +75681,12 @@ export const DecisionsSupersedeReturnSchema = {
         "ownerType",
         "ownerId",
         "ask",
+        "choice",
         "askedBy",
         "askedAt",
         "revisedAt",
         "answer",
+        "answerChoiceId",
         "answeredBy",
         "answeredAt",
         "blocks",
@@ -118414,6 +119147,10 @@ export const SessionsReportInputSchema = {
     },
     "awaiting": {
       "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread",
+      "type": "string"
+    },
+    "choiceJson": {
+      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice {\"kind\":\"single\"|\"yes_no\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"<=75\",\"fullText\":\"...\",\"risk\":\"none\"|\"irreversible\"|\"unknown\"}],\"recommendation\":{\"text\":\"...\",\"optionId\":\"a\"|null}}",
       "type": "string"
     },
     "message": {

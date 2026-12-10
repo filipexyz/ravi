@@ -17152,6 +17152,8 @@ public typealias DbPruneReturn = RaviJSON
 
 public struct DecisionsAnswerOptions: Codable, Sendable {
   public var by: String?
+  public var chosen: String?
+  public var confirmRisk: Bool?
   public var execute: Bool?
   public var scope: String?
   public var sourceMessage: String?
@@ -17159,8 +17161,10 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
   public var supersedes: String?
   public var text: String?
 
-  public init(by: String? = nil, execute: Bool? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
+  public init(by: String? = nil, chosen: String? = nil, confirmRisk: Bool? = nil, execute: Bool? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
     self.by = by
+    self.chosen = chosen
+    self.confirmRisk = confirmRisk
     self.execute = execute
     self.scope = scope
     self.sourceMessage = sourceMessage
@@ -17171,6 +17175,8 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case by = "by"
+    case chosen = "chosen"
+    case confirmRisk = "confirmRisk"
     case execute = "execute"
     case scope = "scope"
     case sourceMessage = "sourceMessage"
@@ -17182,6 +17188,12 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.by {
       body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chosen {
+      body["chosen"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.confirmRisk {
+      body["confirmRisk"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
@@ -17225,6 +17237,7 @@ public struct DecisionsAnswerReturn: Codable, Sendable {
 public struct DecisionsAskOptions: Codable, Sendable {
   public var ask: String?
   public var blocks: Bool?
+  public var choiceJson: String?
   public var execute: Bool?
   public var key: String?
   public var owner: String?
@@ -17232,9 +17245,10 @@ public struct DecisionsAskOptions: Codable, Sendable {
   public var task: String?
   public var thread: String?
 
-  public init(ask: String? = nil, blocks: Bool? = nil, execute: Bool? = nil, key: String? = nil, owner: String? = nil, scope: String? = nil, task: String? = nil, thread: String? = nil) {
+  public init(ask: String? = nil, blocks: Bool? = nil, choiceJson: String? = nil, execute: Bool? = nil, key: String? = nil, owner: String? = nil, scope: String? = nil, task: String? = nil, thread: String? = nil) {
     self.ask = ask
     self.blocks = blocks
+    self.choiceJson = choiceJson
     self.execute = execute
     self.key = key
     self.owner = owner
@@ -17246,6 +17260,7 @@ public struct DecisionsAskOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case ask = "ask"
     case blocks = "blocks"
+    case choiceJson = "choiceJson"
     case execute = "execute"
     case key = "key"
     case owner = "owner"
@@ -17260,6 +17275,9 @@ public struct DecisionsAskOptions: Codable, Sendable {
     }
     if let value = self.blocks {
       body["blocks"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.choiceJson {
+      body["choiceJson"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
@@ -31790,15 +31808,17 @@ public typealias SessionsRenameReturn = [String: RaviJSON]
 public struct SessionsReportOptions: Codable, Sendable {
   public var ask: String?
   public var awaiting: String?
+  public var choiceJson: String?
   public var options: String?
   public var pr: String?
   public var recommend: String?
   public var ref: String?
   public var session: String?
 
-  public init(ask: String? = nil, awaiting: String? = nil, options: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
+  public init(ask: String? = nil, awaiting: String? = nil, choiceJson: String? = nil, options: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
     self.ask = ask
     self.awaiting = awaiting
+    self.choiceJson = choiceJson
     self.options = options
     self.pr = pr
     self.recommend = recommend
@@ -31809,6 +31829,7 @@ public struct SessionsReportOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case ask = "ask"
     case awaiting = "awaiting"
+    case choiceJson = "choiceJson"
     case options = "options"
     case pr = "pr"
     case recommend = "recommend"
@@ -31822,6 +31843,9 @@ public struct SessionsReportOptions: Codable, Sendable {
     }
     if let value = self.awaiting {
       body["awaiting"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.choiceJson {
+      body["choiceJson"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.options {
       body["options"] = try RaviJSON.fromEncodable(value)

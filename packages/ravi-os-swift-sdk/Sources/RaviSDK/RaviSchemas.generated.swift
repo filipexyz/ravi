@@ -73339,6 +73339,14 @@ public enum RaviSchemas {
         "description": "Additional provenance only; never authority",
         "type": "string"
       },
+      "chosen": {
+        "description": "The option chosen, by id, from the question's structured choice; records that option's full text",
+        "type": "string"
+      },
+      "confirmRisk": {
+        "description": "Needed with --chosen when the option's risk is irreversible or unknown: its full effect was read",
+        "type": "boolean"
+      },
       "execute": {
         "description": "Required for a thread: queues work in the waiting session",
         "type": "boolean"
@@ -73395,6 +73403,16 @@ public enum RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -73433,6 +73451,97 @@ public enum RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -73589,10 +73698,12 @@ public enum RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -73701,6 +73812,10 @@ public enum RaviSchemas {
         "description": "Blocks work; a human-owned task decision derives parked",
         "type": "boolean"
       },
+      "choiceJson": {
+        "description": "Structured choice instead of --ask (thread decisions): {\"kind\":\"single\"|\"yes_no\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"<=75\",\"fullText\":\"...\",\"risk\":\"none\"|\"irreversible\"|\"unknown\"}],\"recommendation\":{\"text\":\"...\",\"optionId\":\"a\"|null}}; the question text is generated from it",
+        "type": "string"
+      },
       "execute": {
         "description": "Required for a thread: publishes the question",
         "type": "boolean"
@@ -73750,6 +73865,16 @@ public enum RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -73788,6 +73913,97 @@ public enum RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -73944,10 +74160,12 @@ public enum RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -74099,6 +74317,16 @@ public enum RaviSchemas {
                 }
               ]
             },
+            "answerChoiceId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "answeredAt": {
               "anyOf": [
                 {
@@ -74137,6 +74365,97 @@ public enum RaviSchemas {
             },
             "blocks": {
               "type": "boolean"
+            },
+            "choice": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "single",
+                        "yes_no"
+                      ],
+                      "type": "string"
+                    },
+                    "options": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "fullText": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "risk": {
+                            "enum": [
+                              "none",
+                              "irreversible",
+                              "unknown"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "fullText",
+                          "risk"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "question": {
+                      "type": "string"
+                    },
+                    "recommendation": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "optionId": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "text": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "text",
+                            "optionId"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "question",
+                    "options",
+                    "recommendation"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "createdAt": {
               "type": "number"
@@ -74293,10 +74612,12 @@ public enum RaviSchemas {
             "ownerType",
             "ownerId",
             "ask",
+            "choice",
             "askedBy",
             "askedAt",
             "revisedAt",
             "answer",
+            "answerChoiceId",
             "answeredBy",
             "answeredAt",
             "blocks",
@@ -74415,6 +74736,16 @@ public enum RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -74453,6 +74784,97 @@ public enum RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -74609,10 +75031,12 @@ public enum RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -74749,6 +75173,16 @@ public enum RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -74787,6 +75221,97 @@ public enum RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -74943,10 +75468,12 @@ public enum RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -75079,6 +75606,16 @@ public enum RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -75117,6 +75654,97 @@ public enum RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -75273,10 +75901,12 @@ public enum RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -75474,6 +76104,16 @@ public enum RaviSchemas {
               }
             ]
           },
+          "answerChoiceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "answeredAt": {
             "anyOf": [
               {
@@ -75512,6 +76152,97 @@ public enum RaviSchemas {
           },
           "blocks": {
             "type": "boolean"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "single",
+                      "yes_no"
+                    ],
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "fullText": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "enum": [
+                            "none",
+                            "irreversible",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "label",
+                        "fullText",
+                        "risk"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "recommendation": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "optionId": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "optionId"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "question",
+                  "options",
+                  "recommendation"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdAt": {
             "type": "number"
@@ -75668,10 +76399,12 @@ public enum RaviSchemas {
           "ownerType",
           "ownerId",
           "ask",
+          "choice",
           "askedBy",
           "askedAt",
           "revisedAt",
           "answer",
+          "answerChoiceId",
           "answeredBy",
           "answeredAt",
           "blocks",
@@ -119797,6 +120530,10 @@ public enum RaviSchemas {
       },
       "awaiting": {
         "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread",
+        "type": "string"
+      },
+      "choiceJson": {
+        "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice {\"kind\":\"single\"|\"yes_no\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"<=75\",\"fullText\":\"...\",\"risk\":\"none\"|\"irreversible\"|\"unknown\"}],\"recommendation\":{\"text\":\"...\",\"optionId\":\"a\"|null}}",
         "type": "string"
       },
       "message": {

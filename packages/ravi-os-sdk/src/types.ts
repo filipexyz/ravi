@@ -13805,6 +13805,8 @@ export type DbPruneReturn = ({
 /** Input shape for `decisions.answer`. */
 export type DecisionsAnswerInput = {
   by?: string;
+  chosen?: string;
+  confirmRisk?: boolean;
   execute?: boolean;
   id: string;
   scope?: string;
@@ -13819,12 +13821,27 @@ export type DecisionsAnswerReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -13865,6 +13882,7 @@ export type DecisionsAnswerReturn = {
 export type DecisionsAskInput = {
   ask?: string;
   blocks?: boolean;
+  choiceJson?: string;
   execute?: boolean;
   key?: string;
   owner?: string;
@@ -13878,12 +13896,27 @@ export type DecisionsAskReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -13935,12 +13968,27 @@ export type DecisionsListInput = {
 export type DecisionsListReturn = {
   decisions: Array<{
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -13988,12 +14036,27 @@ export type DecisionsResolveDeliveryReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -14041,12 +14104,27 @@ export type DecisionsRetryReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -14093,12 +14171,27 @@ export type DecisionsShowReturn = {
   created?: boolean;
   decision: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -14158,12 +14251,27 @@ export type DecisionsSupersedeReturn = {
   };
   replacement: {
     answer: string | null;
+    answerChoiceId: string | null;
     answeredAt: number | null;
     answeredBy: string | null;
     ask: string;
     askedAt: number;
     askedBy: string | null;
     blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
     createdAt: number;
     id: string;
     key: string;
@@ -22938,6 +23046,7 @@ export type SessionsRenameReturn = Record<string, unknown>;
 export type SessionsReportInput = {
   ask?: string;
   awaiting?: string;
+  choiceJson?: string;
   message: string;
   options?: string;
   pr?: string;

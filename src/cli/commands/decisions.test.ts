@@ -142,4 +142,120 @@ describe("decisions CLI contract", () => {
       }
     });
   });
+
+  it("a structured choice: the question is generated, usage errors come first, and show/list carry the choice", async () => {
+    const { getOrCreateSession } = await import("../../router/index.js");
+    const { dbUpsertChat } = await import("../../router/router-db.js");
+    const { createSlackThreadLifecycle, markSlackThreadRootDelivered } = await import(
+      "../../channels/slack/thread-lifecycle-store.js"
+    );
+    const { finalizeSlackThreadCreation } = await import("../../channels/slack/thread-lifecycle.js");
+    getOrCreateSession("parent", "main", state!, { name: "parent" });
+    const root = dbUpsertChat({ channel: "slack", instanceId: "fixture", platformChatId: "C124", chatType: "channel" });
+    createSlackThreadLifecycle({
+      requestId: "choice",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "fixture",
+      instanceId: "fixture",
+      platformChatId: "C124",
+      rootCanonicalChatId: root.id,
+      initialPrompt: "Fixture",
+    });
+    markSlackThreadRootDelivered({ requestId: "choice", providerThreadId: "1713000000.000124" });
+    const child = await finalizeSlackThreadCreation("choice", {
+      publishPrompt: async () => {},
+      publishEvent: async () => {},
+    });
+    const choiceJson = JSON.stringify({
+      question: "Qual modelo?",
+      options: [
+        { id: "sonnet", label: "Sonnet", risk: "none" },
+        { id: "opus", label: "Opus", fullText: "Opus com effort alto", risk: "irreversible" },
+      ],
+      recommendation: { text: "Sonnet", optionId: "sonnet" },
+    });
+    const { task } = dbCreateTask({ title: "fixture", instructions: "test" });
+    await runWithContext({ suppressCliOutput: true }, async () => {
+      await expect(
+        command.ask(
+          undefined,
+          child.childSessionName,
+          "k",
+          "Texto",
+          undefined,
+          false,
+          undefined,
+          true,
+          true,
+          choiceJson,
+        ),
+      ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
+      await expect(
+        command.ask(undefined, child.childSessionName, "k", undefined, undefined, false, undefined, true, true, "{"),
+      ).rejects.toMatchObject({ code: "DECISION_CHOICE_INVALID", exitCode: 2 });
+      await expect(
+        command.ask(task.id, undefined, "k", undefined, undefined, false, undefined, true, undefined, choiceJson),
+      ).rejects.toMatchObject({ code: "DECISION_INVALID_ASK" });
+      expect(listDecisions()).toEqual([]);
+    });
+    const { runWithContext: run } = await import("../context.js");
+    const asked = await run({ suppressCliOutput: true }, () =>
+      command.ask(
+        undefined,
+        child.childSessionName,
+        "k",
+        undefined,
+        undefined,
+        false,
+        undefined,
+        true,
+        true,
+        choiceJson,
+      ),
+    );
+    const decision = decisionSchema.parse(asked.decision);
+    expect(decision.ask).toBe(
+      "Qual modelo?\nOpções:\n- Sonnet\n- Opus com effort alto (irreversível)\nRecomendação: Sonnet",
+    );
+    expect(decision.choice?.options.map((option) => [option.id, option.risk])).toEqual([
+      ["sonnet", "none"],
+      ["opus", "irreversible"],
+    ]);
+    expect(decision.choice?.recommendation).toEqual({ text: "Sonnet", optionId: "sonnet" });
+    expect(decision.answerChoiceId).toBeNull();
+    await runWithContext({ suppressCliOutput: true }, async () => {
+      const shown = await command.show(decision.id, true);
+      expect(decisionSchema.parse(shown.decision).choice).toEqual(decision.choice);
+      await expect(
+        command.answer(
+          decision.id,
+          "texto",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+          "sonnet",
+        ),
+      ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
+      await expect(
+        command.answer(
+          decision.id,
+          "texto",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+          undefined,
+          true,
+        ),
+      ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
+    });
+  });
 });
