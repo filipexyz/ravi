@@ -244,6 +244,12 @@ export class DecisionsCommands {
       description: "Needed with --chosen when the option's risk is irreversible or unknown: its full effect was read",
     })
     confirmRisk?: boolean,
+    @Option({
+      flags: "--revision <n>",
+      description:
+        "Required with --chosen: the revision whose options you read (decisions show); a question asked again since refuses the answer",
+    })
+    revision?: string,
     @Option({ flags: "--execute", description: "Required for a thread: queues work in the waiting session" })
     execute?: boolean,
   ) {
@@ -256,6 +262,15 @@ export class DecisionsCommands {
         );
       if (confirmRisk && chosen === undefined)
         throw new CliExpectedError("--confirm-risk only applies with --chosen", "USAGE_ERROR", 2);
+      if ((revision !== undefined) !== (chosen !== undefined))
+        throw new CliExpectedError(
+          "--chosen and --revision go together: the option and the revision it was read at",
+          "USAGE_ERROR",
+          2,
+        );
+      const chosenRevision = revision !== undefined ? Number(revision) : undefined;
+      if (chosenRevision !== undefined && (!Number.isInteger(chosenRevision) || chosenRevision < 1))
+        throw new CliExpectedError("--revision must be a positive integer", "USAGE_ERROR", 2);
       // A free-text answer is checked before the lookup, as it always was; a chosen option needs the stored choice.
       const typed = chosen === undefined ? validateDecisionAnswer(text ?? "") : null;
       const current = requireVisibleDecision(id);
@@ -264,7 +279,7 @@ export class DecisionsCommands {
         scope: scope !== undefined ? parseDecisionScope(scope) : undefined,
         sourceQuote,
         supersedes,
-        ...(chosen !== undefined ? { chosen, riskConfirmed: confirmRisk === true } : {}),
+        ...(chosen !== undefined ? { chosen, riskConfirmed: confirmRisk === true, chosenRevision } : {}),
       };
       const answer = chosen !== undefined ? resolveChosenAnswer(current, undefined, options)!.text : typed!;
       // Checked before the dry-run so a wrong source, scope or replacement fails the preview too.

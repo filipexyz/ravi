@@ -18,7 +18,7 @@ import {
   type DecisionChoice,
 } from "./question.js";
 import { REAL_DECISION_ASKS_ANONYMIZED } from "./question-real-asks.fixture.js";
-import { askDecision, answerDecision, assertChosenAtSeenRevision, resolveDecisionOrigin } from "./service.js";
+import { askDecision, answerDecision, resolveDecisionOrigin } from "./service.js";
 import { getDecision } from "./store.js";
 import type { DecisionOrigin } from "./types.js";
 
@@ -346,7 +346,7 @@ describe("answering by option", () => {
     const origin = await thread();
     const { decision } = await askWithChoice(origin, CHOICE);
     const answered = await runWithContext(parent(), () =>
-      answerDecision(decision.id, "", undefined, undefined, { chosen: "hoje" }),
+      answerDecision(decision.id, "", undefined, undefined, { chosenRevision: decision.revision, chosen: "hoje" }),
     );
     expect(answered.answer).toBe("Sim, hoje à noite: publicar a 3.261210 no next às 22h");
     expect(answered.answerChoiceId).toBe("hoje");
@@ -362,11 +362,17 @@ describe("answering by option", () => {
     const { decision } = await askWithChoice(origin, CHOICE);
     for (const chosen of ["apagar", "esperar"])
       await expect(
-        runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen })),
+        runWithContext(parent(), () =>
+          answerDecision(decision.id, "", undefined, undefined, { chosenRevision: decision.revision, chosen }),
+        ),
       ).rejects.toMatchObject({ code: "DECISION_RISK_NOT_CONFIRMED", exitCode: 2 });
     expect(getDecision(decision.id)?.status).toBe("open");
     const answered = await runWithContext(parent(), () =>
-      answerDecision(decision.id, "", undefined, undefined, { chosen: "apagar", riskConfirmed: true }),
+      answerDecision(decision.id, "", undefined, undefined, {
+        chosenRevision: decision.revision,
+        chosen: "apagar",
+        riskConfirmed: true,
+      }),
     );
     expect(answered.answerChoiceId).toBe("apagar");
     expect(answered.answer).toContain("não volta");
@@ -376,11 +382,16 @@ describe("answering by option", () => {
     const origin = await thread();
     const { decision } = await askWithChoice(origin, CHOICE);
     await expect(
-      runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen: "nada" })),
+      runWithContext(parent(), () =>
+        answerDecision(decision.id, "", undefined, undefined, { chosenRevision: decision.revision, chosen: "nada" }),
+      ),
     ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
     await expect(
       runWithContext(parent(), () =>
-        answerDecision(decision.id, "outra coisa", undefined, undefined, { chosen: "hoje" }),
+        answerDecision(decision.id, "outra coisa", undefined, undefined, {
+          chosenRevision: decision.revision,
+          chosen: "hoje",
+        }),
       ),
     ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
     expect(getDecision(decision.id)?.status).toBe("open");
@@ -398,18 +409,9 @@ describe("answering by option", () => {
     const origin = await thread();
     const { decision } = await askWithChoice(origin, null, "Faço o deploy?");
     await expect(
-      runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen: "o1" })),
+      runWithContext(parent(), () =>
+        answerDecision(decision.id, "", undefined, undefined, { chosenRevision: decision.revision, chosen: "o1" }),
+      ),
     ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
-  });
-});
-
-describe("an option answered at the revision it was read at", () => {
-  it("a re-ask between reading the options and recording the answer refuses it as stale", () => {
-    expect(() => assertChosenAtSeenRevision({ revision: 1 }, { revision: 2 }, { chosen: "hoje" })).toThrow(
-      expect.objectContaining({ code: "DECISION_STALE_CARD" }),
-    );
-    expect(() => assertChosenAtSeenRevision({ revision: 2 }, { revision: 2 }, { chosen: "hoje" })).not.toThrow();
-    // A free-text answer is not pinned to the options it did not use.
-    expect(() => assertChosenAtSeenRevision({ revision: 1 }, { revision: 2 }, {})).not.toThrow();
   });
 });

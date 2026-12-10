@@ -578,6 +578,11 @@ export interface DecisionAnswerOptions {
   chosen?: string;
   /** The person confirmed the full effect of a chosen option whose risk is not `none`. */
   riskConfirmed?: boolean;
+  /**
+   * The revision whose options were shown when the option was chosen. Required with `chosen`: a question asked again
+   * since (even with the same option ids) refuses the answer as stale, so nobody confirms an effect they did not read.
+   */
+  chosenRevision?: number;
 }
 
 /**
@@ -587,9 +592,21 @@ export interface DecisionAnswerOptions {
 export function resolveChosenAnswer(
   decision: Decision,
   text: string | undefined,
-  options: Pick<DecisionAnswerOptions, "chosen" | "riskConfirmed">,
+  options: Pick<DecisionAnswerOptions, "chosen" | "riskConfirmed" | "chosenRevision">,
 ): { option: DecisionChoiceOption; text: string } | null {
   if (options.chosen === undefined) return null;
+  if (!Number.isInteger(options.chosenRevision) || (options.chosenRevision as number) < 1)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      "A chosen option names the revision whose options were read (--revision <n> from decisions show).",
+      { exitCode: 2 },
+    );
+  if (decision.revision !== options.chosenRevision)
+    throw new DecisionError(
+      "DECISION_STALE_CARD",
+      `The question changed since revision ${options.chosenRevision} (now ${decision.revision}); read it again before choosing.`,
+      { exitCode: 2 },
+    );
   const chosen = options.chosen.trim();
   const option = decision.choice?.options.find((entry) => entry.id === chosen);
   if (!option)
@@ -727,21 +744,6 @@ function checkVerifiedOwnerAnswer(
   return { source: null, scope, replaced: null, role: "owner_card" };
 }
 
-/**
- * A chosen option is recorded only at the revision whose options were read: if the question was asked again since
- * (its options may have changed), the answer is refused as stale instead of recording a text nobody saw.
- */
-export function assertChosenAtSeenRevision(
-  seen: Pick<Decision, "revision">,
-  current: Pick<Decision, "revision">,
-  options: Pick<DecisionAnswerOptions, "chosen">,
-): void {
-  if (options.chosen !== undefined && current.revision !== seen.revision)
-    throw new DecisionError("DECISION_STALE_CARD", "The question changed while the answer was being recorded.", {
-      exitCode: 2,
-    });
-}
-
 export async function answerDecision(
   id: string,
   text: string,
@@ -765,8 +767,7 @@ export async function answerDecision(
   const result = decisionWrite((db) => {
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);
-    // An option is answered at the revision it was read at: a re-ask in between (another process) refuses it.
-    assertChosenAtSeenRevision(decision, current, options);
+    // Resolved again against the decision this transaction commits: a re-ask since the read refuses it as stale.
     const chosen = resolveChosenAnswer(current, text, options);
     // Rechecked against the decision this transaction commits: its owner or scope may have changed since.
     const { source, scope, replaced, role } = checkDecisionAnswer(current, sourceMessage, options, text);

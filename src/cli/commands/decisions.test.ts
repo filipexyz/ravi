@@ -244,6 +244,52 @@ describe("decisions CLI contract", () => {
           true,
         ),
       ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
+      // --chosen goes with the revision it was read at.
+      await expect(
+        command.answer(decision.id, undefined, undefined, undefined, undefined, undefined, undefined, true, "sonnet"),
+      ).rejects.toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
     });
+    // The question is asked again with the same ids and another effect: an answer chosen at revision 1 is stale.
+    const changed = JSON.parse(choiceJson);
+    changed.options[1].fullText = "Opus com effort alto e apagar o cache";
+    const reasked = await run({ suppressCliOutput: true }, () =>
+      command.ask(
+        undefined,
+        child.childSessionName,
+        "k",
+        undefined,
+        undefined,
+        false,
+        undefined,
+        true,
+        JSON.stringify(changed),
+        true,
+      ),
+    );
+    expect(reasked.decision.id).toBe(decision.id);
+    expect(reasked.decision.revision).toBe(decision.revision + 1);
+    await runWithContext({ suppressCliOutput: true }, async () => {
+      await expect(
+        command.answer(
+          decision.id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          "opus",
+          true,
+          String(decision.revision),
+          true,
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_STALE_CARD" });
+    });
+    const { getDecision } = await import("../../decisions/store.js");
+    expect(getDecision(decision.id)?.status).toBe("open");
+    expect(
+      getDb().query("SELECT * FROM decision_deliveries WHERE decision_id=? AND kind='answer'").all(decision.id),
+    ).toEqual([]);
   });
 });

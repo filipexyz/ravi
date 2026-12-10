@@ -81,7 +81,7 @@ export async function answerDecisionFromOwnerCard(
     const decision = await deps.answer(decisionId, answer, undefined, undefined, {
       scope: input.scope === "org" ? { type: "org", id: null } : { type: "origin", id: null },
       verifiedOwner: { contactId: owner.ownerId, revision: input.revision, ref: interactionRef },
-      ...(chosen ? { chosen, riskConfirmed: input.riskConfirmed === true } : {}),
+      ...(chosen ? { chosen, riskConfirmed: input.riskConfirmed === true, chosenRevision: input.revision } : {}),
     });
     return { kind: "answered", decision };
   } catch (error) {
