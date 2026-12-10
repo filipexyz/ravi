@@ -63,10 +63,13 @@ describe("/ravi clone in Slack", () => {
       },
       "/ravi",
     );
-    expect(message.text).toContain("<#C0CS87TG708>");
-    expect(message.text).toContain("Não consegui confirmar que o resumo chegou; confira o canal.");
-    expect(message.text).not.toContain("as context");
-    expect(message.text).not.toMatch(/tente de novo|try again|cole|paste|could not clone/i);
+    expect(message.text).toBe(
+      [
+        "Cloned `main` into <#C0CS87TG708> (session `ravi-music`).",
+        "The new session goes on by itself: nothing there comes back here.",
+        "Não consegui confirmar que o resumo chegou; confira o canal.",
+      ].join("\n"),
+    );
   });
 
   it("/ravi clone carries an unconfirmed seed from the runner's plan to the reply", () => {

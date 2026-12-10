@@ -605,6 +605,15 @@ const sessionReadMessageReturnSchema = z
   })
   .passthrough();
 const sessionReadReturnSchema = z.union([sessionReadHistoryReturnSchema, sessionReadMessageReturnSchema]);
+/** What `ravi sessions clone --execute` prints without `--json`. */
+export function sessionCloneSummaryLines(plan: SessionClonePlan): string[] {
+  const lines = [`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`];
+  if (plan.clone && !plan.clone.seedDelivered) lines.push(`  context: ${CLONE_SEED_UNCONFIRMED_TEXT}`);
+  else lines.push(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
+  if (plan.clone?.inviteFailed) lines.push("  invite: failed (add the people to the chat by hand)");
+  return lines;
+}
+
 /** `sessions clone`: the plan (dry-run) or what was created. */
 export const sessionCloneReturnSchema = z
   .object({
@@ -7433,10 +7442,7 @@ export class SessionCommands {
     }
     if (asJson) printJson(plan);
     else {
-      console.log(`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`);
-      if (plan.clone && !plan.clone.seedDelivered) console.log(`  context: ${CLONE_SEED_UNCONFIRMED_TEXT}`);
-      else console.log(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
-      if (plan.clone?.inviteFailed) console.log("  invite: failed (add the people to the chat by hand)");
+      for (const line of sessionCloneSummaryLines(plan)) console.log(line);
     }
     return plan;
   }

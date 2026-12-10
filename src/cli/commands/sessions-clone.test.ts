@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getOrCreateSession } from "../../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../context.js";
-import { SessionCommands } from "./sessions.js";
+import { SessionCommands, sessionCloneSummaryLines } from "./sessions.js";
 
 let stateDir: string | null = null;
 
@@ -45,5 +45,37 @@ describe("ravi sessions clone --invite", () => {
       }
     });
     expect((error as { code?: string } | undefined)?.code).toBe("CLONE_INVITE_REQUIRES_OPERATOR");
+  });
+});
+
+describe("ravi sessions clone --execute output", () => {
+  const plan = (seedDelivered: boolean) => ({
+    status: "cloned" as const,
+    name: "ravi-music",
+    origin: { sessionKey: "agent:main:main", sessionName: "main", channel: "slack" },
+    agentId: "main",
+    seed: { messages: 20, redacted: true, truncated: false },
+    clone: {
+      chatId: "C0CS87TG708",
+      sessionKey: "agent:main:slack:group:C0CS87TG708",
+      sessionName: "ravi-music",
+      invited: 0,
+      inviteFailed: false,
+      seedDelivered,
+    },
+  });
+
+  it("an unconfirmed seed shows where the clone went and the warning, not a context count", () => {
+    expect(sessionCloneSummaryLines(plan(false))).toEqual([
+      "Cloned main → ravi-music (chat C0CS87TG708)",
+      "  context: Não consegui confirmar que o resumo chegou; confira o canal.",
+    ]);
+  });
+
+  it("a delivered seed shows the context count", () => {
+    expect(sessionCloneSummaryLines(plan(true))).toEqual([
+      "Cloned main → ravi-music (chat C0CS87TG708)",
+      "  context: 20 messages, secrets masked",
+    ]);
   });
 });

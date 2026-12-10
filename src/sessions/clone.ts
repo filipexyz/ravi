@@ -368,7 +368,7 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     // The chat exists already: say which one, so nobody clones again into a duplicate.
     throw new SessionCloneError(
       "CLONE_PROVISION_FAILED",
-      `The chat ${provisioned.chatId} exists, but the session ${name} was not created: ${
+      `The chat ${provisioned.chatId} exists, but the session ${name} was not created and no recap was sent: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );

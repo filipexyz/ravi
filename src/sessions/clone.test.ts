@@ -367,7 +367,7 @@ describe("runSessionClone", () => {
       expect(error).toBeInstanceOf(SessionCloneError);
       expect((error as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
       expect((error as SessionCloneError).message).toBe(
-        "The chat room-2 exists, but the session x was not created: SQLITE_BUSY",
+        "The chat room-2 exists, but the session x was not created and no recap was sent: SQLITE_BUSY",
       );
     }
     expect(recorded.seeds).toEqual([]);
