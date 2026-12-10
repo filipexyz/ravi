@@ -274,6 +274,60 @@ describe("AppsCommands", () => {
     expect(check.results[0]).toMatchObject({ id: "apps", ok: true });
   });
 
+  it("shows the credential providers and the engine range a manifest declares", () => {
+    const root = makeRepo();
+    const appDir = join(root, "src", "apps", "videos");
+    mkdirSync(appDir, { recursive: true });
+    const credentials = {
+      youtube: {
+        connection: { flag: "--connection", default: "default" },
+        health: "videos.health",
+        actions: { "videos.list": ["videos.list"] },
+      },
+    };
+    writeFileSync(
+      join(appDir, "ravi.app.json"),
+      JSON.stringify({
+        schema: "ravi.app/v1",
+        id: "videos",
+        name: "Videos",
+        version: "0.1.0",
+        description: "Credential declaration fixture.",
+        interfaces: { cli: { command: "ravi videos", json: true } },
+        context: { allow: [] },
+        operations: {
+          "videos.health": { interface: "builtin", handler: "apps.stub.list", mutating: false },
+          "videos.list": { interface: "builtin", handler: "apps.stub.list", mutating: false },
+        },
+        permissions: { required: [], optional: [], mutating: [] },
+        credentials,
+        engines: { ravi: ">=3.261" },
+        health: { checks: [] },
+      }),
+    );
+    const commands = new AppsCommands();
+
+    const show = captureJson(() => commands.show("videos", true)) as {
+      app: { valid: boolean; manifest: { credentials: unknown; engines: unknown } };
+    };
+    expect(show.app.valid).toBe(true);
+    expect(show.app.manifest.credentials).toEqual(credentials);
+    expect(show.app.manifest.engines).toEqual({ ravi: ">=3.261" });
+
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (value?: unknown) => lines.push(String(value));
+    try {
+      commands.show("videos");
+    } finally {
+      console.log = originalLog;
+    }
+    expect(lines).toContain(
+      'credentials: youtube (flag --connection, default "default"; health videos.health; 1 operation declares actions)',
+    );
+    expect(lines).toContain("engines: ravi >=3.261");
+  });
+
   it("filters app discovery by app use permission in agent context", () => {
     makeRepo();
     const commands = new AppsCommands();

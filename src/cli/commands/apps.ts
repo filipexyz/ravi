@@ -342,6 +342,34 @@ function toDetail(record: RaviAppManifestRecord): z.infer<typeof appDetailSchema
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The credential providers and the engine range a manifest declares, read as-is: `apps check` reports malformed ones. */
+function manifestDeclarationLines(manifest: unknown): string[] {
+  if (!isRecord(manifest)) return [];
+  const lines: string[] = [];
+  for (const [provider, entry] of Object.entries(isRecord(manifest.credentials) ? manifest.credentials : {})) {
+    const declaration = isRecord(entry) ? entry : {};
+    const connection = isRecord(declaration.connection) ? declaration.connection : {};
+    const parts: string[] = [];
+    if (typeof connection.flag === "string") {
+      parts.push(
+        `flag ${connection.flag}${typeof connection.default === "string" ? `, default "${connection.default}"` : ""}`,
+      );
+    }
+    if (typeof declaration.health === "string") parts.push(`health ${declaration.health}`);
+    const operations = isRecord(declaration.actions) ? Object.keys(declaration.actions).length : 0;
+    parts.push(`${operations} ${operations === 1 ? "operation declares" : "operations declare"} actions`);
+    lines.push(`credentials: ${provider} (${parts.join("; ")})`);
+  }
+  if (isRecord(manifest.engines) && typeof manifest.engines.ravi === "string") {
+    lines.push(`engines: ravi ${manifest.engines.ravi}`);
+  }
+  return lines;
+}
+
 function printAppLine(record: z.infer<typeof appSummarySchema>): void {
   const status = record.valid ? "ok" : "invalid";
   const interfaces = record.interfaceNames.length > 0 ? record.interfaceNames.join(",") : "none";
@@ -496,6 +524,7 @@ export class AppsCommands {
       console.log(`source: ${app.source}`);
       console.log(`path: ${app.path}`);
       console.log(`interfaces: ${app.interfaceNames.join(", ") || "none"}`);
+      for (const line of manifestDeclarationLines(app.manifest)) console.log(line);
       console.log(`status: ${app.valid ? "ok" : "invalid"}`);
       if (app.errors.length > 0) {
         console.log("errors:");
