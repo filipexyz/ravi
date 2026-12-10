@@ -1156,7 +1156,7 @@ describe("only the decision's owner side answers a thread decision", () => {
   // The operator's terminal on the local default credential (an admin-bootstrap key bound to `bootstrap`) carries a
   // context id and an agent id. A "default credential plus a TTY" recognition was tried and dropped (B6 of the
   // review of 8025f1a: the CLI also marks a runtime credential as the default, and the TTY is only a probe), so that
-  // caller is outside the owner side like any other and answers through the parent, the card or a source message.
+  // caller is outside the owner side like any other and answers through the parent (which may cite the owner's message) or the card; a source message cited from here is evidence, not a role.
   describe("the operator's terminal on its default credential is not the operator (known restriction)", () => {
     const bootstrapKey = {
       contextId: "ctx_op",
@@ -1205,6 +1205,17 @@ describe("only the decision's owner side answers a thread decision", () => {
       ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
       expect(getDecision(old.id)?.status).toBe("answered");
       expect(getDecision(next.id)?.status).toBe("open");
+    });
+
+    it("citing the owner's message from the terminal does not authorize it, and the refusal names the real paths", async () => {
+      const decision = await ask(await thread("t-term-src"), "term-src");
+      const error = await withTty(true, () =>
+        runWithContext(terminal, () => answerDecision(decision.id, "ok", undefined, "msg-not-needed")),
+      ).catch((e) => e);
+      expect(error).toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+      expect(error.message).toContain("default credential");
+      expect(error.message).toContain("parent");
+      expect(getDecision(decision.id)!.status).toBe("open");
     });
 
     it("through the gateway, or as an agent session, is refused too", async () => {
