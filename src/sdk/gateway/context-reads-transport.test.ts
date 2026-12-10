@@ -3,8 +3,9 @@
 // runs when it has the state on this machine), `POST /api/v1/context/{whoami,check}` with the context key as bearer,
 // and the CLI process of a runtime, which forwards to that route. This file holds them to one answer, with the REAL
 // `ContextCommands` on the gateway handler and a real context registry, and pins what a caller who skips the CLI gets
-// when the answer is NO: a capability not held, an expired or revoked key, a child of a revoked parent, a provider
-// chain that cannot answer. A difference between the ways in is a caller that may on one and may not on the other.
+// when the answer is NO: a capability not held, an expired or revoked key, a child revoked with its parent, a provider
+// chain that cannot answer. It also pins the one YES a caller would not expect: a child whose parent was revoked
+// without cascade still answers. A difference between the ways in is a caller that may on one and may not on the other.
 import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -279,13 +280,63 @@ describe("context whoami and context check answer the same over every way in", (
     ).toThrow(/not granted by parent/i);
   });
 
-  it("stops answering a key the moment it is revoked, and its children with it", async () => {
+  it("opens both reads to a wildcard grant on the context resource and to the system admin grant", async () => {
+    for (const grant of [
+      ["read", "context", "*"],
+      ["admin", "system", "*"],
+    ] as const) {
+      const context = createRuntimeContext({ capabilities: [cap(grant)] });
+      expect((await overGateway("whoami", bearer(context))).status).toBe(200);
+      expect((await overGateway("check", bearer(context), checkBody(NOT_HELD))).status).toBe(200);
+    }
+  });
+
+  it("keeps answering a child whose parent was revoked without cascade, until the child itself is revoked", async () => {
+    const { parent, child } = parentAndChild();
+    expect((await overGateway("check", bearer(child), checkBody(HELD))).body.allowed).toBe(true);
+
+    // What turn rotation and launch reclamation do to a turn context, and `context revoke --no-cascade`: the parent
+    // row alone is revoked. A key is live or not by its own row, never by its lineage.
+    const revoked = revokeRuntimeContext(parent.contextId, { cascade: false, reason: "turn_context_rotated" });
+    expect(revoked.cascaded).toHaveLength(0);
+
+    for (const command of ["whoami", "check"] as const) {
+      const refused = await overGateway(command, bearer(parent), command === "check" ? checkBody(HELD) : {});
+      expect(refused.status).toBe(401);
+      expect(refused.body.error?.code).toBe("AUTH_REQUIRED");
+    }
+    // The child outlives its parent: the same answers as before, on the route and on the handler, with the revoked
+    // parent still named in its lineage. A caller that takes the parent's revocation for the child's is wrong.
+    const identity = await overGateway("whoami", bearer(child));
+    expect(identity.status).toBe(200);
+    expect(identity.body).toMatchObject({ contextId: child.contextId, lineage: { parentContextId: parent.contextId } });
+    expect(stable(inProcess(child, (commands) => commands.whoami(true)))).toEqual(stable(identity.body));
+    for (const [triple, allowed] of [
+      [HELD, true],
+      [NOT_HELD, false],
+    ] as const) {
+      const decision = await overGateway("check", bearer(child), checkBody(triple));
+      expect(decision.status).toBe(200);
+      expect(decision.body.allowed).toBe(allowed);
+    }
+
+    // Ending the child takes a revoke of the child (or a cascading one above it).
+    revokeRuntimeContext(child.contextId);
+    const after = await overGateway("check", bearer(child), checkBody(HELD));
+    expect(after.status).toBe(401);
+    expect(after.body.error?.code).toBe("AUTH_REQUIRED");
+    expect("allowed" in after.body).toBe(false);
+  });
+
+  it("stops answering a key the moment it is revoked, and its children with a cascading revoke", async () => {
     const { parent, child } = parentAndChild();
     // Both keys answer first: nothing below may be served from this answer.
     expect((await overGateway("check", bearer(parent), checkBody(HELD))).body.allowed).toBe(true);
     expect((await overGateway("check", bearer(child), checkBody(HELD))).body.allowed).toBe(true);
 
-    revokeRuntimeContext(parent.contextId);
+    // The default of `revokeRuntimeContext` and of `ravi context revoke`: the descendants are revoked too.
+    const revoked = revokeRuntimeContext(parent.contextId);
+    expect(revoked.cascaded.map((context) => context.contextId)).toEqual([child.contextId]);
 
     for (const context of [parent, child]) {
       expect(resolveAuth(gatewayRequest("check", bearer(context))).reason).toBe("revoked");

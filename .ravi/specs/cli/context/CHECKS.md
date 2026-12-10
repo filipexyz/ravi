@@ -43,11 +43,16 @@
   break has to be in both to show). A refusal (401 `AUTH_REQUIRED`, 401
   `CONTEXT_EXPIRED`, 403 `PERMISSION_DENIED`) MUST NOT carry `allowed` or
   `contextId`; a capability not held MUST be 200 with `allowed: false`; a key
-  revoked between two reads, or whose parent was revoked, MUST be refused on
-  the next read; a provider chain that cannot answer MUST never yield
-  `allowed: true`; the audit event of a gateway read MUST name the asking
-  context and its parent; no response, CLI output or audit event may contain
-  the context key.
+  revoked between two reads, by its own revoke or by a cascading revoke of an
+  ancestor, MUST be refused on the next read; a child whose parent was revoked
+  WITHOUT cascade (turn rotation, launch reclamation, `--no-cascade`) MUST
+  keep answering, because a key is live or not by its own row and the spec
+  must not promise the contrary; a provider chain that cannot answer MUST
+  never yield `allowed: true`; the audit event the dispatcher emits for a read
+  that reaches the command MUST name the asking context and its parent (the
+  test calls the dispatcher with the authentication the route resolved; a key
+  refused at authentication never reaches it);
+  no response, CLI output or audit event may contain the context key.
 
 - `bun test --preload ./src/test/isolated-runtime-preload.ts
   src/cli/registry-operator-credentials.test.ts` MUST exercise an installed

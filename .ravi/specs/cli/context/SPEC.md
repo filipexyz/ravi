@@ -103,11 +103,18 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
     not answered is a REFUSAL (see "Asking without the CLI process") and MUST
     NOT carry `allowed` or `contextId`, so a caller can never read a refusal
     as a NO or as a YES. No way in may answer from an earlier answer: a key
-    revoked between two reads is refused on the second, and revoking a context
-    refuses its children. When the configured provider chain cannot answer, no
-    way in returns `allowed: true`. Every gateway read is audited under the
-    context that asked and its parent, and no answer, refusal or audit event
-    carries the `rctx_*` key.
+    revoked between two reads is refused on the second. Whether a key is live
+    is read from that key alone, never from its lineage: a child is refused
+    when the child itself was revoked or expired. `context revoke` revokes the
+    descendants too, unless `--no-cascade`, so they are refused on their next
+    read; a revoke that does not cascade (see "A child can outlive its
+    parent") leaves every child answering until its own expiry. When the
+    configured provider chain cannot answer, no way in returns `allowed:
+    true`. Every gateway read that reaches the command, answered or refused
+    by the command gate, is audited under the context that asked and its
+    parent. A key refused at authentication (malformed, unknown, revoked or
+    expired) never reaches the command, so that audit does not cover it. No
+    answer, refusal or audit event carries the `rctx_*` key.
 
 ## Asking without the CLI process
 
@@ -122,16 +129,18 @@ POST /api/v1/context/check      Authorization: Bearer <context key>
                                 {"permission": "...", "objectType": "...", "objectId": "..."}
 ```
 
-The context MUST hold the read it asks for: `read:context:whoami` and
-`read:context:check` by name, or `read:context:*`, or `execute:group:context`.
-The group does not let it issue a child with a read by name: a child gets a
-read the parent holds by that same name.
+The context MUST hold the read it asks for, through at least one of:
+`read:context:whoami` and `read:context:check` by name, `read:context:*`,
+`execute:group:context`, or `admin:system:*`. Grant the reads by name to a
+caller that needs nothing else. The group does not let it issue a child with
+a read by name: a child gets a read the parent holds by that same name.
 
 | what the caller sent | HTTP | `error.code` |
 |---|---|---|
 | a capability the context does not hold (`check`) | 200 | none: `allowed: false` |
 | no `Authorization` header | 403 | `PERMISSION_DENIED` |
-| a header that is not `Bearer rctx_*`, an unknown key, a revoked key, a key whose ancestor was revoked | 401 | `AUTH_REQUIRED` |
+| a header that is not `Bearer rctx_*`, an unknown key, a revoked key (by its own revoke, or by a cascading revoke of an ancestor) | 401 | `AUTH_REQUIRED` |
+| a live key whose parent was revoked without cascade | 200 | none: the child still answers |
 | an expired key | 401 | `CONTEXT_EXPIRED` |
 | a live key without the read it asks for | 403 | `PERMISSION_DENIED`, `error.capability` names the read |
 | a provider chain that cannot answer | 403 | `PERMISSION_DENIED` |
@@ -139,6 +148,26 @@ read the parent holds by that same name.
 The CLI process of a runtime exits non-zero on every refusal, with the same
 `error.code` in its JSON envelope. Revocation and expiry are read on every
 request: a caller MUST NOT keep an answer past the operation it asked for.
+
+### A child can outlive its parent
+
+Revocation is recorded per key, and a read looks at the key it was given. A
+child is refused only when its own row is revoked or expired. Three revokes
+write the parent row alone and leave its children answering:
+
+- the turn context of an agent is replaced when the turn rotates, and the
+  previous one is revoked without cascade;
+- a new runtime launch reclaims a turn context left live by a runtime that is
+  gone, without cascade;
+- `ravi context revoke <id> --no-cascade`.
+
+After any of them a child key still gets 200 from both routes, and `whoami`
+still names the revoked parent in `lineage.parentContextId`. What bounds the
+child is its own expiry, capped at issue by the expiry its parent had then,
+when the parent had one. A caller that hands a child key to another process
+MUST NOT take the parent's revocation as the end of the child: to end it,
+revoke the child, or revoke an ancestor with cascade (the default of `ravi
+context revoke`), and issue the child with the shortest TTL the work needs.
 
 ## Local operator is not a boundary
 
