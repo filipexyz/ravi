@@ -1,9 +1,17 @@
 import "reflect-metadata";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { Command as CommanderCommand } from "commander";
+import {
+  CALLER_PROCESS_COST_HEADERS,
+  type CliProcessCost,
+  cliProcessUptimeMs,
+  parseCallerDeclaredProcessCost,
+  readCliProcessCost,
+} from "./audit.js";
 import { runWithContext } from "./context.js";
 import { Arg, Command, CommandAccess, CliOnly, Group, Option } from "./decorators.js";
 import { registerCommands } from "./registry.js";
+import { nats } from "../nats.js";
 import type { ContextRecord } from "../router/router-db.js";
 
 @Group({ name: "demo.child", description: "Nested child", scope: "open" })
@@ -53,6 +61,22 @@ class HiddenGroupCommands {
   @Command({ name: "debug", description: "Hidden debug command" })
   @CommandAccess({ kind: "read", resource: "internal", action: "debug", risk: "low" })
   debug() {}
+}
+
+/** What the probe command read from the process: its uptime when called and its CPU time when it ended. */
+const probe: { uptimeAtCall: number; costAtEnd: CliProcessCost | null } = { uptimeAtCall: -1, costAtEnd: null };
+
+@Group({ name: "probe", description: "Reads the process clocks while it runs", scope: "open" })
+class ProcessCostProbeCommands {
+  @Command({ name: "run", description: "Record uptime at the call and CPU time at the end" })
+  @CommandAccess({ kind: "read", resource: "probe", action: "run", risk: "low" })
+  run() {
+    probe.uptimeAtCall = cliProcessUptimeMs();
+    // Spends time and CPU inside the method, so a cost read on the wrong side of the call shows in the comparisons.
+    const until = Date.now() + 30;
+    while (Date.now() < until) {}
+    probe.costAtEnd = readCliProcessCost(0);
+  }
 }
 
 interface CapturedCall {
@@ -593,6 +617,164 @@ describe("registerCommands", () => {
 
       expect(capturedNested).toEqual([{ id: "id-789", json: undefined }]);
     });
+  });
+});
+
+describe("process cost in the audit event of a command", () => {
+  /** Runs one command with the audit event on and `nats` spied; returns what the process published. */
+  async function published(run: (program: CommanderCommand) => Promise<void>) {
+    const program = new CommanderCommand();
+    program.exitOverride();
+    registerCommands(program, [NegatedOptionCommands, ProcessCostProbeCommands]);
+    const previousSuppressAudit = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    const close = spyOn(nats, "close").mockResolvedValue(undefined);
+    try {
+      await run(program);
+      return emit.mock.calls.map((call) => ({ topic: call[0], payload: call[1] as Record<string, unknown> }));
+    } finally {
+      emit.mockRestore();
+      close.mockRestore();
+      if (previousSuppressAudit === undefined) delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+      else process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previousSuppressAudit;
+    }
+  }
+
+  it("publishes the cost of the process with the completed event of a command the process ran itself", async () => {
+    probe.uptimeAtCall = -1;
+    probe.costAtEnd = null;
+    const uptimeBefore = cliProcessUptimeMs();
+    const events = await published((program) => parseAsLocalOperator(program, ["node", "test", "probe", "run"]));
+    const after = readCliProcessCost(0);
+
+    expect(events.map((event) => event.topic)).toEqual(["ravi._cli.cli.probe.run"]);
+    const payload = events[0]?.payload ?? {};
+    expect(payload).toMatchObject({ tool: "probe_run", status: "completed", outcome: "succeeded" });
+    const cost = { startupMs: payload.startupMs, cpuUserMs: payload.cpuUserMs, cpuSystemMs: payload.cpuSystemMs };
+    for (const value of Object.values(cost)) {
+      expect(Number.isSafeInteger(value) && (value as number) >= 0).toBe(true);
+    }
+    const measured = cost as CliProcessCost;
+    const atEnd = probe.costAtEnd as CliProcessCost | null;
+    if (!atEnd) throw new Error("the probe command did not run");
+    // Startup: read in this process after the command line was handed over and before the method was called.
+    expect(measured.startupMs).toBeGreaterThanOrEqual(uptimeBefore);
+    expect(measured.startupMs).toBeLessThanOrEqual(probe.uptimeAtCall);
+    // CPU time: of the whole process, read after the method ended.
+    expect(measured.cpuUserMs).toBeGreaterThanOrEqual(atEnd.cpuUserMs);
+    expect(measured.cpuUserMs).toBeLessThanOrEqual(after.cpuUserMs);
+    expect(measured.cpuSystemMs).toBeGreaterThanOrEqual(atEnd.cpuSystemMs);
+    expect(measured.cpuSystemMs).toBeLessThanOrEqual(after.cpuSystemMs);
+  });
+
+  // Forwards `negative run` to a stubbed gateway that answers 200, and says what this process did around the sending.
+  async function forwardNegativeRun() {
+    capturedNegated.length = 0;
+    const previousGatewayUrl = process.env.RAVI_GATEWAY_URL;
+    const previousContextKey = process.env.RAVI_CONTEXT_KEY;
+    const originalFetch = globalThis.fetch;
+    const originalLog = console.log;
+    const originalExit = process.exit;
+    const requests: Array<{ url: string; headers: Headers; atSend: CliProcessCost }> = [];
+    process.env.RAVI_GATEWAY_URL = "https://gateway.example.test";
+    process.env.RAVI_CONTEXT_KEY = "rctx_remote_only";
+    // The order of three things in this process: a JSON serialization (the body of the request is the last one
+    // before the sending), a reading of the CPU clock, and the request reaching `fetch`.
+    const order: string[] = [];
+    const realStringify = JSON.stringify;
+    const realCpuUsage = process.cpuUsage.bind(process);
+    const stringify = spyOn(JSON, "stringify").mockImplementation(((...args: Parameters<typeof JSON.stringify>) => {
+      order.push("serialized");
+      return realStringify(...args);
+    }) as typeof JSON.stringify);
+    const cpuUsage = spyOn(process, "cpuUsage").mockImplementation(((...args: Parameters<typeof process.cpuUsage>) => {
+      order.push("cpu read");
+      return realCpuUsage(...args);
+    }) as typeof process.cpuUsage);
+    globalThis.fetch = (async (input, init) => {
+      order.push("handed to fetch");
+      requests.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        atSend: readCliProcessCost(cliProcessUptimeMs()),
+      });
+      // The answer costs CPU time the request could not have declared: it had already been sent.
+      const until = Date.now() + 30;
+      while (Date.now() < until) Math.sqrt(until);
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    console.log = () => {};
+    process.exit = ((code?: number) => {
+      throw new Error(`unexpected process.exit(${code})`);
+    }) as typeof process.exit;
+
+    const before = readCliProcessCost(cliProcessUptimeMs());
+    let events: Awaited<ReturnType<typeof published>>;
+    try {
+      events = await published((program) =>
+        runWithContext({}, async () => {
+          await program.parseAsync(["node", "test", "negative", "run"]);
+        }),
+      );
+    } finally {
+      stringify.mockRestore();
+      cpuUsage.mockRestore();
+      globalThis.fetch = originalFetch;
+      console.log = originalLog;
+      process.exit = originalExit;
+      if (previousGatewayUrl === undefined) delete process.env.RAVI_GATEWAY_URL;
+      else process.env.RAVI_GATEWAY_URL = previousGatewayUrl;
+      if (previousContextKey === undefined) delete process.env.RAVI_CONTEXT_KEY;
+      else process.env.RAVI_CONTEXT_KEY = previousContextKey;
+    }
+    return { before, events, order, requests, methodCalls: [...capturedNegated] };
+  }
+
+  it("declares its cost to the gateway in three headers, and publishes no event, for a command it forwards", async () => {
+    const { before, events, order, requests, methodCalls } = await forwardNegativeRun();
+
+    expect(methodCalls).toEqual([]);
+    expect(requests.map((request) => request.url)).toEqual(["https://gateway.example.test/api/v1/negative/run"]);
+    expect(events).toEqual([]);
+    // The CPU clock is read after the last serialization and nothing of the two happens between it and the sending.
+    const handedAt = order.indexOf("handed to fetch");
+    expect(order.slice(Math.max(0, handedAt - 2), handedAt + 1)).toEqual(["serialized", "cpu read", "handed to fetch"]);
+
+    const request = requests[0];
+    if (!request) throw new Error("the command was not forwarded");
+    const sentNames = [...request.headers.keys()].filter((name) => name.startsWith("x-ravi-cli-")).sort();
+    expect(sentNames).toEqual(Object.values(CALLER_PROCESS_COST_HEADERS).sort());
+    const declared = parseCallerDeclaredProcessCost(request.headers);
+    if (!declared) throw new Error("the three headers are not a declaration the gateway accepts");
+    // Read in this process after the command line was handed over and before the request was sent: nothing of the
+    // 30 ms the answer took is in it.
+    expect(declared.startupMs).toBeGreaterThanOrEqual(before.startupMs);
+    expect(declared.startupMs).toBeLessThanOrEqual(request.atSend.startupMs);
+    expect(declared.cpuUserMs).toBeGreaterThanOrEqual(before.cpuUserMs);
+    expect(declared.cpuUserMs).toBeLessThanOrEqual(request.atSend.cpuUserMs);
+    expect(declared.cpuSystemMs).toBeGreaterThanOrEqual(before.cpuSystemMs);
+    expect(declared.cpuSystemMs).toBeLessThanOrEqual(request.atSend.cpuSystemMs);
+  });
+
+  it("forwards a command with none of the three headers when the uptime of the process is over one hour", async () => {
+    // One millisecond over the ceiling of 3 600 000 ms.
+    const uptime = spyOn(process, "uptime").mockReturnValue(3600.001);
+    let forwarded: Awaited<ReturnType<typeof forwardNegativeRun>>;
+    try {
+      forwarded = await forwardNegativeRun();
+    } finally {
+      uptime.mockRestore();
+    }
+
+    expect(forwarded.methodCalls).toEqual([]);
+    expect(forwarded.events).toEqual([]);
+    expect(forwarded.requests.map((request) => request.url)).toEqual([
+      "https://gateway.example.test/api/v1/negative/run",
+    ]);
+    const request = forwarded.requests[0];
+    if (!request) throw new Error("the command was not forwarded");
+    for (const name of Object.values(CALLER_PROCESS_COST_HEADERS)) expect(request.headers.has(name)).toBe(false);
   });
 });
 
