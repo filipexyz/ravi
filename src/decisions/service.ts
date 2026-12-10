@@ -736,8 +736,13 @@ export async function answerDecision(
     const deliveryId = `decision:${id}:answer:${answered.revision}`;
     // The thread reads who answered by readable session name and role; contact, message, interaction and session
     // keys stay in the ledger's provenance (`answeredBy`), never in the model's prompt.
-    const answererSession = who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null;
+    // The verified session KEY names the session now: the name an issued context carries is the one it had when it
+    // was issued, and a session renamed since would otherwise be reported as nobody.
     const scopeContext = getScopeContext();
+    const answererKey = scopeContext?.context ? scopeContext.context.sessionKey : scopeContext?.sessionKey;
+    const answererSession =
+      (answererKey ? resolveSession(answererKey)?.name : null) ??
+      (who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null);
     const payload = {
       prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answerer: { session: answererSession, role }, ...(label ? { label } : {}), scope: formatDecisionScope(answered) })}`,
       source: {

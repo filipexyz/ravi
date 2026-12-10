@@ -972,6 +972,25 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(payload.prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
   });
 
+  it("N1: a parent renamed after its context was issued is still named, by its key, in what the thread is told", async () => {
+    const decision = await ask(await thread("rn"), "renamed");
+    // The context was issued while the parent was called "agenda-pai"; it is now "agenda-atual" and the old name
+    // resolves to nothing. The key is the identity, so the thread must still be told the current name.
+    const parentContext = caller(PARENT);
+    parentContext.sessionName = "agenda-pai";
+    parentContext.context!.sessionName = "agenda-pai";
+    getDb().query("UPDATE sessions SET name=? WHERE session_key=?").run("agenda-atual", PARENT);
+    await runWithContext(parentContext, () => answerDecision(decision.id, "Liga o contato"));
+    const payload = JSON.parse(
+      (
+        getDb()
+          .query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
+          .get(decision.id) as { payload_json: string }
+      ).payload_json,
+    );
+    expect(payload.prompt).toContain('"answerer":{"session":"agenda-atual","role":"parent"}');
+  });
+
   it("the owner's message does not launder a third session's answer, even one that names the decision", async () => {
     const decision = await ask(await thread(), "link-owner");
     const named = ownerSays(`${decision.id}: pode ligar`);
