@@ -310,7 +310,7 @@ describe("context whoami and context check answer the same over every way in", (
     const identity = await overGateway("whoami", bearer(child));
     expect(identity.status).toBe(200);
     expect(identity.body).toMatchObject({ contextId: child.contextId, lineage: { parentContextId: parent.contextId } });
-    expect(stable(inProcess(child, (commands) => commands.whoami(true)))).toEqual(stable(identity.body));
+    expect(stable(identity.body)).toEqual(stable(inProcess(child, (commands) => commands.whoami(true))) as never);
     for (const [triple, allowed] of [
       [HELD, true],
       [NOT_HELD, false],
