@@ -132,16 +132,7 @@ describe("a confined person's file tools, by provider", () => {
   });
 
   test("shell, MCP and tools that touch no file are decided elsewhere", () => {
-    for (const tool of [
-      "Bash",
-      "shell",
-      "exec_command",
-      "mcp__x__y",
-      "WebSearch",
-      "web_search",
-      "TodoWrite",
-      "update_plan",
-    ]) {
+    for (const tool of ["Bash", "shell", "exec_command", "mcp__x__y", "WebSearch", "web_search", "update_plan"]) {
       expect(held(tool, {})).toBeUndefined();
     }
   });

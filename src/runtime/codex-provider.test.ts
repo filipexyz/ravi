@@ -4592,7 +4592,8 @@ rl.on("line", (line) => {
     expect(assistantMessages).toContain("partial");
     expect(assistantMessages).toContain("second turn done");
     expect(calls[0]?.resume).toBeUndefined();
-    expect(calls[1]?.resume).toBeUndefined();
+    // The interrupted turn's thread is the session's own once Codex named it: the next turn goes back to it.
+    expect(calls[1]?.resume).toBe("thread_interrupt");
   });
 
   it("maps failed CLI turns into turn.failed", async () => {
