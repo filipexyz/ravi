@@ -584,6 +584,26 @@ describe("Ravi app manifest service", () => {
     expect(other.errors).toContain("engines must be an object when present.");
   });
 
+  it("does not take an inherited property for a declared operation", () => {
+    const root = makeRepo();
+    writeManifest(
+      root,
+      "apps",
+      validManifest({
+        operations: { "apps.list": { interface: "cli", command: "ravi apps list --json", mutating: false } },
+        credentials: {
+          // JSON.parse makes the own `__proto__` key a manifest file can carry; a literal would set the prototype.
+          youtube: { health: "__proto__", actions: JSON.parse('{"__proto__": ["videos.list"]}') },
+        },
+      }),
+    );
+
+    const app = getAppManifest("apps");
+    expect(app.valid).toBe(false);
+    expect(app.errors).toContain('credentials.youtube.health references undeclared operation "__proto__".');
+    expect(app.errors).toContain('credentials.youtube.actions.__proto__ references undeclared operation "__proto__".');
+  });
+
   it("rejects malformed storage and event declarations", () => {
     const root = makeRepo();
     writeManifest(
