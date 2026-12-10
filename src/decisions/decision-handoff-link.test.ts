@@ -170,10 +170,19 @@ describe("decision waits are recorded decisions", () => {
   });
 
   it("a decision wait keeps the structured choice; asked again with other options it is a new revision carrying them", async () => {
-    const { decisionChoiceFromQuestion, formatDecisionChoice } = await import("./question.js");
+    const { formatDecisionChoice } = await import("./question.js");
+    type Choice = import("./question.js").DecisionChoice;
     const origin = await thread();
     const question = { question: "Qual modo?", options: ["vinculado", "conversa"], recommendation: "vinculado" };
-    const choice = decisionChoiceFromQuestion(question)!;
+    const choice: Choice = {
+      kind: "single",
+      question: "Qual modo?",
+      options: [
+        { id: "o1", label: "vinculado", fullText: "vinculado", risk: "unknown" },
+        { id: "o2", label: "conversa", fullText: "conversa", risk: "unknown" },
+      ],
+      recommendation: { text: "vinculado", optionId: null },
+    };
     const ask = (c: typeof choice) =>
       runWithContext(caller(origin.sessionKey!), () =>
         askDecisionForWait(origin.sessionKey!, "modo", formatDecisionChoice(c), {

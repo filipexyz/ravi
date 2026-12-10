@@ -174,7 +174,7 @@ export function buildSlackDecisionAnswerModal(
 function choiceBlocks(choice: DecisionChoice): Record<string, unknown>[] {
   const riskNote = (risk: string) =>
     risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
-  // One block per option, never cut: label (75) + full text (500) + risk note fit one block's 3000 characters, and
+  // One block per option, never cut: label (70) + full text (500) + risk note fit one block's 3000 characters, and
   // at most 6 options + the recommendation stay far under Slack's 100 blocks.
   // Numbered, so two options with the same label are told apart; the recommended one is marked, never preselected.
   const recommended = choice.recommendation?.optionId ?? null;

@@ -139,10 +139,9 @@ export function splitDecisionOptions(text: string | null | undefined): string[] 
 // Structured choice (card v2, PR1): one canonical representation that generates the question text.
 // ---------------------------------------------------------------------------
 
-/** What a button or a radio option can show; the full text is what is accepted and recorded. */
 /**
- * A label fits a Slack radio (75 characters) with its number in front ("6. "), so it is never cut where the owner
- * confirms it.
+ * What a button or a radio option shows (the full text is what is recorded): it fits a Slack radio (75 characters)
+ * with its number in front ("6. "), so it is never cut where the owner confirms it.
  */
 export const DECISION_OPTION_LABEL_MAX = 70;
 /** The full text of a choice: an irreversible one must say the action, the target and the consequence. */
@@ -161,7 +160,7 @@ export type DecisionChoiceRisk = "none" | "irreversible" | "unknown";
 export interface DecisionChoiceOption {
   /** Unique and stable within the revision; what an answer names. */
   id: string;
-  /** What a button or radio shows (up to 75 characters). */
+  /** What a button or radio shows (up to 70 characters, the start of the full text). */
   label: string;
   /** What is shown in full before recording, and what the answer records. */
   fullText: string;
@@ -200,12 +199,32 @@ function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: st
 }
 
 /**
- * Characters that change what the owner reads without showing: bidi controls (U+202A–202E, U+2066–2069), zero-width
- * and direction marks (U+200B–200F), the byte-order mark (U+FEFF), blank fillers (U+115F, U+1160, U+3164, U+FFA0),
- * line/paragraph separators (U+2028, U+2029) and C0/C1 controls except tab and line breaks.
+ * Characters the owner cannot see but that are recorded: by Unicode property, not by list. Controls (Cc), format
+ * characters (Cf: bidi controls and isolates, zero-width marks, tags), default-ignorable code points (variation
+ * selectors, Hangul fillers, invisible operators), line and paragraph separators (Zl, Zp) and the blank braille
+ * pattern U+2800. Tab and line breaks are plain whitespace. Inside emoji, the zero-width joiner between two
+ * pictographs and the variation selector after one are visible shapes, so they pass.
  */
-const INVISIBLE =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u115F\u1160\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\u3164\uFEFF\uFFA0]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/u;
+const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
+const EMOJI_MODIFIER = /^\p{Emoji_Modifier}$/u;
+
+function hiddenCharacter(value: string): string | null {
+  const chars = [...value];
+  for (let index = 0; index < chars.length; index++) {
+    const char = chars[index]!;
+    if (char === "\t" || char === "\n" || char === "\r" || !HIDDEN.test(char)) continue;
+    // Walk back over a skin-tone modifier and a variation selector to the pictograph this joiner or selector follows.
+    let back = index - 1;
+    if (char === "\u200D" && chars[back] === "\uFE0F") back--;
+    if (back >= 0 && EMOJI_MODIFIER.test(chars[back]!)) back--;
+    const afterPictograph = back >= 0 && PICTOGRAPH.test(chars[back]!);
+    if (char === "\uFE0F" && afterPictograph) continue;
+    if (char === "\u200D" && afterPictograph && PICTOGRAPH.test(chars[index + 1] ?? "")) continue;
+    return char;
+  }
+  return null;
+}
 
 function boundedText(value: unknown, max: number, what: string, required = true): string {
   if (value === undefined || value === null) {
@@ -213,10 +232,10 @@ function boundedText(value: unknown, max: number, what: string, required = true)
     return "";
   }
   if (typeof value !== "string") throw choiceError(`${what} must be text.`);
-  const hidden = INVISIBLE.exec(value);
+  const hidden = hiddenCharacter(value);
   if (hidden)
     throw choiceError(
-      `${what} tem um caractere invisível, de controle ou de direção (U+${hidden[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
+      `${what} tem um caractere invisível, de controle ou de direção (U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
     );
   const text = oneLine(value);
   if (required && !text) throw choiceError(`${what} is empty.`);
@@ -286,33 +305,6 @@ export function parseDecisionChoice(raw: string): DecisionChoice {
   const problem = decisionChoiceProblem(parsed);
   if (problem) throw choiceError(problem);
   return parsed;
-}
-
-/** Shortens a full text to what a button shows. */
-function labelFrom(fullText: string): string {
-  return fullText.length > DECISION_OPTION_LABEL_MAX
-    ? `${fullText.slice(0, DECISION_OPTION_LABEL_MAX - 1)}…`
-    : fullText;
-}
-
-/**
- * The choice a wait asked with `--options`: the same choices as data, in order, with stable ids (`o1`, `o2`, ...),
- * risk `unknown` (the asker did not say) and the recommendation kept whole and pointing at no option. Null when the
- * question has no options. Its text is byte for byte the text `formatDecisionQuestion` gives the same input.
- */
-export function decisionChoiceFromQuestion(question: DecisionQuestion): DecisionChoice | null {
-  if (question.options.length < 2) return null;
-  return {
-    kind: "single",
-    question: question.question,
-    options: question.options.map((fullText, index) => ({
-      id: `o${index + 1}`,
-      label: labelFrom(fullText),
-      fullText,
-      risk: "unknown",
-    })),
-    recommendation: question.recommendation ? { text: question.recommendation, optionId: null } : null,
-  };
 }
 
 /** The stored question text a choice generates: what every reader without structure sees. */
