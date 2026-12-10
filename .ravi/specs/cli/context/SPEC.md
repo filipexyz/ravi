@@ -223,12 +223,12 @@ context revoke`), and issue the child with the shortest TTL the work needs.
   possible until the OS sandbox; the agent can already read those files itself.
 - CLAUDE.md becomes a pointer to AGENTS.md only when AGENTS.md holds real
   instructions; a skipped (symlinked) legacy bridge leaves CLAUDE.md intact.
-- File arguments the daemon reads for a person held below break-glass stay in
-  the session workspace and the temp directory, like their writes. The temp
-  directory is shared by every session on the host, so such a person who names
-  a path there can read another session's temp files through a command that
-  reads files (`pages ship --html`). This is an accepted limit until the OS
-  sandbox; a per-session temp directory is the follow-up.
+- File arguments the daemon reads for a person confined to the session
+  workspace (held below break-glass, a held relay, narrowed to chat grants)
+  stay in the session workspace and the session's own temp directory, never
+  the temp directory shared by every session; the files the CLI writes for
+  that person go only to the session's scratch directory (spec
+  permissions/agent-identity).
 - Every command whose handler reads a caller-named file in the daemon MUST pass
   the path through `resolveCallerPath(path, "read")` before any existence probe
   or read: `media send`, `transcribe file`, `stickers add`, `tag-rules
