@@ -199,12 +199,25 @@ function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: st
   if (unknown.length) throw choiceError(`${what} has fields this version does not accept: ${unknown.join(", ")}.`);
 }
 
+/**
+ * Characters that change what the owner reads without showing: bidi controls (U+202A–202E, U+2066–2069), zero-width
+ * and direction marks (U+200B–200F), the byte-order mark (U+FEFF), blank fillers (U+115F, U+1160, U+3164, U+FFA0),
+ * line/paragraph separators (U+2028, U+2029) and C0/C1 controls except tab and line breaks.
+ */
+const INVISIBLE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u115F\u1160\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\u3164\uFEFF\uFFA0]/u;
+
 function boundedText(value: unknown, max: number, what: string, required = true): string {
   if (value === undefined || value === null) {
     if (required) throw choiceError(`${what} is required.`);
     return "";
   }
   if (typeof value !== "string") throw choiceError(`${what} must be text.`);
+  const hidden = INVISIBLE.exec(value);
+  if (hidden)
+    throw choiceError(
+      `${what} tem um caractere invisível, de controle ou de direção (U+${hidden[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
+    );
   const text = oneLine(value);
   if (required && !text) throw choiceError(`${what} is empty.`);
   if (text.length > max) throw choiceError(`${what} has ${text.length} characters; keep it to ${max}.`);

@@ -134,6 +134,31 @@ describe("--choice-json is validated, never guessed", () => {
     });
   });
 
+  it("refuses invisible, control and direction characters in every text the owner reads", () => {
+    // One of each family: bidi override, bidi isolate, zero-width, mark, byte-order mark, blank filler, separator, C0, C1.
+    const hidden = ["\u202E", "\u2066", "\u200B", "\u200F", "\uFEFF", "\u3164", "\u2028", "\u0007", "\u0085"];
+    for (const char of hidden) {
+      const tainted = `Esperar${char} a revisão`;
+      refuse({ ...CHOICE, question: `Faço${char} o deploy?` }, /caractere invisível, de controle ou de direção/);
+      refuse(
+        { ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[2], fullText: tainted }] },
+        /caractere invisível, de controle ou de direção/,
+      );
+      refuse(
+        { ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[2], label: tainted, fullText: tainted }] },
+        /caractere invisível, de controle ou de direção/,
+      );
+      refuse(
+        { ...CHOICE, recommendation: { text: tainted, optionId: null } },
+        /caractere invisível, de controle ou de direção/,
+      );
+    }
+    // Tab and line breaks are plain whitespace: they become one space.
+    expect(parseDecisionChoice(JSON.stringify({ ...CHOICE, question: "Faço o\tdeploy\r\nhoje?" })).question).toBe(
+      "Faço o deploy hoje?",
+    );
+  });
+
   it("texts are one line: line breaks and runs of spaces become one space, so the generated question keeps its lines", () => {
     const parsed = parseDecisionChoice(
       JSON.stringify({
