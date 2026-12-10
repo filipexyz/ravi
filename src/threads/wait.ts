@@ -8,7 +8,7 @@ import type { TurnOrigin } from "../runtime/turn-provenance.js";
 import { dbGetSetting, getDb } from "../router/router-db.js";
 import type { SessionTurnRecord } from "../session-trace/types.js";
 import { GH_FOLLOW_TRIGGER_PREFIX, isGhFollowTriggerName } from "../triggers/follow-trigger-names.js";
-import { dbListTriggers } from "../triggers/triggers-db.js";
+import { dbListTriggersByNamePrefix, dbListTriggersByReplySession } from "../triggers/triggers-db.js";
 
 /**
  * Waiting thread rule.
@@ -254,7 +254,7 @@ export function findThreadCiFollow(
   childSessionName: string | null | undefined,
 ): { name: string; createdAt: number } | null {
   return (
-    dbListTriggers({ enabledOnly: true })
+    dbListTriggersByReplySession([childSessionKey, childSessionName], { enabledOnly: true })
       .filter(
         (trigger) =>
           isGhFollowTriggerName(trigger.name) &&
@@ -326,7 +326,7 @@ export function readThreadWait(input: {
 export interface ThreadWaitBatchSources {
   handoffs(): ReturnType<typeof listHandoffs>;
   decisions(): ReturnType<typeof listDecisions>;
-  triggers(): ReturnType<typeof dbListTriggers>;
+  triggers(): ReturnType<typeof dbListTriggersByNamePrefix>;
   tasks(since: number): { session_key: string; task_id: unknown; started_at: number }[];
 }
 
@@ -352,7 +352,8 @@ function readOpenBackgroundTasks(since: number): { session_key: string; task_id:
 export const defaultThreadWaitBatchSources: ThreadWaitBatchSources = {
   handoffs: () => listHandoffs(),
   decisions: () => listDecisions(undefined, true),
-  triggers: () => dbListTriggers({ enabledOnly: true }),
+  // Only the PR follows are read here (the loop below skips every other trigger).
+  triggers: () => dbListTriggersByNamePrefix(GH_FOLLOW_TRIGGER_PREFIX, { enabledOnly: true }),
   tasks: readOpenBackgroundTasks,
 };
 

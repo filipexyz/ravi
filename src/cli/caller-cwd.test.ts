@@ -9,6 +9,8 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { RulesCommands } from "./commands/rules.js";
 import { WidgetsCommands } from "./commands/widgets.js";
 import { runWithContext, type ToolContext } from "./context.js";
+import { CHAT_GRANTS_AUTHORIZATION_MODE } from "../permissions/source/hold.js";
+import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
 
 describe("parseCallerCwd", () => {
   it("accepts absolute paths and ignores missing values", () => {
@@ -80,7 +82,7 @@ describe("resolveCallerPath file authority", () => {
     expect(() => runWithContext(writer, () => resolveCallerPath(".claude/settings.json", "write"))).toThrow(denied);
   });
 
-  it("bounds a person held below break-glass to the session's workspace, not a cwd the caller declares", async () => {
+  it("bounds a person held below break-glass to the session's scratch for writes and its workspace for reads, not a cwd the caller declares", async () => {
     const stateDir = await createIsolatedRaviState("caller-cwd-limited-");
     try {
       // Outside the temp roots, so only the workspace rule can allow it.
@@ -91,9 +93,14 @@ describe("resolveCallerPath file authority", () => {
         const base = agentContext("use:tool:Write", "deny_execute:executable:*");
         return { ...base, cwd, context: { ...base.context!, sessionKey: "agent:reporter:limited" } };
       };
-      expect(runWithContext(limited(workspace), () => resolveCallerPath("notes.md", "write"))).toBe(
-        join(workspace, "notes.md"),
-      );
+      // A confined person writes only in the session's scratch directory: no file of the workspace.
+      expect(() => runWithContext(limited(workspace), () => resolveCallerPath("notes.md", "write"))).toThrow(denied);
+      const ownTemp = join(ensureSessionScratchDir("agent:reporter:limited")!, "draft.md");
+      expect(runWithContext(limited(workspace), () => resolveCallerPath(ownTemp, "write"))).toBe(ownTemp);
+      expect(() =>
+        runWithContext(limited(workspace), () => resolveCallerPath(join(tmpdir(), "shared-draft.md"), "write")),
+      ).toThrow(denied);
+      expect(() => runWithContext(limited(workspace), () => resolveCallerPath("AGENTS.md", "write"))).toThrow(denied);
       // `cd` into another agent's workspace before calling: the boundary stays the session's.
       const elsewhere = join(homedir(), `ravi-other-agent-workspace-${process.pid}`);
       expect(() => runWithContext(limited(elsewhere), () => resolveCallerPath("AGENTS.md", "write"))).toThrow(denied);
@@ -102,7 +109,7 @@ describe("resolveCallerPath file authority", () => {
           resolveCallerPath(join(homedir(), "ravi-daemon-side-test", "daemon-side.txt"), "write"),
         ),
       ).toThrow(denied);
-      // Reads by the daemon for this person stay in the same place as writes.
+      // Reads by the daemon for this person stay in the session workspace (and its scratch directory).
       const limitedReader = (cwd: string): ToolContext => {
         const base = agentContext("use:tool:Read", "deny_execute:executable:*");
         return { ...base, cwd, context: { ...base.context!, sessionKey: "agent:reporter:limited" } };
@@ -114,7 +121,27 @@ describe("resolveCallerPath file authority", () => {
         runWithContext(limitedReader(workspace), () => resolveCallerPath(join(homedir(), ".ravi", ".env"))),
       ).toThrow(denied);
       expect(() => runWithContext(limitedReader(elsewhere), () => resolveCallerPath("AGENTS.md"))).toThrow(denied);
-      // No session on the context: only temp stays writable.
+      // A person narrowed to chat grants reads under the same rule (the hook and the CLI share one predicate).
+      const chatGrantReader = (cwd: string): ToolContext => {
+        const base = agentContext("use:tool:Read");
+        return {
+          ...base,
+          cwd,
+          context: {
+            ...base.context!,
+            sessionKey: "agent:reporter:limited",
+            metadata: { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE },
+          },
+        };
+      };
+      expect(runWithContext(chatGrantReader(workspace), () => resolveCallerPath("page.html"))).toBe(
+        join(workspace, "page.html"),
+      );
+      expect(() =>
+        runWithContext(chatGrantReader(workspace), () => resolveCallerPath(join(homedir(), ".ravi", ".env"))),
+      ).toThrow(denied);
+      expect(() => runWithContext(chatGrantReader(elsewhere), () => resolveCallerPath("AGENTS.md"))).toThrow(denied);
+      // No session on the context: nowhere is writable.
       const sessionless = { ...agentContext("use:tool:Write", "deny_execute:executable:*"), cwd: workspace };
       expect(() => runWithContext(sessionless, () => resolveCallerPath("notes.md", "write"))).toThrow(denied);
     } finally {
@@ -122,7 +149,8 @@ describe("resolveCallerPath file authority", () => {
     }
   });
 
-  it("imports rules into the caller's workspace and refuses a limited turn writing them anywhere else", async () => {
+  it("refuses a limited turn writing rules, in its workspace or anywhere else", async () => {
+    const stateDir = await createIsolatedRaviState("caller-cwd-rules-");
     const workspace = mkdtempSync(join(tmpdir(), "ravi-rules-caller-"));
     const outside = join(homedir(), `ravi-rules-outside-${process.pid}`);
     try {
@@ -130,24 +158,36 @@ describe("resolveCallerPath file authority", () => {
         mkdirSync(join(root, ".claude", "rules"), { recursive: true });
         writeFileSync(join(root, ".claude", "rules", "testing.md"), "Run focused tests.\n");
       }
-      const limited: ToolContext = { ...agentContext("use:tool:Write", "deny_execute:executable:*"), cwd: workspace };
+      // The limited turn writes in its session's workspace (the shared temp directory is not writable for it).
+      dbCreateAgent({ id: "reporter", cwd: workspace });
+      getOrCreateSession("agent:reporter:rules", "reporter", workspace, { name: "rules" });
+      const base = agentContext("use:tool:Write", "deny_execute:executable:*");
+      const limited: ToolContext = {
+        ...base,
+        cwd: workspace,
+        context: { ...base.context!, sessionKey: "agent:reporter:rules" },
+      };
       const silent = console.log;
       console.log = () => {};
       try {
-        // Relative --cwd is the caller's, not the daemon's.
-        await runWithContext(limited, () => new RulesCommands().importRules("claude", ".", false, true, false, true));
+        // Rules are loaded as authoritative instructions in every later turn: a confined person writes none of them,
+        // in the workspace or anywhere else.
+        await expect(
+          runWithContext(limited, () => new RulesCommands().importRules("claude", ".", false, true, false, true)),
+        ).rejects.toThrow(denied);
         await expect(
           runWithContext(limited, () => new RulesCommands().importRules("claude", outside, false, true, false, true)),
         ).rejects.toThrow(denied);
       } finally {
         console.log = silent;
       }
-      expect(existsSync(join(workspace, ".ravi", "rules", "imported", "claude", "project", "testing.md"))).toBe(true);
+      expect(existsSync(join(workspace, ".ravi", "rules", "imported", "claude", "project", "testing.md"))).toBe(false);
       // Rules are loaded as authoritative instructions: nothing lands outside.
       expect(existsSync(join(outside, ".ravi"))).toBe(false);
     } finally {
       rmSync(workspace, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+      await cleanupIsolatedRaviState(stateDir);
     }
   });
 
