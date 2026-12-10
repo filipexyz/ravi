@@ -47,7 +47,8 @@ const gateway = createGatewayHandlerContext({ registry });
 const HELD = ["use", "tool", "transport-contract-held"] as const;
 const NOT_HELD = ["use", "tool", "transport-contract-other"] as const;
 type Triple = readonly [string, string, string];
-// What the gateway asks of the caller before it runs either read: the read itself, by name or through the group.
+// The reads by name are what the keys that get an answer here hold. The group is held only by keys that are refused
+// at authentication and by the parent that cannot issue a read by name: no case reads a route with a live group key.
 const READS_BY_NAME = [
   ["read", "context", "whoami"],
   ["read", "context", "check"],
@@ -142,7 +143,7 @@ describe("context whoami and context check answer the same over every way in", (
     return { parent, child };
   }
 
-  /** A context that may ask both reads (granted through the group) and holds `HELD`. */
+  /** A context that holds the group `execute:group:context` and `HELD`. No case reads a route with it while it is live. */
   function asking(options: { expiresAt?: number } = {}) {
     return createRuntimeContext({ capabilities: [cap(READS_BY_GROUP), cap(HELD)], ...options });
   }
@@ -269,8 +270,8 @@ describe("context whoami and context check answer the same over every way in", (
     const whoamiOnly = createRuntimeContext({ capabilities: [cap(READS_BY_NAME[0]), cap(HELD)] });
     expect((await overGateway("whoami", bearer(whoamiOnly))).status).toBe(200);
     expect((await overGateway("check", bearer(whoamiOnly), checkBody(HELD))).status).toBe(403);
-    // A parent that asks through the group cannot hand a child the read by name: the child gets what the parent
-    // holds under that same name, so an integration that issues children needs the reads by name on the parent.
+    // A parent that holds the group and not the read by name cannot issue a child with that read by name. Only this
+    // parent is tried: what a parent with another grant can issue is not this case.
     expect(() =>
       issueRuntimeContext({
         parent: asking(),
@@ -322,8 +323,8 @@ describe("context whoami and context check answer the same over every way in", (
       expect(decision.body.allowed).toBe(allowed);
     }
 
-    // The child's own expiry ends it too. Short of that, ending it takes a revoke of the child (or a cascading one
-    // above it), which is what this fixture does.
+    // Ending the child takes a revoke of the child, which is what this fixture does (a cascading revoke above it is
+    // the next case).
     revokeRuntimeContext(child.contextId);
     const after = await overGateway("check", bearer(child), checkBody(HELD));
     expect(after.status).toBe(401);
