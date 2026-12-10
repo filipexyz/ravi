@@ -141,10 +141,14 @@ export function visibleDecisions(origin?: DecisionOrigin, openOnly = true): Deci
 
 function actor() {
   const ctx = getScopeContext();
+  // With an issued context, its own session is the identity recorded; the environment's RAVI_SESSION_* never is.
+  const session = ctx?.context
+    ? (ctx.context.sessionName ?? ctx.context.sessionKey)
+    : (ctx?.sessionName ?? ctx?.sessionKey);
   return {
-    actor: ctx?.sessionName ?? ctx?.sessionKey ?? "operator",
+    actor: session ?? "operator",
     agentId: ctx?.agentId,
-    sessionName: ctx?.sessionName ?? ctx?.sessionKey,
+    sessionName: session,
   };
 }
 
@@ -183,6 +187,55 @@ function assertNotWaitingWorker(origin: DecisionOrigin): void {
   }
 }
 
+/**
+ * In which role the caller answers a decision. Reaching the waiting session (a broad agent may modify every session)
+ * is not authority over its questions: a thread's decision is answered by its parent session (which may cite the
+ * owner's message as source), by its own human owner on the card, or by the local operator. The owner's message is
+ * evidence the authorized side carries, never a pass for a third session (a broad session can read and quote any DM
+ * of the owner). A free-text `--by` label is provenance only.
+ * A task's decision keeps the task's own authorization.
+ */
+export type DecisionAnswererRole = "parent" | "owner_card" | "operator" | "task";
+
+function callerIsThreadParent(decision: Decision): boolean {
+  const record = getSlackThreadLifecycle(decision.origin.id);
+  if (!record?.parentSessionKey) return false;
+  const ctx = getScopeContext();
+  // The verified session KEY against the parent key the thread recorded at creation: names are mutable and a
+  // context keeps the name it was issued with, so a name never identifies the parent. With an issued context, its
+  // own session is the identity; the environment's RAVI_SESSION_* never stands in for it.
+  const sessionKey = ctx?.context ? ctx.context.sessionKey : ctx?.sessionKey;
+  if (!sessionKey) return false;
+  return sessionKey === record.parentSessionKey;
+}
+
+function notDecisionAnswerer(decision: Decision): never {
+  const record = getSlackThreadLifecycle(decision.origin.id);
+  const parent = record?.parentSessionKey ? resolveSession(record.parentSessionKey) : null;
+  const parentName = parent?.name ?? record?.parentSessionName ?? record?.parentSessionKey ?? "unknown";
+  const thread = decision.origin.sessionKey
+    ? (resolveSession(decision.origin.sessionKey)?.name ?? decision.origin.sessionKey)
+    : decision.origin.id;
+  const owner = decision.ownerType === "human" && decision.ownerId ? `contact ${decision.ownerId}` : decision.ownerType;
+  throw new DecisionError(
+    "DECISION_ANSWERER_NOT_OWNER",
+    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). A thread's decision is answered by its parent session (which may cite the owner's --source-message), by the owner on the verified card, or by the legacy internal role of the local operator with no context; the terminal on the default credential is refused; the source alone authorizes nobody.`,
+    {
+      exitCode: 2,
+      suggestedAction: `Ask session ${parentName} (it may cite the owner's --source-message) or the owner on the verified card to answer it.`,
+    },
+  );
+}
+
+export function decisionAnswererRole(decision: Decision): DecisionAnswererRole {
+  if (decision.origin.type === "task") return "task";
+  // The waiting worker is refused with its own, more specific code.
+  assertNotWaitingWorker(decision.origin);
+  if (isLocalOperatorCaller()) return "operator";
+  if (callerIsThreadParent(decision)) return "parent";
+  return notDecisionAnswerer(decision);
+}
+
 export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
@@ -216,7 +269,15 @@ export function chatMessageTime(message: Pick<ChatMessageRecord, "providerTimest
 }
 
 const SOURCE_EXCERPT_MAX = 500;
-const SOURCE_QUOTE_MIN = 2;
+/**
+ * The shortest passage a quote may be. A thread's decision is answered by its parent session citing the owner, so
+ * its quote must be a real passage (three characters); a task's decision keeps the owner's own short answers
+ * ("ok", "1x") that the task's authorization already admitted, so its minimum stays two.
+ */
+const THREAD_SOURCE_QUOTE_MIN = 3;
+const TASK_SOURCE_QUOTE_MIN = 2;
+const sourceQuoteMin = (decision: Decision): number =>
+  decision.origin.type === "thread" ? THREAD_SOURCE_QUOTE_MIN : TASK_SOURCE_QUOTE_MIN;
 
 function normalizeForQuote(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -326,7 +387,7 @@ export function resolveDecisionAnswerSource(
   const cited = quote?.replace(/\s+/g, " ").trim() ?? "";
   let excerpt: string;
   if (cited) {
-    if (cited.length < SOURCE_QUOTE_MIN || !normalizeForQuote(text).includes(normalizeForQuote(cited)))
+    if (cited.length < sourceQuoteMin(decision) || !normalizeForQuote(text).includes(normalizeForQuote(cited)))
       return refuseOwn("DECISION_SOURCE_NO_MATCH", "The owner's message does not contain the quoted passage.");
     excerpt = cited;
   } else {
@@ -346,7 +407,16 @@ export function resolveDecisionAnswerSource(
   };
 }
 
-/** The local operator at the terminal: no agent, no runtime context, and the operator's own authority. */
+/**
+ * The local operator at the terminal: no agent, no runtime context, and the operator's own authority.
+ *
+ * Known restriction: the terminal that resolves the local default credential (`~/.ravi/credentials.json`, an
+ * admin-bootstrap key bound to `bootstrap`) carries an agent id and a context id, so it is NOT recognized here. A
+ * "default credential plus a TTY" rule was tried and dropped: the CLI also marks a runtime credential as the default
+ * and a TTY is only a probe, so the rule could not tell the installation's bootstrap from an agent's credential.
+ * Recognizing the operator by the credential's ISSUED origin in the daemon's registry (admin-bootstrap), never by
+ * default/TTY, is the correct direction and a separate change.
+ */
 export function isLocalOperatorCaller(): boolean {
   const ctx = getScopeContext();
   // Same bar as delivery recovery: a runtime invocation or a daemon-spawned automation (shell cron or trigger
@@ -455,7 +525,16 @@ export function assertSupersedeAuthority(
   if (old.scope.type === "origin") {
     assertDecisionOriginAuthorized(old.origin, "answer", old);
     assertNotWaitingWorker(old.origin);
+    // Replacing an answer takes the same authority as giving it: the parent, the operator, or the owner's word.
+    if (old.origin.type === "thread") decisionAnswererRole(old);
     return;
+  }
+  // A thread's decision settled wider is still that thread's: only its parent or the operator replaces it. The
+  // origin's own authorization comes first, as in the branch above: a caller who cannot read the thread is told
+  // "not found", never whose decision it is (its owner and its parent).
+  if (old.origin.type === "thread") {
+    assertDecisionOriginAuthorized(old.origin, "answer", old);
+    decisionAnswererRole(old);
   }
   if (isLocalOperatorCaller()) return;
   if (replacement.ownerSourced && (replacement.scope.type === "org" || sameDecisionScope(replacement.scope, old.scope)))
@@ -506,13 +585,36 @@ export function checkDecisionAnswer(
   sourceMessage: string | undefined,
   options: DecisionAnswerOptions = {},
   text?: string,
-): { source: DecisionAnswerSource | null; scope: DecisionScope; replaced: Decision | null } {
+): {
+  source: DecisionAnswerSource | null;
+  scope: DecisionScope;
+  replaced: Decision | null;
+  role: DecisionAnswererRole;
+} {
   if (options.verifiedOwner) return checkVerifiedOwnerAnswer(decision, sourceMessage, options, text);
+  // Who answers is checked first, so the preview fails the same way and an outsider learns nothing about the
+  // owner's messages from the source checks below.
+  const role = decisionAnswererRole(decision);
   // A supplied source must resolve, even when blank: absence is valid, an unusable source is not.
   const source =
     sourceMessage !== undefined ? resolveDecisionAnswerSource(decision, sourceMessage, options.sourceQuote) : null;
+  // A message that does not name the decision binds only an answer it contains: a quote alone (any passage of any
+  // DM of the owner) never carries an unrelated answer.
   const scope = options.scope ?? decision.scope;
   assertDecisionScopeAuthority(scope, source, decision.id, text);
+  // The recorded outcome is what the owner wrote: the source message must contain it (whitespace and case ignored),
+  // whether or not it names the decision. A source authenticates the owner; it must also carry this answer.
+  // Only a thread's parent carries the owner's words into the record; a task's recorder keeps the rule it always had.
+  if (
+    decision.origin.type === "thread" &&
+    source &&
+    text !== undefined &&
+    !normalizeForQuote(source.text).includes(normalizeForQuote(text))
+  )
+    throw new DecisionError("DECISION_SOURCE_NO_MATCH", "The owner's message does not contain the recorded answer.", {
+      exitCode: 2,
+      suggestedAction: "Record the answer in the owner's own words, as written in the cited message.",
+    });
   if (scope.type !== "origin" && text !== undefined && text.trim().length > WIDE_DECISION_ANSWER_MAX)
     throw new DecisionError(
       "DECISION_INVALID_ANSWER",
@@ -531,7 +633,7 @@ export function checkDecisionAnswer(
       answeredAt: Date.now(),
     });
   }
-  return { source, scope, replaced };
+  return { source, scope, replaced, role };
 }
 
 /**
@@ -545,7 +647,7 @@ function checkVerifiedOwnerAnswer(
   sourceMessage: string | undefined,
   options: DecisionAnswerOptions,
   text?: string,
-): { source: null; scope: DecisionScope; replaced: null } {
+): { source: null; scope: DecisionScope; replaced: null; role: DecisionAnswererRole } {
   const owner = options.verifiedOwner!;
   if (sourceMessage !== undefined || options.sourceQuote !== undefined || options.supersedes !== undefined)
     throw new DecisionError("DECISION_INVALID_ANSWER", "A card answer carries no source message nor replacement.", {
@@ -574,7 +676,7 @@ function checkVerifiedOwnerAnswer(
       `An answer beyond its thread or task must fit ${WIDE_DECISION_ANSWER_MAX} characters: every turn in scope carries it whole.`,
       { exitCode: 2 },
     );
-  return { source: null, scope, replaced: null };
+  return { source: null, scope, replaced: null, role: "owner_card" };
 }
 
 export async function answerDecision(
@@ -589,6 +691,8 @@ export async function answerDecision(
   const who = options.verifiedOwner
     ? { actor: `card:${options.verifiedOwner.contactId}`, agentId: undefined, sessionName: undefined }
     : actor();
+  // Origin authorization first (an unauthorized caller learns nothing), then who answers, source and scope.
+  if (!options.verifiedOwner) validateDecisionMutation(decision.origin, "answer", decision);
   checkDecisionAnswer(decision, sourceMessage, options, text);
   const label = answerLabel(by);
   let closedWaits: Handoff[] = [];
@@ -597,7 +701,7 @@ export async function answerDecision(
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);
     // Rechecked against the decision this transaction commits: its owner or scope may have changed since.
-    const { source, scope, replaced } = checkDecisionAnswer(current, sourceMessage, options, text);
+    const { source, scope, replaced, role } = checkDecisionAnswer(current, sourceMessage, options, text);
     const owner = options.verifiedOwner;
     const subject = [
       label ? `for ${label}` : null,
@@ -606,7 +710,9 @@ export async function answerDecision(
     ]
       .filter(Boolean)
       .join(" ");
-    const provenance = subject ? `${who.actor} (${subject})` : who.actor;
+    // The role is computed from the verified caller, never from text; a `--by` label cannot carry brackets.
+    const answerer = role === "task" ? who.actor : `${who.actor} [answerer:${role}]`;
+    const provenance = subject ? `${answerer} (${subject})` : answerer;
     const finish = () => {
       if (source)
         recordDecisionAnswerSource(
@@ -638,9 +744,21 @@ export async function answerDecision(
     finish();
     const { record, chat } = requireDecisionThread(current.origin);
     const deliveryId = `decision:${id}:answer:${answered.revision}`;
+    // The thread reads who answered by readable session name and role; contact, message, interaction and session
+    // keys stay in the ledger's provenance (`answeredBy`), never in the model's prompt.
+    // The verified session KEY names the session now: the name an issued context carries is the one it had when it
+    // was issued, and a session renamed since would otherwise be reported as nobody.
     const scopeContext = getScopeContext();
+    const answererKey = scopeContext?.context ? scopeContext.context.sessionKey : scopeContext?.sessionKey;
+    // Only the parent is a session that answers: a card is the owner's click and the operator is a person, so the
+    // thread is never told a session name taken from whatever environment the daemon or the terminal carries.
+    const answererSession =
+      role !== "parent"
+        ? null
+        : ((answererKey ? resolveSession(answererKey)?.name : null) ??
+          (who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null));
     const payload = {
-      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answeredBy: answered.answeredBy, scope: formatDecisionScope(answered) })}`,
+      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answerer: { session: answererSession, role }, ...(label ? { label } : {}), scope: formatDecisionScope(answered) })}`,
       source: {
         channel: "slack",
         accountId: record.accountId,

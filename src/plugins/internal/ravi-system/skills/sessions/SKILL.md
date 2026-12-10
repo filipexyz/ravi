@@ -364,7 +364,7 @@ Uma thread pode precisar de decisão sem task. Leia `ravi skills show decisions`
 ```bash
 ravi decisions ask --thread <sessão-filha> --key janela --ask "Qual janela?" --owner human:<contato> --execute --json
 ravi decisions list --thread <sessão-filha> --json
-# Registrar pela sessão pai autorizada ou CLI do operador:
+# Registrar pela sessão pai imediata (o dono responde no cartão verificado):
 ravi decisions answer <decision-id> --text "Após 18h" --execute --json
 ravi decisions show <decision-id> --json
 ```
