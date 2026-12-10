@@ -346,6 +346,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * A manifest value inside one line of `apps show`, which also shows invalid manifests: control characters (escape
+ * sequences and line breaks included), the line and paragraph separators and the bidirectional marks are printed as
+ * `\uXXXX`, so a value can neither drive the terminal nor start a line of its own. `--json` keeps the manifest as is.
+ */
+function escapeControls(value: string): string {
+  return value.replace(
+    /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 /** The credential providers and the engine range a manifest declares, read as-is: `apps check` reports malformed ones. */
 function manifestDeclarationLines(manifest: unknown): string[] {
   if (!isRecord(manifest)) return [];
@@ -355,17 +367,16 @@ function manifestDeclarationLines(manifest: unknown): string[] {
     const connection = isRecord(declaration.connection) ? declaration.connection : {};
     const parts: string[] = [];
     if (typeof connection.flag === "string") {
-      parts.push(
-        `flag ${connection.flag}${typeof connection.default === "string" ? `, default "${connection.default}"` : ""}`,
-      );
+      const fallback = typeof connection.default === "string" ? escapeControls(connection.default) : null;
+      parts.push(`flag ${escapeControls(connection.flag)}${fallback === null ? "" : `, default "${fallback}"`}`);
     }
-    if (typeof declaration.health === "string") parts.push(`health ${declaration.health}`);
+    if (typeof declaration.health === "string") parts.push(`health ${escapeControls(declaration.health)}`);
     const operations = isRecord(declaration.actions) ? Object.keys(declaration.actions).length : 0;
     parts.push(`${operations} ${operations === 1 ? "operation declares" : "operations declare"} actions`);
-    lines.push(`credentials: ${provider} (${parts.join("; ")})`);
+    lines.push(`credentials: ${escapeControls(provider)} (${parts.join("; ")})`);
   }
   if (isRecord(manifest.engines) && typeof manifest.engines.ravi === "string") {
-    lines.push(`engines: ravi ${manifest.engines.ravi}`);
+    lines.push(`engines: ravi ${escapeControls(manifest.engines.ravi)}`);
   }
   return lines;
 }

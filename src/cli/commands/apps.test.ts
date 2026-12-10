@@ -328,6 +328,59 @@ describe("AppsCommands", () => {
     expect(lines).toContain("engines: ravi >=3.261");
   });
 
+  it("escapes control characters in the declarations it shows and keeps the manifest as written in JSON", () => {
+    const root = makeRepo();
+    const appDir = join(root, "src", "apps", "videos");
+    mkdirSync(appDir, { recursive: true });
+    const credentials = {
+      "you\ntube": {
+        connection: { flag: "--connection\u009b31m", default: "\u001b[2J\u001b[H" },
+        health: "videos.health\u202e",
+      },
+    };
+    writeFileSync(
+      join(appDir, "ravi.app.json"),
+      JSON.stringify({
+        schema: "ravi.app/v1",
+        id: "videos",
+        name: "Videos",
+        version: "0.1.0",
+        description: "Control characters fixture.",
+        interfaces: { cli: { command: "ravi videos", json: true } },
+        context: { allow: [] },
+        operations: {
+          "videos.health": { interface: "builtin", handler: "apps.stub.list", mutating: false },
+        },
+        permissions: { required: [], optional: [], mutating: [] },
+        credentials,
+        engines: { ravi: ">=3.261\r\nengines: ravi *" },
+        health: { checks: [] },
+      }),
+    );
+    const commands = new AppsCommands();
+
+    const show = captureJson(() => commands.show("videos", true)) as {
+      app: { valid: boolean; manifest: { credentials: unknown; engines: unknown } };
+    };
+    expect(show.app.valid).toBe(false);
+    expect(show.app.manifest.credentials).toEqual(credentials);
+    expect(show.app.manifest.engines).toEqual({ ravi: ">=3.261\r\nengines: ravi *" });
+
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (value?: unknown) => lines.push(String(value));
+    try {
+      commands.show("videos");
+    } finally {
+      console.log = originalLog;
+    }
+    const declarations = lines.filter((line) => line.startsWith("credentials:") || line.startsWith("engines:"));
+    expect(declarations).toEqual([
+      'credentials: you\\u000atube (flag --connection\\u009b31m, default "\\u001b[2J\\u001b[H"; health videos.health\\u202e; 0 operations declare actions)',
+      "engines: ravi >=3.261\\u000d\\u000aengines: ravi *",
+    ]);
+  });
+
   it("filters app discovery by app use permission in agent context", () => {
     makeRepo();
     const commands = new AppsCommands();
