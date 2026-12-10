@@ -17,9 +17,12 @@ import {
   linkContactIdentity,
   listAccountPendingChats,
   listAccountPendingContacts,
+  upsertAgentPlatformIdentity,
 } from "../../contacts.js";
 import { nats } from "../../nats.js";
 import { getOrCreateSession, getSessionByName } from "../../router/index.js";
+import { resumePendingChannelIngressPublications } from "../backend.js";
+import * as childAgent from "../../threads/child-agent.js";
 import { dbUpsertChat, getDb } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
 import type { RouterConfig } from "../../router/types.js";
@@ -33,7 +36,7 @@ import {
 } from "./thread-lifecycle-store.js";
 import { SLACK_COMMAND_MAX_TEXT_LENGTH } from "./slash-commands.js";
 import { SlackSocketModeService, type SlackSocketModeServiceOptions } from "./socket-mode.js";
-import type { SlackNormalizedMessage, SlackSocketEnvelope } from "./types.js";
+import type { SlackSocketEnvelope } from "./types.js";
 
 const ACCOUNT = "ravi-slack";
 const RESPONSE_URL = "https://hooks.slack.com/commands/T1/B1/slash-secret";
@@ -79,6 +82,10 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   let emitSpy: ReturnType<typeof spyOn> | null = null;
   let publishPrompt: SlackSocketModeServiceOptions["publishPrompt"];
   let logged: string[];
+  /** What the bot said in a chat (not privately to a person). */
+  let chatPosts: Array<Record<string, unknown>>;
+  /** A switch for the configuration the service reads. */
+  let configFails = false;
   /** What Slack says about a conversation: by default the app is a member of a channel and has a DM with the typist. */
   let conversationInfo: (channel: string, typist: string) => Promise<unknown>;
   let typist = AUTHORIZED;
@@ -101,6 +108,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     events = [];
     posts = [];
     logged = [];
+    chatPosts = [];
+    configFails = false;
     typist = AUTHORIZED;
     conversationInfo = async (channel, who) => ({
       ok: true,
@@ -192,6 +201,10 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         authTest: async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }),
         usersInfo: async () => ({ ok: true, user: { id: AUTHORIZED, profile: { display_name: "Pessoa" } } }),
         conversationsInfo: async (input: { channel: string }) => conversationInfo(input.channel, typist),
+        postMessage: async (input: Record<string, unknown>) => {
+          chatPosts.push(input);
+          return { ok: true, ts: "1713000000.999999" };
+        },
       } as never,
       ...extra,
     });
@@ -318,6 +331,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   });
 
   it("is the very message `#name args`: the same prompt, metadata, trace and ceiling", async () => {
+    const person = createContact({ phone: "5511900000031", name: "Pessoa Admitida", status: "allowed" });
+    linkContactIdentity(person.id, { channel: "slack", platformUserId: AUTHORIZED, instanceId: ACCOUNT });
     await service().handleEnvelope(messageEnvelope("env-typed", "#resumo a reuniao"));
     await slash(service(), "env-slash", "resumo a reuniao");
 
@@ -356,6 +371,13 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       };
     };
     expect(effective(asSlash)).toEqual(effective(asMessage));
+    // The principal is the contact that was linked to the Slack user, and nobody else's, for both ways of typing.
+    for (const turn of [asMessage, asSlash]) {
+      const source = turn.payload.source as Record<string, unknown>;
+      expect(source).toMatchObject({ actorType: "contact", contactId: person.id });
+    }
+    // The ceiling of that person is not empty, and is the same whichever way the command arrived.
+    expect(effective(asSlash).capabilities.length).toBeGreaterThan(10);
   });
 
   it("keeps what the person typed, character for character, in the arguments and the trace", async () => {
@@ -789,27 +811,6 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(commandsOf(published[2])).toEqual([]);
     expect(String(published[2]!.payload.prompt)).toContain("#resumo a");
     expect(String(published[2]!.payload.prompt)).not.toContain("Resuma em tres linhas");
-
-    // An identity that is an agent's, writing as a person: also never an invocation.
-    const agentMessage: SlackNormalizedMessage = {
-      teamId: "T1",
-      authorizedTeamIds: ["T1"],
-      channelId: "C1",
-      channelType: "channel",
-      userId: "UAGENTBETA",
-      slackUserId: "UAGENTBETA",
-      senderKind: "user",
-      text: "#resumo a",
-      files: [],
-      ts: "1713000000.000500",
-      thread: {},
-      eventTimeMs: 1_713_000_000_000,
-      rawEnvelope: {} as SlackSocketEnvelope,
-    };
-    await (runner as unknown as { routeMessage(message: SlackNormalizedMessage): Promise<void> }).routeMessage(
-      agentMessage,
-    );
-    expect(published.length).toBeGreaterThanOrEqual(3);
   });
 
   it("says a typed command that cannot render in the chat and opens no turn; a hashtag stays text", async () => {
@@ -919,7 +920,6 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
 
       // And the person who did not read it and sends the same command again opens no second turn.
       failing = false;
-      const { resumePendingChannelIngressPublications } = await import("../backend.js");
       await resumePendingChannelIngressPublications({
         publishPrompt: async (sessionName, payload) => {
           published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
@@ -930,6 +930,204 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       expect(count("channel_backend_ingress_receipts")).toBe(1);
       // One trace for the command, whether published at once, republished by the reconciler or repeated.
       expect(traceEvents("command.invoked")).toHaveLength(1);
+    });
+  });
+
+  describe("the three classes of defect of the review, over the whole flow", () => {
+    // Class 1: an effect written BEFORE the decision. Class 2: a weak key of deduplication. Class 3: a failure outside
+    // the handling that answers the person.
+
+    const FOOTPRINT_TABLES = ["chat_messages", "chat_participants", "channel_backend_ingress_receipts", "sessions"];
+
+    it("[class 1] writes nothing when the agent that answers is not the one the command was prepared from", async () => {
+      const runner = service();
+      const threadTs = "1713000000.000800";
+      // The thread has no agent of its own, but the preparation is made to read one (beta) and the commit reads none
+      // (alpha, the route's): a change between the two readings. Nothing may be written, nothing sent.
+      const reads = spyOn(childAgent, "chosenThreadChildAgentId").mockImplementationOnce(() => "beta");
+      const sessionsBefore = count("sessions");
+      const before = FOOTPRINT_TABLES.map(count);
+      const eventsBefore = events.length;
+      try {
+        await runner.handleEnvelope(
+          messageEnvelope("env-diverge", "#ambos pergunta", { ts: "1713000000.000810", threadTs }),
+        );
+      } finally {
+        reads.mockRestore();
+      }
+      expect(FOOTPRINT_TABLES.map(count)).toEqual(before);
+      expect(count("sessions")).toBe(sessionsBefore);
+      expect(published).toEqual([]);
+      expect(events.length).toBe(eventsBefore);
+      expect(traceEvents("command.invoked")).toEqual([]);
+      // The person who typed it in the chat is told, and nothing else is said.
+      expect(chatPosts).toHaveLength(1);
+      expect(String(chatPosts[0]?.text)).toContain("Nada foi enviado");
+    });
+
+    it("[class 2] keeps the trace of two chats that feed one session, and adds none for a repeat", async () => {
+      const shared: RouterConfig = {
+        ...config(),
+        routes: [
+          {
+            pattern: "group:C1",
+            accountId: ACCOUNT,
+            agent: "alpha",
+            session: "shared-alpha",
+            priority: 100,
+            policy: "open",
+            channel: "slack",
+          },
+          {
+            pattern: "group:C3",
+            accountId: ACCOUNT,
+            agent: "alpha",
+            session: "shared-alpha",
+            priority: 100,
+            policy: "open",
+            channel: "slack",
+          },
+        ],
+      };
+      const runner = service(shared);
+      const ts = "1713000000.000900";
+      await runner.handleEnvelope(messageEnvelope("env-shared-1", "#resumo primeiro", { channel: "C1", ts }));
+      await runner.handleEnvelope(messageEnvelope("env-shared-2", "#resumo segundo", { channel: "C3", ts }));
+      expect(published).toHaveLength(2);
+      expect(published[0]!.sessionName).toBe(published[1]!.sessionName);
+      expect(count("channel_backend_ingress_receipts")).toBe(2);
+      expect(traceEvents("command.invoked")).toHaveLength(2);
+
+      // The same message again (a redelivery with its own envelope): no new turn, no new trace.
+      await runner.handleEnvelope(messageEnvelope("env-shared-1-again", "#resumo primeiro", { channel: "C1", ts }));
+      expect(count("channel_backend_ingress_receipts")).toBe(2);
+      expect(traceEvents("command.invoked")).toHaveLength(2);
+    });
+
+    it("[class 2] writes the trace of a typed command that cannot render once, and keeps it per chat", async () => {
+      const runner = service();
+      const ts = "1713000000.000950";
+      await runner.handleEnvelope(messageEnvelope("env-fail-1", "#fechado a", { ts }));
+      await runner.handleEnvelope(messageEnvelope("env-fail-1-again", "#fechado a", { ts }));
+      expect(traceEvents("command.failed")).toHaveLength(1);
+    });
+
+    it("[class 1] recovers the trace of a command accepted by a runner that died before writing it", async () => {
+      let failing = true;
+      publishPrompt = async (sessionName, payload) => {
+        if (failing) throw new Error("runner died here");
+        published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
+      };
+      await slash(service(), "env-died", "resumo a");
+      expect(count("channel_backend_ingress_receipts")).toBe(1);
+      // The runner died after the receipt and before anything else of its own: no trace exists.
+      getDb().prepare("DELETE FROM session_events WHERE event_type = 'command.invoked'").run();
+      expect(traceEvents("command.invoked")).toEqual([]);
+
+      failing = false;
+      const publisher = async (sessionName: string, payload: unknown) => {
+        published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
+      };
+      getDb().prepare("UPDATE channel_backend_ingress_receipts SET publish_claim_expires_at = 0").run();
+      await resumePendingChannelIngressPublications({ publishPrompt: publisher as never, now: Date.now() + 3_600_000 });
+      await resumePendingChannelIngressPublications({ publishPrompt: publisher as never, now: Date.now() + 3_600_000 });
+      const { result } = await slash(service(), "env-died", "resumo a");
+      expect(result).toBe("duplicate");
+      expect(published).toHaveLength(1);
+      expect(traceEvents("command.invoked")).toHaveLength(1);
+      expect(sentToPerson().filter((said) => /não envie de novo/i.test(said))).toHaveLength(1);
+    });
+
+    describe("[class 3] a failure before the intake has the command is answered, once, in private", () => {
+      const cases: Array<{ name: string; break: () => () => void }> = [
+        {
+          name: "the configuration cannot be read",
+          break: () => {
+            configFails = true;
+            return () => {
+              configFails = false;
+            };
+          },
+        },
+        {
+          name: "the receipt cannot be read",
+          break: () => {
+            getDb().exec("ALTER TABLE channel_backend_ingress_receipts RENAME TO receipts_hidden");
+            return () => getDb().exec("ALTER TABLE receipts_hidden RENAME TO channel_backend_ingress_receipts");
+          },
+        },
+        {
+          name: "the chat cannot be read",
+          break: () => {
+            getDb().exec("ALTER TABLE chats RENAME TO chats_hidden");
+            return () => getDb().exec("ALTER TABLE chats_hidden RENAME TO chats");
+          },
+        },
+      ];
+      for (const [index, broken] of cases.entries()) {
+        it(`when ${broken.name}`, async () => {
+          const runner = service(config(), {
+            getRouterConfig: () => {
+              if (configFails) throw new Error("config unreadable");
+              return config();
+            },
+          });
+          const restore = broken.break();
+          let result: string;
+          let calls: Array<{ envelopeId: string; payload?: Record<string, unknown> }>;
+          try {
+            ({ result, calls } = await slash(runner, `env-prefail-${index}`, "resumo a"));
+          } finally {
+            restore();
+          }
+          expect(result).toBe("ignored");
+          expect(calls).toEqual([{ envelopeId: `env-prefail-${index}`, payload: undefined }]);
+          expect(published).toEqual([]);
+          expect(count("channel_backend_ingress_receipts")).toBe(0);
+          expect(sentToPerson()).toHaveLength(1);
+          expect(sentToPerson()[0]).toContain("Não envie de novo agora");
+          expect(sentToPerson()[0]).not.toContain("Tente de novo");
+        });
+      }
+    });
+
+    it("sends a typed command with a duplicate definition without the paths of the agent's workspace", async () => {
+      writeCommand(alphaCwd, "dup", "primeira");
+      mkdirSync(join(alphaCwd, ".ravi", "commands", "sub"), { recursive: true });
+      writeFileSync(join(alphaCwd, ".ravi", "commands", "sub", "dup.md"), "segunda");
+      await service().handleEnvelope(messageEnvelope("env-dup", "#dup x", { ts: "1713000000.000960" }));
+      expect(published).toEqual([]);
+      const said = ((emitSpy?.mock.calls ?? []) as unknown[][])
+        .filter((call) => String(call[0]).endsWith(".response"))
+        .map((call) => JSON.stringify(call[1]));
+      expect(said).toHaveLength(1);
+      expect(said[0]).not.toContain(alphaCwd);
+      expect(said[0]).not.toContain(workspace);
+      expect(said[0]).toContain("existe em mais de um lugar");
+      // And the slash command says it only to the person, the same way.
+      await slash(service(), "env-dup-slash", "dup x");
+      expect(sentToPerson().at(-1)).not.toContain(workspace);
+      expect(sentToPerson().at(-1)).toContain("existe em mais de um lugar");
+    });
+
+    it("never invokes a command for an identity that is an agent's, by the real envelope", async () => {
+      upsertAgentPlatformIdentity({
+        agentId: "beta",
+        channel: "slack",
+        instanceId: ACCOUNT,
+        platformUserId: "UAGENTBETA",
+        displayName: "Beta",
+      } as never);
+      await service().handleEnvelope(
+        messageEnvelope("env-agent-id", "#resumo a", { user: "UAGENTBETA", ts: "1713000000.000970" }),
+      );
+      expect(published).toHaveLength(1);
+      const turn = published[0]!;
+      expect((turn.payload.source as Record<string, unknown>).actorType).toBe("agent");
+      expect(commandsOf(turn)).toEqual([]);
+      expect(String(turn.payload.prompt)).toContain("#resumo a");
+      expect(String(turn.payload.prompt)).not.toContain("Resuma em tres linhas");
+      expect(traceEvents("command.invoked")).toEqual([]);
     });
   });
 });

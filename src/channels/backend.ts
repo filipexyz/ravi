@@ -16,6 +16,7 @@ import {
 import { getAgentCwd } from "../router/resolver.js";
 import { attachChatToSession, getOrCreateSession, getSession, updateSessionName } from "../router/sessions.js";
 import type { ChannelBackendPromptMetadata, MessageContext, MessageTarget } from "../runtime/message-types.js";
+import { traceAcceptedRaviCommand } from "../commands/inbound.js";
 import { isSqliteLockError } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
 import { logRef } from "./log-ref.js";
@@ -676,6 +677,13 @@ async function publishAcceptedChannelIngressReceipt(
   status: "published" | "busy";
   receipt: ChannelBackendIngressReceiptRecord;
 }> {
+  // A command the turn carries is traced from its durable acceptance, here, before the publication that may fail: the
+  // intake that created the receipt, a repeat of it and the reconciler after a restart all pass this point.
+  try {
+    traceAcceptedRaviCommand(receipt);
+  } catch (error) {
+    log.warn("Channel ingress command trace failed", { receiptId: receipt.id, errorKind: errorKind(error) });
+  }
   const claimId = randomUUID();
   const claim = dbClaimChannelBackendIngressPublication({
     receiptId: receipt.id,

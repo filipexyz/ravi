@@ -168,8 +168,8 @@ answered at once and privately.
 - The runner MUST then verify the origin as for a control, and MUST hand the
   command to the intake of a message: a message of the person Slack says typed it,
   in the chat it was typed in, whose text is `#` and what the person typed after the
-  command name, character for character. A slash command is typed in no thread, so
-  none is named. Route, owner guard, policy, contact and the permission ceiling are
+  command name, character for character. The adapter reads no thread from a slash
+  command, so none is named. Route, owner guard, policy, contact and the permission ceiling are
   the message's, and the turn is the person's, never the agent's. The command MUST NOT
   be published for the daemon.
 - The runner MUST refuse, before anything else is stored, a conversation the app is
@@ -215,6 +215,19 @@ answered at once and privately.
 - What the person typed MUST reach the renderer, the command's metadata and the trace
   as typed (spaces, line breaks, mentions as `<@U…>`); only text meant for a reader,
   never the command's, has mentions rewritten to names.
+- The agent the command is prepared from MUST be the one the commit of the route chooses,
+  checked by the commit itself (`commitMatchedRoute(..., { expectedAgentId })`) before it
+  creates or touches any session: when the two differ nothing is created, stored or sent,
+  and the person is told (privately for a slash command, in the chat for a typed message).
+- The trace of a command is written by the core from the durable receipt of its turn
+  (`traceAcceptedRaviCommand`, on every publication attempt, the reconciler's included),
+  once per message of a chat of a session (session, event, message id, chat and account),
+  inside one write transaction. A turn accepted by a runner that died before anything else
+  is traced when the reconciler publishes it.
+- Anything that throws after the response handle is stored and before the intake has the
+  command (the configuration, the receipt or chat lookup, the membership check) MUST be
+  answered to the person once, privately, saying that the state could not be confirmed and
+  not to send it again now; the ack is empty and nothing may be left written.
 - When the delivery to the agent fails after the ack, the person MUST be told to try
   again only if nothing was accepted. A command whose ingress receipt exists is going
   to run (its publication is retried by the reconciler) and the person MUST be told
@@ -230,8 +243,8 @@ answered at once and privately.
   a command name (`#urgente!`, `#é-isso`) is ordinary text, as it was before: only
   WhatsApp refuses it.
 - A run of a cloud agent bound to a Slack thread answers to its person's messages in
-  that thread. A slash command has no thread, so none of its text reaches a run;
-  were Slack to give it a thread, that interception is the place to review.
+  that thread. The adapter reads no thread from a slash command, so none of its text
+  reaches a run; were it to read one, that interception is the place to review.
 
 ### Daemon: the engine and this adapter
 

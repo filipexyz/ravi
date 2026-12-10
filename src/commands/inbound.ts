@@ -22,7 +22,7 @@ import type {
 } from "../runtime/message-types.js";
 import { nats } from "../nats.js";
 import { getDb } from "../router/router-db.js";
-import { recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
+import { type RuntimeTraceEventInput, recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 import { expandRaviCommandPrompt, RaviCommandError } from "./index.js";
 
@@ -121,23 +121,87 @@ export function traceInboundRaviCommand(input: InboundRaviCommandInput, expansio
 }
 
 /**
- * `traceInboundRaviCommand`, once for a message: a second call for the same message of the same session writes
- * nothing. The channel calls it for every attempt that found the turn durably accepted (the first, a repeat, a
- * retried publication), and the trace is the first one's.
+ * Write a command trace unless this message of this chat of this session already has one. A message is named by
+ * the session, the event, the message id, the chat and the account it came from, so two chats feeding one session
+ * (the same timestamp in each) each keep their trace and the repeat of one message adds none. The check and the
+ * insert are one write transaction, so two runners over one database cannot both write it.
+ */
+function recordCommandTraceOnce(event: RuntimeTraceEventInput): void {
+  const database = getDb();
+  database
+    .transaction(() => {
+      if (event.messageId) {
+        const seen = database
+          .prepare(
+            "SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ? AND message_id = ? AND source_chat_id IS ? AND source_account_id IS ? LIMIT 1",
+          )
+          .get(
+            event.sessionKey,
+            event.eventType,
+            event.messageId,
+            event.source?.chatId ?? null,
+            event.source?.accountId ?? null,
+          );
+        if (seen) return;
+      }
+      recordRuntimeTraceEvent(event);
+    })
+    .immediate();
+}
+
+/**
+ * The trace of a typed command that could not render, once per message: a redelivery of the same event adds none.
  */
 export function traceInboundRaviCommandOnce(
   input: InboundRaviCommandInput,
   expansion: InboundRaviCommandExpansion,
 ): void {
-  const messageId = input.context.messageId;
-  if (messageId) {
-    const eventType = expansion.status === "failed" ? "command.failed" : "command.invoked";
-    const seen = getDb()
-      .prepare("SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ? AND message_id = ? LIMIT 1")
-      .get(input.sessionKey, eventType, messageId);
-    if (seen) return;
-  }
-  traceInboundRaviCommand(input, expansion);
+  if (expansion.status !== "failed") return;
+  const error = expansion.failure;
+  recordCommandTraceOnce({
+    sessionKey: input.sessionKey,
+    sessionName: input.sessionName,
+    agentId: input.agent.id,
+    eventType: "command.failed",
+    eventGroup: "command",
+    status: "failed",
+    source: input.source,
+    messageId: input.context.messageId,
+    error: error.message,
+    payloadJson: { code: error.code, commandId: error.commandId ?? null, originalText: input.rawText },
+  });
+}
+
+/**
+ * The trace of a command that a channel's turn carries, written from the durable acceptance of that turn: its
+ * receipt holds the prompt with the command's metadata, so whoever finds the receipt (the intake that created it,
+ * the publication of it, the reconciler that publishes it after a restart) can write the trace, and the first to do
+ * it wins. A turn whose receipt exists is traced whether or not its publication ever succeeded, and never twice.
+ * Nothing here knows a channel: it reads the prompt the channel stored.
+ */
+export function traceAcceptedRaviCommand(receipt: {
+  sessionKey: string;
+  sessionName: string;
+  agentId: string;
+  prompt?: Record<string, unknown>;
+}): void {
+  const prompt = receipt.prompt;
+  const commands = prompt?.commands;
+  if (!Array.isArray(commands) || commands.length === 0) return;
+  const metadata = commands.at(-1) as RaviCommandPromptMetadata;
+  const source = prompt?.source as MessageTarget | undefined;
+  const context = prompt?.context as MessageContext | undefined;
+  recordCommandTraceOnce({
+    sessionKey: receipt.sessionKey,
+    sessionName: receipt.sessionName,
+    agentId: receipt.agentId,
+    eventType: "command.invoked",
+    eventGroup: "command",
+    status: "expanded",
+    ...(source ? { source } : {}),
+    ...(context?.messageId ? { messageId: context.messageId } : {}),
+    payloadJson: metadata,
+  });
 }
 
 /** Prepare and trace in one step, for a channel that has already resolved its session (WhatsApp). */
