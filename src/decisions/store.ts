@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { DecisionError, normalizeDecisionKey, parseDecisionOwner, sameDecisionScope } from "./model.js";
-import { formatDecisionChoice, readStoredDecisionChoice, serializeDecisionChoice } from "./question.js";
+import {
+  decisionChoiceProblem,
+  formatDecisionChoice,
+  readStoredDecisionChoice,
+  serializeDecisionChoice,
+} from "./question.js";
 import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 export interface DecisionRow {
@@ -119,6 +124,8 @@ export function validateDecisionAsk(input: DecisionAsk): DecisionAsk {
   );
   const choice = input.choice ?? null;
   // The text every reader sees is generated from the choice; a different text would show one thing and accept another.
+  const problem = choice ? decisionChoiceProblem(choice) : null;
+  if (problem) throw new DecisionError("DECISION_INVALID_ASK", problem, { exitCode: 2 });
   if (choice && formatDecisionChoice(choice) !== ask)
     throw new DecisionError("DECISION_INVALID_ASK", "The question text must be the one its choice generates.", {
       exitCode: 2,

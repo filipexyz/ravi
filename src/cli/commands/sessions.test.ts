@@ -4176,7 +4176,7 @@ describe("SessionCommands attach hints", () => {
       kind: "yes_no",
       question: "Mergeio a #1?",
       options: [
-        { id: "sim", label: "Sim", fullText: "Mergear agora", risk: "irreversible" },
+        { id: "sim", label: "Sim", fullText: "Sim, mergear agora", risk: "irreversible" },
         { id: "nao", label: "Não", risk: "none" },
       ],
       recommendation: { text: "Sim", optionId: "sim" },

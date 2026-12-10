@@ -11,6 +11,7 @@ import {
   formatDecisionChoice,
   formatDecisionQuestion,
   parseDecisionChoice,
+  decisionChoiceProblem,
   parseDecisionQuestion,
   readStoredDecisionChoice,
   serializeDecisionChoice,
@@ -25,11 +26,17 @@ const CHOICE: DecisionChoice = {
   kind: "single",
   question: "Faço o deploy da 3.261210 hoje?",
   options: [
-    { id: "hoje", label: "Sim, hoje à noite", fullText: "Sim: publicar a 3.261210 no next hoje às 22h", risk: "none" },
+    {
+      id: "hoje",
+      label: "Sim, hoje à noite",
+      fullText: "Sim, hoje à noite: publicar a 3.261210 no next às 22h",
+      risk: "none",
+    },
     {
       id: "apagar",
       label: "Apagar a release velha",
-      fullText: "Apagar a tag 3.261209.6 do npm (não volta: quem já instalou fica sem caminho de volta)",
+      fullText:
+        "Apagar a release velha: a tag 3.261209.6 do npm (não volta: quem já instalou fica sem caminho de volta)",
       risk: "irreversible",
     },
     { id: "esperar", label: "Esperar a revisão", fullText: "Esperar a revisão da #1418", risk: "unknown" },
@@ -68,8 +75,8 @@ describe("structured choice: the text it generates", () => {
       [
         "Faço o deploy da 3.261210 hoje?",
         "Opções:",
-        "- Sim: publicar a 3.261210 no next hoje às 22h",
-        "- Apagar a tag 3.261209.6 do npm (não volta: quem já instalou fica sem caminho de volta) (irreversível)",
+        "- Sim, hoje à noite: publicar a 3.261210 no next às 22h",
+        "- Apagar a release velha: a tag 3.261209.6 do npm (não volta: quem já instalou fica sem caminho de volta) (irreversível)",
         "- Esperar a revisão da #1418",
         "Recomendação: Esperar a revisão, porque o rollback ainda não foi provado em Linux",
       ].join("\n"),
@@ -122,6 +129,51 @@ describe("--choice-json is validated, never guessed", () => {
       ],
       recommendation: null,
     });
+  });
+
+  it("the label is the start of the full text, and the whole question fits the form without cutting", () => {
+    // The owner clicks the label; the full text is what is recorded. A label that says something else is refused.
+    refuse(
+      {
+        ...CHOICE,
+        options: [
+          CHOICE.options[0],
+          { id: "nada", label: "Não fazer nada", fullText: "Aprovar o deploy", risk: "none" },
+        ],
+        recommendation: null,
+      },
+      /rótulo que não é o começo do texto completo/,
+    );
+    // A label cut with "…" still names the start of its full text.
+    expect(
+      parseDecisionChoice(
+        JSON.stringify({
+          ...CHOICE,
+          options: [
+            CHOICE.options[0],
+            { id: "longo", label: "Esperar a rev…", fullText: "Esperar a revisão", risk: "none" },
+          ],
+          recommendation: null,
+        }),
+      ).options[1]!.label,
+    ).toBe("Esperar a rev…");
+    // Six options of 500 characters do not fit whole: refused, never shown cut.
+    const full = (n: number) => `Opção ${n} ${"x".repeat(500)}`.slice(0, 500);
+    refuse(
+      {
+        ...CHOICE,
+        options: [1, 2, 3, 4, 5, 6].map((n) => ({ id: `o${n}`, label: `Opção ${n}`, fullText: full(n), risk: "none" })),
+        recommendation: null,
+      },
+      /não cabe inteira no formulário/,
+    );
+    // The store refuses it too, whoever builds the choice.
+    expect(
+      decisionChoiceProblem({
+        ...CHOICE,
+        options: [{ ...CHOICE.options[0]!, label: "Outra coisa" }, CHOICE.options[1]!],
+      }),
+    ).toContain("rótulo");
   });
 
   it("refuses what this version does not accept or cannot read", () => {
@@ -281,7 +333,7 @@ describe("answering by option", () => {
     const answered = await runWithContext(parent(), () =>
       answerDecision(decision.id, "", undefined, undefined, { chosen: "hoje" }),
     );
-    expect(answered.answer).toBe("Sim: publicar a 3.261210 no next hoje às 22h");
+    expect(answered.answer).toBe("Sim, hoje à noite: publicar a 3.261210 no next às 22h");
     expect(answered.answerChoiceId).toBe("hoje");
     expect(getDecision(decision.id)?.answerChoiceId).toBe("hoje");
     const payload = getDb()

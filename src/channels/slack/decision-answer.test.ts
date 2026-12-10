@@ -437,7 +437,7 @@ describe("the form of a question with options", () => {
       question: "Q".repeat(280),
       options: [1, 2, 3, 4, 5, 6].map((n) => ({
         id: `o${n}`,
-        label: `Opção ${n} ${"l".repeat(60)}`.slice(0, 75),
+        label: long(n).slice(0, 40),
         fullText: long(n),
         risk: n === 6 ? ("irreversible" as const) : ("none" as const),
       })),

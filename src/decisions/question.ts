@@ -143,6 +143,8 @@ export function splitDecisionOptions(text: string | null | undefined): string[] 
 export const DECISION_OPTION_LABEL_MAX = 75;
 /** The full text of a choice: an irreversible one must say the action, the target and the consequence. */
 export const DECISION_OPTION_FULL_TEXT_MAX = 500;
+/** The whole question a choice generates: what fits the owner's form without cutting anything. */
+export const DECISION_CHOICE_TEXT_MAX = 2900;
 const OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const IRREVERSIBLE_MARK = " (irreversível)";
 
@@ -259,7 +261,10 @@ export function parseDecisionChoice(raw: string): DecisionChoice {
       throw choiceError("recommendation.optionId must name one of the options.");
     recommendation = { text, optionId };
   }
-  return { kind, question, options, recommendation };
+  const parsed: DecisionChoice = { kind, question, options, recommendation };
+  const problem = decisionChoiceProblem(parsed);
+  if (problem) throw choiceError(problem);
+  return parsed;
 }
 
 /** Shortens a full text to what a button shows. */
@@ -331,4 +336,21 @@ export function readStoredDecisionChoice(raw: string | null | undefined): Decisi
 /** Whether recording this option needs the person to confirm its full effect first. */
 export function decisionOptionNeedsConfirmation(option: DecisionChoiceOption): boolean {
   return option.risk !== "none";
+}
+
+/**
+ * Why a choice cannot be shown whole to the person who confirms it, or null. The owner clicks the label and the full
+ * text is what is recorded, so each label MUST be the start of its full text (a cut label ends in "…"), and the
+ * whole generated question MUST fit the form without cutting. In Portuguese: it reaches the agent that asked.
+ */
+export function decisionChoiceProblem(choice: DecisionChoice): string | null {
+  for (const option of choice.options) {
+    const start = option.label.endsWith("…") ? option.label.slice(0, -1) : option.label;
+    if (!option.fullText.startsWith(start))
+      return `a opção ${JSON.stringify(option.id)} tem rótulo que não é o começo do texto completo: quem clica lê o rótulo e o texto completo é o que fica gravado. Comece o fullText pelo label.`;
+  }
+  const length = formatDecisionChoice(choice).length;
+  if (length > DECISION_CHOICE_TEXT_MAX)
+    return `a pergunta com as opções tem ${length} caracteres e não cabe inteira no formulário (máximo ${DECISION_CHOICE_TEXT_MAX}). Encurte as opções ou a recomendação.`;
+  return null;
 }
