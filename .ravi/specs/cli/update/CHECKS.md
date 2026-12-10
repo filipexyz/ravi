@@ -147,6 +147,16 @@
     no other error line, no other name), any other failed removal ending at
     `stop` with nothing restored or started, and without a snapshot nothing
     removed by name;
+  - every removal before the target guarded: a runner PM2 started again
+    after the checks left alone (`failed`, nothing stopped); after a waypoint,
+    a runner that was stopped kept when the daemon's boot record does not name
+    the waypoint (another release or none), kept when its own does not, and a
+    refused removal of it recorded; the second pass checking the daemon again
+    when it starts; a delete that may have run while PM2 cannot be read rolled
+    back as unknown; with no rollback plan, a coordinated restart whose
+    predecessor PM2 refuses to remove recorded with PM2's answer and what runs,
+    a predecessor PM2 started again left alone, and a first removal refused
+    recorded with nothing stopped;
   - a stop that fails: the first removal refused (`failed`, nothing stopped,
     PM2's answer in the message, no snapshot), the daemon's removal refused,
     thrown or unreadable once the runner is gone (rolled back on the untouched
@@ -204,9 +214,9 @@
   stopped process lives), the snapshot taken before the waypoint kept through
   the second pass, a warning when a stopped runner ran for the waypoint, a
   second pass that returns before it could roll back recorded, a waypoint that throws
-  rolled back, a target that fails after the waypoint rolled back to the
-  release, the snapshot and the processes from before the update (not to the
-  waypoint), after the waypoint's stopped processes exited, with a message
+  rolled back, a target that fails after the waypoint, or a second pass whose
+  own snapshot cannot be taken, rolled back to the release, the snapshot and
+  the processes from before the update (not to the waypoint), after the waypoint's stopped processes exited, with a message
   naming what the waypoint and the target wrote, a second pass that stops
   before it begins recorded, a runner
   that was stopped staying stopped, a second waypoint not taken, a failed

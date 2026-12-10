@@ -88,8 +88,11 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   its own state. Report the step from the message.
 - `UPDATE_ROLLED_BACK` with "no snapshot ... could be taken": neither the target
   nor (when the state needed one) the waypoint was started, and the release that
-  wrote the state runs again on it, untouched. This holds for any update that
-  can roll back, the second pass after a waypoint included.
+  wrote the state runs again on it, untouched. On the second pass after a
+  waypoint (the message says the waypoint prepared the state) the target was
+  not started either, but the waypoint had written the state: the release from
+  before the update runs again on the snapshot taken before the waypoint, and
+  what the waypoint wrote is in the `candidate/` directory the message names.
   Fix what the warning names (a process that did not exit, a store still
   owned, a copy error), then run the update again. If that rollback failed,
   the result says why: a stopped process never exited (nothing starts beside
@@ -129,9 +132,25 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   the target just installed, say) or its release could not be verified. That
   update stopped nothing; the message lists what PM2 runs. Check it with
   `pm2 jlist` and `ravi daemon status`, then run the update again.
+- `UPDATE_FAILED` has several causes, each named by its message (below, and
+  the supervisor's refusals); read the message, not only the code.
 - `UPDATE_FAILED` with "could not stop the running processes ... Nothing was
   stopped": PM2 refused the first removal (its answer is in the message). The
-  release that ran keeps running. Fix what PM2 says, then run the update again.
+  release that ran keeps running from memory, but the installed package is
+  already the target: a PM2 restart now would start the target on a state with
+  no snapshot. Check it with `ravi daemon status`, fix what PM2 says, then run
+  the update again.
+- `UPDATE_FAILED` with "not a process this update checked ... it was left
+  alone": PM2 started a Ravi process again (or another process took its name)
+  between the update's checks and the stop. Nothing was stopped by the update;
+  check what runs (`pm2 jlist`, `ravi daemon status`), then run it again.
+- `UPDATE_FAILED` with "its channel runner ... could not be removed": after the
+  waypoint, the runner that was stopped before the update still runs and may
+  process queued messages. Run `ravi channels stop`, then the update again.
+- `UPDATE_FAILED` with "This update cannot roll back": the message says what
+  did not finish, PM2's last answer and what PM2 lists. Start what is missing
+  (`ravi daemon start`, `ravi channels start`) before running it again; with
+  two daemons listed, remove the one the message names as not stopped.
 - `UPDATE_ROLLED_BACK` with "could not stop the running processes ... after it
   had stopped ravi-channels": the stop failed part way, so the update brought
   the release from before it back (on its untouched state, or after a waypoint

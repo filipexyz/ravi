@@ -171,11 +171,16 @@ CLI that run installed.
     window;
   - install the target again and update from the waypoint to the target, as
     any update (its own snapshot, which it MUST take before it starts the
-    target, and keeps). That pass MUST begin only from the waypoint's own
-    processes: when the daemon's boot record no longer names the waypoint (PM2
-    started it again from the target just installed, say) or names no release
-    it can verify, it MUST stop nothing and record `failed` with what PM2
-    lists. It differs from any update in where it rolls back to: never to the
+    target, and keeps). Nothing after the waypoint is removed (the runner
+    that was stopped before the update included) until the daemon PM2 lists
+    is the waypoint's: its boot record names the waypoint. When it no longer
+    does (PM2 started it again from the target just installed, say) or names
+    no release it can verify, the update MUST stop nothing and record `failed`
+    with what PM2 lists; the second pass checks it again when it starts. A
+    runner that was stopped goes only when PM2 lists exactly one whose boot
+    record names the waypoint, by that entry's pm_id; otherwise nothing is
+    removed and `failed` says so, and a removal PM2 refuses records `failed`
+    saying that runner may still run. It differs from any update in where it rolls back to: never to the
     waypoint, but to the release that wrote the state before the update, with
     the snapshot taken before the waypoint and the processes from before the
     update (the runner online only if it was), once the waypoint's processes it
@@ -258,9 +263,12 @@ CLI that run installed.
   The manifest is written last. Only the latest update's snapshot is kept, in
   `<state>/updates/snapshots/<id>/`.
 - A snapshot that cannot be taken after the stop MUST NOT start the target, on
-  any update that can roll back (the second pass after a waypoint included):
-  the release that wrote the state MUST come back on it by itself, with
-  nothing to restore, and the result is `rolled-back`, saying why.
+  any update that can roll back (the second pass after a waypoint included),
+  and the result is `rolled-back`, saying why. On a first pass the release
+  that wrote the state MUST come back on it by itself, with nothing to
+  restore. On the second pass the waypoint already wrote the state: the
+  release from before the update MUST come back through the snapshot taken
+  before the waypoint, and what the waypoint wrote stays in `candidate/`.
 - When the target does not converge, does not stay up for the stability
   window, or the rebind fails after the snapshot, the supervisor MUST roll
   back:
@@ -301,18 +309,31 @@ CLI that run installed.
 - A rollback MUST NOT delete what the target wrote: its files stay in
   `candidate/` until the next update. One snapshot MUST NOT be restored twice
   (`restore.json`).
-- The stop before the target MUST NOT be assumed to be all or nothing. A
+- Every process the supervisor removes before the target runs MUST be one the
+  update checked: the same pm_id and pid as its reads before any stop (after
+  a waypoint, the entries checked after it). An entry PM2 started again, or
+  another process under the name, is left alone, and the stop fails naming it.
+  The stop before the target MUST NOT be assumed to be all or nothing. A
   removal that PM2 refuses or that throws says why (PM2's answer, its own tags
   taken off, redacted); an entry no longer listed after a failed delete is
-  gone, as wanted. When a removal fails, the supervisor MUST read back what it
-  stopped (an unreadable PM2 counts as an unknown part, never as nothing): with
-  nothing stopped it records `failed`, the running release keeps serving and
-  no snapshot is taken; with anything stopped, an update that can roll back
-  MUST roll back (to the release on its untouched state, or after a waypoint
-  to the release and snapshot from before the update) and the result MUST NOT
-  say that nothing changed; an update that cannot roll back records `failed`
-  naming what stopped and the commands to look. The CLI MUST fail with a
-  `failed` result's message and commands (`UPDATE_FAILED`), not a generic one.
+  gone, as wanted. What stopped is what this update's own deletes removed (a
+  delete that may have run while PM2 cannot be read counts as unknown, never
+  as nothing), not what PM2 changed by itself. With nothing stopped it records
+  `failed`, the running release keeps serving and no snapshot is taken; with
+  anything stopped, an update that can roll back MUST roll back (to the
+  release on its untouched state, or after a waypoint to the release and
+  snapshot from before the update) and the result MUST NOT say that nothing
+  changed.
+- An update that cannot roll back MUST record `failed` for every end but
+  convergence: a stop that failed (what it stopped, or that nothing was), a
+  coordinated restart that did not finish (the runner removed and the
+  predecessor still up, say), a replacement that did not converge or threw.
+  The result names why, PM2's last refusal, what PM2 lists now and the
+  commands to look. In a coordinated restart the runner and the predecessor
+  go only while they are the processes the update checked (same pm_id and
+  pid); the restart's own arrivals are its to remove. The CLI MUST fail with
+  a `failed` result's message and commands (`UPDATE_FAILED`), not a generic
+  one.
 - The supervisor starts in the package directory of the release the CLI
   installed, which the waypoint's and the rollback's installs replace (on Linux
   it is then deleted, and every command spawned from it fails). Its entry
