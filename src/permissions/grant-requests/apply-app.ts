@@ -65,11 +65,22 @@ export class AppPlanStaleError extends Error {
   }
 }
 
-/** Flatten a store grants diff into the lines an approver reads. */
-export function describeGrantsDiff(diff: GrantsDiff | null): { added: string[]; removed: string[] } {
-  if (!diff) return { added: [], removed: [] };
+/**
+ * Flatten a store grants diff into the lines an approver reads. The credential providers come first: the card lists a
+ * dozen entries, and an app may declare more operations than that.
+ */
+export function describeGrantsDiff(
+  diff: GrantsDiff | null,
+  connections: { added: readonly string[]; removed: readonly string[] } = { added: [], removed: [] },
+): { added: string[]; removed: string[] } {
+  const providers = {
+    added: connections.added.map((entry) => `credential provider ${entry}`),
+    removed: connections.removed.map((entry) => `credential provider ${entry}`),
+  };
+  if (!diff) return providers;
   return {
     added: [
+      ...providers.added,
       ...diff.contextAllow.added.map((entry) => `context ${entry}`),
       ...diff.operations.added.map((entry) => `operation ${entry}`),
       ...diff.operations.changed.map((entry) => `operation ${entry} (changed)`),
@@ -77,6 +88,7 @@ export function describeGrantsDiff(diff: GrantsDiff | null): { added: string[]; 
       ...diff.hooks.changed.map((entry) => `turn hook ${entry} (changed)`),
     ],
     removed: [
+      ...providers.removed,
       ...diff.contextAllow.removed.map((entry) => `context ${entry}`),
       ...diff.operations.removed.map((entry) => `operation ${entry}`),
       ...diff.hooks.removed.map((entry) => `turn hook ${entry}`),

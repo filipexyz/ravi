@@ -32,6 +32,7 @@ import {
 import { addBlock, buildIndex, signFile, writeKeysFile } from "../../apps/store/index-build.js";
 import {
   commitChange,
+  prepareLocalInstall,
   prepareOfficialInstall,
   pruneStagedChanges,
   requestStagingRoot,
@@ -524,6 +525,41 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(pt.lines.join("\n")).toContain("Fica visível para: nba");
       const en = describeAppPlan(plan, "nba", "en");
       expect(en.title).toBe("App install requested");
+    });
+
+    it("shows the credential providers the app declares ahead of its operations, and says when one goes", () => {
+      const operations = Object.fromEntries(
+        Array.from({ length: 14 }, (_, index) => [
+          `nba.read-${index}`,
+          { interface: "cli", command: "ravi pages published --json {args}", mutating: false },
+        ]),
+      );
+      const credentials = {
+        youtube: {
+          connection: { flag: "--connection", default: "default" },
+          actions: { "nba.read-0": ["videos.list"] },
+        },
+      };
+      writeApp(folder, manifest("nba", { operations, credentials }));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.grantsAdded[0]).toBe("credential provider youtube");
+      // The card lists a dozen entries; with 14 operations the provider is still shown, not counted in "(+N)".
+      expect(describeAppPlan(install, "nba", "pt").lines.join("\n")).toContain(
+        "Passa a poder: credential provider youtube, operation nba.read-0",
+      );
+      expect(describeAppPlan(install, "nba", "en").lines.join("\n")).toContain(
+        "Gains: credential provider youtube, operation nba.read-0",
+      );
+
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      writeApp(folder, manifest("nba", { version: "1.0.1", operations }));
+      const update = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(update.grantsAdded).toEqual([]);
+      expect(update.grantsRemoved).toEqual(["credential provider youtube"]);
+      expect(describeAppPlan(update, "nba", "pt").lines.join("\n")).toContain(
+        "Deixa de poder: credential provider youtube.",
+      );
+      expect(describeAppPlan(update, "nba", "en").lines.join("\n")).toContain("Loses: credential provider youtube.");
     });
   });
   describe("allow an installed app to one agent", () => {
