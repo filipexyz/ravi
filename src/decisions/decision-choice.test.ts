@@ -204,7 +204,23 @@ describe("--choice-json is validated, never guessed", () => {
     refuse({ ...CHOICE, kind: "yes_no" }, /exactly 2/);
     refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], id: "hoje" }] }, /repeated/);
     refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], id: "Upper" }] }, /lowercase/);
-    refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], label: "x".repeat(76) }] }, /75/);
+    // The label fits a numbered Slack radio: 70 is accepted, 71 is refused with a message the agent can act on.
+    refuse(
+      {
+        ...CHOICE,
+        options: [CHOICE.options[0], { ...CHOICE.options[1], label: "x".repeat(71), fullText: "x".repeat(80) }],
+      },
+      /tem 71 caracteres; o máximo é 70/,
+    );
+    expect(
+      parseDecisionChoice(
+        JSON.stringify({
+          ...CHOICE,
+          options: [CHOICE.options[0], { ...CHOICE.options[1], label: "x".repeat(70), fullText: "x".repeat(80) }],
+          recommendation: null,
+        }),
+      ).options[1]!.label,
+    ).toHaveLength(70);
     refuse({ ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[1], risk: "low" }] }, /risk must be/);
     refuse({ ...CHOICE, recommendation: { text: "x", optionId: "nada" } }, /must name one of the options/);
     refuse({ ...CHOICE, question: "" }, /question is empty/);

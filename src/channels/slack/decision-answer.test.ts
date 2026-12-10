@@ -479,6 +479,29 @@ describe("the form of a question with options", () => {
     expect(radios.element.initial_option).toBeUndefined();
   });
 
+  it("a label at the limit still fits the Slack radio whole, numbered: every radio text has at most 75 characters", () => {
+    const choice = parseDecisionChoice(
+      JSON.stringify({
+        question: "Qual?",
+        options: [1, 2, 3, 4, 5, 6].map((n) => ({
+          id: `o${n}`,
+          label: `${n}${"x".repeat(69)}`,
+          fullText: `${n}${"x".repeat(69)} e o resto do efeito`,
+          risk: "none",
+        })),
+      }),
+    );
+    const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false, choice }).blocks as Record<
+      string,
+      any
+    >[];
+    const radios = blocks.find((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)!;
+    const texts = radios.element.options.map((option: any) => String(option.text.text));
+    for (const text of texts) expect(text.length).toBeLessThanOrEqual(75);
+    // Whole: the label the owner clicks is never cut.
+    expect(texts[5]).toBe(`6. 6${"x".repeat(69)}`);
+  });
+
   it("without options the form is the one it always was", () => {
     const blocks = buildSlackDecisionAnswerModal(FORM, "?", { offerOrg: false }).blocks as Record<string, any>[];
     expect(blocks.some((block) => block.block_id === SLACK_DECISION_ANSWER_CHOICE_BLOCK)).toBe(false);

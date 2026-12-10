@@ -140,7 +140,11 @@ export function splitDecisionOptions(text: string | null | undefined): string[] 
 // ---------------------------------------------------------------------------
 
 /** What a button or a radio option can show; the full text is what is accepted and recorded. */
-export const DECISION_OPTION_LABEL_MAX = 75;
+/**
+ * A label fits a Slack radio (75 characters) with its number in front ("6. "), so it is never cut where the owner
+ * confirms it.
+ */
+export const DECISION_OPTION_LABEL_MAX = 70;
 /** The full text of a choice: an irreversible one must say the action, the target and the consequence. */
 export const DECISION_OPTION_FULL_TEXT_MAX = 500;
 /** The whole question a choice generates: what fits the owner's form without cutting anything. */
@@ -244,7 +248,11 @@ export function parseDecisionChoice(raw: string): DecisionChoice {
       );
     if (seen.has(option.id)) throw choiceError(`${what}.id ${JSON.stringify(option.id)} is repeated.`);
     seen.add(option.id);
-    const label = boundedText(option.label, DECISION_OPTION_LABEL_MAX, `${what}.label`);
+    const label = boundedText(option.label, DECISION_OPTION_FULL_TEXT_MAX, `${what}.label`);
+    if (label.length > DECISION_OPTION_LABEL_MAX)
+      throw choiceError(
+        `o rótulo da opção ${JSON.stringify(option.id)} tem ${label.length} caracteres; o máximo é ${DECISION_OPTION_LABEL_MAX}, para caber inteiro no botão que o dono clica. Encurte o label (o fullText guarda o resto).`,
+      );
     const fullText = boundedText(option.fullText ?? option.label, DECISION_OPTION_FULL_TEXT_MAX, `${what}.fullText`);
     const risk = option.risk ?? "unknown";
     if (risk !== "none" && risk !== "irreversible" && risk !== "unknown")
