@@ -266,12 +266,13 @@ describe("context whoami and context check answer the same over every way in", (
       expect("allowed" in answer.body).toBe(false);
       expect(answer.text).not.toContain(withoutReads.contextKey);
     }
-    // One read granted by name does not open the other.
+    // A key with `whoami` by name and one unrelated capability, without `check`: 200 from `whoami`, 403 from `check`.
+    // Only this direction is tried.
     const whoamiOnly = createRuntimeContext({ capabilities: [cap(READS_BY_NAME[0]), cap(HELD)] });
     expect((await overGateway("whoami", bearer(whoamiOnly))).status).toBe(200);
     expect((await overGateway("check", bearer(whoamiOnly), checkBody(HELD))).status).toBe(403);
-    // A parent that holds the group and not the read by name cannot issue a child with that read by name. Only this
-    // parent is tried: what a parent with another grant can issue is not this case.
+    // A child asked with `check` by name and without inheritance, under a parent whose grants are
+    // `execute:group:context` and one unrelated capability, is not issued. Only this parent is tried.
     expect(() =>
       issueRuntimeContext({
         parent: asking(),

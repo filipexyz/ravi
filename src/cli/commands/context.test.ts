@@ -1224,14 +1224,15 @@ describe("ContextCommands", () => {
 
     const command = new ContextCommands();
     const lines: string[] = [];
-    const errors: string[] = [];
+    // Every argument of every call: a second argument is printed too, so it has to be seen here.
+    const errors: unknown[][] = [];
     const originalLog = console.log;
     const originalError = console.error;
     console.log = (value?: unknown) => {
       lines.push(String(value));
     };
-    console.error = (value?: unknown) => {
-      errors.push(String(value));
+    console.error = (...args: unknown[]) => {
+      errors.push(args);
     };
 
     try {
@@ -1255,10 +1256,12 @@ describe("ContextCommands", () => {
       contextId: "ctx_123",
       options: { cascade: false, reason: "context_revoked" },
     });
-    // The whole text, so that no sentence of it can change, grow or go without this case failing. The spec quotes
-    // it and names, for each sentence, the case that proves it.
+    // One call with one argument, the whole text: no sentence of it can change, grow or go, and nothing can be
+    // printed beside it, without this case failing. The spec quotes it and names the case behind each sentence.
     expect(errors).toEqual([
-      "WARNING: --no-cascade does not cascade the revoke through this context's lineage. An ordinary child rctx_* key is not revoked by it: to end one, revoke it or revoke without --no-cascade. Actor projections whose source is this context are still revoked.",
+      [
+        "WARNING: --no-cascade does not cascade the revoke through this context's lineage. An ordinary child rctx_* key is not revoked by it: to end one, revoke it or revoke without --no-cascade. Actor projections whose source is this context are still revoked.",
+      ],
     ]);
   });
 

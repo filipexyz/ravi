@@ -68,10 +68,11 @@
     NO": a key with one unrelated capability and neither read gets 403
     `PERMISSION_DENIED` with `error.capability` and `error.stage:
     command_access` and no `allowed`, from both routes; a key with
-    `read:context:whoami` by name and without `read:context:check` gets 200
-    from `whoami` and 403 from `check`; issuing a child with
-    `read:context:check` by name under a parent that holds
-    `execute:group:context` and not that read fails.
+    `read:context:whoami` by name and one unrelated capability, and without
+    `read:context:check`, gets 200 from `whoami` and 403 from `check`;
+    issuing a child with `read:context:check` by name and without
+    inheritance, under a parent whose grants are `execute:group:context` and
+    one unrelated capability, fails with "not granted by parent".
   - "opens both reads to a wildcard grant on the context resource and to the
     system admin grant": a key whose only grant is `read:context:*`, and one
     whose only grant is `admin:system:*`, get 200 from both routes.
@@ -92,9 +93,10 @@
     resolved, not the route's own emitter.
   - "prints from the CLI process what the gateway answers, and fails with the
     gateway's code": for a child key, exit 0 with the route's payload for
-    `whoami` and for `check` (held and not held); for `check` with an
-    expired key, a revoked key and a live key without the reads, non-zero
-    exit with the route's `error.code` and no `allowed`.
+    `whoami` (`lastUsedAt` apart) and for `check` (held and not held); for
+    `check` with an expired key, a revoked key and a live key with one
+    unrelated capability and neither read, non-zero exit with the route's
+    `error.code` and no `allowed`.
 
   The cases inspect for the context key, and MUST keep finding none, in the
   outputs the SPEC lists under "What is refused".
@@ -116,9 +118,12 @@
   `src/cli/commands/context.test.ts`.
 
 - `bun test src/cli/commands/context.test.ts` ("revokes a context and prints
-  the updated state in --json mode") compares the whole text of the warning
-  of `context revoke --no-cascade` with the text the SPEC quotes, and MUST
-  fail on any change to that text: a sentence added, removed or reworded.
+  the updated state in --json mode") captures every argument of every
+  `console.error` call that its one `context revoke --no-cascade` makes and
+  compares them with one call of one argument, the warning the SPEC quotes.
+  It MUST fail on any change to what that call prints through
+  `console.error`: a sentence added, removed or reworded in the text, a
+  further argument, or a further call.
   The SPEC names the case behind each sentence of the warning; a sentence
   with no case MUST NOT be added to it.
 

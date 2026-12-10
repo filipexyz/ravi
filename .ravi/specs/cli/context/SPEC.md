@@ -126,6 +126,11 @@ that is neither read and opens neither.
 
 ### Who may ask
 
+Every 200 stated from here to "Not part of this contract" is for the default
+configuration of the fixtures, with no permission provider chain configured.
+With a configured chain that cannot answer, the same live key that holds
+both reads by name gets 403 from both routes (row 11).
+
 - A live key that holds `read:context:whoami` and `read:context:check` by
   name gets 200 from both routes ("gives the gateway caller the identity the
   handler gives, for a context and for its child" for `whoami`, "gives the
@@ -264,9 +269,7 @@ key issued under a context that is then revoked, each statement one fixture:
   authority").
 - A child asked for 2 hours under a parent that expires in 30 minutes is
   issued with the parent's expiry (`src/runtime/context-registry.test.ts`,
-  "issues a child context with explicit least-privilege capabilities"). A
-  key past its expiry is row 7; no case reads a route with a child past its
-  expiry.
+  "issues a child context with explicit least-privilege capabilities").
 - An actor projection (a child issued with the actor of a session's turn)
   stops resolving in the registry when the turn context that supplies its
   actor is revoked with `cascade: false`
@@ -282,8 +285,10 @@ key issued under a context that is then revoked, each statement one fixture:
   revoke it or revoke without --no-cascade. Actor projections whose source
   is this context are still revoked." (`src/cli/commands/context.test.ts`,
   "revokes a context and prints the updated state in --json mode", which
-  compares the whole text). Its second sentence is the first three
-  statements of this list, and its third is the actor projection statement.
+  captures every argument of every `console.error` call and compares them
+  with one call of one argument, this text). Its second sentence is the
+  first three statements of this list, and its third is the actor
+  projection statement.
 
 A caller that hands a child key to another process MUST NOT take the
 revocation of the parent as the end of the child (first statement), and MUST
