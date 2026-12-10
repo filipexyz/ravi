@@ -24579,6 +24579,28 @@ class RuntimeCredentialsStatusReturn {
 
 RuntimeCredentialsStatusReturn runtimeCredentialsStatusReturnFromJson(Object? json) => RuntimeCredentialsStatusReturn.fromJsonValue(json);
 
+class RuntimeCredentialsUsageReturn {
+  const RuntimeCredentialsUsageReturn({required this.total, required this.truncated, required this.usage});
+
+  final double total;
+  final bool truncated;
+  final List<RaviJson> usage;
+
+  factory RuntimeCredentialsUsageReturn.fromJson(Map<String, Object?> json) {
+    return RuntimeCredentialsUsageReturn(
+      total: raviJsonAsDouble(json["total"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      usage: raviJsonAsList(json["usage"], RaviJson.from),
+    );
+  }
+
+  static RuntimeCredentialsUsageReturn fromJsonValue(Object? json) {
+    return RuntimeCredentialsUsageReturn.fromJson(raviJsonObject(json, "RuntimeCredentialsUsageReturn"));
+  }
+}
+
+RuntimeCredentialsUsageReturn runtimeCredentialsUsageReturnFromJson(Object? json) => RuntimeCredentialsUsageReturn.fromJsonValue(json);
+
 class RuntimeEnvGetReturn {
   const RuntimeEnvGetReturn({required this.key, required this.origin, required this.path, required this.present, required this.processPresent, required this.redacted, required this.secret, required this.value});
 
