@@ -39,17 +39,33 @@ normative: true
 
 ## Intent
 
-A Slack app MUST offer one slash command (`/ravi` by default) that controls Ravi
-from the chat where it is typed: who answers there, what is running, which
-threads are open, and a way to close threads and stop a turn. The command is
-control, not conversation. It MUST NOT open an agent turn, MUST NOT spend model
-tokens and MUST NOT be an agent prompt. It acts with the authority of the person
-who typed it, never with the authority of an agent.
+A Slack app MUST offer one slash command (`/ravi` by default) with two classes of
+use, told apart by the first word after the command name.
+
+A **control** (`help`, `status`, `threads`, `close`, `stop`, `clone`) controls
+Ravi from the chat where it is typed: who answers there, what is running, which
+threads are open, and a way to close threads and stop a turn. A control MUST NOT
+open an agent turn, MUST NOT spend model tokens and MUST NOT be an agent prompt.
+
+An **invocation of a Ravi Command of the agent** (`/ravi <name> [text]`, where
+`<name>` is not a control word) is the person writing `#<name> [text]` as a
+message in the same chat, and nothing more (spec `commands`). It opens an agent
+turn, as that message would, and only when `<name>` is a command of the agent
+that answers in the chat.
+
+Both act with the authority of the person who typed them, never with the
+authority of an agent. A control word MUST always be a control: a command of an
+agent with the same name MUST NOT be reachable through `/ravi`, and a control
+added later takes the name over without notice, so a command that must stay
+reachable here is not named like a control.
 
 ## Commands
 
 The words are English. Each command is typed after the command name (`/ravi
-status`). A word Ravi does not know, an empty text and `help` all show the help.
+status`). A word that is neither a control nor a possible command name, an empty
+text and `help` all show the help. A word that could be a command name is not
+answered "unknown" until the agent that answers in the chat has been asked (see
+"Invocation of a command of the agent").
 
 | Command | What it does | The person needs |
 |---|---|---|
@@ -58,6 +74,7 @@ status`). A word Ravi does not know, an empty text and `help` all show the help.
 | `threads` | open threads of the session: name, title, time since the last activity, state (the newest 12, under an exact count) | access to the session |
 | `close <thread>` | closes one thread, named as `threads` shows it (also by request id or Slack `thread_ts`) | to modify the session and to hold the capability of `sessions close-thread` |
 | `close idle [Nh]` | closes the threads with no activity for more than N hours (default 12, 1 to 720), at most 25 per call | the same as `close` |
+| `<command> [text]` | runs the Ravi Command `<command>` of the agent that answers in this chat, as the message `#<command> [text]` would | to be admitted in this chat, as for a message |
 | `stop [thread]` | interrupts the turn running in the session of this chat or, with a thread (named as `close` names it), in that thread's own session; the queue goes on | to modify the session and to hold the capability of `sessions runtime interrupt` |
 
 `close idle` MUST consider every open thread of the session, with no page
@@ -97,9 +114,13 @@ answered at once and privately.
   Help, usage and an unknown word are static: the ack MUST carry their ephemeral
   message when Slack accepts a payload in the ack (`accepts_response_payload`),
   and every other command MUST get an empty ack.
-- The envelope MUST NOT enter the durable Slack inbox, MUST NOT reach routing and
-  MUST NOT publish a session prompt. A restart MUST NOT replay a command.
-- A repeated `envelope_id` MUST NOT be published twice.
+- The envelope MUST NOT enter the durable Slack inbox. A control MUST NOT reach
+  routing and MUST NOT publish a session prompt; an invocation of a command of
+  the agent MAY, only by the path "Invocation of a command of the agent" gives. A restart MUST NOT replay a command.
+- A repeated `envelope_id` MUST NOT be published twice, and MUST NOT open a second
+  turn: a command is named by its envelope (or, lacking one, its `trigger_id`; with
+  neither it does not run), so a repeat after the in-memory window or a restart
+  meets the same ingress key as the first.
 - Socket Mode has no request signature: the event arrives on a WebSocket
   authenticated by the app token. The runner MUST instead verify, after the ack,
   that the command's `team_id` is the workspace of this instance's own bot
@@ -123,6 +144,42 @@ answered at once and privately.
   `enterpriseId`, `channelId`, `userId`, `command`, `text`, `triggerId`,
   `responseUrlId`, `ackedWithHelp` and `receivedAt`. It MUST NOT carry the token
   or the `response_url`.
+
+### Invocation of a command of the agent
+
+- The first word after the command name decides the class, using the grammar of the
+  controls (`src/chat-commands/parse.ts`). A control word, with any case or accent
+  the grammar folds, is a control and never an invocation. Any other word that is a
+  valid command name (spec `commands`) is a candidate; one that is not is "unknown"
+  as before.
+- A candidate MUST get an empty ack, inside the 3 seconds, before the registry is
+  read. It MUST NOT be answered "unknown" before the agent was asked.
+- The runner MUST then verify the origin as for a control, and MUST hand the
+  command to the intake of a message: a message of the person Slack says typed it,
+  in the chat it was typed in, whose text is `#<name> [text]`, with no thread
+  (Slack gives a slash command none). Route, owner guard, policy, contact and the
+  permission ceiling are the message's, and the turn is the person's, never the
+  agent's. The command MUST NOT be published for the daemon.
+- The agent that answers is the route's, the way a message resolves it. Whether
+  `<name>` is a command of that agent MUST be read before the session is committed
+  and before anything is stored: a name that is not one, a disabled one and an
+  ambiguous one MUST open no turn and MUST be said, privately, to the person.
+- Anything that does not become a turn MUST be said only to the person who typed
+  it, on the response URL, and MUST NOT reach the chat, the agent or its session.
+  A chat the person is not admitted in MUST get one neutral sentence that names
+  nothing of the route, the agent or its commands; a command's name and what it
+  does MUST be said only to a person the route admitted.
+- What follows the name MUST NOT be cut. Up to 500 characters (`SLACK_COMMAND_MAX_TEXT_LENGTH`)
+  it is the command's argument as typed; past that nothing runs and the person is
+  told, in the ack when Slack takes one and on the response URL otherwise.
+- The turn carries the command's metadata (`commands`) and the trace event
+  `command.invoked`, as the message would. It has no `sourceMessageId`: no Slack
+  message exists to react to or anchor a status on.
+- A message typed with `#<name>` is expanded by the same shared step
+  (`src/commands/inbound.ts`) after the route and the sender are resolved and before
+  the channel adds its header. A message of a bot or of an agent is never an
+  invocation. A command that fails to render (disabled, ambiguous, a bad name) is
+  said in the chat, as on WhatsApp.
 
 ### Daemon: the engine and this adapter
 

@@ -30,6 +30,12 @@ import {
   previewCommittedSessionKey,
   RouteSessionAgentConflictError,
 } from "../../router/index.js";
+import {
+  emitInboundRaviCommandFailure,
+  expandInboundRaviCommand,
+  type InboundRaviCommandExpansion,
+  lookupAgentRaviCommand,
+} from "../../commands/inbound.js";
 import { isExplicitSessionAttach } from "../../router/route-sticky-attach.js";
 import { evaluateOwnerDmGuard } from "../owner-dm-guard.js";
 import { pendingReviewEvents } from "../pending-review-event.js";
@@ -95,8 +101,12 @@ import {
 } from "./interactions.js";
 import {
   buildSlackCommandEvent,
+  parseSlackAgentCommandInvocation,
   readSlackCommandPayload,
+  slackAgentCommandText,
+  slackAgentCommandTooLongMessage,
   slackCommandAckPayload,
+  slackCommandFailureForPeople,
   slackCommandMessage,
   SLACK_COMMAND_ENVELOPE_TYPE,
   SLACK_COMMAND_TOPIC,
@@ -165,6 +175,24 @@ const DEFAULT_SLACK_AUTH_TEST_TIMEOUT_MS = 5_000;
 const DEFAULT_SLACK_USER_LOOKUP_TIMEOUT_MS = 5_000;
 /** How long a command envelope id is remembered: longer than Slack retries it and than the daemon runs it. */
 const SLACK_COMMAND_DEDUPE_MS = 10 * 60_000;
+
+/**
+ * A command of the agent typed as a slash command: where it came from and how to answer the person
+ * who typed it. It rides through the intake of a normal message and changes only what is said when the
+ * message does not become a turn: that goes to this person on the response URL, never to the chat.
+ */
+interface SlackSlashInvocation {
+  /** The slash command as typed, with its slash. */
+  readonly command: string;
+  readonly name: string;
+  /** What names this invocation among repeats of itself: the envelope (or, lacking one, the trigger). */
+  readonly envelopeKey: string;
+  readonly responseUrlId?: string;
+}
+
+/** The same for a held review, a closed policy and no route: nothing about the chat's setup is told to the person. */
+const SLASH_NOT_ADMITTED_TEXT =
+  "O Ravi não responde a você neste chat, então o comando não foi enviado a nenhum agente.";
 const SLACK_COMMAND_DEDUPE_MAX = 5_000;
 /**
  * One App Home publish. With auth.test's 5 s before it, an envelope stuck on
@@ -1131,6 +1159,54 @@ export class SlackSocketModeService {
       return "ignored";
     }
 
+    const agentCommand = parseSlackAgentCommandInvocation(command.text);
+    if (agentCommand) {
+      // A command of the agent that answers in this chat, not a control: it is a message of this person,
+      // through the same intake as the one they would have typed. Nothing is published for the daemon.
+      if (command.textTooLong) {
+        if (!answerInAck && responseUrlId) {
+          await this.answerSlashInvocation(
+            { command: command.command, name: agentCommand.name, responseUrlId, envelopeKey: "" },
+            slackAgentCommandTooLongMessage(command.command).text,
+          );
+        }
+        return "processed";
+      }
+      const envelopeKey = envelopeId ?? command.triggerId;
+      const invocation: SlackSlashInvocation = {
+        command: command.command,
+        name: agentCommand.name,
+        envelopeKey: envelopeKey ?? "",
+        ...(responseUrlId ? { responseUrlId } : {}),
+      };
+      if (!envelopeKey) {
+        // Without an id the same command could not be told from a repeat of itself: it could open two turns.
+        await this.answerSlashInvocation(
+          invocation,
+          "Não consegui identificar esse comando e ele não foi enviado. Tente de novo.",
+        );
+        return "ignored";
+      }
+      try {
+        await this.routeMessage(
+          this.normalizeSlashCommandAsMessage(command, agentCommand, envelope, envelopeKey, receivedAt),
+          invocation,
+        );
+      } catch (error) {
+        // The command was acked and an empty ack shows nothing: say that it did not go through.
+        log.warn("Slack slash command could not be delivered to the agent", {
+          accountId: this.options.accountId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await this.answerSlashInvocation(
+          invocation,
+          "Não consegui entregar esse comando ao agente, então nada rodou. Tente de novo em instantes.",
+        );
+        return "ignored";
+      }
+      return "processed";
+    }
+
     try {
       await this.publishInteraction(
         SLACK_COMMAND_TOPIC,
@@ -1168,6 +1244,60 @@ export class SlackSocketModeService {
       return "ignored";
     }
     return "processed";
+  }
+
+  /**
+   * The message a typed `/<command> <name> [args]` stands for: the person's own message, `#name args`,
+   * in the chat they typed it in. Everything the intake decides from the sender (route, owner guard,
+   * contact, permissions) reads the person Slack says typed it. Nothing is derived from the text.
+   */
+  private normalizeSlashCommandAsMessage(
+    command: NonNullable<ReturnType<typeof readSlackCommandPayload>>,
+    invocation: NonNullable<ReturnType<typeof parseSlackAgentCommandInvocation>>,
+    envelope: SlackSocketEnvelope,
+    envelopeKey: string,
+    receivedAt: number,
+  ): SlackNormalizedMessage {
+    const selfUserId = this.cachedLocalBotUserId();
+    return {
+      teamId: command.teamId,
+      originTeamId: command.teamId,
+      authorizedTeamIds: [command.teamId],
+      localTeamId: command.teamId,
+      ...(selfUserId ? { selfUserId } : {}),
+      channelId: command.channelId,
+      channelType: command.channelId.startsWith("D") ? "im" : "channel",
+      userId: command.userId,
+      slackUserId: command.userId,
+      senderKind: "user",
+      text: slackAgentCommandText(invocation),
+      files: [],
+      // Not a Slack message: no `ts` names it. The same command typed again has the same envelope, and so the same id.
+      ts: `slash.${slackBackendDigest([envelopeKey]).slice(0, 16)}`,
+      thread: {},
+      ...(envelope.envelope_id ? { envelopeId: envelope.envelope_id } : {}),
+      eventTimeMs: receivedAt,
+      rawEnvelope: envelope,
+    };
+  }
+
+  /** Said only to the person who typed the command, on its response URL. Never in the chat. */
+  private async answerSlashInvocation(invocation: SlackSlashInvocation | undefined, text: string): Promise<void> {
+    if (!invocation?.responseUrlId) {
+      log.warn("Slack slash command has no response handle; the answer is dropped", {
+        accountId: this.options.accountId,
+      });
+      return;
+    }
+    await respondToSlackInteraction({
+      responseUrlId: invocation.responseUrlId,
+      payload: { ...slackCommandMessage(text), replace_original: false } as unknown as Record<string, unknown>,
+    }).catch((error) =>
+      log.warn("Slack slash command answer was not delivered", {
+        accountId: this.options.accountId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
   }
 
   /** True when the envelope id is new; remembers it for the retry window, capped. */
@@ -2137,7 +2267,7 @@ export class SlackSocketModeService {
     }
   }
 
-  private async routeMessage(message: SlackNormalizedMessage): Promise<void> {
+  private async routeMessage(message: SlackNormalizedMessage, invocation?: SlackSlashInvocation): Promise<void> {
     const routerConfig = this.getRouterConfig();
     const peerKind = slackPeerKindForChannelType(message.channelType);
     const isGroup = peerKind !== "dm";
@@ -2192,7 +2322,7 @@ export class SlackSocketModeService {
     const ownerClaim = (this.options.consumeOwnerClaim ?? consumeOwnerClaimAtIngress)({
       text: promptText,
       isDirectMessage: peerKind === "dm",
-      verifiedHumanSender: message.senderKind === "user" && cloudChatActor.actorType !== "agent",
+      verifiedHumanSender: !invocation && message.senderKind === "user" && cloudChatActor.actorType !== "agent",
       sender: {
         channel: "slack",
         senderId: slackSenderId,
@@ -2219,6 +2349,7 @@ export class SlackSocketModeService {
     }
 
     if (
+      !invocation &&
       cloudChatActor.actorType === "contact" &&
       cloudChatActor.contactId &&
       (await interceptCloudChatMessage(
@@ -2388,6 +2519,7 @@ export class SlackSocketModeService {
         userId: message.userId,
         reviewKind: isGroup ? "chat" : "contact",
       });
+      await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
       return;
     }
     if (!explicitRoute && inboundPolicy === "closed") {
@@ -2396,6 +2528,7 @@ export class SlackSocketModeService {
         channelId: message.channelId,
         userId: message.userId,
       });
+      await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
       return;
     }
 
@@ -2405,7 +2538,26 @@ export class SlackSocketModeService {
         channelId: message.channelId,
         threadId: routeThreadId,
       });
+      await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
       return;
+    }
+
+    if (invocation) {
+      // The route admitted this person here, so they may be told what the agent that answers has. Asked
+      // before the session is committed or anything is stored: a name that is not a command costs nothing.
+      const routedAgent = routerConfig.agents[matched.agentId];
+      const found = routedAgent ? lookupAgentRaviCommand(routedAgent, invocation.name) : { kind: "unknown" as const };
+      if (found.kind !== "found" || found.disabled) {
+        await this.answerSlashInvocation(
+          invocation,
+          found.kind === "invalid"
+            ? slackCommandFailureForPeople(found.failure).message
+            : found.kind === "found"
+              ? `O comando \`${found.id}\` está desativado neste agente. Nenhum turno foi aberto.`
+              : `O agente que responde aqui não tem o comando \`${invocation.name.slice(0, 64)}\`. Nenhum turno foi aberto.`,
+        );
+        return;
+      }
     }
 
     let resolved: ResolvedRoute;
@@ -2597,7 +2749,8 @@ export class SlackSocketModeService {
       chatId: message.channelId,
       canonicalChatId: canonicalChat.id,
       ...(message.thread.outboundThreadTs ? { threadId: message.thread.outboundThreadTs } : {}),
-      sourceMessageId: message.ts,
+      // A slash command is no message in the chat: nothing to react to or to anchor a status on.
+      ...(invocation ? {} : { sourceMessageId: message.ts }),
       rawSenderId: message.userId,
       normalizedSenderId: message.userId,
       ...actorIdentity,
@@ -2627,6 +2780,36 @@ export class SlackSocketModeService {
       normalizedSenderId: message.userId,
       ...actorIdentity,
     };
+
+    // `#name` at the start of what a person wrote, rendered into the command's prompt before it gets a
+    // header: the step WhatsApp takes too (src/commands/inbound.ts). A bot's message, or an agent's, is
+    // never an invocation: its text is somebody else's words, not this person asking for the command.
+    const commandInput = {
+      rawText: promptText,
+      sessionName,
+      sessionKey: resolved.sessionKey,
+      agent: resolved.agent,
+      source,
+      context,
+    };
+    const commandExpansion: InboundRaviCommandExpansion =
+      message.senderKind === "user" && actorIdentity.actorType !== "agent"
+        ? expandInboundRaviCommand(commandInput)
+        : { status: "ready" };
+    if (commandExpansion.status === "failed") {
+      const failure = slackCommandFailureForPeople(commandExpansion.failure);
+      if (invocation) await this.answerSlashInvocation(invocation, failure.message);
+      else await emitInboundRaviCommandFailure(commandInput, failure);
+      return;
+    }
+    if (invocation && commandExpansion.content === undefined) {
+      // The command was there a moment ago and is not now: nothing is sent to the agent as plain text.
+      await this.answerSlashInvocation(
+        invocation,
+        `O comando \`${invocation.name.slice(0, 64)}\` não existe mais neste agente. Nenhum turno foi aberto.`,
+      );
+      return;
+    }
 
     const backendIdentity = slackBackendIngressIdentity({
       instanceId,
@@ -2663,7 +2846,12 @@ export class SlackSocketModeService {
           name: sessionName,
         },
         prompt: {
-          prompt: formatSlackPrompt({ ...message, text: promptText }, processedFiles, senderDisplayName),
+          prompt: formatSlackPrompt(
+            { ...message, text: commandExpansion.content ?? promptText },
+            processedFiles,
+            senderDisplayName,
+          ),
+          ...(commandExpansion.commands ? { commands: commandExpansion.commands } : {}),
           source: { ...source },
           context: { ...context },
           deliveryBarrier: "after_tool",

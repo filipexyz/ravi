@@ -18,13 +18,17 @@ import {
   isChatCommandStatic,
   parseChatCommandText,
 } from "../../chat-commands/parse.js";
+import { normalizeRaviCommandId, RaviCommandError } from "../../commands/index.js";
 import { cleanSlackId } from "./routing.js";
 
 export const SLACK_COMMAND_TOPIC = "ravi.inbound.command";
 export const SLACK_COMMAND_ENVELOPE_TYPE = "slash_commands";
 export const SLACK_COMMAND_SOURCE = "slack.socket_mode";
 
-/** Longer text is cut: no subcommand needs more, and it is never an agent prompt. */
+/**
+ * What follows the command word, at most. A control subcommand needs far less and is cut to it; a
+ * command of the agent is never cut: past it, the person is told and nothing runs.
+ */
 export const SLACK_COMMAND_MAX_TEXT_LENGTH = 500;
 export const SLACK_COMMAND_DEFAULT_IDLE_HOURS = CHAT_COMMAND_DEFAULT_IDLE_HOURS;
 export const SLACK_COMMAND_MAX_IDLE_HOURS = CHAT_COMMAND_MAX_IDLE_HOURS;
@@ -42,6 +46,8 @@ export interface SlackCommandPayload {
   /** The command as typed, with its slash: `/ravi`. The name is configurable per instance. */
   readonly command: string;
   readonly text: string;
+  /** The text was longer than `SLACK_COMMAND_MAX_TEXT_LENGTH` and `text` is only its start. */
+  readonly textTooLong?: true;
   readonly triggerId?: string;
   /** Held only by the runner, which stores it and publishes its id. */
   readonly responseUrl?: string;
@@ -127,7 +133,8 @@ export function slackCommandHelpMessage(
     `• \`${name} close idle [12h]\`: close threads with no activity for more than N hours, no turn running and no open question`,
     `• \`${name} stop [thread]\`: interrupt the turn running in this session, or in that thread's own (the queue goes on)`,
     `• \`${name} clone <name>\`: copy this session into a new private channel with that name: same agent, new session that starts from the recent messages`,
-    `Only you see the replies. A command acts on the session of the channel or the DM it is typed in: name the thread when you mean one (\`${name} close <thread>\`, \`${name} stop <thread>\`).`,
+    `• \`${name} <command> [text]\`: run a command of the agent that answers here (the same as sending \`#<command> [text]\` as a message), as you and with your own access`,
+    `Only you see the replies to a control. A command acts on the session of the channel or the DM it is typed in: name the thread when you mean one (\`${name} close <thread>\`, \`${name} stop <thread>\`).`,
   );
   return slackCommandMessage(lines.join("\n"));
 }
@@ -136,9 +143,86 @@ function escapeBackticks(value: string): string {
   return value.replaceAll("`", "'");
 }
 
-/** The ack payload for a static answer, or nothing when the answer needs the daemon. */
+/**
+ * `/<command> <name> [args]` where `<name>` is not a control subcommand: a candidate for a Ravi
+ * Command of the agent that answers in the chat. Whether it is one only the route's agent can say, so
+ * the runner asks after it has acked and resolved the route; a word that cannot be a command name is
+ * not a candidate and gets the help instead.
+ */
+export interface SlackAgentCommandInvocation {
+  /** The name as typed, without a leading `#`. Matched case-insensitively against the agent's commands. */
+  readonly name: string;
+  /** Everything after the name, as typed. */
+  readonly args: string;
+}
+
+/** A control subcommand always wins over a command of the agent with the same name: it never reaches this. */
+export function parseSlackAgentCommandInvocation(text: string): SlackAgentCommandInvocation | null {
+  const parse = parseSlackCommandText(text);
+  if (parse.kind !== "unknown") return null;
+  const trimmed = text.trim();
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return null;
+  const name = match[1].replace(/^#/, "");
+  try {
+    normalizeRaviCommandId(name);
+  } catch (error) {
+    if (error instanceof RaviCommandError) return null;
+    throw error;
+  }
+  return { name, args: (match[2] ?? "").trim() };
+}
+
+/** What the runner types into the pipeline for a candidate: the same text a person would type as a message. */
+export function slackAgentCommandText(invocation: SlackAgentCommandInvocation): string {
+  return `#${invocation.name}${invocation.args ? ` ${invocation.args}` : ""}`;
+}
+
+/**
+ * A failure of a command as people in Slack may read it. The core's message is for logs and agents: it can
+ * carry the path of a file in the agent's workspace, and a channel is read by more than the person who typed.
+ * Only a bad name, which repeats what that person wrote, keeps its own words.
+ */
+export function slackCommandFailureForPeople(error: RaviCommandError): RaviCommandError {
+  const id = error.commandId;
+  switch (error.code) {
+    case "invalid_command_name":
+      return error;
+    case "disabled_command":
+      return new RaviCommandError(
+        `O comando \`#${id}\` está desativado neste agente. Nenhum turno foi aberto.`,
+        error.code,
+        id,
+      );
+    case "duplicate_command":
+      return new RaviCommandError(
+        `O comando \`#${id}\` existe em mais de um lugar neste agente e não deu para escolher um. Nenhum turno foi aberto. Peça ao dono do agente para deixar uma só.`,
+        error.code,
+        id,
+      );
+    default:
+      return new RaviCommandError(
+        `Não consegui preparar o comando${id ? ` \`#${id}\`` : ""} (${error.code}). Nenhum turno foi aberto. Avise o dono do agente.`,
+        error.code,
+        id,
+      );
+  }
+}
+
+/** Said only to the person who typed the command, in the ack or on the response URL. */
+export function slackAgentCommandTooLongMessage(command: string): SlackCommandMessage {
+  const name = SLACK_COMMAND_NAME_PATTERN.test(command) ? command : "/ravi";
+  return slackCommandMessage(
+    `O texto depois de \`${name}\` passa de ${SLACK_COMMAND_MAX_TEXT_LENGTH} caracteres e não foi enviado a ninguém. Encurte, ou mande como mensagem normal começando com \`#nome\`.`,
+  );
+}
+
+/** The ack payload for a static answer, or nothing when the answer needs the daemon or the agent's route. */
 export function slackCommandAckPayload(payload: SlackCommandPayload): SlackCommandMessage | undefined {
   const parse = parseSlackCommandText(payload.text);
+  if (parseSlackAgentCommandInvocation(payload.text)) {
+    return payload.textTooLong ? slackAgentCommandTooLongMessage(payload.command) : undefined;
+  }
   if (!isSlackCommandAnsweredInAck(parse)) return undefined;
   return slackCommandHelpMessage(payload.command, {
     ...(parse.kind === "unknown" ? { unknown: parse.word } : {}),
@@ -165,7 +249,7 @@ export function readSlackCommandPayload(payload: unknown): SlackCommandPayload |
   const userId = slackId(record.user_id);
   const command = typeof record.command === "string" ? record.command.trim() : "";
   if (!teamId || !channelId || !userId || !SLACK_COMMAND_NAME_PATTERN.test(command)) return null;
-  const rawText = typeof record.text === "string" ? record.text : "";
+  const rawText = typeof record.text === "string" ? record.text.trim() : "";
   const enterpriseId = slackId(record.enterprise_id);
   const apiAppId = slackId(record.api_app_id);
   const triggerId = cleanSlackId(record.trigger_id);
@@ -175,7 +259,8 @@ export function readSlackCommandPayload(payload: unknown): SlackCommandPayload |
     channelId,
     userId,
     command,
-    text: rawText.trim().slice(0, SLACK_COMMAND_MAX_TEXT_LENGTH),
+    text: rawText.slice(0, SLACK_COMMAND_MAX_TEXT_LENGTH),
+    ...(rawText.length > SLACK_COMMAND_MAX_TEXT_LENGTH ? { textTooLong: true as const } : {}),
     ...(enterpriseId ? { enterpriseId } : {}),
     ...(apiAppId ? { apiAppId } : {}),
     ...(triggerId ? { triggerId } : {}),

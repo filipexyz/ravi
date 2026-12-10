@@ -143,6 +143,9 @@ The durable user message and session trace MUST retain command metadata so the e
 - Commands MUST be user-invoked only. Agents MUST NOT auto-trigger commands by emitting `#name` text.
 - Commands MUST use the already resolved route/session/agent. They MUST NOT reroute messages on their own.
 - Channel inbound commands MUST be detected against the raw user text before Ravi adds channel envelope text such as `[WhatsApp ...] Sender:`.
+- Detection and rendering MUST be the one shared step of the core (`src/commands/inbound.ts`), which every channel calls after it resolved the route and the sender. A channel MUST NOT carry its own copy, and the step MUST NOT know a channel: the channel only decides who reaches it and where a failure is said.
+- A message of a bot or of an agent MUST NOT be an invocation, and neither is quoted or forwarded text: only what a person wrote at the start of their own message.
+- A channel MAY offer another way to type the same invocation (Slack's `/<command> <name> [text]`). It is then the same message, from the same person, with that person's authority and the same agent, session, metadata and trace as `#<name> [text]`; a name that is not a command of the agent MUST open no turn and MUST be said to that person alone. The control words of the channel's own commands always win over a command with the same name.
 - Commands MUST obey the same queueing, debounce, interruption, task barrier, permissions, and provider rules as normal prompts.
 - Commands MUST NOT grant tools, bypass skill gates, change model/effort/thinking, or create runtime context keys.
 - Commands MUST NOT execute local shell snippets during render in the initial implementation. Any Markdown syntax inspired by Claude `!` shell injection MUST be treated as literal text until a separate security spec enables it.

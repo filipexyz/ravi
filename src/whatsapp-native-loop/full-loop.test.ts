@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
@@ -194,6 +194,20 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
         .some((r) => JSON.stringify(r.args).includes(sent.messageId)),
     ).toBe(true);
     expect(ownerSessions()).toHaveLength(1);
+  });
+
+  it("a #command in a DM reaches the agent once, rendered by the shared step, with its metadata", async () => {
+    const commands = join(loop().stateDir, "agent", ".ravi", "commands");
+    mkdirSync(commands, { recursive: true });
+    writeFileSync(join(commands, "resumo-loop.md"), "Resuma em uma linha: $ARGUMENTS");
+    const sent = await sendDm(loop(), "#resumo-loop m-cmd-1");
+    expect(sent.ack.status).toBe("accepted");
+    const prompts = await waitForPrompt(loop(), "Resuma em uma linha: m-cmd-1");
+    await quietFor(500);
+    expect(promptsWith(loop(), "Resuma em uma linha: m-cmd-1")).toHaveLength(1);
+    expect(prompts[0]!.content).toContain("## Ravi Command: #resumo-loop");
+    expect(prompts[0]!.content).toContain("Original: #resumo-loop m-cmd-1");
+    expect(prompts[0]!.agentId).toBe("wa-agent");
   });
 
   it("the agent's answer reaches sendText once, in the chat it came from", async () => {

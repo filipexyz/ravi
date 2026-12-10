@@ -28,6 +28,9 @@ normative: false
 - CLI/session message `#command args` follows the same path as channel messages.
 - `ravi commands run <name> -- <args>` returns the composed prompt preview and does not dispatch to a session.
 - Unknown command passes through as ordinary chat without command expansion.
+- The step is the core's, shared: WhatsApp and Slack call `src/commands/inbound.ts` after the route and the sender are resolved, and neither carries a copy (`bun test src/commands/inbound.test.ts src/channels/whatsapp/semantics/inbound-dispatch.test.ts src/channels/slack/agent-command-invocation.test.ts`).
+- A message of a bot or an agent, a quoted line and a `#word` that does not start the message are never an invocation.
+- Slack's `/ravi <name> [text]` is the message `#<name> [text]` from the same person: same prompt, metadata and trace; a name that is not a command of the agent opens no turn and is said only to that person.
 - Invalid command name fails before provider handoff.
 - Disabled command fails before provider handoff.
 - Editing a command file changes subsequent invocations without daemon restart.
