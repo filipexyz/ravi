@@ -16,6 +16,22 @@
    rejection reasons; `reset-health` or `refresh` recover state without
    destroying anything.
 
+6. "When does this account come back?": `ravi runtime credentials usage <id> --json`
+   (needs `mutate:runtime.credentials:usage`; the operator has it). Read
+   `usage[].error.code` before any number:
+   - `unsupported`: this credential cannot be read live (Codex, for now; an
+     API key; or a Claude `setup-token` without the profile scope). The pool's
+     own `resetAt` (`status <id>`) is the only source.
+   - `provider_rate_limited`: the provider limits usage queries; wait
+     `retryAfterMs`. Repeating the command inside that time returns the cached
+     error without a call.
+   - `unknown_shape`: the provider changed its answer (a field missing, of
+     another type or out of range: the message names it); fix the reader, do
+     not read it as "nothing used".
+   - `timeout` / `provider_error`: retry later.
+   Otherwise `windows[].resetAt` is the reset time. `usageAllowed` is derived
+   from the windows (Claude's endpoint does not say).
+
 ## Validation
 
 ```bash
@@ -29,4 +45,6 @@ Live checks against the local CLI (read-only; use an isolated
 ravi runtime credentials status rc-nope --json         # expect exit 1 + id/label suggestions
 ravi runtime credentials list --fields id,label --json # expect compact items
 ravi runtime credentials select --provider claude --json  # expect selection preview
+# Account usage calls the provider: run it only against your own credentials.
+ravi runtime credentials usage --json                  # expect one entry per credential, errors named
 ```

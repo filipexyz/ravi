@@ -26,3 +26,53 @@
 
 - `bun test src/cli/commands/runtime-credentials.test.ts` validates empty/nonempty status listings and a selected credential with health; incomplete objects MUST fail.
 - Generated TypeScript, Dart and Swift status responses MUST expose credential/health and listing fields as named properties, never degrade the whole result to an untyped JSON alias. `sdk client check`, `sdk dart check`, `sdk swift check` MUST show no drift.
+
+## Account usage
+
+- `bun test src/runtime/credential-live-status.test.ts` MUST pass. It covers:
+  every Codex credential (login profile or API key) within the call's budget
+  answered `unsupported` with the Portuguese message and no call; Claude 200 bodies outside the
+  strict schema as `unknown_shape` with no windows and null permission (empty
+  object, renamed fields, non-numeric, negative, above 100, NaN or infinite
+  utilization, a window that is not an object, every key outside the window
+  allowlist including `toString` and new `seven_day_*` names, an undeclared key
+  in a window, an own `__proto__` key at the top, in a window or inside
+  `extra_usage`, null utilization with a reset, only windows not started,
+  array or null body); Claude reset times that are free-form, a day that does
+  not exist, hour 24, minute 60, no offset or a date only, and years 0–99 kept;
+  0 and 100 kept as readings; an oversized `Retry-After` as null with a valid
+  answer; a 403 whose body carries an own `__proto__` key not taken as the
+  inference-only answer; no provider key in any diagnostic; binding choice;
+  disabled credential not probed; cache key per secret source; command
+  deadline; the fetch's own timeout (`TimeoutError` or `AbortError`) as
+  `timeout`, also when it runs out while the body of a 200 or a 403 is read
+  (local server that sends headers and stalls the body); 5xx `provider_error` retryable and 4xx not; a provider rate limit
+  cached until retry-after with the one-hour cap (still cached just under one
+  hour, asked again just over); at most four reads in flight across nine
+  credentials; `Retry-After` negative, signed or decimal as null; the real
+  transport against a local server: 301, 302, 303, 307 and 308 answered as a
+  not-retryable `provider_error` and the redirect target never receives a
+  request (so never the token), and a 200 and a 429 read with the bearer and
+  beta headers sent; an answer nested to depth 32 read and one nested to
+  depth 33 refused, in the 200 (`unknown_shape`) and in the 403 (not taken as
+  inference-only); each of the eight known windows read with its own length.
+- `bun test src/cli/commands/runtime-credentials.test.ts` MUST show that a
+  `read:runtime.credentials:status` or `read:runtime.credentials:*` grant is
+  denied on `usage`, that `mutate:runtime.credentials:usage` is allowed, that
+  the legacy group grant `execute:group:runtime_credentials` (the spelling the
+  gateway checks) reaches `usage` exactly as it reaches `refresh`, that an
+  empty id is `INVALID_ARGUMENT` and never reads the pool, that the text output
+  prints `?` for a time a Date cannot hold and keeps listing the next
+  credentials, that
+  `status` returns only `{credential, health}` or the listing, and that
+  `usage` passes a 90 s probe budget, declares a 120 s gateway wait and
+  answers at most 500 credentials with `truncated`.
+- The reader tests MUST also cover: a provider-returned `unsupported` served
+  from cache on the second read; `Retry-After` missing, empty or an HTTP date
+  as null; redaction of bearer values, JWTs and long opaque tokens.
+- Each guard above has a mutant that turns a test red (each schema rule:
+  strictness of the body and of a window, percent range, ISO reset, the
+  null-utilization rule, the reserved-key guard; the Codex `unsupported`
+  branch; the empty-id guard; the disabled check; the cache key; the deadline;
+  declaring `usage` as `read/low`).
+
