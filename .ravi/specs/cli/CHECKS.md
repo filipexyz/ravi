@@ -174,8 +174,9 @@ and transport names follow [`SPEC.md`](./SPEC.md).
   (missing argument, unknown option or subcommand, a group without a
   subcommand, in `mcp`, `mcp calls` and `mcp skills`) exit 2 with the
   envelope.
-- Process cost in the audit event: the eight cases the SPEC names in
-  `src/cli/audit.test.ts`, the two in `src/cli/registry.test.ts`, the four in
+- Process cost in the audit event: the ten cases the SPEC names in
+  `src/cli/audit.test.ts`, the three in `src/cli/registry.test.ts`, the three
+  in `src/cli/remote-gateway.test.ts`, the four in
   `src/sdk/gateway/server.test.ts` and the one in
   `src/sdk/gateway/dispatcher.test.ts` pass, each file in its own `bun test`
   process.

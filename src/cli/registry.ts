@@ -488,9 +488,10 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
       config: input.config,
       contextKey,
       cwd: process.cwd(),
-      // Read here, right before the request goes: the gateway runs the method, so this process can only say what
-      // it spent up to the sending. What it spends waiting for and printing the answer is not in these numbers.
-      processCostHeaders: callerProcessCostHeaders(readCliProcessCost(cliProcessUptimeMs())),
+      // The gateway runs the method, so this process can only say what it spent up to the sending. The gateway
+      // client calls this once the body is serialized, as it hands the request to the transport. What the process
+      // spends waiting for and printing the answer is not in these numbers.
+      declareProcessCost: () => callerProcessCostHeaders(readCliProcessCost(cliProcessUptimeMs())),
       timeoutMs: input.timeoutMs,
     });
   } catch (caughtError) {

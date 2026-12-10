@@ -7,6 +7,7 @@ import {
   CALLER_PROCESS_COST_MAX_MS,
   callerProcessCostHeaders,
   type CliAuditEventOptions,
+  type CliProcessCost,
   cliProcessUptimeMs,
   emitCliAuditEvent,
   parseCallerDeclaredProcessCost,
@@ -464,6 +465,21 @@ describe("process cost in the CLI audit event", () => {
     }
   });
 
+  it("gives 1234, 76 and 8 ms for an uptime of 1.234 s, 76 000 µs of user and 8 000 µs of system CPU time", () => {
+    // The clocks of the process are stubbed with known native values: `process.uptime()` is in seconds and
+    // `process.cpuUsage()` in microseconds. A reader that kept a native unit, or took one counter for the other,
+    // gives other numbers.
+    const uptime = spyOn(process, "uptime").mockReturnValue(1.234);
+    const cpuUsage = spyOn(process, "cpuUsage").mockReturnValue({ user: 76_000, system: 8_000 });
+    try {
+      expect(cliProcessUptimeMs()).toBe(1234);
+      expect(readCliProcessCost(cliProcessUptimeMs())).toEqual({ startupMs: 1234, cpuUserMs: 76, cpuSystemMs: 8 });
+    } finally {
+      uptime.mockRestore();
+      cpuUsage.mockRestore();
+    }
+  });
+
   it("reads the uptime and the CPU time of this process as non-negative whole numbers of milliseconds", () => {
     const before = cliProcessUptimeMs();
     const read = readCliProcessCost(before);
@@ -551,7 +567,9 @@ describe("process cost a caller declares to the gateway", () => {
 
   it("puts a declared cost on a completed event under one name of its own, and changes no other field", () => {
     const without = buildCliAuditPayload(completed);
-    const declared = buildCliAuditPayload({ ...completed, callerDeclaredProcessCost: cost });
+    // The object handed over has a fourth property. Only the three numbers may reach the event.
+    const handed = { ...cost, cwd: "/a/path/of/the/caller" } as CliProcessCost;
+    const declared = buildCliAuditPayload({ ...completed, callerDeclaredProcessCost: handed });
 
     expect(declared.callerDeclaredProcessCost).toEqual(cost);
     expect(Object.keys(declared).filter((key) => !(key in without))).toEqual(["callerDeclaredProcessCost"]);

@@ -526,9 +526,24 @@ The statements below are the whole contract of the fields `startupMs`,
 `cpuUserMs`, `cpuSystemMs` and `callerDeclaredProcessCost` of the audit
 event, and of the three request headers `x-ravi-cli-startup-ms`,
 `x-ravi-cli-cpu-user-ms` and `x-ravi-cli-cpu-system-ms`. Each names its
-case: `R` is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts`, `D`
-is `src/sdk/gateway/dispatcher.test.ts` and `S` is
+case: `R` is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts`, `G`
+is `src/cli/remote-gateway.test.ts`, `D` is
+`src/sdk/gateway/dispatcher.test.ts` and `S` is
 `src/sdk/gateway/server.test.ts`.
+
+The two readers, which both kinds of process use:
+
+- With the uptime of the process stubbed at 1.234 s and its CPU counters at
+  76 000 µs of user and 8 000 µs of system time, the uptime reader gives 1234
+  and the cost reader, given that uptime, gives `startupMs` 1234, `cpuUserMs`
+  76 and `cpuSystemMs` 8 (A, "gives 1234, 76 and 8 ms for an uptime of
+  1.234 s, 76 000 µs of user and 8 000 µs of system CPU time").
+- In the test process, with no stub, the uptime reader gives a non-negative
+  whole number, and a second reading is not less than the first. The cost
+  reader gives three fields: `startupMs` is the number it was given, and
+  `cpuUserMs` and `cpuSystemMs` are non-negative whole numbers (A, "reads the
+  uptime and the CPU time of this process as non-negative whole numbers of
+  milliseconds").
 
 A process that ran the method itself:
 
@@ -571,11 +586,41 @@ A process that forwards the command to the gateway:
   and they are read before the request is sent, so the CPU time goes only up
   to the sending: the startup number is not less than the uptime the case
   reads before it hands over the command line and not more than the uptime
-  read when the request is sent, and each CPU number is not less than the
-  CPU time the case reads before it hands over the command line and not more
-  than the one read when the request is sent. The stubbed gateway of the
-  case keeps the processor busy for 30 ms after that reading, before it
-  answers (same case).
+  read when the request reaches `fetch`, and each CPU number is not less
+  than the CPU time the case reads before it hands over the command line and
+  not more than the one read when the request reaches `fetch`. The stubbed
+  gateway of the case keeps the processor busy for 30 ms after that reading,
+  before it answers (same case).
+- In that case, of the JSON serializations and the readings of the CPU clock
+  that the process makes before the request reaches `fetch`, the last two
+  are a serialization and then a reading of the CPU clock (same case).
+- A CLI process in the same conditions whose uptime reads 3 600.001 s, one
+  millisecond over the ceiling, forwards the command and gets 200, does not
+  call the command's method and publishes no event, and the one request it
+  sends has none of the three headers (R, "forwards a command with none of
+  the three headers when the uptime of the process is over one hour").
+- The gateway client is given a body whose serialization the case observes
+  and a cost reader that returns the three headers with `412`, `903` and
+  `127` and also `x-ravi-cli-extra`, `x-ravi-cwd`, `authorization` and
+  `content-type`. It serializes the body once, then calls the reader once,
+  then hands one request to `fetch`. That request has six headers: the three
+  with the reader's values, and `authorization`, `content-type` and
+  `x-ravi-cwd` with the client's own values, which are `Bearer` with the
+  caller's context key, `application/json` and the caller's working
+  directory. The names the client copies from a reader are the three names
+  of the header writer (G,
+  "reads the cost after it serialized the body and before it hands the
+  request to fetch, and sends only the three named headers").
+- Over a Unix socket, with a reader that returns the three headers,
+  `x-ravi-cli-extra` and `authorization`, the gateway client serializes the
+  body once, then calls the reader once, and then the listener on the socket
+  gets one request. That request has the three headers with the reader's
+  values, no `x-ravi-cli-extra`, and the `authorization` of the caller's
+  context key (G, "reads the cost after it serialized the body and before the gateway
+  gets the request over a unix socket").
+- Given no cost reader, the one request the gateway client hands to `fetch`
+  has three headers, `authorization`, `content-type` and `x-ravi-cwd` (G,
+  "sends none of the three headers when it was given no cost reader").
 - The header writer writes a cost of 412, 903 and 127 as the three headers
   with the values `412`, `903` and `127`. The header reader reads back the
   same three numbers from what the writer wrote for that cost, for three
@@ -594,11 +639,12 @@ A process that forwards the command to the gateway:
   `+5`, `007`, `5 5` and `5;rm` (A, "reads no declaration when one of the
   three headers is missing, malformed, over the ceiling or sent twice").
 - Given a `completed` event with a `durationMs` of 12 and a declared cost of
-  412, 903 and 127, the event builder adds one field,
-  `callerDeclaredProcessCost`, an object with `startupMs`, `cpuUserMs` and
-  `cpuSystemMs` of those values. It adds no other field, `durationMs` stays
-  12, and every field but `timestamp` and `cliInvocation` equals the one of
-  the same event built without the declared cost (A, "puts a declared cost
+  412, 903 and 127 in an object that also has a fourth property, `cwd`, the
+  event builder adds one field, `callerDeclaredProcessCost`, an object with
+  `startupMs`, `cpuUserMs` and `cpuSystemMs` of those values and no other
+  property. It adds no other field, `durationMs` stays 12, and every field
+  but `timestamp` and `cliInvocation` equals the one of the same event built
+  without the declared cost (A, "puts a declared cost
   on a completed event under one name of its own, and changes no other
   field").
 - It adds no `callerDeclaredProcessCost` when the event has status `started`
@@ -662,8 +708,13 @@ Not part of this contract, because no case observes it:
   key can write them.
 - Readers of the declared numbers. The cases observe only that the answer is
   the same with and without them.
-- What a forwarding CLI process spends after it sent the request: waiting
-  for the answer, reading it and printing it.
+- What a forwarding CLI process spends after it handed the request to the
+  transport: sending it, waiting for the answer, reading it and printing it.
+- A command the registry forwards over a Unix socket. The Unix socket case
+  observes the gateway client alone.
+- What the two readings themselves cost a process, with audit events
+  published or suppressed. No case measures it, and nothing here says it is
+  zero.
 - Requests the CLI sends to the gateway outside the forwarding of a
   `ravi <group> <command>` (the hook transport, the MCP bridge, `context`
   and `update`), and requests on the Console listener and on streaming

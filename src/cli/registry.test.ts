@@ -668,7 +668,8 @@ describe("process cost in the audit event of a command", () => {
     expect(measured.cpuSystemMs).toBeLessThanOrEqual(after.cpuSystemMs);
   });
 
-  it("declares its cost to the gateway in three headers, and publishes no event, for a command it forwards", async () => {
+  // Forwards `negative run` to a stubbed gateway that answers 200, and says what this process did around the sending.
+  async function forwardNegativeRun() {
     capturedNegated.length = 0;
     const previousGatewayUrl = process.env.RAVI_GATEWAY_URL;
     const previousContextKey = process.env.RAVI_CONTEXT_KEY;
@@ -678,7 +679,21 @@ describe("process cost in the audit event of a command", () => {
     const requests: Array<{ url: string; headers: Headers; atSend: CliProcessCost }> = [];
     process.env.RAVI_GATEWAY_URL = "https://gateway.example.test";
     process.env.RAVI_CONTEXT_KEY = "rctx_remote_only";
+    // The order of three things in this process: a JSON serialization (the body of the request is the last one
+    // before the sending), a reading of the CPU clock, and the request reaching `fetch`.
+    const order: string[] = [];
+    const realStringify = JSON.stringify;
+    const realCpuUsage = process.cpuUsage.bind(process);
+    const stringify = spyOn(JSON, "stringify").mockImplementation(((...args: Parameters<typeof JSON.stringify>) => {
+      order.push("serialized");
+      return realStringify(...args);
+    }) as typeof JSON.stringify);
+    const cpuUsage = spyOn(process, "cpuUsage").mockImplementation(((...args: Parameters<typeof process.cpuUsage>) => {
+      order.push("cpu read");
+      return realCpuUsage(...args);
+    }) as typeof process.cpuUsage);
     globalThis.fetch = (async (input, init) => {
+      order.push("handed to fetch");
       requests.push({
         url: String(input),
         headers: new Headers(init?.headers),
@@ -703,6 +718,8 @@ describe("process cost in the audit event of a command", () => {
         }),
       );
     } finally {
+      stringify.mockRestore();
+      cpuUsage.mockRestore();
       globalThis.fetch = originalFetch;
       console.log = originalLog;
       process.exit = originalExit;
@@ -711,10 +728,18 @@ describe("process cost in the audit event of a command", () => {
       if (previousContextKey === undefined) delete process.env.RAVI_CONTEXT_KEY;
       else process.env.RAVI_CONTEXT_KEY = previousContextKey;
     }
+    return { before, events, order, requests, methodCalls: [...capturedNegated] };
+  }
 
-    expect(capturedNegated).toEqual([]);
+  it("declares its cost to the gateway in three headers, and publishes no event, for a command it forwards", async () => {
+    const { before, events, order, requests, methodCalls } = await forwardNegativeRun();
+
+    expect(methodCalls).toEqual([]);
     expect(requests.map((request) => request.url)).toEqual(["https://gateway.example.test/api/v1/negative/run"]);
     expect(events).toEqual([]);
+    // The CPU clock is read after the last serialization and nothing of the two happens between it and the sending.
+    const handedAt = order.indexOf("handed to fetch");
+    expect(order.slice(Math.max(0, handedAt - 2), handedAt + 1)).toEqual(["serialized", "cpu read", "handed to fetch"]);
 
     const request = requests[0];
     if (!request) throw new Error("the command was not forwarded");
@@ -730,6 +755,26 @@ describe("process cost in the audit event of a command", () => {
     expect(declared.cpuUserMs).toBeLessThanOrEqual(request.atSend.cpuUserMs);
     expect(declared.cpuSystemMs).toBeGreaterThanOrEqual(before.cpuSystemMs);
     expect(declared.cpuSystemMs).toBeLessThanOrEqual(request.atSend.cpuSystemMs);
+  });
+
+  it("forwards a command with none of the three headers when the uptime of the process is over one hour", async () => {
+    // One millisecond over the ceiling of 3 600 000 ms.
+    const uptime = spyOn(process, "uptime").mockReturnValue(3600.001);
+    let forwarded: Awaited<ReturnType<typeof forwardNegativeRun>>;
+    try {
+      forwarded = await forwardNegativeRun();
+    } finally {
+      uptime.mockRestore();
+    }
+
+    expect(forwarded.methodCalls).toEqual([]);
+    expect(forwarded.events).toEqual([]);
+    expect(forwarded.requests.map((request) => request.url)).toEqual([
+      "https://gateway.example.test/api/v1/negative/run",
+    ]);
+    const request = forwarded.requests[0];
+    if (!request) throw new Error("the command was not forwarded");
+    for (const name of Object.values(CALLER_PROCESS_COST_HEADERS)) expect(request.headers.has(name)).toBe(false);
   });
 });
 
