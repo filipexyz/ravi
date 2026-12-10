@@ -104,11 +104,12 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
     NOT carry `allowed` or `contextId`, so a caller can never read a refusal
     as a NO or as a YES. No way in may answer from an earlier answer: a key
     revoked between two reads is refused on the second. Whether a key is live
-    is read from that key alone, never from its lineage: a child is refused
-    when the child itself was revoked or expired. `context revoke` revokes the
-    descendants too, unless `--no-cascade`, so they are refused on their next
-    read; a revoke that does not cascade (see "A child can outlive its
-    parent") leaves every child answering until its own expiry. When the
+    is decided when that key is presented, never inferred from the state of
+    its issuing parent. `context revoke` revokes the descendants too, unless
+    `--no-cascade`, so they are refused on their next read. A revoke that
+    does not cascade does not, by itself, revoke the ordinary children in the
+    issuer's lineage, and this contract promises nothing more about them:
+    "A child can outlive its parent" says what still ends a child. When the
     configured provider chain cannot answer, no way in returns `allowed:
     true`. Every gateway read that reaches the command, answered or refused
     by the command gate, is audited under the context that asked and its
@@ -139,21 +140,21 @@ a read by name: a child gets a read the parent holds by that same name.
 |---|---|---|
 | a capability the context does not hold (`check`) | 200 | none: `allowed: false` |
 | no `Authorization` header | 403 | `PERMISSION_DENIED` |
-| a header that is not `Bearer rctx_*`, an unknown key, a revoked key (by its own revoke, or by a cascading revoke of an ancestor) | 401 | `AUTH_REQUIRED` |
-| a live key whose parent was revoked without cascade | 200 | none: the child still answers |
+| a header that is not `Bearer rctx_*`, an unknown key, a revoked key (by its own revoke, by a cascading revoke of an ancestor, or as an actor projection of a revoked turn), a bridge key whose authorization is no longer in force | 401 | `AUTH_REQUIRED` |
+| an ordinary child key, itself neither revoked nor expired and holding the read, whose issuing parent was revoked without cascade | 200 | none: that revoke alone does not refuse the child |
 | an expired key | 401 | `CONTEXT_EXPIRED` |
 | a live key without the read it asks for | 403 | `PERMISSION_DENIED`, `error.capability` names the read |
 | a provider chain that cannot answer | 403 | `PERMISSION_DENIED` |
 
 The CLI process of a runtime exits non-zero on every refusal, with the same
-`error.code` in its JSON envelope. Revocation and expiry are read on every
-request: a caller MUST NOT keep an answer past the operation it asked for.
+`error.code` in its JSON envelope. Revocation, expiry and the authority a key
+depends on are read on every request: a caller MUST NOT keep an answer past
+the operation it asked for.
 
 ### A child can outlive its parent
 
-Revocation is recorded per key, and a read looks at the key it was given. A
-child is refused only when its own row is revoked or expired. Three revokes
-write the parent row alone and leave its children answering:
+Revocation is recorded per key, and a read looks at the key it was given.
+Three revokes do not cascade through the lineage of the revoked context:
 
 - the turn context of an agent is replaced when the turn rotates, and the
   previous one is revoked without cascade;
@@ -161,12 +162,27 @@ write the parent row alone and leave its children answering:
   gone, without cascade;
 - `ravi context revoke <id> --no-cascade`.
 
-After any of them a child key still gets 200 from both routes, and `whoami`
-still names the revoked parent in `lineage.parentContextId`. What bounds the
-child is its own expiry, capped at issue by the expiry its parent had then,
-when the parent had one. A caller that hands a child key to another process
-MUST NOT take the parent's revocation as the end of the child: to end it,
-revoke the child, or revoke an ancestor with cascade (the default of `ravi
+None of them, by itself, revokes an ordinary child: a key issued under the
+revoked context that is neither an actor projection nor a bridge key. While
+such a child is itself neither revoked nor expired and holds the read it asks
+for, it still gets 200 from both routes, and `whoami` still names the revoked
+parent in `lineage.parentContextId`.
+
+This is NOT a promise that every key issued under the parent stays live. Two
+kinds of key depend on something other than their own revocation and expiry:
+
+- an actor projection (a child that acts with the actor of a session's turn)
+  is revoked together with the turn context that supplies the actor, with or
+  without cascade, also when that turn is not its issuing parent;
+- a key issued under a bridge turn carries that turn's authorization and is
+  refused as soon as the authorization is no longer in force, which can be
+  before the key's own expiry.
+
+What bounds an ordinary child is its own expiry, capped at issue by the expiry
+its parent had then, when the parent had one. A caller that hands a child key
+to another process MUST NOT take the parent's revocation as the end of the
+child, and MUST NOT count on the child staying live after it either: to end
+it, revoke the child, or revoke an ancestor with cascade (the default of `ravi
 context revoke`), and issue the child with the shortest TTL the work needs.
 
 ## Local operator is not a boundary

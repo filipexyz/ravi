@@ -295,8 +295,9 @@ describe("context whoami and context check answer the same over every way in", (
     const { parent, child } = parentAndChild();
     expect((await overGateway("check", bearer(child), checkBody(HELD))).body.allowed).toBe(true);
 
-    // What turn rotation and launch reclamation do to a turn context, and `context revoke --no-cascade`: the parent
-    // row alone is revoked. A key is live or not by its own row, never by its lineage.
+    // What turn rotation and launch reclamation do to a turn context, and `context revoke --no-cascade`: no cascade
+    // through the lineage. This child is an ordinary one (no actor projection, no bridge turn), so that revoke alone
+    // does not end it. Projections and bridge keys are another matter: see the spec.
     const revoked = revokeRuntimeContext(parent.contextId, { cascade: false, reason: "turn_context_rotated" });
     expect(revoked.cascaded).toHaveLength(0);
 

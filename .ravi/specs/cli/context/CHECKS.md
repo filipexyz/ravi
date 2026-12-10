@@ -44,10 +44,15 @@
   `CONTEXT_EXPIRED`, 403 `PERMISSION_DENIED`) MUST NOT carry `allowed` or
   `contextId`; a capability not held MUST be 200 with `allowed: false`; a key
   revoked between two reads, by its own revoke or by a cascading revoke of an
-  ancestor, MUST be refused on the next read; a child whose parent was revoked
-  WITHOUT cascade (turn rotation, launch reclamation, `--no-cascade`) MUST
-  keep answering, because a key is live or not by its own row and the spec
-  must not promise the contrary; a provider chain that cannot answer MUST
+  ancestor, MUST be refused on the next read; an ordinary child (not an actor
+  projection, not a bridge key), itself neither revoked nor expired and
+  holding the read, whose issuing parent was revoked WITHOUT cascade (turn
+  rotation, launch reclamation, `--no-cascade`) MUST keep answering, because
+  that revoke alone does not revoke it; this is not checked, and not
+  promised, for every child: an actor projection is revoked with the turn
+  that supplies its actor (`src/runtime/context-registry.test.ts`), and a
+  bridge key is refused once its authorization is no longer in force; a
+  provider chain that cannot answer MUST
   never yield `allowed: true`; the audit event the dispatcher emits for a read
   that reaches the command MUST name the asking context and its parent (the
   test calls the dispatcher with the authentication the route resolved; a key
