@@ -13809,6 +13809,7 @@ export type DecisionsAnswerInput = {
   confirmRisk?: boolean;
   execute?: boolean;
   id: string;
+  revision?: string;
   scope?: string;
   sourceMessage?: string;
   sourceQuote?: string;

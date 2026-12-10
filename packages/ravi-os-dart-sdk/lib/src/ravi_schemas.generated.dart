@@ -73355,6 +73355,10 @@ class RaviSchemas {
       "description": "Decision id from ask/list",
       "type": "string"
     },
+    "revision": {
+      "description": "Required with --chosen: the revision whose options you read (decisions show); a question asked again since refuses the answer",
+      "type": "string"
+    },
     "scope": {
       "description": "Where the answer applies: thread (default), agent:<id>, project:<id> or org; wider than the thread needs --source-message or the local operator",
       "type": "string"
@@ -73813,7 +73817,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "choiceJson": {
-      "description": "Structured choice instead of --ask (thread decisions): {\"kind\":\"single\"|\"yes_no\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"<=75\",\"fullText\":\"...\",\"risk\":\"none\"|\"irreversible\"|\"unknown\"}],\"recommendation\":{\"text\":\"...\",\"optionId\":\"a\"|null}}; the question text is generated from it",
+      "description": "Structured choice instead of --ask (thread decisions); the question text is generated from it. kind single|yes_no (yes_no: 2 options), 2-6 options, label <= 75 and the start of fullText (<= 500), risk none|irreversible|unknown (absent = unknown), recommendation.optionId optional. Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "execute": {
@@ -120533,7 +120537,7 @@ class RaviSchemas {
       "type": "string"
     },
     "choiceJson": {
-      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice {\"kind\":\"single\"|\"yes_no\",\"question\":\"...\",\"options\":[{\"id\":\"a\",\"label\":\"<=75\",\"fullText\":\"...\",\"risk\":\"none\"|\"irreversible\"|\"unknown\"}],\"recommendation\":{\"text\":\"...\",\"optionId\":\"a\"|null}}",
+      "description": "With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {\"kind\":\"single\",\"question\":\"Faço o deploy hoje?\",\"options\":[{\"id\":\"hoje\",\"label\":\"Sim, hoje\",\"fullText\":\"Sim, hoje às 22h\",\"risk\":\"irreversible\"},{\"id\":\"esperar\",\"label\":\"Esperar\",\"risk\":\"none\"}],\"recommendation\":{\"text\":\"Esperar a revisão\",\"optionId\":\"esperar\"}}",
       "type": "string"
     },
     "message": {

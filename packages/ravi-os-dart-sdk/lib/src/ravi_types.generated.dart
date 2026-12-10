@@ -14590,12 +14590,13 @@ typedef DbPruneReturn = RaviJson;
 DbPruneReturn dbPruneReturnFromJson(Object? json) => RaviJson.from(json);
 
 class DecisionsAnswerOptions {
-  const DecisionsAnswerOptions({this.by, this.chosen, this.confirmRisk, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
+  const DecisionsAnswerOptions({this.by, this.chosen, this.confirmRisk, this.execute, this.revision, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 
   final String? by;
   final String? chosen;
   final bool? confirmRisk;
   final bool? execute;
+  final String? revision;
   final String? scope;
   final String? sourceMessage;
   final String? sourceQuote;
@@ -14614,6 +14615,9 @@ class DecisionsAnswerOptions {
     }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
+    }
+    if (revision != null) {
+      into["revision"] = RaviJson.from(revision);
     }
     if (scope != null) {
       into["scope"] = RaviJson.from(scope);

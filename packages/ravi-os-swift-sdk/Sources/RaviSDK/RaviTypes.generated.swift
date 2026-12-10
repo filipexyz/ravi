@@ -17155,17 +17155,19 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
   public var chosen: String?
   public var confirmRisk: Bool?
   public var execute: Bool?
+  public var revision: String?
   public var scope: String?
   public var sourceMessage: String?
   public var sourceQuote: String?
   public var supersedes: String?
   public var text: String?
 
-  public init(by: String? = nil, chosen: String? = nil, confirmRisk: Bool? = nil, execute: Bool? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
+  public init(by: String? = nil, chosen: String? = nil, confirmRisk: Bool? = nil, execute: Bool? = nil, revision: String? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
     self.by = by
     self.chosen = chosen
     self.confirmRisk = confirmRisk
     self.execute = execute
+    self.revision = revision
     self.scope = scope
     self.sourceMessage = sourceMessage
     self.sourceQuote = sourceQuote
@@ -17178,6 +17180,7 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
     case chosen = "chosen"
     case confirmRisk = "confirmRisk"
     case execute = "execute"
+    case revision = "revision"
     case scope = "scope"
     case sourceMessage = "sourceMessage"
     case sourceQuote = "sourceQuote"
@@ -17197,6 +17200,9 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
     }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.revision {
+      body["revision"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.scope {
       body["scope"] = try RaviJSON.fromEncodable(value)

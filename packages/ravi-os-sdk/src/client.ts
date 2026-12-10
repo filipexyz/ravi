@@ -5510,6 +5510,7 @@ export class RaviClient {
       chosen?: string;
       confirmRisk?: boolean;
       execute?: boolean;
+      revision?: string;
       scope?: string;
       sourceMessage?: string;
       sourceQuote?: string;
