@@ -158,7 +158,9 @@ CLI that run installed.
   says nothing was stopped and to remove that service first. An automatic
   rollback that finds the service as it begins removes and starts nothing and
   records `rollback-failed` (step `stop`), whose message says the update had
-  already removed the previous processes (daemon and runner), that the new
+  already removed the previous processes registered in PM2, naming only those
+  whose delete PM2 confirmed (the daemon, and the runner when one was
+  registered), that the new
   release's processes may be online, and to check `ravi daemon status` and
   `pm2 jlist` and escalate; it never says that Ravi is down nor that nothing
   was stopped. Known limit: these checks are best effort; the PM2 reads (up to
@@ -180,7 +182,8 @@ CLI that run installed.
   the service as its rollback begins"; "says what the update removed, and that
   the new release may be online, when the service stops its automatic
   rollback"; "tells its automatic rollback that the update already stopped the
-  processes".)
+  processes"; "names only the daemon when no runner was registered, as the
+  update removed only the daemon".)
 - The supervisor starts in the package directory of the release the CLI
   installed, which a global install replaces (on Linux it is then deleted, and
   every command spawned from it fails). Its entry (`runUpdateSupervisorEntry`)

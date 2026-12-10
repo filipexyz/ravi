@@ -200,10 +200,12 @@
   removing nothing, when `ravi update --rollback` finds the service as its
   rollback begins"); an automatic rollback stopped by the service, which
   removes nothing and says the update had removed the previous processes and
-  the new release's may be online, never that Ravi is down ("says what the
-  update removed, and that the new release may be online, when the service
-  stops its automatic rollback", "tells its automatic rollback that the update
-  already stopped the processes"); these checks are best effort: the PM2 reads
+  the new release's may be online, never that Ravi is down, naming only the
+  removals PM2 confirmed ("says what the update removed, and that the new
+  release may be online, when the service stops its automatic rollback",
+  "tells its automatic rollback that the update already stopped the
+  processes", "names only the daemon when no runner was registered, as the
+  update removed only the daemon"); these checks are best effort: the PM2 reads
   (up to about 2 min with retry) run after the last check;
   the supervisor's entry leaving the package directory before it runs, only
   for a supervisor request, the CLI entry running the supervisor only through

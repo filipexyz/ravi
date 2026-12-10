@@ -439,6 +439,17 @@ async function waitForChannelsAfterUpgrade(
   }
 }
 
+/** The predecessors an update removed, as its rollback's messages name them (Portuguese). */
+export function describeRemovedPredecessors(removed: readonly string[]): string {
+  const names = [
+    ...(removed.includes(PM2_PROCESS_NAME) ? ["daemon"] : []),
+    ...(removed.includes(CHANNELS_PM2_PROCESS_NAME) ? ["runner"] : []),
+  ];
+  return names.length > 0
+    ? `os processos anteriores do Ravi que estavam registrados no PM2 (${names.join(" e ")})`
+    : "os processos anteriores do Ravi que estavam registrados no PM2";
+}
+
 export async function rebindManagedRuntimeProcesses(
   previousProcesses: ManagedRuntimeProcessSnapshot[],
   target: ManagedRuntimeTarget,
@@ -584,12 +595,15 @@ export async function rebindManagedRuntimeProcesses(
     return result.success ? 0 : 1;
   };
   const save = () => execute(["save", "--force"]);
-  const remove = async (name: string): Promise<number> => {
+  const remove = async (name: string, removed?: string[]): Promise<number> => {
     for (const process of getProcesses().filter((entry) => entry.name === name)) {
       if ((await execute(["delete", String(process.pm_id)])) !== 0) return 1;
+      if (removed && !removed.includes(name)) removed.push(name);
     }
     return 0;
   };
+  // The predecessors this update removed, each one only after PM2 confirmed its delete: what a later rollback says.
+  const removedPredecessors: string[] = [];
   const asManaged = (process: Pm2Process): ManagedDaemonProcess => ({
     name: process.name,
     pmId: process.pm_id,
@@ -639,8 +653,8 @@ export async function rebindManagedRuntimeProcesses(
   const channelsViaDaemon = readiness === "adopt-on-start" && channels?.status === "online";
   if (channelsViaDaemon) recordChannelsStoppedForUpgrade(stateDir, "update");
   if (!coordinated) {
-    if ((await remove(CHANNELS_PM2_PROCESS_NAME)) !== 0) return false;
-    if ((await remove(PM2_PROCESS_NAME)) !== 0) return false;
+    if ((await remove(CHANNELS_PM2_PROCESS_NAME, removedPredecessors)) !== 0) return false;
+    if ((await remove(PM2_PROCESS_NAME, removedPredecessors)) !== 0) return false;
   }
 
   const warnings: string[] = [...(dependencies.carriedWarnings ?? [])];
@@ -778,8 +792,8 @@ export async function rebindManagedRuntimeProcesses(
     let outcome: UpdateRollbackOutcome;
     try {
       outcome = await (dependencies.rollBack ?? rollBackUpdate)({
-        // The update stopped both processes before this rollback: its messages say so.
-        updateStopped: "os processos anteriores do Ravi (daemon e runner)",
+        // Its messages name only what this update removed: a runner PM2 never listed is not said to be removed.
+        updateStopped: describeRemovedPredecessors(removedPredecessors),
         stateDir,
         plan: rollbackPlan,
         manifest,

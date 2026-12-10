@@ -814,12 +814,12 @@ describe("update rollback", () => {
     const outcome = await rollBackUpdate({
       ...deps,
       legacyServices: () => ["/etc/systemd/system/ravi.service"],
-      updateStopped: "os processos anteriores do Ravi (daemon e runner)",
+      updateStopped: "os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
     });
     expect(outcome).toMatchObject({ ok: false, step: "stop" });
     if (outcome.ok) throw new Error("unreachable");
     expect(outcome.message).toContain(
-      "O update já tinha removido os processos anteriores do Ravi (daemon e runner) antes desta checagem",
+      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner) antes desta checagem",
     );
     expect(outcome.message).toContain("os processos da nova versão podem estar online");
     expect(outcome.message).not.toContain("está parado");
@@ -861,6 +861,8 @@ describe("update supervisor with a rollback plan", () => {
     channelsStopped?: boolean;
     /** What PM2 recorded for the running daemon (`pm2_env.version`). */
     daemonVersion?: string;
+    /** No runner registered in PM2: only the daemon. */
+    withoutRunner?: boolean;
   }) {
     const stateDir = tempDir("ravi-rollback-state-");
     // Convergence reads boot receipts from the process state directory.
@@ -880,12 +882,16 @@ describe("update supervisor with a rollback plan", () => {
         startedAt: epoch,
         ...(input.daemonVersion ? { version: input.daemonVersion } : {}),
       }),
-      pm2Process(
-        "ravi-channels",
-        bundle,
-        install.root,
-        input.channelsStopped ? { pm_id: 2, pid: 0, status: "stopped" } : { pm_id: 2, pid: 20, startedAt: epoch },
-      ),
+      ...(input.withoutRunner
+        ? []
+        : [
+            pm2Process(
+              "ravi-channels",
+              bundle,
+              install.root,
+              input.channelsStopped ? { pm_id: 2, pid: 0, status: "stopped" } : { pm_id: 2, pid: 20, startedAt: epoch },
+            ),
+          ]),
     ];
     const events: string[] = [];
     let time = 0;
@@ -917,9 +923,13 @@ describe("update supervisor with a rollback plan", () => {
       rebindManagedRuntimeProcesses(
         [
           { name: "ravi", status: "online", pid: 10, createdAt: 1 },
-          input.channelsStopped
-            ? { name: "ravi-channels", status: "stopped", pid: 0, createdAt: 1 }
-            : { name: "ravi-channels", status: "online", pid: 20, createdAt: 1 },
+          ...(input.withoutRunner
+            ? []
+            : [
+                input.channelsStopped
+                  ? { name: "ravi-channels", status: "stopped" as const, pid: 0, createdAt: 1 }
+                  : { name: "ravi-channels", status: "online" as const, pid: 20, createdAt: 1 },
+              ]),
         ],
         install.target,
         {
@@ -1098,7 +1108,28 @@ describe("update supervisor with a rollback plan", () => {
         },
       }),
     ).toBe(false);
-    expect(told).toBe("os processos anteriores do Ravi (daemon e runner)");
+    expect(told).toBe("os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)");
+  });
+
+  it("names only the daemon when no runner was registered, as the update removed only the daemon", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true, withoutRunner: true });
+    let told: string | null | undefined;
+    expect(
+      await fixture.rebind({
+        rollBack: async (dependencies) => {
+          told = dependencies.updateStopped;
+          return {
+            ok: true,
+            target: dependencies.plan.packageRoot as never,
+            restoredAt: "2026-11-19T20:01:00.000Z",
+            candidateDir: join(fixture.stateDir, "candidate"),
+          };
+        },
+      }),
+    ).toBe(false);
+    // The predecessor daemon, then the target that did not converge; never a runner.
+    expect(fixture.events).toEqual(["delete:ravi", "start:ravi", "delete:ravi"]);
+    expect(told).toBe("os processos anteriores do Ravi que estavam registrados no PM2 (daemon)");
   });
 
   it("records a converged update and keeps its snapshot", async () => {
