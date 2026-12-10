@@ -13,6 +13,7 @@ import {
   pm2RegistrationLauncherMissing,
   daemonRegistrationNeedsRecreate,
   describePm2ReadFailure,
+  pm2JlistOptions,
   removeStaleDaemonRegistration,
   DAEMON_PM2_INTERPRETER,
   runPm2,
@@ -94,6 +95,27 @@ describe("strict PM2 read", () => {
     expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
   });
 
+  it("waits a second before the second try, and a display read tries once and shows no processes", () => {
+    // Every call fails and is counted.
+    const pm2 = '#!/bin/sh\necho x >> "$PM2_HOME/calls"\necho "connect ECONNREFUSED" >&2\nexit 1\n';
+    const probe = (strict: boolean) => `import { readFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      const started = Date.now();
+      let processes = null, error = null;
+      try { processes = getPm2Processes(${strict ? "{ strict: true }" : ""}); } catch (cause) { error = cause.message; }
+      const calls = readFileSync(join(process.env.PM2_HOME, "calls"), "utf8").trim().split("\\n").length;
+      console.log(JSON.stringify({ processes, error, calls, ms: Date.now() - started }));`;
+    const strict = runWithPm2Jlist("", probe(true), pm2);
+    expect(strict.status, strict.stderr).toBe(0);
+    const strictRead = JSON.parse(strict.stdout);
+    expect(strictRead).toMatchObject({ processes: null, calls: 2 });
+    expect(strictRead.ms).toBeGreaterThanOrEqual(900);
+    const display = runWithPm2Jlist("", probe(false), pm2);
+    expect(display.status, display.stderr).toBe(0);
+    expect(JSON.parse(display.stdout)).toMatchObject({ processes: [], error: null, calls: 1 });
+  });
+
   it("says why the read failed", () => {
     const pm2 = '#!/bin/sh\necho "[PM2][ERROR] Daemon not responding" >&2\nexit 3\n';
     const result = runWithPm2Jlist("", read(), pm2);
@@ -157,6 +179,25 @@ describe("describePm2ReadFailure", () => {
   it("names a timeout and an output over the limit", () => {
     expect(describePm2ReadFailure({ code: "ETIMEDOUT" }, 30_000)).toBe("pm2 jlist did not answer within 30 s");
     expect(describePm2ReadFailure({ code: "ENOBUFS" }, 30_000)).toBe("pm2 jlist printed more than the output limit");
+  });
+
+  it("names PM2's last error line, not a warning before it", () => {
+    const stderr =
+      "[PM2][WARN] Current process list is not synchronized\n[PM2][ERROR] first error\n[PM2][ERROR] connect EACCES\n";
+    expect(describePm2ReadFailure({ status: 1, stderr }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: [PM2][ERROR] connect EACCES",
+    );
+    expect(describePm2ReadFailure({ status: 1, stderr: "only line\n" }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: only line",
+    );
+  });
+});
+
+describe("pm2JlistOptions", () => {
+  it("gives a strict read 30 s and a display read 10 s, both 64 MiB of output, from the stable directory", () => {
+    expect(pm2JlistOptions(true)).toMatchObject({ timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
   });
 });
 

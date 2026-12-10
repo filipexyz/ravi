@@ -171,7 +171,11 @@ CLI that run installed.
     window;
   - install the target again and update from the waypoint to the target, as
     any update (its own snapshot, which it MUST take before it starts the
-    target, and keeps), except where that pass rolls back to: never to the
+    target, and keeps). That pass MUST begin only from the waypoint's own
+    processes: when the daemon's boot record no longer names the waypoint (PM2
+    started it again from the target just installed, say) or names no release
+    it can verify, it MUST stop nothing and record `failed` with what PM2
+    lists. It differs from any update in where it rolls back to: never to the
     waypoint, but to the release that wrote the state before the update, with
     the snapshot taken before the waypoint and the processes from before the
     update (the runner online only if it was), once the waypoint's processes it
@@ -297,16 +301,32 @@ CLI that run installed.
 - A rollback MUST NOT delete what the target wrote: its files stay in
   `candidate/` until the next update. One snapshot MUST NOT be restored twice
   (`restore.json`).
+- The stop before the target MUST NOT be assumed to be all or nothing. A
+  removal that PM2 refuses or that throws says why (PM2's answer, its own tags
+  taken off, redacted); an entry no longer listed after a failed delete is
+  gone, as wanted. When a removal fails, the supervisor MUST read back what it
+  stopped (an unreadable PM2 counts as an unknown part, never as nothing): with
+  nothing stopped it records `failed`, the running release keeps serving and
+  no snapshot is taken; with anything stopped, an update that can roll back
+  MUST roll back (to the release on its untouched state, or after a waypoint
+  to the release and snapshot from before the update) and the result MUST NOT
+  say that nothing changed; an update that cannot roll back records `failed`
+  naming what stopped and the commands to look. The CLI MUST fail with a
+  `failed` result's message and commands (`UPDATE_FAILED`), not a generic one.
 - The supervisor starts in the package directory of the release the CLI
   installed, which the waypoint's and the rollback's installs replace (on Linux
   it is then deleted, and every command spawned from it fails). Its entry
   (`runUpdateSupervisorEntry`) MUST leave it for the home directory, or `/`
-  without one, before the supervisor reads PM2, and every PM2 read runs from
-  that directory too. Its strict PM2 read (`getPm2Processes({ strict: true })`)
+  without one, before the supervisor reads PM2, and every PM2 read and every
+  install (the waypoint's, the rollback's) runs from that directory too, read
+  when it runs. Its strict PM2 read (`getPm2Processes({ strict: true })`)
   waits up to 30 s with a 64 MiB output limit, MUST be tried once more after
   1 s, and MUST fail closed naming the reason: no answer in time, more than the
   output limit, or PM2's exit status with its last error line. A display read
-  keeps 10 s and no retry, and shows no processes when PM2 cannot be read.
+  (not strict) tries once, with the same directory and output limit and a 10 s
+  timeout, and shows no processes when PM2 cannot be read. A name PM2
+  answers "not found" in a rollback is gone only on PM2's exact answer for that
+  name with no other error line beside it.
 - The supervisor MUST record `<state>/updates/supervisor-result.json`
   (`converged`, `rolled-back`, `rollback-failed` or `failed`) with the snapshot
   time, the restore time and where the target's files are. A failed rollback
@@ -322,6 +342,13 @@ CLI that run installed.
 
 ## Operator rollback (`ravi update --rollback`)
 
+- After an update that took a waypoint and converged, the last update is the
+  second pass (from the waypoint to the target), and its snapshot is the newest:
+  `ravi update --rollback` brings the waypoint 3.261113.3 back on the state it
+  prepared, a valid release, not the release from before the waypoint. Going
+  back that far is a restore by hand of the snapshot taken before the waypoint
+  (kept until the next update; its directory is in the `converged` result).
+  Only a failure inside that update rolls back past the waypoint.
 - `ravi update --rollback` MUST go back to the release before the last update,
   with its state as of that update's snapshot, through the update's own
   rollback: stop both processes, restore under the store locks, reinstall

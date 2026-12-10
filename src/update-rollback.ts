@@ -34,7 +34,13 @@ import {
   type ManagedRuntimeProcessSnapshot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
-import { CHANNELS_PM2_PROCESS_NAME, clearedPm2ContextEnv, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
+import {
+  CHANNELS_PM2_PROCESS_NAME,
+  clearedPm2ContextEnv,
+  PM2_PROCESS_NAME,
+  type Pm2Process,
+  stableWorkingDirectory,
+} from "./pm2.js";
 import { readRuntimeBootReceipt } from "./runtime-process-identity.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { compareRaviVersions } from "./update-preflight.js";
@@ -924,6 +930,21 @@ type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean };
  * `snapshot`: the snapshot cannot be put back, and the rollback stopped nothing. `unknown`: the rollback itself
  * threw, outside any step it tracks.
  */
+/**
+ * Whether a failed `pm2 delete <name>` said only that PM2 lists no process or namespace of that name (PM2's
+ * `Process or Namespace <name> not found`). Any other error line beside it, or another name, is a failure.
+ */
+export function pm2AnsweredNotFound(output: string, name: string): boolean {
+  const lines = output
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const notFound = `[PM2][ERROR] Process or Namespace ${name} not found`;
+  if (!lines.includes(notFound)) return false;
+  return lines.every((line) => line === notFound || !/error|denied|EACCES|EPERM|ENOENT|ECONN|fail/i.test(line));
+}
+
 export type UpdateRollbackStep = "snapshot" | "stop" | "restore" | "reinstall" | "start" | "verify" | "unknown";
 
 export type UpdateRollbackOutcome =
@@ -940,6 +961,8 @@ export type UpdateRollbackOutcome =
 
 export type UpdateRollbackDependencies = {
   stateDir: string;
+  /** Where the reinstall runs: a directory no install replaces (tests). */
+  workingDirectory?: () => string;
   plan: UpdateRollbackPlan;
   /**
    * The snapshot to put back. Null when the update stopped both processes but took no snapshot: the state is the
@@ -1195,8 +1218,9 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
     } else {
       for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
         const result = await deps.run("pm2", ["delete", name], { env, stream: false });
-        // PM2 answers a name it does not list with "not found": that process is already gone.
-        if (!result.success && !/not found/i.test(result.output)) {
+        // PM2 answers a name it does not list with "not found": that process is already gone. Only that exact answer,
+        // for that name and with no other error beside it, counts.
+        if (!result.success && !pm2AnsweredNotFound(result.output, name)) {
           return failed(
             "stop",
             unrestored(`PM2 could not be read, and could not remove ${name}: ${result.output.trim()}.`),
@@ -1232,7 +1256,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
         ? ["install", "-g", "--force", `ravi.bot@${plan.previousRelease}`]
         : ["install", "-g", `ravi.bot@${plan.previousRelease}`],
       // Not the supervisor's cwd: that is the package directory this install replaces.
-      { cwd: homedir(), env, stream: false },
+      { cwd: (deps.workingDirectory ?? stableWorkingDirectory)(), env, stream: false },
     );
     const target = (deps.resolveTarget ?? resolveManagedRuntimeTargetFromPackageRoot)(plan.packageRoot);
     if (!reinstall.success || !target || target.version !== plan.previousRelease) {

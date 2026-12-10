@@ -15,6 +15,7 @@ import {
   type ManagedRuntimeTarget,
 } from "../../managed-runtime.js";
 import {
+  type ManagedRuntimeSupervisorOutcome,
   managedRuntimeSnapshot,
   runManagedRuntimeRebindSupervisor,
   UPDATE_IN_PROGRESS,
@@ -678,17 +679,8 @@ async function reconcileManagedRuntime(
   });
   // The supervisor refused before stopping anything: its reason is the result.
   if (supervisor.refusal) fail(supervisor.refusal.message, supervisorRefusalCode(supervisor.refusal.code));
-  // The target did not converge and the supervisor rolled back (or tried): that is the result.
-  const result = supervisor.converged ? null : supervisor.result;
-  if (result?.outcome === "rolled-back") fail(result.message, "UPDATE_ROLLED_BACK");
-  if (result?.outcome === "rollback-failed") {
-    fail(
-      `${result.message}` +
-        (supervisor.logPath ? ` Supervisor log: ${supervisor.logPath}.` : "") +
-        nextSteps(result.commands, updateSupervisorResultPath(getRaviStateDir())),
-      "UPDATE_ROLLBACK_FAILED",
-    );
-  }
+  const failure = supervisorOutcomeFailure(supervisor, getRaviStateDir());
+  if (failure) fail(failure.message, failure.code);
   // A successfully exited bundle may not implement this supervisor protocol.
   // Independently verify the live successors before claiming convergence.
   const currentProcesses = readManagedProcesses();
@@ -709,6 +701,28 @@ async function reconcileManagedRuntime(
   return {
     restarted: managedRuntimeSnapshot(previousProcesses).some((process) => process.status === "online"),
     runtime: { managed: true, rebound: true, bundlePath: target.bundlePath, cwd: target.cwd, version: target.version },
+  };
+}
+
+/**
+ * The error a supervisor that did not converge left for the CLI, from its recorded result: rolled back, a rollback
+ * that failed, or an update it ended itself (`failed`: a stop that failed, a waypoint that left the state prepared),
+ * whose message names what runs and what to do, PM2's own answer included. Null without a result.
+ */
+export function supervisorOutcomeFailure(
+  supervisor: Pick<ManagedRuntimeSupervisorOutcome, "converged" | "result" | "logPath">,
+  stateDir: string,
+): { message: string; code: string } | null {
+  const result = supervisor.converged ? null : supervisor.result;
+  if (!result) return null;
+  if (result.outcome === "rolled-back") return { message: result.message, code: "UPDATE_ROLLED_BACK" };
+  if (result.outcome !== "rollback-failed" && result.outcome !== "failed") return null;
+  return {
+    message:
+      `${result.message}` +
+      (supervisor.logPath ? ` Supervisor log: ${supervisor.logPath}.` : "") +
+      nextSteps(result.commands, updateSupervisorResultPath(stateDir)),
+    code: result.outcome === "failed" ? "UPDATE_FAILED" : "UPDATE_ROLLBACK_FAILED",
   };
 }
 

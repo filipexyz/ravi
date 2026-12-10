@@ -40,8 +40,9 @@
   before the existing runner is deleted. PM2 name/namespace collisions MUST
   also fail before rebind mutations and preserve unrelated process PIDs.
   `src/pm2.test.ts` MUST also prove the strict read: a failed read tried once
-  more, the reason in its error (exit status and PM2's last line, no answer in
-  time, more than the output limit), a read from a working directory that was
+  more, the reason in its error (exit status and PM2's last error line, not a
+  warning before it; no answer in time; more than the output limit), the limits
+  it runs with (30 s strict, 10 s display, 64 MiB), a read from a working directory that was
   removed, a list over 1 MiB, and the directory it reads from (the home
   directory, or `/` when there is none or it is missing).
 - `daemon start --json` MUST launch with the same Bun executable and cleared
@@ -142,9 +143,21 @@
     a stopped process is alive, with exact commands that move the live WAL and
     shared memory aside before a snapshot file comes back; with a snapshot and
     PM2 unreadable at the stop, both removed by name (runner first), a name
-    PM2 answers "not found" taken as gone, any other failed removal ending at
+    PM2 answers "not found" taken as gone (only its exact answer for that name,
+    no other error line, no other name), any other failed removal ending at
     `stop` with nothing restored or started, and without a snapshot nothing
     removed by name;
+  - a stop that fails: the first removal refused (`failed`, nothing stopped,
+    PM2's answer in the message, no snapshot), the daemon's removal refused,
+    thrown or unreadable once the runner is gone (rolled back on the untouched
+    state, the message naming what stopped, never "nothing changed"), an entry
+    gone between the read and the delete taken as removed, the same failure on
+    the second pass rolled back to the release and snapshot from before the
+    update, and one with no rollback plan recorded as `failed` with what
+    stopped; a second pass whose daemon's boot record no longer names the
+    waypoint (another release, or none) stopping nothing and recording
+    `failed`; the CLI's error for each recorded outcome (`supervisorOutcomeFailure`);
+    the installs run from `/` when the home directory is gone;
   - the supervisor's entry leaving the package directory before the
     supervisor runs, only for a supervisor (not for the empty value its
     children get), and the CLI entry running the supervisor only through it;

@@ -12,7 +12,6 @@
  */
 
 import { unlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ManagedDaemonProcess } from "./cli/daemon-restart-supervision.js";
@@ -22,7 +21,7 @@ import {
   resolveManagedRuntimeTargetFromPackageRoot,
   type ManagedRuntimeTarget,
 } from "./managed-runtime.js";
-import { CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
+import { CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME, type Pm2Process, stableWorkingDirectory } from "./pm2.js";
 import { readLastRuntimeBootReceipt } from "./runtime-process-identity.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { compareRaviVersions, readPreparedStateRelease } from "./update-preflight.js";
@@ -38,6 +37,8 @@ type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean };
 
 export type WaypointHopDependencies = {
   stateDir: string;
+  /** Where the installs run: a directory no install replaces (tests). */
+  workingDirectory?: () => string;
   /** The release the state goes through (FENCE_ADOPTION_WAYPOINT_RELEASE, 3.261113.3). */
   waypoint: string;
   /** The release the update installs after the waypoint. */
@@ -142,7 +143,7 @@ async function hopSteps(
       deps.method === "bun"
         ? ["install", "-g", "--force", `ravi.bot@${release}`]
         : ["install", "-g", `ravi.bot@${release}`],
-      { cwd: homedir(), env, stream: false },
+      { cwd: (deps.workingDirectory ?? stableWorkingDirectory)(), env, stream: false },
     );
     const installed = resolveTarget(deps.packageRoot);
     if (result.success && installed?.version === release) return { installed, detail: "" };

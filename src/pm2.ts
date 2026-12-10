@@ -435,21 +435,31 @@ export function describePm2ReadFailure(cause: unknown, timeoutMs: number): strin
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-  const detail = (stderr.find((line) => /error|ENOENT|EACCES|failed/i.test(line)) ?? stderr[0] ?? "").slice(0, 200);
+  // The last error line is PM2's own conclusion; earlier ones are often warnings it went past.
+  const detail = (
+    [...stderr].reverse().find((line) => /error|ENOENT|EACCES|failed/i.test(line)) ??
+    stderr[stderr.length - 1] ??
+    ""
+  ).slice(0, 200);
   if (typeof error.status === "number")
     return `pm2 jlist exited with status ${error.status}${detail ? `: ${detail}` : ""}`;
   if (typeof error.signal === "string" && error.signal) return `pm2 jlist was stopped by ${error.signal}`;
   return typeof error.message === "string" && error.message ? error.message.slice(0, 200) : String(cause);
 }
 
-function readPm2Jlist(timeoutMs: number): Pm2Process[] {
-  const raw = execSync("pm2 jlist", {
-    encoding: "utf-8",
-    stdio: ["pipe", "pipe", "pipe"],
-    timeout: timeoutMs,
+/** How `pm2 jlist` is run: a strict read waits longer; both read from a directory no update replaces. */
+export function pm2JlistOptions(strict: boolean) {
+  return {
+    encoding: "utf-8" as const,
+    stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
+    timeout: strict ? STRICT_PM2_READ_TIMEOUT_MS : PM2_READ_TIMEOUT_MS,
     maxBuffer: PM2_READ_MAX_BUFFER,
     cwd: stableWorkingDirectory(),
-  }).trim();
+  };
+}
+
+function readPm2Jlist(strict: boolean): Pm2Process[] {
+  const raw = execSync("pm2 jlist", pm2JlistOptions(strict)).trim();
   if (!raw) throw new Error("pm2 jlist printed nothing");
   return parsePm2Processes(raw);
 }
@@ -457,20 +467,20 @@ function readPm2Jlist(timeoutMs: number): Pm2Process[] {
 function parsePm2List(strict = false): Pm2Process[] {
   if (!strict) {
     try {
-      return readPm2Jlist(PM2_READ_TIMEOUT_MS);
+      return readPm2Jlist(false);
     } catch {
       // no-cause: A display read shows no processes when PM2 cannot be read; strict reads report the reason.
       return [];
     }
   }
   try {
-    return readPm2Jlist(STRICT_PM2_READ_TIMEOUT_MS);
+    return readPm2Jlist(true);
   } catch {
     // no-cause: One failure is retried; the second one is reported with its own cause.
     sleepSync(STRICT_PM2_READ_RETRY_DELAY_MS);
   }
   try {
-    return readPm2Jlist(STRICT_PM2_READ_TIMEOUT_MS);
+    return readPm2Jlist(true);
   } catch (cause) {
     throw new Error(
       `Unable to read the managed PM2 processes (${describePm2ReadFailure(cause, STRICT_PM2_READ_TIMEOUT_MS)}); ` +
