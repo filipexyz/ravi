@@ -30,7 +30,7 @@ A person copies the session they are in into a new chat with a name they choose:
 
 ## Commands
 
-- `ravi sessions clone <name> [--session <origin>] [-n <count>] [--invite <ids>] [--execute] [--json]`: dry-run by default (exit 3 with the plan); `--execute` creates the chat, the session and delivers the seed.
+- `ravi sessions clone <name> [--session <origin>] [-n <count>] [--invite <ids>] [--execute] [--json]`: dry-run by default (exit 3 with the plan); `--execute` creates the chat and the session, then attempts to publish the seed; `clone.seedDelivered` is true only when the publisher confirmed it.
 - `/ravi clone <name>` (chat command): runs the same runner with `--execute`, inviting the person who typed it.
 
 ## Rules

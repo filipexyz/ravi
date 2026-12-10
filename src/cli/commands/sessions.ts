@@ -7362,7 +7362,7 @@ export class SessionCommands {
   @Command({
     name: "clone",
     description:
-      "Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute",
+      "Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute",
   })
   @CommandAccess({
     kind: "mutate",

@@ -71,31 +71,33 @@ describe("/ravi clone in Slack", () => {
     );
   });
 
-  it("/ravi clone carries an unconfirmed seed from the runner's plan to the reply", () => {
-    const outcome = cloneOutcomeFromPlan({
-      status: "cloned",
-      name: "ravi-music",
-      origin: { sessionKey: "agent:main:main", sessionName: "main", channel: "slack" },
-      agentId: "main",
-      seed: { messages: 20, redacted: false, truncated: false },
-      clone: {
-        chatId: "C0CS87TG708",
-        sessionKey: "agent:main:slack:group:C0CS87TG708",
+  it("/ravi clone carries seedDelivered from the runner's plan to the reply, for both values", () => {
+    for (const seedDelivered of [true, false]) {
+      const outcome = cloneOutcomeFromPlan({
+        status: "cloned",
+        name: "ravi-music",
+        origin: { sessionKey: "agent:main:main", sessionName: "main", channel: "slack" },
+        agentId: "main",
+        seed: { messages: 20, redacted: false, truncated: false },
+        clone: {
+          chatId: "C0CS87TG708",
+          sessionKey: "agent:main:slack:group:C0CS87TG708",
+          sessionName: "ravi-music",
+          invited: 1,
+          inviteFailed: false,
+          seedDelivered,
+        },
+      });
+      expect(outcome).toEqual({
+        kind: "cloned",
         sessionName: "ravi-music",
-        invited: 1,
+        chatId: "C0CS87TG708",
+        messages: 20,
+        redacted: false,
         inviteFailed: false,
-        seedDelivered: false,
-      },
-    });
-    expect(outcome).toEqual({
-      kind: "cloned",
-      sessionName: "ravi-music",
-      chatId: "C0CS87TG708",
-      messages: 20,
-      redacted: false,
-      inviteFailed: false,
-      seedDelivered: false,
-    });
+        seedDelivered,
+      });
+    }
   });
 
   it("words the refusals a person can fix", () => {
