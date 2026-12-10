@@ -744,6 +744,12 @@ function checkVerifiedOwnerAnswer(
   return { source: null, scope, replaced: null, role: "owner_card" };
 }
 
+/**
+ * Test seam: runs between the answer's first read and the transaction that records it, where another process may
+ * ask the question again. Null outside tests; it grants nothing and sees only the decision id.
+ */
+export const answerRaceProbe: { beforeWrite: ((decisionId: string) => void) | null } = { beforeWrite: null };
+
 export async function answerDecision(
   id: string,
   text: string,
@@ -764,6 +770,7 @@ export async function answerDecision(
   const label = answerLabel(by);
   let closedWaits: Handoff[] = [];
   const now = Date.now();
+  answerRaceProbe.beforeWrite?.(id);
   const result = decisionWrite((db) => {
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);

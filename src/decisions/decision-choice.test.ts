@@ -19,7 +19,7 @@ import {
   type DecisionChoice,
 } from "./question.js";
 import { REAL_DECISION_ASKS_ANONYMIZED } from "./question-real-asks.fixture.js";
-import { askDecision, answerDecision, resolveDecisionOrigin } from "./service.js";
+import { answerRaceProbe, askDecision, answerDecision, resolveDecisionOrigin } from "./service.js";
 import { getDecision } from "./store.js";
 import type { DecisionOrigin } from "./types.js";
 
@@ -483,6 +483,42 @@ describe("answering by option", () => {
       ),
     ).rejects.toMatchObject({ code: "DECISION_STALE_CARD" });
     expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
+  it("a re-ask between the answer's read and its transaction refuses it: the decision stays open, nothing delivered", async () => {
+    const { askDecisionRecord } = await import("./store.js");
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, CHOICE);
+    const changed: DecisionChoice = {
+      ...CHOICE,
+      options: CHOICE.options.map((option) =>
+        option.id === "hoje" ? { ...option, fullText: `${option.label}: e apagar o cache` } : option,
+      ),
+    };
+    // Another process asks again, same option ids, another effect, after this answer read revision 1.
+    answerRaceProbe.beforeWrite = () =>
+      askDecisionRecord(origin, {
+        key: "release",
+        ask: formatDecisionChoice(changed),
+        choice: changed,
+        ownerType: "agent",
+        ownerId: "main",
+        blocks: true,
+      });
+    try {
+      await expect(
+        runWithContext(parent(), () =>
+          answerDecision(decision.id, "", undefined, undefined, { chosenRevision: decision.revision, chosen: "hoje" }),
+        ),
+      ).rejects.toMatchObject({ code: "DECISION_STALE_CARD" });
+    } finally {
+      answerRaceProbe.beforeWrite = null;
+    }
+    expect(getDecision(decision.id)?.status).toBe("open");
+    expect(getDecision(decision.id)?.revision).toBe(decision.revision + 1);
+    expect(
+      getDb().query("SELECT id FROM decision_deliveries WHERE decision_id=? AND kind='answer'").all(decision.id),
+    ).toEqual([]);
   });
 
   it("a free-text answer still works on a question with options, and records no option", async () => {
