@@ -49897,8 +49897,16 @@ public enum RaviSchemas {
         "type": "string"
       },
       "defaultPageSite": {
-        "description": "Also create a default Ravi Pages site; uses the project slug when omitted",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "const": true,
+            "type": "boolean"
+          }
+        ],
+        "description": "Also create a default Ravi Pages site; uses the project slug when omitted"
       },
       "description": {
         "description": "Project description",
@@ -80409,7 +80417,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "background": {
-        "description": "OpenAI background: transparent, opaque, auto",
+        "description": "OpenAI background: transparent, opaque, auto. Ignored by gemini",
         "type": "string"
       },
       "caption": {
@@ -80417,7 +80425,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "compression": {
-        "description": "OpenAI jpeg/webp output compression",
+        "description": "OpenAI jpeg/webp output compression. Ignored by gemini",
         "type": "string"
       },
       "execute": {
@@ -80425,11 +80433,11 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "format": {
-        "description": "OpenAI output format: png, jpeg, webp",
+        "description": "OpenAI output format: png, jpeg, webp. Ignored by gemini",
         "type": "string"
       },
       "mode": {
-        "description": "Legacy quality mode: fast or quality. Default: fast",
+        "description": "fast (default) or quality. On gemini it picks the default model (flash vs pro) only when no model is configured (--model, agent/instance/image.model/RAVI_IMAGE_MODEL or GEMINI_IMAGE_MODEL win); on OpenAI it sets the default quality: low for fast, high for quality (an explicit --quality wins)",
         "type": "string"
       },
       "model": {
@@ -80449,7 +80457,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "quality": {
-        "description": "OpenAI quality: low, medium, high, auto",
+        "description": "OpenAI quality: low, medium, high, auto. Default: the agent, instance or image.quality default if set, else follows --mode (low for fast, high for quality). Ignored by gemini",
         "type": "string"
       },
       "send": {
@@ -80457,7 +80465,7 @@ public enum RaviSchemas {
         "type": "boolean"
       },
       "size": {
-        "description": "Image size: 1K, 2K, 4K (default: 1K)",
+        "description": "Image size: 1K, 2K, 4K, or WxH (OpenAI only). On OpenAI, 2K/4K are sent as auto and the aspect is not applied; with 1K or no size the aspect is approximated to a native size (see warnings)",
         "type": "string"
       },
       "source": {
@@ -80508,6 +80516,12 @@ public enum RaviSchemas {
           "success": {
             "const": true,
             "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "workerPid": {
             "type": "number"
@@ -80621,6 +80635,12 @@ public enum RaviSchemas {
           "success": {
             "const": true,
             "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -106747,8 +106767,16 @@ public enum RaviSchemas {
         "type": "string"
       },
       "defaultPageSite": {
-        "description": "Also create a default Ravi Pages site; uses the project slug when omitted",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "const": true,
+            "type": "boolean"
+          }
+        ],
+        "description": "Also create a default Ravi Pages site; uses the project slug when omitted"
       },
       "description": {
         "description": "Project description",

@@ -9162,7 +9162,7 @@ export type CloudKeyStatusReturn = {
 /** Input shape for `cloud.projects.create`. */
 export type CloudProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;
@@ -15164,6 +15164,7 @@ export type ImageGenerateReturn = ({
   hint: string;
   status: string;
   success: true;
+  warnings?: string[];
   workerPid?: number;
   [k: string]: unknown;
 }) | ({
@@ -15192,6 +15193,7 @@ export type ImageGenerateReturn = ({
     [k: string]: unknown;
   }>;
   success: true;
+  warnings?: string[];
   [k: string]: unknown;
 });
 
@@ -20027,7 +20029,7 @@ export type PrPublishReturn = {
 /** Input shape for `projects.create`. */
 export type ProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;

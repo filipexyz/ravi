@@ -122,7 +122,13 @@ CLI that run installed.
 
 - A state written before the thread fence (`adopt-on-start`) that a release
   older than 3.261113.2 last prepared, or that has no readiness markers
-  (`state_schema_versions`, `1:<release>`), needs the waypoint 3.261113.2.
+  (`state_schema_versions`, `1:<release>`), needs the waypoint 3.261113.3.
+  Not 3.261113.2: its own CLI registers the daemon in PM2 through a launcher
+  whose path contains "bun", PM2 then runs it inside its Bun container, and
+  the state boundary of that same release refuses the process
+  (`REAL_STATE_ACCESS_REFUSED`, a crash loop); 3.261113.3 registers through
+  `/bin/sh` and prepares the state the same way. A state 3.261113.2 prepared
+  stays adoptable as it is.
   When the update can roll back (a global install whose running release
   proved itself with a boot receipt) and that release is older than the
   waypoint, the supervisor MUST take the waypoint by itself. A daemon online
@@ -150,7 +156,7 @@ CLI that run installed.
     stopped process has exited. A stopped process that never exits, or a
     release that cannot be installed or started again, leaves the host
     stopped; the result then names the commands;
-  - install 3.261113.2 in the same global install and start the daemon, then
+  - install the waypoint in the same global install and start the daemon, then
     the channel runner, through its own CLI (`daemon start`, `channels
     start`), without target routing or runtime context, and with installs run
     outside the package directory they replace; both, because the target's
@@ -159,9 +165,9 @@ CLI that run installed.
     that far (and that it may have run, when the hop stopped while starting). The daemon counts only at schema
     phase `ready` (the same process, for the whole window) before the runner
     starts;
-  - count the waypoint once the state shows its readiness markers (3.261113.2
-    or later) and the last boot record of `ravi` and `ravi-channels` was
-    written by 3.261113.2 with its bundle, and both held for the stability
+  - count the waypoint once the state shows its readiness markers (of the
+    waypoint or later) and the last boot record of `ravi` and `ravi-channels` was
+    written by the waypoint with its bundle, and both held for the stability
     window;
   - install the target again and update from the waypoint to the target, as
     any update (its own snapshot, and a rollback to the waypoint). That pass
@@ -180,12 +186,12 @@ CLI that run installed.
   the package directory may hold no runnable bundle.
 - Otherwise (a source checkout, no rollback, or a running release not older
   than the waypoint), before it stops anything, the supervisor MUST refuse with
-  `UPDATE_WAYPOINT_REQUIRED`. The refusal MUST name the exact commands: `ravi update --version 3.261113.2`,
+  `UPDATE_WAYPOINT_REQUIRED`. The refusal MUST name the exact commands: `ravi update --version 3.261113.3`,
   `ravi daemon status`, then `ravi update --next`. A source checkout does not
   accept `--version`, so there the refusal MUST give the checkout steps
   instead, as commands that run as written, the path in POSIX single quotes:
   `git -C '<checkout>' fetch --tags`,
-  `git -C '<checkout>' switch --detach v3.261113.2`, build, then
+  `git -C '<checkout>' switch --detach v3.261113.3`, build, then
   `ravi daemon restart -m "waypoint"` and `ravi channels restart`. It MUST say that the installed package (or the checkout) is
   already the target release, because a restart before the waypoint would
   start it on that state.

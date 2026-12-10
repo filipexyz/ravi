@@ -4,15 +4,14 @@
  */
 
 import { execFile } from "node:child_process";
-import { writeFile, readFile, unlink, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { logger } from "../utils/logger.js";
 
 const execFileAsync = promisify(execFile);
 const log = logger.child("chunker");
-
-const CHUNK_DIR = "/tmp/ravi-audio-chunks";
 
 interface ChunkOptions {
   /** Chunk duration in seconds (default: 600 = 10 min) */
@@ -45,12 +44,28 @@ const CHUNK_OUTPUT_EXT = "mp3";
 const CHUNK_OUTPUT_MIMETYPE = "audio/mpeg";
 
 /**
+ * A fresh directory only this process can open (mkdtemp creates it 0700), so
+ * audio written for ffmpeg is never placed in a shared, predictable path that
+ * another local user could pre-create, read or point elsewhere.
+ */
+export async function withPrivateWorkDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), "ravi-audio-"));
+  try {
+    return await run(dir);
+  } finally {
+    // Cleanup does not replace the result (or the error) of `run`; a failure is logged so audio left on disk is visible.
+    await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+      log.warn("Could not remove the audio scratch directory", { dir, error });
+    });
+  }
+}
+
+/**
  * Get audio duration in seconds using ffprobe.
  */
 export async function getAudioDuration(buffer: Buffer, ext: string): Promise<number> {
-  await mkdir(CHUNK_DIR, { recursive: true });
-  const tmpFile = join(CHUNK_DIR, `probe-${Date.now()}.${ext}`);
-  try {
+  return withPrivateWorkDir(async (dir) => {
+    const tmpFile = join(dir, `probe.${ext}`);
     await writeFile(tmpFile, buffer);
     const { stdout } = await execFileAsync("ffprobe", [
       "-v",
@@ -66,9 +81,7 @@ export async function getAudioDuration(buffer: Buffer, ext: string): Promise<num
       throw new Error(`Could not parse audio duration from ffprobe output: ${stdout.trim() || "<empty>"}`);
     }
     return duration;
-  } finally {
-    await unlink(tmpFile).catch(() => {});
-  }
+  });
 }
 
 /**
@@ -82,11 +95,8 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
     throw new Error("chunkDuration must be greater than overlap");
   }
 
-  await mkdir(CHUNK_DIR, { recursive: true });
-  const sessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const inputFile = join(CHUNK_DIR, `input-${sessionId}.${ext}`);
-
-  try {
+  return withPrivateWorkDir(async (dir) => {
+    const inputFile = join(dir, `input.${ext}`);
     await writeFile(inputFile, buffer);
 
     // Get total duration. Browser-recorded live WebM files frequently omit
@@ -108,7 +118,7 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
     let index = 0;
 
     while (start < duration) {
-      const chunkFile = join(CHUNK_DIR, `chunk-${sessionId}-${index}.${CHUNK_OUTPUT_EXT}`);
+      const chunkFile = join(dir, `chunk-${index}.${CHUNK_OUTPUT_EXT}`);
       const startSec = start;
       const segmentDuration = Math.min(chunkDuration, duration - startSec);
       if (segmentDuration < MIN_TRANSCRIBABLE_DURATION_SEC) {
@@ -185,9 +195,7 @@ export async function splitAudioChunks(buffer: Buffer, ext: string, opts: ChunkO
 
     log.info("Audio split into chunks", { totalChunks: chunks.length, totalDuration: duration });
     return chunks;
-  } finally {
-    await unlink(inputFile).catch(() => {});
-  }
+  });
 }
 
 function sanitizeDurationHint(value: number | undefined): number | undefined {
