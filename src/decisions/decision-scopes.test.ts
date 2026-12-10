@@ -21,6 +21,7 @@ import { answerDecisionRecord, decisionWrite, getDecision, listDecisionsInForce 
 import { admitDecisionAnswer, reconcileDecisionDeliveries } from "./delivery.js";
 import { ORG_DECISIONS_AGENT_TAG, buildDecisionsInForceSection, refreshDecisionsForTurn } from "./prompt.js";
 import { createContact } from "../contacts.js";
+import { dbCreateTask, dbDecideTask } from "../tasks/task-db.js";
 import { attachTagSlugsToAsset, canonicalTagSlugsForAsset } from "../tags/helpers.js";
 import { dbDeleteTagBinding } from "../tags/tag-db.js";
 import { assertOrgInternalTagWriteAllowed, seedOrgInternalTagOnce } from "./org-tag.js";
@@ -855,6 +856,61 @@ describe("independent review of c67913f (#1030)", () => {
  * Being able to modify the waiting session is not authority over its questions: only the thread's parent session,
  * the decision's own human owner (verified card or bound source message), or the local operator answer it.
  */
+describe("a task decision keeps its short human answers (B5)", () => {
+  // A task is created by an agent and owned by a human; its owner answers "ok" to "Manter o horário?". The
+  // three-character source minimum and the outcome-in-message rule belong to a thread's parent, not to a task.
+  async function taskDecision(key: string): Promise<Decision> {
+    const { task } = dbCreateTask({ title: "Agenda", instructions: "fixture", createdByAgentId: "main" });
+    const { decision } = dbDecideTask(task.id, { key, ask: "Manter o horário?", ownerType: "human", ownerId: OWNER });
+    return getDecision(decision.id)!;
+  }
+  const taskCaller = (decision: Decision) => {
+    const ctx = caller("task-answerer");
+    ctx.context!.capabilities.push({ permission: "mutate", objectType: "task", objectId: decision.origin.id });
+    return ctx;
+  };
+
+  for (const word of ["ok", "sim", "não", "1x"]) {
+    it(`the owner's "${word}" answers a task decision through a source and a quote`, async () => {
+      getOrCreateSession("task-answerer", "main", state!, { name: "task-answerer", chatType: "channel" });
+      const decision = await taskDecision(`short-${["ok", "sim", "não", "1x"].indexOf(word)}`);
+      const msg = ownerSays(word);
+      const answered = await runWithContext(taskCaller(decision), () =>
+        answerDecision(decision.id, word, undefined, msg.id, { sourceQuote: word }),
+      );
+      expect(answered.status).toBe("answered");
+      expect(answered.answer).toBe(word);
+    });
+  }
+
+  it("a task answer that is not in the owner's message is still accepted as before (no outcome-in-message rule)", async () => {
+    getOrCreateSession("task-answerer", "main", state!, { name: "task-answerer", chatType: "channel" });
+    const decision = await taskDecision("k-outcome");
+    const msg = ownerSays("sim, mantém assim");
+    const answered = await runWithContext(taskCaller(decision), () =>
+      answerDecision(decision.id, "Manter o horário", undefined, msg.id, { sourceQuote: "sim, mantém" }),
+    );
+    expect(answered.status).toBe("answered");
+  });
+
+  it("a task still refuses a source that is not the owner's message or does not contain the quote", async () => {
+    getOrCreateSession("task-answerer", "main", state!, { name: "task-answerer", chatType: "channel" });
+    const decision = await taskDecision("k-refuse");
+    const msg = ownerSays("sim");
+    await expect(
+      runWithContext(taskCaller(decision), () =>
+        answerDecision(decision.id, "ok", undefined, msg.id, { sourceQuote: "talvez" }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    await expect(
+      runWithContext(taskCaller(decision), () =>
+        answerDecision(decision.id, "ok", undefined, msg.id, { sourceQuote: "k" }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_SOURCE_NO_MATCH" });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+});
+
 describe("only the decision's owner side answers a thread decision", () => {
   const BROAD = [
     { permission: "execute", objectType: "group", objectId: "decisions" },

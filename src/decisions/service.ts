@@ -273,7 +273,15 @@ export function chatMessageTime(message: Pick<ChatMessageRecord, "providerTimest
 }
 
 const SOURCE_EXCERPT_MAX = 500;
-const SOURCE_QUOTE_MIN = 3;
+/**
+ * The shortest passage a quote may be. A thread's decision is answered by its parent session citing the owner, so
+ * its quote must be a real passage (three characters); a task's decision keeps the owner's own short answers
+ * ("ok", "1x") that the task's authorization already admitted, so its minimum stays two.
+ */
+const THREAD_SOURCE_QUOTE_MIN = 3;
+const TASK_SOURCE_QUOTE_MIN = 2;
+const sourceQuoteMin = (decision: Decision): number =>
+  decision.origin.type === "thread" ? THREAD_SOURCE_QUOTE_MIN : TASK_SOURCE_QUOTE_MIN;
 
 function normalizeForQuote(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -383,7 +391,7 @@ export function resolveDecisionAnswerSource(
   const cited = quote?.replace(/\s+/g, " ").trim() ?? "";
   let excerpt: string;
   if (cited) {
-    if (cited.length < SOURCE_QUOTE_MIN || !normalizeForQuote(text).includes(normalizeForQuote(cited)))
+    if (cited.length < sourceQuoteMin(decision) || !normalizeForQuote(text).includes(normalizeForQuote(cited)))
       return refuseOwn("DECISION_SOURCE_NO_MATCH", "The owner's message does not contain the quoted passage.");
     excerpt = cited;
   } else {
@@ -586,7 +594,13 @@ export function checkDecisionAnswer(
   assertDecisionScopeAuthority(scope, source, decision.id, text);
   // The recorded outcome is what the owner wrote: the source message must contain it (whitespace and case ignored),
   // whether or not it names the decision. A source authenticates the owner; it must also carry this answer.
-  if (source && text !== undefined && !normalizeForQuote(source.text).includes(normalizeForQuote(text)))
+  // Only a thread's parent carries the owner's words into the record; a task's recorder keeps the rule it always had.
+  if (
+    decision.origin.type === "thread" &&
+    source &&
+    text !== undefined &&
+    !normalizeForQuote(source.text).includes(normalizeForQuote(text))
+  )
     throw new DecisionError("DECISION_SOURCE_NO_MATCH", "The owner's message does not contain the recorded answer.", {
       exitCode: 2,
       suggestedAction: "Record the answer in the owner's own words, as written in the cited message.",
