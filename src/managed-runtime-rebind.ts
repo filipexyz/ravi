@@ -439,15 +439,16 @@ async function waitForChannelsAfterUpgrade(
   }
 }
 
-/** The predecessors an update removed, as its rollback's messages name them (Portuguese). */
+/** What the update removed of its predecessors, as its rollback's message says it (Portuguese, a full clause). */
 export function describeRemovedPredecessors(removed: readonly string[]): string {
   const names = [
     ...(removed.includes(PM2_PROCESS_NAME) ? ["daemon"] : []),
     ...(removed.includes(CHANNELS_PM2_PROCESS_NAME) ? ["runner"] : []),
   ];
+  // None confirmed (the predecessors left PM2 on their own after the last read, say): the update removed nothing.
   return names.length > 0
-    ? `os processos anteriores do Ravi que estavam registrados no PM2 (${names.join(" e ")})`
-    : "os processos anteriores do Ravi que estavam registrados no PM2";
+    ? `O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (${names.join(" e ")})`
+    : "O PM2 não confirmou nenhuma remoção de processo anterior do Ravi pelo update";
 }
 
 export async function rebindManagedRuntimeProcesses(

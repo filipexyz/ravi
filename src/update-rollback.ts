@@ -266,7 +266,7 @@ export function legacyServiceRefusal(files: string[], alreadyStopped: string | n
     `${UPDATE_LEGACY_SERVICE}: existe um serviço do Ravi anterior ao PM2 (${files.join(", ")}). O \`ravi daemon ` +
     "start` da release anterior, que um rollback usa, para e apaga esse serviço. " +
     (alreadyStopped
-      ? `O update já tinha removido ${alreadyStopped} antes desta checagem; os processos da nova versão podem estar ` +
+      ? `${alreadyStopped} antes desta checagem; os processos da nova versão podem estar ` +
         "online. O rollback não continuou: não removeu nem iniciou nada. Veja o que roda com `ravi daemon status` e " +
         "`pm2 jlist`, remova esse serviço você mesmo e escale ao operador antes de iniciar ou parar qualquer coisa."
       : "Nada foi parado. Remova esse serviço você mesmo (ou confirme que não está em uso e apague o arquivo) e " +

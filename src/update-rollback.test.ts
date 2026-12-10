@@ -814,7 +814,8 @@ describe("update rollback", () => {
     const outcome = await rollBackUpdate({
       ...deps,
       legacyServices: () => ["/etc/systemd/system/ravi.service"],
-      updateStopped: "os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
+      updateStopped:
+        "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
     });
     expect(outcome).toMatchObject({ ok: false, step: "stop" });
     if (outcome.ok) throw new Error("unreachable");
@@ -996,6 +997,10 @@ describe("update supervisor with a rollback plan", () => {
       run,
       bringUp,
       processes: () => processes,
+      /** The predecessors leave PM2 on their own (an external `pm2 delete`, say). */
+      dropPredecessors: () => {
+        processes = processes.filter((process) => process.pm_id !== 1 && process.pm_id !== 2);
+      },
     };
   }
 
@@ -1108,7 +1113,39 @@ describe("update supervisor with a rollback plan", () => {
         },
       }),
     ).toBe(false);
-    expect(told).toBe("os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)");
+    expect(told).toBe(
+      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
+    );
+  });
+
+  it("says PM2 confirmed no removal by the update when the predecessors left PM2 on their own after its last check", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true });
+    const since = Date.now() - 1_000;
+    let checks = 0;
+    expect(
+      await fixture.rebind({
+        // The second check is the update's last before its removals: the predecessors leave PM2 right after it.
+        legacyServices: () => {
+          if (++checks === 2) fixture.dropPredecessors();
+          return [];
+        },
+        // The real rollback, stopped by a pre-PM2 service as it begins.
+        rollBack: (dependencies) =>
+          rollBackUpdate({ ...dependencies, legacyServices: () => ["/etc/systemd/system/ravi.service"] }),
+      }),
+    ).toBe(false);
+    expect(checks).toBe(2);
+    // The update deleted only the target that did not converge.
+    expect(fixture.events).toEqual(["start:ravi", "delete:ravi"]);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({ outcome: "rollback-failed" });
+    expect(result?.message).toContain(
+      "O PM2 não confirmou nenhuma remoção de processo anterior do Ravi pelo update antes desta checagem",
+    );
+    expect(result?.message).toContain("os processos da nova versão podem estar online");
+    expect(result?.message).toContain("`ravi daemon status`");
+    expect(result?.message).not.toContain("já tinha removido");
+    expect(result?.message).not.toContain("Nada foi parado");
   });
 
   it("names only the daemon when no runner was registered, as the update removed only the daemon", async () => {
@@ -1129,7 +1166,9 @@ describe("update supervisor with a rollback plan", () => {
     ).toBe(false);
     // The predecessor daemon, then the target that did not converge; never a runner.
     expect(fixture.events).toEqual(["delete:ravi", "start:ravi", "delete:ravi"]);
-    expect(told).toBe("os processos anteriores do Ravi que estavam registrados no PM2 (daemon)");
+    expect(told).toBe(
+      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon)",
+    );
   });
 
   it("records a converged update and keeps its snapshot", async () => {
