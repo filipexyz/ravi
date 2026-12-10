@@ -1,3 +1,4 @@
+import { RUNTIME_TREE_ENV } from "./runtime-tree.js";
 import {
   recordTurnPermissionDecisionTrace,
   summarizeTurnPermissionDecision,
@@ -339,6 +340,11 @@ export interface RuntimeStartRequestBuildOptions {
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
   modelBrokerPlanClaim?: ClaimedRuntimeModelBrokerPlan;
+  /**
+   * Runtime tree token (`runtime-tree.ts`): exported to the runtime process so the
+   * jobs wrapper can end the tool calls of this runtime when it ends.
+   */
+  runtimeTreeToken?: string;
   onCapacityRetryExhausted?: RuntimeMessageGeneratorOptions["onCapacityRetryExhausted"];
   onCapacityRetryCancelled?: RuntimeMessageGeneratorOptions["onCapacityRetryCancelled"];
 }
@@ -657,6 +663,8 @@ async function buildRuntimeStartRequestInternal(
     resolvedSource,
     approvalSource,
   });
+  // In raviEnv, not only in the first env: a credential rotation rebuilds the env from raviEnv.
+  if (options.runtimeTreeToken) raviEnv[RUNTIME_TREE_ENV] = options.runtimeTreeToken;
 
   const modelBrokerSelection =
     options.modelBrokerPlanClaim?.plan.selection ??
@@ -955,6 +963,17 @@ async function buildRuntimeStartRequestInternal(
     runtimeContext,
     allowedSkills,
     workspaceSource,
+    // Ravi leaves its copy out only when it knows Claude Code reads the same file in this process: the runtime says so
+    // for this request's environment (a variable in it can switch the reading off), setting source `project` alone
+    // (with `user`, ~/.claude settings could exclude it), no model broker (it runs Claude Code with `user` settings)
+    // and no remote spawn (Claude Code runs on another machine, without `--setting-sources`, in another directory).
+    // Anything else keeps Ravi's copy: twice is allowed, zero is not.
+    runtimeReadsProjectInstructions:
+      runtimeCapabilities.systemPrompt.readsProjectInstructions?.(runtimeEnv) === true &&
+      settingSources.length === 1 &&
+      settingSources[0] === "project" &&
+      !modelBroker &&
+      !remoteSpawn,
   });
   const systemPromptSectionMetadata = buildRuntimeTracePromptSectionMetadata(systemPromptSections);
   // What this runtime last carried of the decisions in force; live turns refresh it when it changes.

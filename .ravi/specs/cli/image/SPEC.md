@@ -76,6 +76,26 @@ by an origin chat on `image generate`.
 | no provider configured | `IMAGE_PROVIDER_NOT_CONFIGURED` | 1 |
 | flag conflicts | `COMMAND_FAILED` compatibility envelope | 1 |
 | generate delivery or atlas `--send` without `--execute` | `WRITE_REQUIRES_EXECUTE` + plan | 3 |
+| provider billing limit reached | `IMAGE_PROVIDER_BILLING` (`retryable:false`) | 1 |
+| provider quota exhausted | `IMAGE_PROVIDER_QUOTA` (`retryable:false`) | 1 |
+| provider rate limit (per minute) | `IMAGE_PROVIDER_RATE_LIMIT` (`retryable:true`) | 1 |
+| model missing or not allowed | `IMAGE_PROVIDER_MODEL_NOT_FOUND` (`retryable:false`) | 1 |
+| provider refused the input | `IMAGE_PROVIDER_INVALID_INPUT` (`retryable:false`) | 1 |
+| provider refused the credential | `IMAGE_PROVIDER_AUTH` (`retryable:false`) | 1 |
+| provider unavailable or connection lost | `IMAGE_PROVIDER_UNAVAILABLE` (`retryable:true`, `mayHaveRun:true`) | 1 |
+
+Provider failures are classified only when the error carries a structural sign of
+the provider's own failure (an HTTP status, an SDK error class or a network error
+code); words in a text answer from the model never classify. Each typed failure
+carries the retry verdict, whether the call may already have run, and a next step
+(`suggestedAction`). In the async path the artifact stores the same facts in
+`errorDetails` and the owner session is told one sentence in Portuguese for the
+person plus an `[agente: ...]` summary. Failures that are not the provider's
+(local files, validation, an empty or text-only answer) keep their own message.
+
+## Options say what they do
+
+A default model (agent, instance, `image.model` setting or `RAVI_IMAGE_MODEL`) only applies to the provider it belongs to: a default that clearly belongs to the other provider (`gpt-image-*`, `chatgpt-image-*`, `dall-e-*` for openai; `gemini-*`, `imagen-*` for gemini) is skipped with a warning and the next default is tried. An unrecognized model id is kept and an explicit `--model` is always used as given. The generate result and the artifact metadata carry `warnings` (list of strings) when a requested option is not honored exactly (quality defaulted by `--mode`, 2K/4K sent as `auto`, aspect approximated or ignored, options the gemini provider ignores, a skipped default model); the worker keeps the warnings the parent recorded.
 
 ## Internal consumers
 
@@ -103,3 +123,7 @@ by an origin chat on `image generate`.
   call. For delivery runs, the conditional brake must remain before both.
 - The spawned worker re-enters `image generate`; approved delivery workers must
   inherit `--execute`, while generation-only workers must not depend on it.
+- Only the provider call is wrapped in the provider-error classifier
+  (`withImageProviderErrors` in `src/image/generator.ts`); wrapping a whole
+  generate function turns the model's own text into a false "billing" or
+  "unavailable".

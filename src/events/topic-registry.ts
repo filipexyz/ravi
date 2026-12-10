@@ -100,6 +100,17 @@ const EVENT_TOPIC_REGISTRY: readonly EventTopicRegistryEntry[] = [
     triggerCatalog: false,
   },
   {
+    id: "session.queue.snapshot",
+    pattern: "ravi.session.queue.snapshot",
+    classification: "internal-control",
+    owner: "runtime",
+    description:
+      "Read-only request for the live session queue state (pool, starts waiting for a slot, credential holds).",
+    replay: false,
+    triggerCatalog: false,
+  },
+
+  {
     id: "session.abort",
     pattern: "ravi.session.abort",
     classification: "internal-control",

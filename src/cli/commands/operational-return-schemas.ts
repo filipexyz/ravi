@@ -1010,6 +1010,7 @@ export const imageGenerateReturnSchema = z.union([
       delivery: looseObjectSchema.optional(),
       events: z.string(),
       workerPid: z.number().optional(),
+      warnings: z.array(z.string()).optional(),
     })
     .passthrough(),
   z
@@ -1029,6 +1030,7 @@ export const imageGenerateReturnSchema = z.union([
           .passthrough(),
       ),
       options: looseObjectSchema,
+      warnings: z.array(z.string()).optional(),
       sent: z.array(mediaDeliveryReturnSchema),
     })
     .passthrough(),

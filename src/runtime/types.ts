@@ -382,6 +382,14 @@ export interface RuntimeToolCapabilities {
 
 export interface RuntimeSystemPromptCapabilities {
   mode: RuntimeSystemPromptMode;
+  /**
+   * With setting source `project`, the runtime reads the workspace's instruction file (CLAUDE.md and its `@` imports)
+   * on its own. When it reads the very file Ravi would carry, Ravi leaves its copy out of `systemPromptAppend`, so
+   * the model gets the instructions once (see `claudeCodeLoadsWorkspaceInstructions`).
+   * Asked with the environment the runtime will start with: a variable in it can switch the reading off (Claude Code's
+   * simple and safe modes do), so the answer depends on the request, not on the provider alone.
+   */
+  readsProjectInstructions?: (env: Readonly<Record<string, string>>) => boolean;
 }
 
 export interface RuntimeTerminalEventCapabilities {

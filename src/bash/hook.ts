@@ -23,6 +23,7 @@ import {
   type ShellOutputRedirect,
 } from "./parser.js";
 import { collectShellLevels, type ShellLevel } from "./shell-structure.js";
+import { mayReadRaviCall, raviMatchRefusal } from "./ravi-match-bound.js";
 import { checkExecutablePath, isInterpreterName, isShellName } from "./executable-path.js";
 import { logger } from "../utils/logger.js";
 import { getScopeContext } from "../permissions/scope.js";
@@ -32,19 +33,27 @@ import {
   canWithCapabilityContext,
   materializeSubjectCapabilities,
 } from "../permissions/provider-runtime.js";
-import { authorizeRestrictedAppCommand } from "../apps/restricted-turn.js";
+import { authorizeRestrictedAppCommand, restrictedRaviCliArgv } from "../apps/restricted-turn.js";
 import { isWithheldByDeny } from "../permissions/capability-snapshot.js";
 import { SAFE_EXECUTABLES } from "../permissions/runtime-bootstrap-provider.js";
 import { emitPermissionDeniedAudit, recordAndEmitPermissionDenial } from "../permissions/denials.js";
 import { buildAuditContextProvenance, type AuditContextProvenance } from "../permissions/audit-provenance.js";
-import { fileWriteToolTargets, providerConfigWriteDenial } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassLimitedContext } from "../permissions/source/hold.js";
+import {
+  confinedShellDenial,
+  confinedToolDenial,
+  fileWriteToolTargets,
+  isFileWriteTool,
+  providerConfigWriteDenial,
+  sessionTempRoot,
+} from "../permissions/provider-config-paths.js";
+import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import {
   carriesOwnerAuthority,
   hasTurnCapabilityNarrowing,
   isOverlayTurn,
 } from "../permissions/source/issued-marks.js";
 import type { ContextCapability, ContextRecord, ContextSource } from "../router/router-db.js";
+import { containsInvocation } from "./invocation-match.js";
 
 const log = logger.child("bash:hook");
 
@@ -170,9 +179,11 @@ interface HookCallbackMatcher {
  *      "ravi daemon restart ..." → "daemon_restart"
  *      "ravi agents list" → "agents_list"
  *
- * Returns null if not a ravi command or can't parse.
+ * Returns null if not a ravi command or can't parse. Throws on a line
+ * raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
-function extractRaviToolName(command: string): string | null {
+export function extractRaviToolName(command: string): string | null {
+  if (!mayReadRaviCall(command)) return null;
   const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+([\w-]+)\s+([\w-]+)/);
   if (match) {
     return `${match[1]}_${match[2]}`;
@@ -185,8 +196,10 @@ function extractRaviToolName(command: string): string | null {
  * e.g. "ravi sessions send main 'msg'" → "main"
  *      "ravi sessions list" → null
  *      "ravi sessions read my-session" → "my-session"
+ * Throws on a line raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
-function extractRaviTarget(command: string): string | null {
+export function extractRaviTarget(command: string): string | null {
+  if (!mayReadRaviCall(command)) return null;
   const match = command.match(
     /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
   );
@@ -1023,7 +1036,10 @@ function checkExecutablePermissionsForContext(command: string, ctx: BashPermissi
           agentId: ctx.agentId,
           targets: [write.target],
           cwd,
-          restrictToWorkspace: isActorBreakGlassLimitedContext(ctx),
+          // Defense in depth: a confined turn's shell is refused before this check, and its two exceptions carry no
+          // redirect; kept so a future exception still cannot write outside the workspace.
+          confined: confinedToSessionWorkspace(ctx),
+          sessionTempRoot: sessionTempRoot(ctx.sessionKey),
         }),
       ),
     )
@@ -1109,8 +1125,10 @@ const ANSWER_VALUE_OPTIONS = new Set(["--channel", "--to", "--barrier"]);
 /**
  * The asker named by `ravi sessions answer`, read the way the CLI reads it: options may
  * come before the target, with or without a value. Null when the line cannot be read.
+ * Throws on a line raviMatchRefusal rejects (src/bash/ravi-match-bound.ts).
  */
-function extractAnswerTarget(command: string): string | null {
+export function extractAnswerTarget(command: string): string | null {
+  if (!mayReadRaviCall(command)) return null;
   const match = command.match(/(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+sessions\s+answer\b(.*)$/s);
   if (!match) return null;
   const tokens = match[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
@@ -1251,10 +1269,10 @@ function guardFailureDenial(error: unknown): BashPermissionDecision {
  * boundary. Matched on the literal invocation, path or wrapper included, with the shell levels the identity check
  * reads (here-doc data and `bash -c` text count).
  */
-const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
+const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ matches: (text: string) => boolean; reason: string }> = [
   {
     // `ravi whatsapp pair` draws the WhatsApp pairing secret on the terminal it runs in.
-    pattern: /(?:^|[\s;&|()`'"=])(?:\S*\/)?ravi\s+whatsapp\s+pair(?![\w-])/,
+    matches: (text) => containsInvocation(text, ["ravi", "whatsapp", "pair"]),
     reason:
       "ravi whatsapp pair draws the WhatsApp pairing secret on its terminal and runs only in the operator's own terminal, never from an agent turn. To pair from a turn, the operator asks in their own chat and the agent runs: ravi whatsapp link <account> --phone <digits> (the code goes only to the operator).",
   },
@@ -1263,9 +1281,20 @@ const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ pattern: RegExp; reason: string }>
 function checkTerminalOnlyCommands(command: string): { allowed: true } | { allowed: false; reason: string } {
   const text = shellTextForIdentityChecks(command);
   for (const rule of TERMINAL_ONLY_COMMANDS) {
-    if (rule.pattern.test(text) || rule.pattern.test(command)) return { allowed: false, reason: rule.reason };
+    if (rule.matches(text) || rule.matches(command)) return { allowed: false, reason: rule.reason };
   }
   return { allowed: true };
+}
+
+/**
+ * The commands a person with no shell may still run, the escalations a held turn already had: one literal
+ * `ravi apps run|show` of an operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call to the host's
+ * own Ravi CLI (`restrictedRaviCliArgv`), which the daemon authorizes as that person and whose file reads stay in the
+ * session workspace (`assertCallerFileAccess`). Literal words only: no expansion, redirect, pipe or second command.
+ */
+function isConfinedShellException(command: string, ctx: BashPermissionContext): boolean {
+  if (ctx.context && authorizeRestrictedAppCommand(command, ctx.context, { cwd: ctx.cwd }).approved) return true;
+  return restrictedRaviCliArgv(command, { cwd: ctx.cwd, env: process.env }) !== null;
 }
 
 function decideBashPermission(command: string, ctx: BashPermissionContext): BashPermissionDecision {
@@ -1278,6 +1307,25 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       denialType: "terminal_only",
       blockType: "bash_terminal_only",
     };
+  }
+
+  // A person whose reads stay in the session workspace has no shell: it runs on the agent's operating-system user and
+  // reaches every file that user reaches. The exceptions are the existing escalations of a held turn, which never
+  // grant shell authority (`isConfinedShellException`).
+  if (confinedToSessionWorkspace(ctx)) {
+    const shellDenial = confinedShellDenial({
+      can: (permission, objectType, objectId) => canWithBashContext(ctx, permission, objectType, objectId),
+    });
+    if (shellDenial && !isConfinedShellException(command, ctx)) {
+      return {
+        allowed: false,
+        reason: shellDenial,
+        denialType: "executable",
+        blockType: "bash_confined_person_shell",
+        // Only break-glass gives the shell back (a grant of the shell alone does not): that is what a fix plans.
+        deniedCapabilities: [{ relation: "execute", objectType: "executable", objectId: "*" }],
+      };
+    }
   }
 
   const isSuperadmin = isSuperadminContext(ctx);
@@ -1302,6 +1350,11 @@ function decideBashPermission(command: string, ctx: BashPermissionContext): Bash
       deniedCapabilities: execResult.deniedCapabilities,
     };
   }
+
+  // The expressions that read the ravi call backtrack; a line whose estimated work is too
+  // large is refused before they run, never read some other way (src/bash/ravi-match-bound.ts).
+  const raviRefusal = raviMatchRefusal(command);
+  if (raviRefusal) return unknownParseDenial(raviRefusal);
 
   const toolName = extractRaviToolName(command);
   const scopeResult = checkScopePermissionForContext(command, toolName, ctx);
@@ -1517,13 +1570,27 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
       };
     }
 
-    const configWriteDenial = providerConfigWriteDenial({
-      can: (permission, objectType, objectId) => canWithBashContext(bashContext, permission, objectType, objectId),
-      agentId,
-      targets: fileWriteToolTargets(toolName, input.tool_input),
-      cwd: input.cwd,
-      restrictToWorkspace: isActorBreakGlassLimitedContext(bashContext),
-    });
+    const writeTargets = fileWriteToolTargets(toolName, input.tool_input);
+    const confinedWriter = confinedToSessionWorkspace(bashContext);
+    const can = (permission: string, objectType: string, objectId: string) =>
+      canWithBashContext(bashContext, permission, objectType, objectId);
+    // A write whose path the input does not name cannot be checked: refused for a confined person, as in the runtime
+    // host services.
+    const configWriteDenial =
+      confinedWriter &&
+      writeTargets.length === 0 &&
+      isFileWriteTool(toolName) &&
+      !can("execute", "executable", "*") &&
+      !can("admin", "system", "*")
+        ? `Permission denied: agent:${agentId} cannot write a file whose path the tool call does not name for the person who asked`
+        : providerConfigWriteDenial({
+            can,
+            agentId,
+            targets: writeTargets,
+            cwd: input.cwd,
+            confined: confinedWriter,
+            sessionTempRoot: sessionTempRoot(scopeCtx.sessionKey),
+          });
     if (configWriteDenial) {
       log.warn("Tool blocked: provider settings write", { agentId, tool: toolName });
       emitPermissionDeniedAudit({
@@ -1540,6 +1607,34 @@ export function createToolPermissionHook(options: BashHookOptions): HookCallback
           permissionDecisionReason: configWriteDenial,
         },
       };
+    }
+
+    if (confinedToSessionWorkspace(bashContext)) {
+      const readDenial = confinedToolDenial({
+        can: (permission, objectType, objectId) => canWithBashContext(bashContext, permission, objectType, objectId),
+        agentId,
+        toolName,
+        toolInput: input.tool_input,
+        cwd: input.cwd,
+        sessionKey: scopeCtx.sessionKey,
+      });
+      if (readDenial) {
+        log.warn("Tool blocked: confined person's tool call", { agentId, tool: toolName });
+        emitPermissionDeniedAudit({
+          type: "tool",
+          agentId,
+          denied: `tool:${toolName}`,
+          reason: readDenial,
+          blockType: "tool_held_read_outside_workspace",
+        });
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: readDenial,
+          },
+        };
+      }
     }
 
     return {};

@@ -310,6 +310,12 @@ function deliveryAnchorMessageId(data: Record<string, unknown>): string | undefi
   return undefined;
 }
 
+function withoutSourceMessageId<T extends { sourceMessageId?: string }>(source: T | undefined): T | undefined {
+  if (!source) return source;
+  const { sourceMessageId: _ignored, ...rest } = source;
+  return rest as T;
+}
+
 function deliveryResponsePhase(data: Record<string, unknown>): string | undefined {
   return typeof data.responsePhase === "string" && data.responsePhase ? data.responsePhase : undefined;
 }
@@ -429,6 +435,17 @@ export class Gateway {
   private responseQueue = new SessionResponseQueue();
   private presenceRenewedAt = new Map<string, number>();
   /**
+   * Sessions where a background notice was taken in (`prompt.received`) after the last person's message was
+   * taken in: that notice sits behind the person, so a notice's end may close a batch that includes the
+   * person. The next person's receipt clears it.
+   */
+  private noticeBehindPersonTurn = new Set<string>();
+  /**
+   * Sessions whose running-turn silence deadline was armed by a kept notice end: that deadline belongs to the
+   * person's turn running at that moment and is dropped when that turn ends.
+   */
+  private noticeKeptSilenceStop = new Set<string>();
+  /**
    * Per session, the inbound messages whose prompts were published (queued) but not yet received by
    * the runtime, in a burst possibly more than one. While any waits, a terminal event that names none
    * of them ends an earlier turn and must not clear their indicator. Channel-free: message ids only.
@@ -531,6 +548,8 @@ export class Gateway {
     log.info("Stopping gateway...");
     await this.requestDrain();
     this.presenceRenewedAt.clear();
+    this.noticeBehindPersonTurn.clear();
+    this.noticeKeptSilenceStop.clear();
     this.queuedPromptMessages.clear();
     this.receivedPromptMessages.clear();
     this.seenPromptMessages.clear();
@@ -847,6 +866,14 @@ export class Gateway {
         this.runningTurnSilenceStops.set(sessionName, timer);
         return;
       }
+      if (this.noticeKeptSilenceStop.delete(sessionName) && this.queuedPromptMessages.get(sessionName)?.size) {
+        // The silent turn kept after a notice ended is given up, but a person's message queued behind it still
+        // waits: its indicator stays, bounded by the queue deadline, as when a turn ends with a queue.
+        log.debug("Silent kept turn given up; presence stays for the queued prompt", { sessionName });
+        this.runningPromptTurns.delete(sessionName);
+        this.scheduleQueuedPromptStop(sessionName, source);
+        return;
+      }
       this.workDrain
         .runContinuation("presence-running-turn-silence-stop", () => this.stopPresenceForSession(sessionName, source))
         .catch((error) => {
@@ -922,6 +949,7 @@ export class Gateway {
       return;
     }
     if (type === "prompt.received" || type === "turn.started") {
+      if (type === "prompt.received") this.noticeBehindPersonTurn.delete(sessionName);
       this.runningPromptTurns.set(sessionName, sourceMessageId ?? null);
       if (sourceMessageId) this.receivedPromptMessages.set(sessionName, sourceMessageId);
       // The runtime picked a turn up: it is running, so the queue deadline no longer applies. Any
@@ -982,6 +1010,8 @@ export class Gateway {
     const runningId = this.runningPromptTurns.get(sessionName);
     if (runningId === null || runningId === source?.sourceMessageId) {
       this.runningPromptTurns.delete(sessionName);
+      // A deadline armed for this turn by a kept notice end must not outlive it and stop the next turn.
+      if (this.noticeKeptSilenceStop.delete(sessionName)) this.clearRunningTurnSilenceStop(sessionName);
     }
   }
 
@@ -1000,6 +1030,43 @@ export class Gateway {
     if (!this.seenPromptMessages.get(sessionName)?.has(endedId)) return false;
     const runningId = this.runningPromptTurns.get(sessionName);
     return typeof runningId === "string" && runningId !== endedId;
+  }
+
+  /**
+   * A background notice (presence suppressed) ended, was interrupted or answered silently while a person's
+   * turn is running or queued, and the notice was taken in before the person's message. Its end is not the
+   * person's: keep the person's indicator on, bounded by the running turn's silence deadline (armed once,
+   * never pushed back by a later notice end) or by the queue deadline. Returns true when kept.
+   *
+   * Seen on 2026-12-05 11:30:17Z in session main: a thread notice (no message id, presence suppressed)
+   * was running, Luís's message reached the live runtime (indicator set), the runtime interrupted the
+   * notice to take it, and the notice's `turn.interrupted` stopped the indicator 28 ms after it was set;
+   * the runtime then answered him for 30 s with no indicator.
+   */
+  private keepPersonTurnAfterNoticeEnd(sessionName: string, source: PresenceTarget | undefined): boolean {
+    if (this.runningPromptTurns.has(sessionName)) {
+      // A notice taken in after the person's message may have run in the same batch, whose end carries the
+      // last message's source. A notice's end names no turn, so once any notice sits behind the person every
+      // notice end is treated as the person's, as before (even one from a notice taken in earlier).
+      if (this.noticeBehindPersonTurn.has(sessionName)) return false;
+      log.debug("Keeping presence for the person's turn after a background notice ended", { sessionName });
+      if (!this.runningTurnSilenceStops.has(sessionName)) {
+        this.armRunningTurnSilenceStop(sessionName, source);
+        this.noticeKeptSilenceStop.add(sessionName);
+      }
+      return true;
+    }
+    if (this.queuedPromptMessages.get(sessionName)?.size) {
+      log.debug("Keeping presence for the queued prompt after a background notice ended", { sessionName });
+      this.scheduleQueuedPromptStop(sessionName, source);
+      return true;
+    }
+    return false;
+  }
+
+  private noticeNamesQueuedPrompt(sessionName: string, source: PresenceTarget | undefined): boolean {
+    const id = source?.sourceMessageId;
+    return !!id && this.queuedPromptMessages.get(sessionName)?.has(id) === true;
   }
 
   /**
@@ -1232,6 +1299,8 @@ export class Gateway {
     this.activeRuntimeSessions.delete(sessionName);
     this.terminalRuntimeSessions.add(sessionName);
     this.presenceRenewedAt.delete(sessionName);
+    this.noticeBehindPersonTurn.delete(sessionName);
+    this.noticeKeptSilenceStop.delete(sessionName);
     this.runtimeActivitySequences.delete(sessionName);
     this.clearPostDeliveryRenewal(sessionName);
     this.clearInterruptedPresenceStop(sessionName);
@@ -1616,7 +1685,10 @@ export class Gateway {
     const joinedPartsSilent = textParts.length > 0 && isSilentTokenText(textParts.map((part) => part.text).join(""));
     if (!hasMedia && (allTextPartsSilent || joinedPartsSilent)) {
       log.debug("Silent response, not sending to channel", { sessionName });
-      await this.stopPresenceForSession(sessionName, target);
+      // A background notice answering silently ends only the notice, never the person's turn.
+      if (!(this.isPresenceSuppressed(target) && this.keepPersonTurnAfterNoticeEnd(sessionName, target))) {
+        await this.stopPresenceForSession(sessionName, target);
+      }
       await emitDelivery({ status: "dropped", reason: "silent", target });
       return;
     }
@@ -2406,6 +2478,7 @@ export class Gateway {
     if (data.type === "turn.interrupted") {
       if (this.terminalRuntimeSessions.has(sessionName)) return;
       if (this.isPresenceSuppressed(data._source)) {
+        if (this.keepPersonTurnAfterNoticeEnd(sessionName, data._source)) return;
         await this.stopPresenceForSession(sessionName, data._source);
         return;
       }
@@ -2419,7 +2492,7 @@ export class Gateway {
     }
 
     if (this.isTerminalRuntimeEvent(data.type, data.status, data.nativeEvent)) {
-      if (this.removeFailedQueuedPrompt(sessionName, data._source)) {
+      if (!this.isPresenceSuppressed(data._source) && this.removeFailedQueuedPrompt(sessionName, data._source)) {
         // A queued prompt failed before pickup (dropped, start rejected): only it leaves the queue.
         // Presence stays on while other prompts are queued or a turn is still running; no deadline
         // here, the running turn's own end arms it. With nothing left, presence stops.
@@ -2430,6 +2503,17 @@ export class Gateway {
         await this.stopPresenceForSession(sessionName, data._source);
         return;
       }
+      if (this.isPresenceSuppressed(data._source) && this.noticeNamesQueuedPrompt(sessionName, data._source)) {
+        // A notice that inherited a queued person's message id: as before, presence stays for the queue and any
+        // running turn, but the person's message stays queued (bounded by the queue deadline when nothing runs).
+        this.scheduleQueuedPromptStop(sessionName, data._source);
+        return;
+      }
+      // A background notice is never the running turn (its receipt is not tracked), so its end cannot end
+      // the person's turn, whether or not it names a message.
+      if (this.isPresenceSuppressed(data._source) && this.keepPersonTurnAfterNoticeEnd(sessionName, data._source)) {
+        return;
+      }
       this.endRunningPromptTurn(sessionName, data._source);
       if (this.terminalNamesEarlierTurn(sessionName, data._source)) {
         // The runtime already took a newer message (pushed into the live session while this turn ran):
@@ -2438,7 +2522,9 @@ export class Gateway {
         this.armRunningTurnSilenceStop(sessionName, data._source);
         return;
       }
-      if (this.terminalBelongsToEarlierTurn(sessionName, data._source)) {
+      // A notice's message id (inherited from the message that caused it) never names a person's queued message.
+      const queueSource = this.isPresenceSuppressed(data._source) ? withoutSourceMessageId(data._source) : data._source;
+      if (this.terminalBelongsToEarlierTurn(sessionName, queueSource)) {
         // A message published while this turn ran is queued behind it: keep its indicator on.
         log.debug("Keeping presence for the queued prompt after an earlier turn ended", { sessionName });
         this.scheduleQueuedPromptStop(sessionName, data._source);
@@ -2455,6 +2541,7 @@ export class Gateway {
     this.recordSeenPrompt(sessionName, data.type, data._source);
 
     if (this.isPresenceSuppressed(data._source)) {
+      if (data.type === "prompt.received") this.noticeBehindPersonTurn.add(sessionName);
       this.activeRuntimeSessions.delete(sessionName);
       this.presenceRenewedAt.delete(sessionName);
       this.runtimeActivitySequences.delete(sessionName);

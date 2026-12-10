@@ -9,7 +9,8 @@ import { join, relative, sep } from "node:path";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
 // The suffix is allowed on every name, so `isTurnHeldBelowAgentFromMetadata` is the same thing as `isTurnHeldBelowAgent`.
-const NAME_SOURCE = "\\b(isTurnHeldBelowAgent\\w*|isActorBreakGlassLimited\\w*|isRelayHeldBelowAgent\\w*)\\b";
+const NAME_SOURCE =
+  "\\b(isTurnHeldBelowAgent\\w*|isActorBreakGlassLimited\\w*|isRelayHeldBelowAgent\\w*|confinedToSessionWorkspace\\w*)\\b";
 const HAS_NAME = new RegExp(NAME_SOURCE);
 
 function productionFiles(dir: string, out: string[] = []): string[] {

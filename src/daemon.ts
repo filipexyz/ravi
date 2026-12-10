@@ -52,6 +52,7 @@ import { startHeartbeatRunner, stopHeartbeatRunner } from "./heartbeat/index.js"
 import { startCronRunner, stopCronRunner } from "./cron/index.js";
 import { revokeOrphanedShellCronContexts } from "./cron/shell-context.js";
 import { startLocalWatchRunner, stopLocalWatchRunner } from "./watch/local-runner.js";
+import { reconcileRuntimeTreesAtBoot } from "./runtime/runtime-tree.js";
 import { startGhFollowMaintenanceRunner, stopGhFollowMaintenanceRunner } from "./hooks/gh-follow-sweep.js";
 import { repairThreadBoundPageCommentFollows } from "./pages/comment-follow.js";
 import { repairOrphanContactChatGrants } from "./permissions/contact-merge-grants.js";
@@ -87,6 +88,7 @@ import { startLibraryPinRunner, stopLibraryPinRunner } from "./library/pin-runne
 import { startAppStoreRunner, stopAppStoreRunner } from "./apps/store/runner.js";
 import { startLibraryRequestRunner, stopLibraryRequestRunner } from "./library/request-runner.js";
 import { UpdateOutcomeReporter } from "./update-from-turn.js";
+import { createImageOwnerNotifier, startImageArtifactReaper } from "./image/stale-artifacts.js";
 import { startMcpCallFollower, stopMcpCallFollower } from "./mcp/call-follower.js";
 import { getMcpGateway, startMcpGateway, stopMcpGateway } from "./mcp/gateway.js";
 import { scheduleNativeMcpStartupWarning } from "./mcp/native-startup-warning.js";
@@ -285,6 +287,7 @@ let bot: RaviBot | null = null;
 let gateway: ReturnType<typeof createGateway> | null = null;
 let handoffPullRequestListener: { stop(): Promise<void> } | null = null;
 let updateOutcomeReporter: UpdateOutcomeReporter | null = null;
+let stopImageArtifactReaper: (() => void) | null = null;
 let sessionAdapterBus: ReturnType<typeof createSessionAdapterBus> | null = null;
 let shuttingDown = false;
 let omniConsumer: OmniConsumer | null = null;
@@ -369,6 +372,7 @@ async function shutdown(signal: string, exitCode = 0) {
       { name: "app-store", stop: stopAppStoreRunner },
       { name: "library-request", stop: stopLibraryRequestRunner },
       { name: "update-outcome", stop: () => updateOutcomeReporter?.stop() },
+      { name: "image-artifact-reaper", stop: () => stopImageArtifactReaper?.() },
       { name: "mcp-call-follower", stop: () => stopMcpCallFollower(getMcpGateway()) },
       { name: "mcp-gateway", stop: stopMcpGateway },
       { name: "cloud-task", stop: stopCloudTaskWatcher },
@@ -588,6 +592,15 @@ export async function startDaemon() {
   // Before any gateway listens: a shell cron key whose issuing process is gone
   // must not be usable against this daemon.
   revokeOrphanedShellCronKeysAtBoot();
+  // Before any runtime starts: the runtimes of the previous daemon are gone, so the
+  // tool calls they left running (bun test, builds) are ended by their watchdogs (05/12).
+  try {
+    reconcileRuntimeTreesAtBoot();
+  } catch (error) {
+    log.warn("Could not reconcile runtime tree marks at boot; leftover tool calls end at the wrapper deadline", {
+      error,
+    });
+  }
   // Before the trigger runner loads: its subscriptions read the repaired owners.
   repairThreadBoundPageCommentFollowsAtBoot();
   repairOrphanContactChatGrantsAtBoot();
@@ -808,6 +821,16 @@ export async function startDaemon() {
   });
   updateOutcomeReporter.start();
   log.info("Update outcome reporter started");
+
+  // An image whose background worker died never reaches a final state on its own: close it as failed and tell the
+  // session the runtime stamped on it (never the free session label): the notice is built from core values only.
+  stopImageArtifactReaper = startImageArtifactReaper({
+    notifyOwner: createImageOwnerNotifier({
+      sessionNameForKey: (sessionKey) => getSession(sessionKey)?.name ?? null,
+      publish: publishSessionPrompt,
+    }),
+  });
+  log.info("Image artifact reaper started");
 
   // Registered MCP servers: one connection per server, opened on first use; stdio servers run as children.
   const mcpGateway = await startMcpGateway();

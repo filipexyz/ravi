@@ -10331,13 +10331,13 @@ public struct CloudKeyStatusReturn: Codable, Sendable {
 
 public struct CloudProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -27162,13 +27162,13 @@ public struct PrPublishReturn: Codable, Sendable {
 
 public struct ProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -31635,6 +31635,39 @@ public struct SessionsPruneOptions: Codable, Sendable {
 }
 
 public typealias SessionsPruneReturn = [String: RaviJSON]
+
+public struct SessionsQueueReturn: Codable, Sendable {
+  public var coverage: RaviJSON
+  public var focus: RaviJSON
+  public var hiddenSessions: Double
+  public var live: RaviJSON
+  public var observedAt: RaviJSON
+  public var readAt: Double
+  public var retained: RaviJSON
+  public var sessions: [RaviJSON]
+
+  public init(coverage: RaviJSON, focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, observedAt: RaviJSON, readAt: Double, retained: RaviJSON, sessions: [RaviJSON]) {
+    self.coverage = coverage
+    self.focus = focus
+    self.hiddenSessions = hiddenSessions
+    self.live = live
+    self.observedAt = observedAt
+    self.readAt = readAt
+    self.retained = retained
+    self.sessions = sessions
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case coverage = "coverage"
+    case focus = "focus"
+    case hiddenSessions = "hiddenSessions"
+    case live = "live"
+    case observedAt = "observedAt"
+    case readAt = "readAt"
+    case retained = "retained"
+    case sessions = "sessions"
+  }
+}
 
 public struct SessionsReadOptions: Codable, Sendable {
   public var count: String?
