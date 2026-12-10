@@ -228,12 +228,8 @@ function notDecisionAnswerer(decision: Decision): never {
   );
 }
 
-export function decisionAnswererRole(
-  decision: Decision,
-  input: { verifiedOwner?: VerifiedOwnerAnswer } = {},
-): DecisionAnswererRole {
+export function decisionAnswererRole(decision: Decision): DecisionAnswererRole {
   if (decision.origin.type === "task") return "task";
-  if (input.verifiedOwner) return "owner_card";
   // The waiting worker is refused with its own, more specific code.
   assertNotWaitingWorker(decision.origin);
   if (isLocalOperatorCaller()) return "operator";
@@ -752,9 +748,13 @@ export async function answerDecision(
     // was issued, and a session renamed since would otherwise be reported as nobody.
     const scopeContext = getScopeContext();
     const answererKey = scopeContext?.context ? scopeContext.context.sessionKey : scopeContext?.sessionKey;
+    // Only the parent is a session that answers: a card is the owner's click and the operator is a person, so the
+    // thread is never told a session name taken from whatever environment the daemon or the terminal carries.
     const answererSession =
-      (answererKey ? resolveSession(answererKey)?.name : null) ??
-      (who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null);
+      role !== "parent"
+        ? null
+        : ((answererKey ? resolveSession(answererKey)?.name : null) ??
+          (who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null));
     const payload = {
       prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answerer: { session: answererSession, role }, ...(label ? { label } : {}), scope: formatDecisionScope(answered) })}`,
       source: {

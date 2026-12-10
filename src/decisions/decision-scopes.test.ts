@@ -1010,6 +1010,28 @@ describe("only the decision's owner side answers a thread decision", () => {
     expect(payload.prompt).toContain('"answerer":{"session":"decision-parent","role":"parent"}');
   });
 
+  it("N3: a card answer is told as no session, even when the daemon's environment carries a session key", async () => {
+    const decision = await ask(await thread("n3-card"), "card-env");
+    const previous = process.env.RAVI_SESSION_KEY;
+    process.env.RAVI_SESSION_KEY = PARENT;
+    try {
+      await answerDecision(decision.id, "Liga o contato", undefined, undefined, {
+        verifiedOwner: { contactId: OWNER, revision: decision.revision, ref: "interaction-1" },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.RAVI_SESSION_KEY;
+      else process.env.RAVI_SESSION_KEY = previous;
+    }
+    const payload = JSON.parse(
+      (
+        getDb()
+          .query("SELECT payload_json FROM decision_deliveries WHERE decision_id=? AND kind='answer'")
+          .get(decision.id) as { payload_json: string }
+      ).payload_json,
+    );
+    expect(payload.prompt).toContain('"answerer":{"session":null,"role":"owner_card"}');
+  });
+
   it("N1: a parent renamed after its context was issued is still named, by its key, in what the thread is told", async () => {
     const decision = await ask(await thread("rn"), "renamed");
     // The context was issued while the parent was called "agenda-pai"; it is now "agenda-atual" and the old name
