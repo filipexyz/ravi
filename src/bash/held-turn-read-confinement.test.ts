@@ -278,7 +278,7 @@ describe("a person's turn has no shell", () => {
     // A fix plans break-glass in that chat: a grant of the shell alone would not give it back.
     expect(decision.deniedCapabilities).toEqual([{ relation: "execute", objectType: "executable", objectId: "*" }]);
     expect(decision.reason).toBe(
-      "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo, que leem e escrevem só no workspace.",
+      "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).",
     );
   });
 
@@ -431,7 +431,9 @@ describe("a confined person's file tools write only in the session's scratch dir
     const report = join(sessionTempRoot(CONFINED_SESSION_KEY)!, "notes.md");
     const content = "How a patch looks:\n*** Update File: example.txt\n";
     for (const metadata of [{ actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE }, { relayNarrowing: true }]) {
-      expect(await toolDecision(metadata, "Write", { file_path: report, content })).toBe("allow");
+      for (const writer of ["Write", "write_file", "FileWrite", "fs_write", "create_file"]) {
+        expect(await toolDecision(metadata, writer, { file_path: report, content }), writer).toBe("allow");
+      }
       // A patch tool's text is what it applies: the file it names is checked, and the workspace one is refused.
       expect(await toolDecision(metadata, "apply_patch", { input: `*** Begin Patch\n${content}*** End Patch` })).toBe(
         "deny",

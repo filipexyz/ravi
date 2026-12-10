@@ -1640,6 +1640,39 @@ rl.on("line", (line) => {
       ["turn.complete", "thread_1"],
     ]);
     expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_1"]);
+    // The failed attempt's event names no thread; the session's own identity (thread_1) is reported apart from it.
+    const failedRaw = lastSandboxEvents
+      .filter((event) => event.type === "provider.raw")
+      .map((event) => event.rawEvent as { type?: string; thread_id?: string })
+      .filter((raw) => raw.type === "turn.failed");
+    expect(failedRaw.map((raw) => raw.thread_id ?? null)).toEqual([null]);
+  }, 30_000);
+
+  it("a pending fork survives a failure before its thread request: the event names no thread and the fork stays", async () => {
+    // A confined turn first (its thread stays in the transport), then a turn of other power whose app-server fails
+    // `initialize`: that failure confirms nothing, so the fork is still pending for the next turn.
+    const requests = await runSandboxTurns([true, false, false], "main", {
+      forkFrom: "parent_thread",
+      failInitialize: [2],
+    });
+    const failedRaw = lastSandboxEvents
+      .filter((event) => event.type === "provider.raw")
+      .map((event) => event.rawEvent as { type?: string; thread_id?: string })
+      .filter((raw) => raw.type === "turn.failed");
+    // The event: the failed attempt opened no thread, so it names none.
+    expect(failedRaw).toHaveLength(1);
+    expect(failedRaw[0]?.thread_id).toBeUndefined();
+    // The session's resumable identity: none yet (the fork is pending), never the confined thread.
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", null],
+      ["turn.failed", null],
+      ["turn.complete", "fork_1"],
+    ]);
+    // The fork: still pending, so the next turn of other power forks the parent, never resumes anything else.
+    expect(openedThreads(requests)).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+    ]);
   }, 30_000);
 
   it("a fork named and then refused its turn is the session's own: the confined turn reports it, the next resumes it", async () => {

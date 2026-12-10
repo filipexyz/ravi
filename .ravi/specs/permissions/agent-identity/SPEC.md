@@ -277,18 +277,26 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   turn ran on), recorded even when that turn is then interrupted, and
   including the thread a replay or a sub-agent recovery moved the turn to.
   Every later completed or failed terminal, a confined turn's included,
-  reports that thread to the host (an interrupted terminal reports none: the
-  host stores no thread from it), and a turn of other power after a confined
-  one resumes it. A failure names only the thread its own turn opened: a
-  request that fails before Codex names one (a fork, a resume, a recovery)
-  names none, never the thread of an earlier turn. A confined turn never
+  reports that thread to the host, a failure the provider builds itself (an
+  exit or a dropped transport without a terminal) included, and a turn of
+  other power after a confined one resumes it. An interrupted terminal names
+  the thread only in its metadata: the host stores no thread from it, so a
+  stream that ends after interrupted turns alone leaves the host with the
+  last thread a completed or failed terminal reported. A failure names only
+  the thread its own attempt opened: an attempt that fails before Codex names
+  one (`initialize`, a fork, a resume, a recovery) names none, never the
+  thread the transport kept from an earlier turn, and it neither records a
+  thread nor ends a pending fork. A confined turn never
   forks either: in a session forked from another (a thread of a chat), the
   fork's origin is kept apart from the session's own thread, the fork waits
   until a turn of other power has Codex name it (a fork that fails before any
   thread exists stays pending, and the next turn forks again), and until then
   no turn reports a thread as the session's and none resumes the parent's,
   so the host never stores the parent's thread for the child and a later
-  stream never resumes it. Cost: a confined person loses the Codex thread's
+  stream never resumes it. The pending fork lasts for its stream: a new
+  stream of a child that already has history but no thread of its own
+  rebuilds the session from durable history and starts a fresh thread
+  instead of forking (`runtime-session-continuity`). Cost: a confined person loses the Codex thread's
   memory across a daemon restart or a turn of other power, and their turns
   are not in the agent's thread. The refusal of an unknown name
   (`confinedToolDenial`) means a provider that retries under another name

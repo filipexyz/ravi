@@ -405,7 +405,7 @@ export function confinedToolDenial(input: {
  */
 export function confinedShellDenial(input: { can: CanCheck }): string | undefined {
   if (input.can("admin", "system", "*") || input.can("execute", "executable", "*")) return undefined;
-  return "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo, que leem e escrevem só no workspace.";
+  return "Permissão negada: o turno de quem pediu não roda comandos de shell, porque o shell do agente alcança arquivos fora do workspace da sessão; use as ferramentas de arquivo: elas leem só no workspace da sessão e escrevem só no rascunho privado dela (no Codex, não escrevem).";
 }
 
 export function contextCan(context: CapabilityContextLike | undefined): CanCheck {

@@ -78,8 +78,10 @@
   power, recorded even if that turn is interrupted and including a replay's
   or a sub-agent recovery's thread; every later completed or failed terminal
   MUST report it and a turn of other power after a confined one MUST resume
-  it; a failure MUST name only the thread its own turn opened (none when a
-  fork, resume or recovery fails first); a forked session's fork MUST stay
+  it; a failure MUST name only the thread its own attempt opened (none when
+  `initialize`, a fork, resume or recovery fails first) and such a failure
+  MUST NOT end a pending fork; a failure the provider builds (exit or
+  transport drop) MUST report the session's thread; a forked session's fork MUST stay
   pending until a turn of other power names it, and no turn MUST resume the
   parent's thread (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
   in the agent's own sandbox,

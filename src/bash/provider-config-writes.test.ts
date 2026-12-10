@@ -287,7 +287,8 @@ describe("writes to runtime provider settings", () => {
     expect(fileWriteToolTargets("apply_patch", { input: patch })).toEqual([".codex/config.toml", "src/a.ts"]);
     expect(fileWriteToolTargets("apply_patch", { content: patch })).toEqual([".codex/config.toml", "src/a.ts"]);
     // A plain writer's content is the file's text: a report quoting a patch header names only the file it writes.
-    for (const writer of ["Write", "write_file", "create_file"]) {
+    // Every alias whose content is written as is (`PLAIN_TEXT_WRITE_TOOL_KEYS`).
+    for (const writer of ["Write", "write_file", "WriteFile", "FileWrite", "fs_write", "fsWrite", "create_file"]) {
       expect(fileWriteToolTargets(writer, { file_path: "notes.md", content: patch })).toEqual(["notes.md"]);
     }
     expect(fileWriteToolTargets("Read", { file_path: ".claude/settings.json" })).toEqual([]);
