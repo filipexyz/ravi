@@ -20741,6 +20741,7 @@ export type RuntimeCredentialsRenameReturn = {
     weight: number | null;
   };
   executed: boolean;
+  notices: string[];
   rename: {
     changed: boolean;
     credentialId: string;

@@ -15,7 +15,7 @@
   unredacted auth-profile paths MUST NOT appear.
 - `runtime credentials list --fields a,b,c --json` MUST return credential
   items containing only the requested fields.
-- `runtime credentials rename <id> <label>` MUST write nothing without `--execute`; with it, only `label` and `updatedAt` change (id, fingerprint, `sessionCompatibilityKey`, status, health and pool selection stay identical), a label already used in the same runtime provider or an invalid one (empty, over 80 characters, control or bidi characters) MUST fail without writing, and no secret value may appear in the result.
+- `runtime credentials rename <id> <label>` MUST write nothing without `--execute`; with it, only `label` and `updatedAt` change (id, fingerprint, `sessionCompatibilityKey`, status, health and pool selection stay identical), a label already used in the same runtime provider or an invalid one (empty, over 80 characters, control or bidi characters) MUST fail without writing, and no secret value may appear in the result. A clash exits 1 with `CREDENTIAL_LABEL_CONFLICT`, an invalid label exits 2 with `USAGE_ERROR`, a label that spells the not-found phrase is never reported as `CREDENTIAL_NOT_FOUND`, and renaming a `claude`, `codex` or `grok` credential MUST return a `notices` entry about passing `--label` on the next provider reconfigure.
 - The declared unbraked mutations (`add`, `import`, `enable`, `disable`,
   `reset-health`, `refresh`) MUST keep immediate-write behavior; any future
   `remove` op MUST ship with the `--execute` write brake from its first

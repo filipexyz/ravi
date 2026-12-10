@@ -2114,6 +2114,7 @@ export const runtimeCredentialRenameReturnSchema = z
         changed: z.boolean(),
       })
       .strict(),
+    notices: z.array(z.string()),
     credential: runtimeCredentialRenamedCredentialSchema,
   })
   .strict();

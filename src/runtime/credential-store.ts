@@ -427,6 +427,17 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
 
 export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
 
+/** A rename was refused for the label itself: `invalid` (usage error) or `conflict` (already used). */
+export class RuntimeCredentialLabelError extends Error {
+  constructor(
+    readonly kind: "invalid" | "conflict",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RuntimeCredentialLabelError";
+  }
+}
+
 export interface RuntimeCredentialRename {
   credentialId: string;
   runtimeProvider: string;
@@ -436,18 +447,25 @@ export interface RuntimeCredentialRename {
 }
 
 /**
- * Validate a new credential label. The label is display-only: it never takes part
- * in selection, fingerprint or session compatibility, but it must stay free of
- * control characters (it lands in logs and terminals) and short enough to read.
+ * Validate a new credential label. The label never takes part in pool selection
+ * or session compatibility, and the stored fingerprint is not recomputed from it
+ * (the fingerprint is frozen at creation and still encodes the original label).
+ * It is, however, the lookup key of the provider setup commands
+ * (`runtime providers claude|codex|grok configure|login`), so a rename must be
+ * followed by `--label <new>` on the next reconfigure. It must stay free of control
+ * and bidi characters (it lands in logs and terminals) and short enough to read.
  */
 export function normalizeRuntimeCredentialLabel(raw: string): string {
   const label = raw.trim();
-  if (!label) throw new Error("Credential label is required");
+  if (!label) throw new RuntimeCredentialLabelError("invalid", "Credential label is required");
   if (label.length > RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH) {
-    throw new Error(`Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} characters)`);
+    throw new RuntimeCredentialLabelError(
+      "invalid",
+      `Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} UTF-16 code units)`,
+    );
   }
   if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(label)) {
-    throw new Error("Credential label must not contain control characters");
+    throw new RuntimeCredentialLabelError("invalid", "Credential label must not contain control characters");
   }
   return label;
 }
@@ -466,7 +484,8 @@ function resolveRuntimeCredentialRename(
     .prepare("SELECT id FROM runtime_credentials WHERE runtime_provider = ? AND label = ? AND id <> ? LIMIT 1")
     .get(existing.runtime_provider, label, id) as { id: string } | undefined;
   if (clash) {
-    throw new Error(
+    throw new RuntimeCredentialLabelError(
+      "conflict",
       `Credential label "${label}" is already used by ${clash.id} for runtime provider ${existing.runtime_provider}`,
     );
   }

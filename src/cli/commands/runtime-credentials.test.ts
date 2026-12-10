@@ -128,6 +128,44 @@ describe("RuntimeCredentialsCommands", () => {
 
     const human = captureConsole(() => commands.rename(first.id, "claude-principal", false, true));
     expect(human.output).toContain("already has the label");
+
+    // A real rename of a claude credential carries the provider-setup label notice.
+    const noted = captureConsole(() => commands.rename(first.id, "claude-final", true, true)).result as {
+      notices: string[];
+    };
+    expect(noted.notices.join(" ")).toContain('--label "claude-final"');
+    expect(renameSchema.safeParse(noted).success).toBe(true);
+
+    // Label errors use the typed envelope: usage error (exit 2) and conflict (exit 1).
+    const usage = (() => {
+      try {
+        captureConsole(() => commands.rename(second.id, "   ", true, true));
+      } catch (error) {
+        return error as { code?: string; exitCode?: number };
+      }
+      return null;
+    })();
+    expect(usage).toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
+    const clash = (() => {
+      try {
+        captureConsole(() => commands.rename(second.id, "claude-final", true, true));
+      } catch (error) {
+        return error as { code?: string; exitCode?: number };
+      }
+      return null;
+    })();
+    expect(clash).toMatchObject({ code: "CREDENTIAL_LABEL_CONFLICT", exitCode: 1 });
+    // A label that spells the not-found phrase is still a label error, never "not found".
+    createRuntimeCredential({ runtimeProvider: "claude", label: "Runtime credential not found", bindings: [binding] });
+    const phrase = (() => {
+      try {
+        captureConsole(() => commands.rename(second.id, "Runtime credential not found", true, true));
+        return null;
+      } catch (error) {
+        return error as { code?: string };
+      }
+    })();
+    expect(phrase?.code).toBe("CREDENTIAL_LABEL_CONFLICT");
   });
 
   it("adds and lists credential pools as redacted JSON", () => {

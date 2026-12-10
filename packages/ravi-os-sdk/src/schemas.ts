@@ -108395,6 +108395,12 @@ export const RuntimeCredentialsRenameReturnSchema = {
     "executed": {
       "type": "boolean"
     },
+    "notices": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "rename": {
       "additionalProperties": false,
       "properties": {
@@ -108427,6 +108433,7 @@ export const RuntimeCredentialsRenameReturnSchema = {
   "required": [
     "executed",
     "rename",
+    "notices",
     "credential"
   ],
   "type": "object"

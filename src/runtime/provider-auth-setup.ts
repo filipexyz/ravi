@@ -140,7 +140,8 @@ export function completeProviderLogin(
   };
 }
 
-function upsertRuntimeCredential(input: RuntimeCredentialInput): {
+/** Finds a credential by label + auth method + profile/source, else creates it. Exported for tests. */
+export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
   record: RuntimeCredentialRecord;
   created: boolean;
 } {

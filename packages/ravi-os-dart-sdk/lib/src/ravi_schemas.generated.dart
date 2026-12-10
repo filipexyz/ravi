@@ -109601,6 +109601,12 @@ class RaviSchemas {
     "executed": {
       "type": "boolean"
     },
+    "notices": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "rename": {
       "additionalProperties": false,
       "properties": {
@@ -109633,6 +109639,7 @@ class RaviSchemas {
   "required": [
     "executed",
     "rename",
+    "notices",
     "credential"
   ],
   "type": "object"

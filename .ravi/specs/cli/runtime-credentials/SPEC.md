@@ -29,8 +29,8 @@ agent-first contract defined by `cli`: typed error envelopes, the 0/1/2/3
 exit taxonomy and compact discovery. The surface manages provider credential
 POOLS (metadata, health, selection) — never secret values: the store only
 exposes redacted serializations (`secretRef`, env names and auth-profile paths
-are redacted at the source). The current surface has no destructive op, so no
-new brake was introduced; every mutation is declared below.
+are redacted at the source). The current surface has no destructive op; the only
+braked op is `rename` (a dry run unless `--execute`); every mutation is declared below.
 
 ## Invariants
 
@@ -69,18 +69,31 @@ new brake was introduced; every mutation is declared below.
 
 ## `rename`
 
-`runtime credentials rename <id> <label> [--execute] [--json]` changes only the
-`label` of one credential. It MUST NOT change the id, secret bindings, fingerprint,
+`runtime credentials rename <id> <label> [--json] [--execute]` changes only the
+`label` of one credential. It MUST NOT change the id, secret bindings, `fingerprint`,
 `sessionCompatibilityKey`, status, health, priority or allow/deny lists, so live
 sessions keep their credential affinity and pool selection is unchanged (no
-session reset is needed). The label is trimmed, 1 to 80 characters, with no control
-or bidi-override characters, and MUST be unique among credentials of the same
-runtime provider; a clash or an invalid label fails without writing anything.
+session reset is needed). The stored `fingerprint` is frozen at creation and still
+encodes the original label; it is never recomputed. The label is trimmed, 1 to 80
+UTF-16 code units, with no control, C1, line/paragraph separator or bidi
+override/isolate characters, and MUST be unique among credentials of the same
+runtime provider. That uniqueness is a precondition of `rename` only: `add`,
+`import` and provider setup do not enforce it.
+
+The label is not purely cosmetic: the provider setup commands
+(`runtime providers claude|codex|grok configure|login`) look a credential up by
+label (plus auth method and profile or source). After a rename, reconfiguring
+with the old label creates a second credential, so a rename of a `claude`, `codex`
+or `grok` credential MUST return a `notices` entry telling the operator to pass
+`--label "<new>"` on the next reconfigure.
+
 Without `--execute` it prints the before and after and writes nothing; the result
 always carries `executed`, `rename {credentialId, runtimeProvider, previousLabel,
-label, changed}` and the redacted credential. Renaming to the current label is a
-no-op (`changed: false`). It uses the existing `mutate:runtime.credentials` access
-class (new action name, no new capability group).
+label, changed}`, `notices` and the redacted credential. Renaming to the current
+label is a no-op (`changed: false`). A clash fails with `CREDENTIAL_LABEL_CONFLICT`
+(exit 1) and an invalid label with `USAGE_ERROR` (exit 2); neither writes. It uses
+the existing `mutate:runtime.credentials` access class (new action name, no new
+capability group).
 
 ## Official error cases
 
@@ -88,6 +101,8 @@ class (new action name, no new capability group).
 |---|---|---|
 | credential not found (status / enable / disable / rename / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
+| rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
+| rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
 
 ## Internal consumers
 

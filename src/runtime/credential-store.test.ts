@@ -13,6 +13,7 @@ import {
   recordRuntimeCredentialLimitPressure,
   recordRuntimeCredentialSuccess,
   renameRuntimeCredential,
+  RuntimeCredentialLabelError,
   serializeRuntimeCredential,
 } from "./credential-store.js";
 import type { RuntimeCredentialInput } from "./credential-types.js";
@@ -354,8 +355,46 @@ describe("runtime credential store and pool", () => {
       expect(() => renameRuntimeCredential("rcred_a", "   ")).toThrow(/label is required/);
       expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(/too long/);
       expect(() => renameRuntimeCredential("rcred_a", "bad\nlabel")).toThrow(/control characters/);
-      expect(() => renameRuntimeCredential("rcred_a", "bad\u202Elabel")).toThrow(/control characters/);
+      for (const bad of ["bad\u202Elabel", "a\u2066b", "a\u2069b", "a\u2028b", "a\u2029b", "a\u0085b", "a\u007fb"]) {
+        expect(() => renameRuntimeCredential("rcred_a", bad)).toThrow(/control characters/);
+      }
+      expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(RuntimeCredentialLabelError);
       expect(() => renameRuntimeCredential("rcred_missing", "ok")).toThrow(/Runtime credential not found/);
+    });
+
+    it("documents that provider setup finds a credential by label, so a rename needs --label on reconfigure", async () => {
+      const { upsertRuntimeCredential } = await import("./provider-auth-setup.js");
+      const input = {
+        label: "claude-oauth",
+        runtimeProvider: "claude" as const,
+        upstreamProvider: "anthropic",
+        authMethod: "claude-oauth",
+        sourceKind: "env" as const,
+        bindings: [
+          {
+            sourceKind: "env" as const,
+            targetKind: "env" as const,
+            targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+            secretRef: "env:CLAUDE_CODE_OAUTH_TOKEN",
+            sourceHint: "CLAUDE_CODE_OAUTH_TOKEN",
+            sensitive: true,
+            remoteForward: false,
+          },
+        ],
+      };
+      const first = upsertRuntimeCredential(input);
+      expect(first.created).toBe(true);
+      expect(upsertRuntimeCredential(input).created).toBe(false);
+
+      renameRuntimeCredential(first.record.id, "principal");
+
+      // Reconfiguring with the new label keeps the same credential and affinity key.
+      const again = upsertRuntimeCredential({ ...input, label: "principal" });
+      expect(again.created).toBe(false);
+      expect(again.record.id).toBe(first.record.id);
+      expect(again.record.sessionCompatibilityKey).toBe(first.record.sessionCompatibilityKey);
+      // The old label no longer resolves to it: that is why the rename result carries a notice.
+      expect(upsertRuntimeCredential(input).created).toBe(true);
     });
   });
 });
