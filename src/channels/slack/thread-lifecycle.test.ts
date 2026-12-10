@@ -474,6 +474,36 @@ describe("Slack thread lifecycle", () => {
     },
   );
 
+  it("still refuses close for the thread's own trigger among many triggers that reply elsewhere", async () => {
+    const fixture = seedPendingCreation();
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    for (let index = 0; index < 40; index += 1) {
+      dbCreateTrigger({
+        name: `page-comment:/p/${index}`,
+        topic: "ravi.watch.github.ci",
+        message: "comment",
+        agentId: "ravi",
+        session: "main",
+        replySession: `other-thread-${index}`,
+      });
+    }
+    const own = dbCreateTrigger({
+      name: "CI follow",
+      topic: "ravi.watch.github.ci",
+      message: "CI completed",
+      agentId: "ravi",
+      session: "main",
+      replySession: record.childSessionName,
+    });
+    await expect(closeSlackThreadRecord(record, "done", deps)).rejects.toMatchObject({
+      code: "THREAD_TRIGGERS_PENDING",
+      details: { triggerIds: [own.id] },
+    });
+  });
+
   it.each(["human", "cron", "agent", "observer", "unknown"])(
     "uses the initiating %s turn for bootstrap admission without changing actor provenance",
     async (origin) => {

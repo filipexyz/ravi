@@ -5,7 +5,7 @@ import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
 import { resolveTriggerActivation } from "../../triggers/activation.js";
 import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
-import { dbListTriggers } from "../../triggers/triggers-db.js";
+import { dbListTriggersByReplySession } from "../../triggers/triggers-db.js";
 import { dbGetContext, getDb } from "../../router/router-db.js";
 import { createHash, randomUUID } from "node:crypto";
 import { CliExpectedError } from "../../cli/expected-error.js";
@@ -988,7 +988,7 @@ async function reconcileThreadAutoClose(
 
 /** An active trigger that replies to the thread and is not a PR follow (a follow is a CI wait, read by `readThreadWait`). */
 function threadHasOtherActiveTrigger(childSessionKey: string, childSessionName: string | undefined): boolean {
-  return dbListTriggers().some(
+  return dbListTriggersByReplySession([childSessionKey, childSessionName]).some(
     (trigger) =>
       !!trigger.replySession &&
       (trigger.replySession === childSessionKey || (!!childSessionName && trigger.replySession === childSessionName)) &&

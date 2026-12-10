@@ -131,6 +131,76 @@ describe("Webhook HTTP server", () => {
     }
   });
 
+  // The signed path is the one that loads the ElevenLabs SDK, at the point of use. These run the real SDK verifier.
+  // The SDK client refuses to be built without an API key, so without one every signed webhook is refused before its
+  // signature is read; the key is set here so that the refusals below are about the signature.
+  async function withElevenLabsApiKey(run: () => Promise<void>): Promise<void> {
+    const previous = process.env.ELEVENLABS_API_KEY;
+    process.env.ELEVENLABS_API_KEY = "test-api-key";
+    try {
+      await run();
+    } finally {
+      if (previous === undefined) delete process.env.ELEVENLABS_API_KEY;
+      else process.env.ELEVENLABS_API_KEY = previous;
+    }
+  }
+
+  function signElevenLabsBody(body: string, secret: string, timestampSeconds = Math.floor(Date.now() / 1000)): string {
+    const digest = createHmac("sha256", secret).update(`${timestampSeconds}.${body}`).digest("hex");
+    return `t=${timestampSeconds},v0=${digest}`;
+  }
+
+  it("accepts an ElevenLabs webhook signed with the configured secret", async () => {
+    const secret = "test-webhook-secret";
+    const server = startWebhookHttpServer({ host: "127.0.0.1", port: 0, elevenLabsWebhookSecret: secret });
+    const body = JSON.stringify({ type: "post_call_transcription", data: { conversation_id: "conv_signed_unknown" } });
+
+    try {
+      await withElevenLabsApiKey(async () => {
+        const response = await fetch(`${server.url}/webhooks/elevenlabs/post-call`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "elevenlabs-signature": signElevenLabsBody(body, secret) },
+          body,
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ ok: true, matched: false });
+      });
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("refuses an ElevenLabs webhook with a missing, wrong or stale signature", async () => {
+    const secret = "test-webhook-secret";
+    const server = startWebhookHttpServer({ host: "127.0.0.1", port: 0, elevenLabsWebhookSecret: secret });
+    const body = JSON.stringify({ type: "post_call_transcription", data: { conversation_id: "conv_signed_unknown" } });
+    const staleSeconds = Math.floor(Date.now() / 1000) - 2 * 60 * 60;
+    const refused: Array<Record<string, string>> = [
+      {},
+      { "elevenlabs-signature": signElevenLabsBody(body, "another-secret") },
+      { "elevenlabs-signature": signElevenLabsBody(`${body} `, secret) },
+      { "elevenlabs-signature": signElevenLabsBody(body, secret, staleSeconds) },
+    ];
+
+    try {
+      await withElevenLabsApiKey(async () => {
+        for (const signatureHeader of refused) {
+          const response = await fetch(`${server.url}/webhooks/elevenlabs/post-call`, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...signatureHeader },
+            body,
+          });
+
+          expect(response.status).toBe(401);
+          expect(await response.json()).toMatchObject({ ok: false, error: "invalid_signature" });
+        }
+      });
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("processes Agora ConvoAI history webhooks", async () => {
     seedDefaultProfiles();
     const request = createCallRequest({
