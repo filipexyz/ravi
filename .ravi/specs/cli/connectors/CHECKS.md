@@ -156,6 +156,11 @@
   and MUST skip history rows. With no Google row it MUST fail
   `CONNECTOR_CONNECTION_REQUIRED` (exit 1); with only rows that need
   reconnecting, `CONNECTOR_REAUTH_REQUIRED` (exit 1).
+- `openExternal` MUST refuse a path, `file:`, a non-web scheme, a value
+  starting with `-`, and `http:` outside `localhost`/`127.0.0.1`/`[::1]`,
+  without starting a program; it MUST pass the normalized `href` (spaces and
+  quotes encoded) as the opener's only argument, with `rundll32` and never
+  `cmd` on Windows; `xdg-open` MUST appear in no other non-test module.
 
 ### Cron owner
 
