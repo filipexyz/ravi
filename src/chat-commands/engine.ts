@@ -251,13 +251,7 @@ export type ChatCommandResult =
       /** False: the chat and the session exist but the recap could not be confirmed there. */
       readonly seedDelivered: boolean;
     }
-  | {
-      readonly kind: "clone_refused";
-      readonly code: string;
-      readonly message: string;
-      /** A chat that exists although the clone did not complete. */
-      readonly chatId?: string;
-    }
+  | { readonly kind: "clone_refused"; readonly code: string; readonly message: string }
   | { readonly kind: "failed" };
 
 /** What a channel adapter provides for one command. */
@@ -312,7 +306,7 @@ export type ChatCommandCloneOutcome =
       /** False: the chat and the session exist but the recap could not be confirmed there. */
       readonly seedDelivered: boolean;
     }
-  | { readonly kind: "refused"; readonly code: string; readonly message: string; readonly chatId?: string };
+  | { readonly kind: "refused"; readonly code: string; readonly message: string };
 
 /** What tests replace. Every default reads the real stores. */
 export interface ChatCommandDeps {
@@ -818,12 +812,7 @@ async function run(
       });
       if (outcome.kind === "refused") {
         return {
-          result: {
-            kind: "clone_refused",
-            code: outcome.code,
-            message: outcome.message,
-            ...(outcome.chatId ? { chatId: outcome.chatId } : {}),
-          },
+          result: { kind: "clone_refused", code: outcome.code, message: outcome.message },
           outcome: { decision: outcome.code === "CLONE_PROVISION_FAILED" ? "error" : "info", code: outcome.code },
         };
       }

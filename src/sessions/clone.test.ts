@@ -355,55 +355,23 @@ describe("runSessionClone", () => {
     expect(recorded.created).toHaveLength(1);
   });
 
-  it("refuses without claiming the session's state when creating it fails after the chat, and sends no recap", async () => {
+  it("logs the cause of an unconfirmed seed", async () => {
     const warn = spyOn(Object.getPrototypeOf(logger), "warn");
     try {
-      const { deps, recorded } = fakes({
-        createSession: () => {
-          throw new Error("SQLITE_BUSY");
+      const cause = new Error("queue down");
+      const { deps } = fakes({
+        publishSeed: async () => {
+          throw cause;
         },
       });
-      let caught: unknown;
-      try {
-        await runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps);
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toBeInstanceOf(SessionCloneError);
-      expect((caught as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
-      expect((caught as SessionCloneError).chatId).toBe("room-2");
-      expect((caught as SessionCloneError).message).toBe(
-        "The chat room-2 exists, but I could not confirm whether the session x was created; no recap was sent: SQLITE_BUSY",
-      );
-      expect(recorded.seeds).toEqual([]);
-      // The cause stays in the daemon log.
+      await runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps);
       const logged = warn.mock.calls.find(
-        ([message]) => message === "Clone session not confirmed; the chat exists and no recap was sent",
+        ([message]) => message === "Clone seed not confirmed; the chat and the session exist",
       );
-      expect((logged?.[1] as { error?: unknown } | undefined)?.error).toBeInstanceOf(Error);
+      expect((logged?.[1] as { error?: unknown } | undefined)?.error).toBe(cause);
     } finally {
       warn.mockRestore();
     }
-  });
-
-  it("never adopts another session that holds the clone's name: still a refusal, no recap to it", async () => {
-    // Another session (another key) takes the name while the chat is provisioned; the store refuses.
-    let reads = 0;
-    const { deps, recorded } = fakes({
-      sessionNameTaken: () => {
-        reads += 1;
-        return reads > 1;
-      },
-      createSession: () => {
-        throw new Error("UNIQUE constraint failed: sessions.name");
-      },
-    });
-    expect(
-      await refusal(
-        runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps),
-      ),
-    ).toBe("CLONE_PROVISION_FAILED");
-    expect(recorded.seeds).toEqual([]);
   });
 });
 

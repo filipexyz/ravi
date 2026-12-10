@@ -49,8 +49,6 @@ export class SessionCloneError extends Error {
   constructor(
     readonly code: SessionCloneErrorCode,
     message: string,
-    /** The chat that exists although the clone did not complete, so surfaces can point to it. */
-    readonly chatId?: string,
   ) {
     super(message);
     this.name = "SessionCloneError";
@@ -315,8 +313,8 @@ export interface SessionClonePlan {
 /**
  * Plan, then (with `execute`) create the chat, the session and deliver the seed.
  * Everything the clone needs is checked before the first write: name, channel
- * support and the seed. A failure after the chat exists says so in its message; once the
- * session exists too, an unconfirmed seed returns the clone with `seedDelivered: false`.
+ * support and the seed. Once the chat and the session exist, an unconfirmed seed returns
+ * the clone with `seedDelivered: false`.
  */
 export async function runSessionClone(request: SessionCloneRequest, deps: SessionCloneDeps): Promise<SessionClonePlan> {
   const name = validateSessionCloneName(request.name);
@@ -358,33 +356,14 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     );
   }
 
-  let sessionKey: string;
-  let sessionName: string;
-  try {
-    const session = deps.createSession({
-      sessionKey: provisioned.sessionKey,
-      agentId: request.origin.agentId,
-      agentCwd: request.origin.agentCwd,
-      name,
-    });
-    sessionKey = session.sessionKey;
-    sessionName = session.name ?? session.sessionKey;
-  } catch (error) {
-    // The chat exists already. Whether the store wrote the session before failing is not
-    // known here, so nothing is claimed about it and no recap is sent.
-    log.warn("Clone session not confirmed; the chat exists and no recap was sent", {
-      chatId: provisioned.chatId,
-      name,
-      error,
-    });
-    throw new SessionCloneError(
-      "CLONE_PROVISION_FAILED",
-      `The chat ${provisioned.chatId} exists, but I could not confirm whether the session ${name} was created; no recap was sent: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      provisioned.chatId,
-    );
-  }
+  const session = deps.createSession({
+    sessionKey: provisioned.sessionKey,
+    agentId: request.origin.agentId,
+    agentCwd: request.origin.agentCwd,
+    name,
+  });
+  const sessionKey = session.sessionKey;
+  const sessionName = session.name ?? session.sessionKey;
   // The chat and the session exist from here on: a seed that could not be confirmed is a
   // partial success, never a refusal (a refusal made people clone again and get a duplicate).
   let seedDelivered = true;
@@ -401,7 +380,7 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     log.warn("Clone seed not confirmed; the chat and the session exist", {
       chatId: provisioned.chatId,
       sessionName,
-      error: error instanceof Error ? error.message : String(error),
+      error,
     });
   }
   return {

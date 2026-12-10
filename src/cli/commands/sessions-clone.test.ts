@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
 import { getOrCreateSession, getSessionByName } from "../../router/sessions.js";
 import { buildSessionRecap } from "../../sessions/recap.js";
-import { runSessionClone, SessionCloneError } from "../../sessions/clone.js";
+import { runSessionClone } from "../../sessions/clone.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../context.js";
 import { SessionCommands, sessionCloneSummaryLines } from "./sessions.js";
@@ -128,9 +128,8 @@ describe("runSessionClone on the real session store", () => {
     } catch (error) {
       caught = error;
     }
-    expect(caught).toBeInstanceOf(SessionCloneError);
-    expect((caught as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
-    expect((caught as SessionCloneError).chatId).toBe("room-2");
+    // The store's own error stops the clone before any recap is published.
+    expect((caught as Error | undefined)?.message).toContain("UNIQUE constraint failed: sessions.name");
     expect(seeds).toEqual([]);
     expect(getSessionByName("x")?.sessionKey).toBe("agent:other:elsewhere");
   });

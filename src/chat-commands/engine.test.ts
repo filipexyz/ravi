@@ -941,7 +941,7 @@ describe("clone <name>", () => {
     expect(h.audits[0]).toMatchObject({ subcommand: "clone", decision: "allowed", code: "ok" });
   });
 
-  it("passes seedDelivered through for both values, and a refused clone's channel", async () => {
+  it("passes seedDelivered through for both values", async () => {
     for (const seedDelivered of [true, false]) {
       const h = harness({
         capabilities: READER,
@@ -960,16 +960,6 @@ describe("clone <name>", () => {
       await runChatCommand(h.channel("clone pesquisa"), h.deps);
       expect(h.replies).toMatchObject([{ kind: "cloned", seedDelivered }]);
     }
-    const refused = harness({
-      capabilities: READER,
-      deps: {
-        cloneSession: async () => ({ kind: "refused", code: "CLONE_PROVISION_FAILED", message: "m", chatId: "C9" }),
-      },
-    });
-    await runChatCommand(refused.channel("clone pesquisa"), refused.deps);
-    expect(refused.replies).toEqual([
-      { kind: "clone_refused", code: "CLONE_PROVISION_FAILED", message: "m", chatId: "C9" },
-    ]);
   });
 
   it("refuses without access to the session, and never clones", async () => {

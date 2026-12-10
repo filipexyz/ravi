@@ -263,12 +263,6 @@ export function renderSlackCommandResult(result: ChatCommandResult, command: str
     }
 
     case "clone_refused":
-      // A chat that exists is linked and its message is said whole: it tells the person what was left.
-      if (result.chatId) {
-        return slackCommandMessage(
-          `The clone did not complete. The channel <#${result.chatId}> exists: ${escapeMrkdwn(result.message.replace(/\s+/g, " ").trim())}`,
-        );
-      }
       return slackCommandMessage(cloneRefusalText(result.code, result.message, command));
 
     case "failed":

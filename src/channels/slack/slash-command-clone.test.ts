@@ -1,8 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { getCommandAccessMetadata } from "../../cli/decorators.js";
-import { SessionCloneError } from "../../sessions/clone.js";
-import { cloneOutcomeFromPlan, refusedClone, slackCommandChannel } from "./slash-command-handler.js";
+import { cloneOutcomeFromPlan, slackCommandChannel } from "./slash-command-handler.js";
 import { renderSlackCommandResult } from "./slash-command-render.js";
 import { slackCommandHelpMessage } from "./slash-commands.js";
 
@@ -70,32 +69,6 @@ describe("/ravi clone in Slack", () => {
         "Não consegui confirmar que o resumo chegou; confira o canal.",
       ].join("\n"),
     );
-  });
-
-  it("a refusal that leaves a channel links it and says the whole message", () => {
-    const message = renderSlackCommandResult(
-      {
-        kind: "clone_refused",
-        code: "CLONE_PROVISION_FAILED",
-        message:
-          "The chat C0CS87TG710 exists, but I could not confirm whether the session review-row was created;\n  no recap was sent: review simulated row failure",
-        chatId: "C0CS87TG710",
-      },
-      "/ravi",
-    );
-    expect(message.text).toBe(
-      "The clone did not complete. The channel <#C0CS87TG710> exists: The chat C0CS87TG710 exists, but I could not confirm whether the session review-row was created; no recap was sent: review simulated row failure",
-    );
-  });
-
-  it("/ravi clone keeps the channel of a core refusal", () => {
-    const error = new SessionCloneError("CLONE_PROVISION_FAILED", "m", "C0CS87TG710");
-    expect(refusedClone(error)).toEqual({
-      kind: "refused",
-      code: "CLONE_PROVISION_FAILED",
-      message: "m",
-      chatId: "C0CS87TG710",
-    });
   });
 
   it("/ravi clone carries an unconfirmed seed from the runner's plan to the reply", () => {
