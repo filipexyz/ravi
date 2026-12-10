@@ -202,8 +202,10 @@ function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: st
  * Characters the owner cannot see but that are recorded: by Unicode property, not by list. Controls (Cc), format
  * characters (Cf: bidi controls and isolates, zero-width marks, tags), default-ignorable code points (variation
  * selectors, Hangul fillers, invisible operators), line and paragraph separators (Zl, Zp) and the blank braille
- * pattern U+2800. Tab and line breaks are plain whitespace. Inside emoji, the zero-width joiner between two
- * pictographs and the variation selector after one are visible shapes, so they pass.
+ * pattern U+2800. Tab and line breaks are plain whitespace. Narrow exceptions inside emoji, which are visible shapes:
+ * the zero-width joiner right after a pictograph (and its modifier or selector) and right before another, the
+ * variation selector right after a pictograph, and the keycap sequence digit/#/* + selector + U+20E3. Tag characters
+ * (U+E0000–E007F) have no exception: subdivision flags are not accepted.
  */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/u;
 const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
@@ -220,6 +222,8 @@ function hiddenCharacter(value: string): string | null {
     if (back >= 0 && EMOJI_MODIFIER.test(chars[back]!)) back--;
     const afterPictograph = back >= 0 && PICTOGRAPH.test(chars[back]!);
     if (char === "\uFE0F" && afterPictograph) continue;
+    // A keycap: a digit, "#" or "*", then the selector, then the enclosing keycap mark (1️⃣).
+    if (char === "\uFE0F" && /^[0-9#*]$/.test(chars[index - 1] ?? "") && chars[index + 1] === "\u20E3") continue;
     if (char === "\u200D" && afterPictograph && PICTOGRAPH.test(chars[index + 1] ?? "")) continue;
     return char;
   }
@@ -280,7 +284,7 @@ export function parseDecisionChoice(raw: string): DecisionChoice {
       );
     if (seen.has(option.id)) throw choiceError(`${what}.id ${JSON.stringify(option.id)} is repeated.`);
     seen.add(option.id);
-    const label = boundedText(option.label, DECISION_OPTION_FULL_TEXT_MAX, `${what}.label`);
+    const label = boundedText(option.label, Number.MAX_SAFE_INTEGER, `${what}.label`);
     if (label.length > DECISION_OPTION_LABEL_MAX)
       throw choiceError(
         `o rótulo da opção ${JSON.stringify(option.id)} tem ${label.length} caracteres; o máximo é ${DECISION_OPTION_LABEL_MAX}, para caber inteiro no botão que o dono clica. Encurte o label (o fullText guarda o resto).`,

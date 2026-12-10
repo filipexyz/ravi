@@ -188,16 +188,34 @@ describe("--choice-json is validated, never guessed", () => {
       { ...CHOICE, options: [CHOICE.options[0], { ...CHOICE.options[2], fullText: smuggled, risk: "none" }] },
       /caractere invisível, de controle ou de direção \(U\+E0001\)/,
     );
-    // Visible text passes: accents, emoji with skin tone, a family joined by zero-width joiners, a heart with VS16.
-    const visible = "Ação já 👍🏽 👨‍👩‍👧 ❤️ fim";
-    expect(
-      parseDecisionChoice(
-        JSON.stringify({
-          ...CHOICE,
-          options: [CHOICE.options[0], { ...CHOICE.options[2], fullText: `Esperar a revisão ${visible}` }],
-        }),
-      ).options[1]!.fullText,
-    ).toBe(`Esperar a revisão ${visible}`);
+    // Visible emoji pass in all four texts: skin tone, a family and a flag joined by zero-width joiners, a heart and
+    // a keycap with their variation selector, and accents.
+    const visible = "Ação 👍🏽 👨‍👩‍👧 👩‍💻 ❤️ 1️⃣ 🏳️‍🌈";
+    const withEmoji = parseDecisionChoice(
+      JSON.stringify({
+        ...CHOICE,
+        question: `Faço o deploy? ${visible}`,
+        options: [
+          CHOICE.options[0],
+          { ...CHOICE.options[2], label: `Esperar ${visible}`, fullText: `Esperar ${visible} a revisão` },
+        ],
+        recommendation: { text: `Esperar ${visible}`, optionId: null },
+      }),
+    );
+    expect(withEmoji.question).toBe(`Faço o deploy? ${visible}`);
+    expect(withEmoji.options[1]!.label).toBe(`Esperar ${visible}`);
+    expect(withEmoji.options[1]!.fullText).toBe(`Esperar ${visible} a revisão`);
+    expect(withEmoji.recommendation?.text).toBe(`Esperar ${visible}`);
+    // The same joiners and selectors loose, repeated or after plain text stay refused.
+    for (const loose of [
+      "\u200D👩",
+      "👨\u200D\u200D👩",
+      "a\uFE0F",
+      "❤️\uFE0F",
+      "1\u20E3\uFE0F",
+      "🏴\u{E0067}\u{E0062}\u{E007F}",
+    ])
+      refuse({ ...CHOICE, question: `Faço ${loose}?` }, /caractere invisível, de controle ou de direção/);
     // Tab and line breaks are plain whitespace: they become one space.
     expect(parseDecisionChoice(JSON.stringify({ ...CHOICE, question: "Faço o\tdeploy\r\nhoje?" })).question).toBe(
       "Faço o deploy hoje?",
@@ -290,6 +308,15 @@ describe("--choice-json is validated, never guessed", () => {
         options: [CHOICE.options[0], { ...CHOICE.options[1], label: "x".repeat(71), fullText: "x".repeat(80) }],
       },
       /tem 71 caracteres; o máximo é 70/,
+    );
+    // Above the full text's 500 the message still names the label's own limit, so following it fixes the input.
+    refuse(
+      {
+        ...CHOICE,
+        options: [CHOICE.options[0], { ...CHOICE.options[1], label: "x".repeat(501), fullText: "x".repeat(501) }],
+        recommendation: null,
+      },
+      /rótulo da opção "apagar" tem 501 caracteres; o máximo é 70/,
     );
     expect(
       parseDecisionChoice(
@@ -473,6 +500,15 @@ describe("a stored choice", () => {
       code: "DECISION_INVALID_ASK",
     });
     expect(getDb().query("SELECT id FROM decisions").all()).toEqual([]);
+    // Visible emoji (joined and with selectors) are kept as written.
+    const emoji: DecisionChoice = {
+      ...CHOICE,
+      question: "Faço o deploy? 👩‍💻 1️⃣",
+      options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, label: "Apagar 🏳️‍🌈", fullText: "Apagar 🏳️‍🌈 a release ❤️" }],
+      recommendation: { text: "Esperar 👨‍👩‍👧", optionId: null },
+    };
+    const stored = await askWithChoice(origin, emoji, formatDecisionChoice(emoji));
+    expect(getDecision(stored.decision.id)?.choice).toEqual(emoji);
   });
 
   it("a task decision takes no structured choice in this version", async () => {
