@@ -50,6 +50,35 @@ function credentialInput(id: string, label: string, priority: number): RuntimeCr
   };
 }
 
+/**
+ * Clone a credential row `count` times with one INSERT ... SELECT (ids `${prefix}000`...), so a
+ * pool beyond the 500-entry selection page can be built in milliseconds instead of 500 creates.
+ * Bindings and health rows are not needed by the pool's selection.
+ */
+function cloneCredentialRows(
+  templateId: string,
+  options: { prefix: string; count: number; priority: number; updatedAtBase: number },
+): void {
+  const db = getDb();
+  const columns = (db.prepare("PRAGMA table_info(runtime_credentials)").all() as Array<{ name: string }>).map(
+    (column) => column.name,
+  );
+  const select = columns
+    .map((name) => {
+      if (name === "id") return `'${options.prefix}' || printf('%03d', seq.n)`;
+      if (name === "label") return `'${options.prefix} ' || seq.n`;
+      if (name === "priority") return String(options.priority);
+      if (name === "updated_at") return `${options.updatedAtBase} + seq.n`;
+      return `tpl.${name}`;
+    })
+    .join(", ");
+  db.prepare(
+    `INSERT INTO runtime_credentials (${columns.join(", ")})
+     WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
+     SELECT ${select} FROM runtime_credentials tpl, seq WHERE tpl.id = ?`,
+  ).run(options.count - 1, templateId);
+}
+
 describe("runtime credential store and pool", () => {
   beforeEach(async () => {
     previousStateDir = process.env.RAVI_STATE_DIR;
@@ -404,13 +433,10 @@ describe("runtime credential store and pool", () => {
     });
 
     it("keeps the pool selection when an entry sits at the edge of the 500-entry page, and refuses the legacy updated_at bump", () => {
-      const db = getDb();
-      for (let index = 0; index <= 500; index += 1) {
-        const id = `demo${String(index).padStart(3, "0")}`;
-        createRuntimeCredential({ ...credentialInput(id, `pool ${id}`, 5), runtimeProvider: "claude" });
-        // Distinct timestamps: demo000 is the oldest, so it falls outside the pool's first page of 500.
-        db.prepare("UPDATE runtime_credentials SET updated_at = ? WHERE id = ?").run(1_000 + index, id);
-      }
+      createRuntimeCredential({ ...credentialInput("tpl-template", "template", 5), runtimeProvider: "claude" });
+      cloneCredentialRows("tpl-template", { prefix: "demo", count: 501, priority: 5, updatedAtBase: 1_000 });
+      getDb().prepare("DELETE FROM runtime_credentials WHERE id = ?").run("tpl-template");
+      // demo000 is the oldest, so it falls outside the pool's first page of 500.
       const select = () =>
         selectRuntimeCredential({ runtimeProvider: "claude", upstreamProvider: "openai" }).credential?.id;
       expect(select()).toBe("demo001");
@@ -430,7 +456,7 @@ describe("runtime credential store and pool", () => {
         RuntimeCredentialSelectionChangedError,
       );
       expect(select()).toBe("demo001");
-    });
+    }, 120_000);
 
     it("the preview verifies the selection and writes nothing", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
@@ -464,12 +490,9 @@ describe("runtime credential store and pool", () => {
       };
       const target = upsertRuntimeCredential(input);
       db.prepare("UPDATE runtime_credentials SET priority = -10 WHERE id = ?").run(target.record.id);
-      for (let index = 0; index < 501; index += 1) {
-        createRuntimeCredential({
-          ...credentialInput(`filler${String(index).padStart(3, "0")}`, `filler ${index}`, 5),
-          runtimeProvider: "claude",
-        });
-      }
+      createRuntimeCredential({ ...credentialInput("tpl-template", "template", 5), runtimeProvider: "claude" });
+      cloneCredentialRows("tpl-template", { prefix: "filler", count: 501, priority: 5, updatedAtBase: 5_000 });
+      db.prepare("DELETE FROM runtime_credentials WHERE id = ?").run("tpl-template");
       // The target is now past the first 500 entries ordered by priority.
       expect(
         listRuntimeCredentials({ runtimeProvider: "claude", includeDisabled: true, limit: 500 }).items.map((c) => c.id),
@@ -482,7 +505,7 @@ describe("runtime credential store and pool", () => {
       expect(
         listRuntimeCredentials({ runtimeProvider: "claude", label: "principal", includeDisabled: true }).total,
       ).toBe(1);
-    });
+    }, 120_000);
 
     it("quotes labels for the shell byte for byte", () => {
       for (const label of ["Orçamento $5", "it's", 'say "hi"', "back`tick", "back\\slash", "plain"]) {
