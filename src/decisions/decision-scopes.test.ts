@@ -1190,6 +1190,49 @@ describe("only the decision's owner side answers a thread decision", () => {
       expect(getDecision(decision.id)!.status).toBe("open");
     });
 
+    // N2 (security review of 96c1295): being the operator also means the operator's other powers on a decision. The
+    // same recognition lets the terminal widen a decision to the org and replace a wide one, which the local
+    // operator without a context always could; the SPEC and the PR say so, and this case holds them to it.
+    it("widens to the org and replaces a wide decision, as the local operator always could", async () => {
+      const origin = await thread("t-wide");
+      const old = await operatorAnswer(origin, "old-wide", "org");
+      const next = await ask(origin, "new-wide");
+      const restore = setInteractiveTerminalProbeForTests(() => true);
+      try {
+        const answered = await runWithContext(terminal, () =>
+          answerDecision(next.id, "Troca", undefined, undefined, {
+            scope: parseDecisionScope("org"),
+            supersedes: old.id,
+          }),
+        );
+        expect(answered.scope).toEqual({ type: "org", id: null });
+        expect(getDecision(old.id)?.status).toBe("superseded");
+      } finally {
+        restore();
+      }
+    });
+
+    it("neither widens nor replaces a wide decision from a shell with no TTY", async () => {
+      const origin = await thread("t-wide-nop");
+      const old = await operatorAnswer(origin, "old-wide-nop", "org");
+      const next = await ask(origin, "new-wide-nop");
+      const restore = setInteractiveTerminalProbeForTests(() => false);
+      try {
+        await expect(
+          runWithContext(terminal, () =>
+            answerDecision(next.id, "Troca", undefined, undefined, {
+              scope: parseDecisionScope("org"),
+              supersedes: old.id,
+            }),
+          ),
+        ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+      } finally {
+        restore();
+      }
+      expect(getDecision(old.id)?.status).toBe("answered");
+      expect(getDecision(next.id)?.status).toBe("open");
+    });
+
     it("an agent session with a TTY-looking shell is still no operator", async () => {
       const decision = await ask(await thread("t-agent"), "term-agent");
       const restore = setInteractiveTerminalProbeForTests(() => true);
