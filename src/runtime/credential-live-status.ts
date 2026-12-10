@@ -199,7 +199,11 @@ export async function readRuntimeCredentialLiveStatus(
       return errorStatus(credential, now(), "timeout", `the provider did not answer within ${timeoutMs} ms`, true);
     });
   } catch (error) {
-    value = errorStatus(credential, now(), "provider_error", describeError(error), true);
+    // The fetch carries its own timer too: when that one fires first the
+    // read still ran out of time, which is a `timeout`, not a provider error.
+    value = isTimeoutError(error)
+      ? errorStatus(credential, now(), "timeout", `the provider did not answer within ${timeoutMs} ms`, true)
+      : errorStatus(credential, now(), "provider_error", describeError(error), true);
   } finally {
     // A probe that finished first still releases whatever it left running.
     controller.abort();
@@ -355,6 +359,15 @@ export function mapClaudeUsage(
   if (response.status === 401 || response.status === 403) {
     return errorStatus(credential, checkedAt, "provider_auth_rejected", "the provider rejected the token", false);
   }
+  if (response.status >= 300 && response.status < 400) {
+    return errorStatus(
+      credential,
+      checkedAt,
+      "provider_error",
+      `o provedor pediu um redirecionamento (status ${response.status}); a leitura não o seguiu e o token não foi enviado a outro endereço`,
+      false,
+    );
+  }
   if (response.status !== 200) {
     return errorStatus(
       credential,
@@ -425,9 +438,18 @@ function claudeErrorCode(body: unknown): string | null {
   return parsed.success ? parsed.data.error.details.error_code : null;
 }
 
-/** True when an own `__proto__` key appears at any depth (JSON.parse keeps it as an own property). */
+/** Deepest object the reserved-key guard inspects; an answer nested deeper is refused whole. */
+export const MAX_ANSWER_DEPTH = 32;
+
+/**
+ * True when an own `__proto__` key appears anywhere in the answer (JSON.parse
+ * keeps it as an own property), or when an object sits deeper than
+ * MAX_ANSWER_DEPTH (the root is depth 0): what the guard cannot inspect is
+ * treated as reserved, never as clean.
+ */
 function hasReservedKey(value: unknown, depth = 0): boolean {
-  if (depth > 32 || value === null || typeof value !== "object") return false;
+  if (value === null || typeof value !== "object") return false;
+  if (depth > MAX_ANSWER_DEPTH) return true;
   if (Object.hasOwn(value, "__proto__")) return true;
   for (const child of Object.values(value)) {
     if (hasReservedKey(child, depth + 1)) return true;
@@ -435,18 +457,31 @@ function hasReservedKey(value: unknown, depth = 0): boolean {
   return false;
 }
 
-async function fetchClaudeUsageFromApi(input: {
+/**
+ * The only request that carries the token. A redirect is never followed
+ * (`redirect: "manual"`): the token goes to the fixed usage URL and nowhere
+ * else, and a 3xx answer comes back as a provider error. `url` exists for
+ * tests only; production always uses CLAUDE_USAGE_URL.
+ */
+export async function fetchClaudeUsageFromApi(input: {
   token: string;
   timeoutMs: number;
   signal: AbortSignal;
+  url?: string;
 }): Promise<ProviderHttpResult> {
-  const response = await fetch(CLAUDE_USAGE_URL, {
+  const response = await fetch(input.url ?? CLAUDE_USAGE_URL, {
     headers: {
       authorization: `Bearer ${input.token}`,
       "anthropic-beta": "oauth-2025-04-20",
     },
+    redirect: "manual",
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]),
   });
+  if (response.status >= 300 && response.status < 400) {
+    // Not followed and not read: the body of a redirect is not a usage answer.
+    await response.body?.cancel();
+    return { status: response.status, body: null, retryAfterSeconds: null };
+  }
   const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"));
   let body: unknown = null;
   try {
@@ -511,6 +546,10 @@ function localErrorStatus(
   return status;
 }
 
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+}
+
 async function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<T>((resolve) => {
@@ -523,7 +562,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => 
   }
 }
 
-/** Keeps the first two characters of the local part and the whole domain. */
 /**
  * Removes anything shaped like a credential from text that leaves this module:
  * provider keys (`sk-…`), bearer values, JWTs and long opaque tokens.

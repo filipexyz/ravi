@@ -147,14 +147,21 @@ is allowed. `status` stays a read of the pool and never calls a provider.
   `extra_usage` (any JSON, never read). A window is `{utilization: 0–100 |
   null, resets_at: ISO 8601 instant with explicit offset and a real calendar
   day | null}`, nothing else; null utilization only with a null reset (a window
-  not started, then skipped). An own `__proto__` key at any depth fails the
-  answer before the schema runs (the schema library drops that key silently).
+  not started, then skipped). Before the schema runs, an own `__proto__` key
+  in any object down to depth 32 (the root is depth 0) fails the answer (the
+  schema library drops that key silently), and so does any object deeper than
+  32: what the guard cannot inspect is refused, never trusted.
   An answer with no started window is `unknown_shape`. A new key in the
   provider's answer makes `usage` answer `unknown_shape` until the schema is
   updated: a safe failure, never a guessed reading.
 - A 403 is read through its own schema, only for
-  `error.details.error_code`; `oauth_scope_insufficient` is `unsupported`
-  (inference-only token), anything else `provider_auth_rejected`.
+  `error.details.error_code`, after the same reserved-key and depth guard;
+  `oauth_scope_insufficient` is `unsupported` (inference-only token), anything
+  else `provider_auth_rejected`.
+- Transport: the token is sent in one request to the fixed usage URL and
+  nowhere else. A redirect is never followed (`redirect: "manual"`): a 3xx is
+  `provider_error`, not retryable, with a Portuguese message saying the read
+  did not follow it.
 - Diagnostics: an `unknown_shape` message names where the answer left its
   schema by declared field names and positions only; a provider key shows as
   `*`.
@@ -165,14 +172,18 @@ is allowed. `status` stays a read of the pool and never calls a provider.
   answer is `unknown_shape`). A derived `true` does not rule out another block
   (e.g. an inference 429).
 - `retryAfterMs` is null when the provider sends no usable `Retry-After`
-  (missing, empty, an HTTP date, or seconds whose milliseconds are not a safe
-  integer); it never reads as "retry now".
+  (missing, empty, an HTTP date, a negative, signed or decimal number, or
+  seconds whose milliseconds are not a safe integer); only plain digits are
+  read. It never reads as "retry now".
 - Error codes: `unsupported` (no reader for this provider or credential kind,
   e.g. Codex, API keys and inference-only Claude tokens), `disabled` (not
   probed), `secret_unavailable` (the bound env var is unset in the daemon),
   `provider_rate_limited` (with `retryAfterMs`), `provider_auth_rejected`,
-  `provider_error` (non-200), `unknown_shape`, `timeout`. `retryable` says
-  whether trying later can help.
+  `provider_error` (another non-200 status, or a call that threw), `unknown_shape`,
+  `timeout` (the 15 s probe timer or the fetch's own timer ran out).
+  `retryable` is true for `timeout`, `provider_rate_limited` and a
+  `provider_error` with a 5xx status or a thrown call, false for a 4xx
+  `provider_error` and the other codes.
 - Cost bounds: 15 s per credential; at most 4 at a time; the whole call stops
   probing after 90 s and answers the rest as `timeout` without a call; the
   gateway waits 120 s. At most 500 credentials per call (`truncated` when the
@@ -184,7 +195,12 @@ is allowed. `status` stays a read of the pool and never calls a provider.
 - Text output: a time that a Date cannot print shows `?`, and a time is cut at
   the minute whatever the width of the year; one credential never stops the
   listing of the others.
-- Secrets: the token is sent only to the provider's account endpoint; error
-  text is redacted (provider keys, bearer values, JWTs and long opaque tokens).
+- Secrets: the token is sent only to the provider's usage URL (no redirect is
+  followed); error text is redacted (provider keys, bearer values, JWTs and
+  long opaque tokens).
+- Order of answers: a disabled credential is `disabled`; once the call's 90 s
+  budget is spent, every remaining enabled credential (Codex included) is
+  `timeout` without a call; otherwise Codex is `unsupported` and Claude is
+  read.
 
 

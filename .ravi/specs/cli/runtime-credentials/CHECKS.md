@@ -30,8 +30,8 @@
 ## Account usage
 
 - `bun test src/runtime/credential-live-status.test.ts` MUST pass. It covers:
-  every Codex credential (login profile or API key) answered `unsupported`
-  with the Portuguese message and no call; Claude 200 bodies outside the
+  every Codex credential (login profile or API key) within the call's budget
+  answered `unsupported` with the Portuguese message and no call; Claude 200 bodies outside the
   strict schema as `unknown_shape` with no windows and null permission (empty
   object, renamed fields, non-numeric, negative, above 100, NaN or infinite
   utilization, a window that is not an object, every key outside the window
@@ -44,7 +44,17 @@
   answer; a 403 whose body carries an own `__proto__` key not taken as the
   inference-only answer; no provider key in any diagnostic; binding choice;
   disabled credential not probed; cache key per secret source; command
-  deadline.
+  deadline; the fetch's own timeout (`TimeoutError` or `AbortError`) as
+  `timeout`; 5xx `provider_error` retryable and 4xx not; a provider rate limit
+  cached until retry-after with the one-hour cap (still cached just under one
+  hour, asked again just over); at most four reads in flight across nine
+  credentials; `Retry-After` negative, signed or decimal as null; the real
+  transport against a local server: 301, 302, 303, 307 and 308 answered as a
+  not-retryable `provider_error` and the redirect target never receives a
+  request (so never the token), and a 200 and a 429 read with the bearer and
+  beta headers sent; an answer nested to depth 32 read and one nested to
+  depth 33 refused, in the 200 (`unknown_shape`) and in the 403 (not taken as
+  inference-only); each of the eight known windows read with its own length.
 - `bun test src/cli/commands/runtime-credentials.test.ts` MUST show that a
   `read:runtime.credentials:status` or `read:runtime.credentials:*` grant is
   denied on `usage`, that `mutate:runtime.credentials:usage` is allowed, that

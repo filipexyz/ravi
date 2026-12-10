@@ -1,6 +1,9 @@
+import { serve as bunServe } from "bun";
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
+  MAX_ANSWER_DEPTH,
   clearRuntimeCredentialLiveStatusCache,
+  fetchClaudeUsageFromApi,
   parseRetryAfterSeconds,
   redact,
   readRuntimeCredentialLiveStatus,
@@ -276,6 +279,62 @@ describe("claude live status", () => {
     expect(status.usageAllowed).toBeNull();
   });
 
+  /** An object whose deepest object sits `levels` below it (`levels` = 0 is `{}`). */
+  const chain = (levels: number): Record<string, unknown> => (levels === 0 ? {} : { next: chain(levels - 1) });
+
+  it(`inspects objects down to depth ${MAX_ANSWER_DEPTH} and refuses an answer nested deeper`, async () => {
+    // extra_usage is depth 1, so its deepest object is at depth 1 + levels.
+    const atLimit = await readClaudeBody({
+      five_hour: { utilization: 10, resets_at: null },
+      extra_usage: chain(MAX_ANSWER_DEPTH - 1),
+    });
+    expect(atLimit.error).toBeNull();
+    expect(atLimit.usageAllowed).toBe(true);
+    const beyond = await readClaudeBody({
+      five_hour: { utilization: 10, resets_at: null },
+      extra_usage: chain(MAX_ANSWER_DEPTH),
+    });
+    expect(beyond.error?.code).toBe("unknown_shape");
+    expect(beyond.usageAllowed).toBeNull();
+  });
+
+  it(`reads a 403 nested down to depth ${MAX_ANSWER_DEPTH} and does not trust one nested deeper`, async () => {
+    const read = async (levels: number) => {
+      clearRuntimeCredentialLiveStatusCache();
+      return readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+        now: () => NOW,
+        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async () => ({
+          status: 403,
+          retryAfterSeconds: null,
+          body: { error: { details: { error_code: "oauth_scope_insufficient" } }, meta: chain(levels) },
+        }),
+      });
+    };
+    expect((await read(MAX_ANSWER_DEPTH - 1)).error?.code).toBe("unsupported");
+    expect((await read(MAX_ANSWER_DEPTH)).error?.code).toBe("provider_auth_rejected");
+  });
+
+  it("reads each of the eight known windows with its own length", async () => {
+    const expected = [
+      ["five_hour", 300],
+      ["seven_day", 10_080],
+      ["seven_day_oauth_apps", 10_080],
+      ["seven_day_opus", 10_080],
+      ["seven_day_sonnet", 10_080],
+      ["seven_day_overage_included", 10_080],
+      ["seven_day_omelette", 10_080],
+      ["seven_day_cowork", 10_080],
+    ] as const;
+    const status = await readClaudeBody(
+      Object.fromEntries(expected.map(([name], i) => [name, { utilization: i + 1, resets_at: null }])),
+    );
+    expect(status.error).toBeNull();
+    expect(status.windows.map((window) => [window.name, window.windowMinutes, window.usedPercent])).toEqual(
+      expected.map(([name, minutes], i) => [name, minutes, i + 1]),
+    );
+  });
+
   it("reports a window with no utilization but a reset time as an unknown shape", async () => {
     const status = await readClaudeBody({
       five_hour: { utilization: 20, resets_at: null },
@@ -454,6 +513,9 @@ describe("claude live status", () => {
     expect(parseRetryAfterSeconds("Wed, 21 Oct 2026 07:28:00 GMT")).toBeNull();
     expect(parseRetryAfterSeconds(" 120 ")).toBe(120);
     expect(parseRetryAfterSeconds("0")).toBe(0);
+    expect(parseRetryAfterSeconds("-5")).toBeNull();
+    expect(parseRetryAfterSeconds("1.5")).toBeNull();
+    expect(parseRetryAfterSeconds("+30")).toBeNull();
     const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
       now: () => NOW,
       env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
@@ -474,6 +536,94 @@ describe("claude live status", () => {
   });
 });
 
+describe("claude transport", () => {
+  /** A local server that answers by path; every request is recorded with its authorization header. */
+  function serve(handler: (path: string) => Response) {
+    const seen: Array<{ path: string; authorization: string | null; beta: string | null }> = [];
+    const server = bunServe({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        seen.push({
+          path,
+          authorization: request.headers.get("authorization"),
+          beta: request.headers.get("anthropic-beta"),
+        });
+        return handler(path);
+      },
+    });
+    return { url: `http://127.0.0.1:${server.port}`, seen, stop: () => server.stop(true) };
+  }
+
+  it("never follows a redirect: the token never reaches the redirect target", async () => {
+    const target = serve(() => Response.json({ five_hour: { utilization: 1, resets_at: null } }));
+    const origin = serve(
+      (path) =>
+        new Response(JSON.stringify({ five_hour: { utilization: 1, resets_at: null } }), {
+          status: Number(path.slice(1)),
+          headers: { location: `${target.url}/steal`, "retry-after": "60", "content-type": "application/json" },
+        }),
+    );
+    try {
+      for (const status of [301, 302, 303, 307, 308]) {
+        const answer = await fetchClaudeUsageFromApi({
+          token: OAUTH,
+          timeoutMs: 5_000,
+          signal: new AbortController().signal,
+          url: `${origin.url}/${status}`,
+        });
+        expect(answer).toEqual({ status, body: null, retryAfterSeconds: null });
+        clearRuntimeCredentialLiveStatusCache();
+        const live = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+          now: () => NOW,
+          env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+          fetchClaudeUsage: (input) => fetchClaudeUsageFromApi({ ...input, url: `${origin.url}/${status}` }),
+        });
+        expect(live.error?.code).toBe("provider_error");
+        expect(live.error?.retryable).toBe(false);
+        expect(live.error?.message).toContain("redirecionamento");
+        expect(live.usageAllowed).toBeNull();
+      }
+      expect(target.seen).toEqual([]);
+      expect(origin.seen.every((request) => request.authorization === `Bearer ${OAUTH}`)).toBe(true);
+    } finally {
+      target.stop();
+      origin.stop();
+    }
+  });
+
+  it("sends the token and the beta header to the usage URL and reads the answer", async () => {
+    const provider = serve((path) =>
+      path === "/limited"
+        ? new Response(null, { status: 429, headers: { "retry-after": "120" } })
+        : Response.json({ five_hour: { utilization: 30, resets_at: "2027-01-15T10:00:00Z" } }),
+    );
+    try {
+      const ok = await fetchClaudeUsageFromApi({
+        token: OAUTH,
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+        url: `${provider.url}/usage`,
+      });
+      expect(ok.status).toBe(200);
+      expect(ok.body).toEqual({ five_hour: { utilization: 30, resets_at: "2027-01-15T10:00:00Z" } });
+      const limited = await fetchClaudeUsageFromApi({
+        token: OAUTH,
+        timeoutMs: 5_000,
+        signal: new AbortController().signal,
+        url: `${provider.url}/limited`,
+      });
+      expect(limited).toEqual({ status: 429, body: null, retryAfterSeconds: 120 });
+      expect(provider.seen.map((request) => [request.authorization, request.beta])).toEqual([
+        [`Bearer ${OAUTH}`, "oauth-2025-04-20"],
+        [`Bearer ${OAUTH}`, "oauth-2025-04-20"],
+      ]);
+    } finally {
+      provider.stop();
+    }
+  });
+});
+
 describe("live status shell", () => {
   it("reports a provider that hangs as a timeout instead of waiting forever", async () => {
     const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
@@ -484,6 +634,83 @@ describe("live status shell", () => {
     });
     expect(status.error?.code).toBe("timeout");
     expect(status.error?.retryable).toBe(true);
+  });
+
+  it("reports the fetch's own timeout as a timeout, not a provider error", async () => {
+    for (const name of ["TimeoutError", "AbortError"]) {
+      clearRuntimeCredentialLiveStatusCache();
+      const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+        now: () => NOW,
+        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async () => {
+          throw new DOMException("The operation timed out.", name);
+        },
+      });
+      expect(status.error?.code).toBe("timeout");
+      expect(status.error?.retryable).toBe(true);
+    }
+  });
+
+  it("marks a 5xx as retryable and any other non-200 as not", async () => {
+    const read = async (httpStatus: number) => {
+      clearRuntimeCredentialLiveStatusCache();
+      return readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+        now: () => NOW,
+        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+        fetchClaudeUsage: async () => ({ status: httpStatus, retryAfterSeconds: null, body: null }),
+      });
+    };
+    for (const httpStatus of [500, 502, 503, 599]) {
+      const status = await read(httpStatus);
+      expect(status.error?.code).toBe("provider_error");
+      expect(status.error?.retryable).toBe(true);
+    }
+    for (const httpStatus of [400, 404, 418, 499]) {
+      const status = await read(httpStatus);
+      expect(status.error?.code).toBe("provider_error");
+      expect(status.error?.retryable).toBe(false);
+    }
+  });
+
+  it("caches a provider rate limit until retry-after, at most one hour", async () => {
+    clearRuntimeCredentialLiveStatusCache();
+    let calls = 0;
+    let clock = NOW;
+    const deps = {
+      now: () => clock,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => {
+        calls += 1;
+        return { status: 429, retryAfterSeconds: 7_200, body: null };
+      },
+    };
+    await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps);
+    clock = NOW + 60 * 60_000 - 1;
+    await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps);
+    expect(calls).toBe(1);
+    clock = NOW + 60 * 60_000 + 1;
+    await readRuntimeCredentialLiveStatus(claudeEnvCredential, deps);
+    expect(calls).toBe(2);
+  });
+
+  it("reads at most four credentials at a time", async () => {
+    clearRuntimeCredentialLiveStatusCache();
+    let inFlight = 0;
+    let peak = 0;
+    const creds = Array.from({ length: 9 }, (_, i) => ({ ...claudeEnvCredential, id: `rcred_claude_${i}` }));
+    const statuses = await readRuntimeCredentialLiveStatuses(creds, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return { status: 200, retryAfterSeconds: null, body: { five_hour: { utilization: 1, resets_at: null } } };
+      },
+    });
+    expect(statuses).toHaveLength(9);
+    expect(peak).toBe(4);
   });
 
   it("redacts a token that shows up in a thrown error", async () => {
@@ -598,8 +825,6 @@ describe("live status shell", () => {
     expect(text).not.toContain(opaque);
     expect(text).not.toContain(OAUTH);
     expect(text).toContain("ok");
-    expect(redact("the Codex app-server exited before answering (exit 3)")).toBe(
-      "the Codex app-server exited before answering (exit 3)",
-    );
+    expect(redact("the provider closed the connection (exit 3)")).toBe("the provider closed the connection (exit 3)");
   });
 });
