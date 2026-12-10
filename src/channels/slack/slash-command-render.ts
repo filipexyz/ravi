@@ -254,14 +254,21 @@ export function renderSlackCommandResult(result: ChatCommandResult, command: str
         : "";
       const lines = [
         `Cloned \`${escapeMrkdwn(result.sessionName)}\` into <#${result.chatId}> (session \`${escapeMrkdwn(result.cloneName)}\`)${context}.`,
-        "The new session goes on by itself: nothing there comes back here.",
       ];
+      // Unconfirmed seed: only where the clone went and the warning, as the CLI says it.
+      if (result.seedDelivered) lines.push("The new session goes on by itself: nothing there comes back here.");
       if (result.inviteFailed) lines.push("I could not invite you: join the channel yourself.");
       if (!result.seedDelivered) lines.push(CLONE_SEED_UNCONFIRMED_TEXT);
       return slackCommandMessage(lines.join("\n"));
     }
 
     case "clone_refused":
+      // A chat that exists is linked and its message is said whole: it tells the person what was left.
+      if (result.chatId) {
+        return slackCommandMessage(
+          `The clone did not complete. The channel <#${result.chatId}> exists: ${escapeMrkdwn(result.message.replace(/\s+/g, " ").trim())}`,
+        );
+      }
       return slackCommandMessage(cloneRefusalText(result.code, result.message, command));
 
     case "failed":

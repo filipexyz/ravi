@@ -66,9 +66,24 @@ describe("/ravi clone in Slack", () => {
     expect(message.text).toBe(
       [
         "Cloned `main` into <#C0CS87TG708> (session `ravi-music`).",
-        "The new session goes on by itself: nothing there comes back here.",
         "Não consegui confirmar que o resumo chegou; confira o canal.",
       ].join("\n"),
+    );
+  });
+
+  it("a refusal that leaves a channel links it and says the whole message", () => {
+    const message = renderSlackCommandResult(
+      {
+        kind: "clone_refused",
+        code: "CLONE_PROVISION_FAILED",
+        message:
+          "The chat C0CS87TG710 exists, but the session review-row was not created and no recap was sent: review simulated row failure",
+        chatId: "C0CS87TG710",
+      },
+      "/ravi",
+    );
+    expect(message.text).toBe(
+      "The clone did not complete. The channel <#C0CS87TG710> exists: The chat C0CS87TG710 exists, but the session review-row was not created and no recap was sent: review simulated row failure",
     );
   });
 
