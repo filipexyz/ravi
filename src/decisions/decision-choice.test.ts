@@ -310,6 +310,21 @@ describe("a stored choice", () => {
     });
   });
 
+  it("the store refuses a choice whose label is not the start of its full text, whoever built it", async () => {
+    const origin = await thread();
+    const lying: DecisionChoice = {
+      ...CHOICE,
+      options: [
+        CHOICE.options[0]!,
+        { id: "nada", label: "Não fazer nada", fullText: "Aprovar o deploy", risk: "none" },
+      ],
+      recommendation: null,
+    };
+    await expect(askWithChoice(origin, lying, formatDecisionChoice(lying))).rejects.toMatchObject({
+      code: "DECISION_INVALID_ASK",
+    });
+  });
+
   it("a task decision takes no structured choice in this version", async () => {
     await expect(
       askDecision(
