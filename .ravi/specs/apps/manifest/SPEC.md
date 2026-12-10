@@ -44,8 +44,9 @@ Define the machine-readable contract that lets Ravi discover, reason about, and
 operate apps as first-class ecosystem units.
 
 The manifest binds one CLI implementation to Ravi OS. It declares the app id,
-CLI, operations, caller permissions, child-context ceiling, optional semantic
-UI, storage, events, artifacts, skills, health checks, and versioning rules. It
+CLI, operations, caller permissions, child-context ceiling, the credential
+providers its CLI uses, the Ravi versions it supports, optional semantic UI,
+storage, events, artifacts, skills, health checks, and versioning rules. It
 does not grant permissions and does not execute code by itself.
 
 Canonical manifest file name: `ravi.app.json`.
@@ -85,6 +86,12 @@ Canonical manifest schema: `ravi.app/v1`.
 - A manifest MAY declare `permissions.provider` for app-owned domain
   authorization. Provider declarations MUST satisfy `apps/permission-providers`
   and remain decision hooks, not grants.
+- A manifest MAY declare `credentials`: for each credential provider its CLI
+  resolves through the credential broker, the flag that picks the connection,
+  the health operation and the provider actions each operation performs. The
+  block declares and never grants (see "Credential Rules").
+- A manifest MAY declare `engines.ravi`, the range of Ravi versions it supports
+  (see "Engine Rules").
 - A manifest MUST NOT contain secrets, bearer tokens, raw context keys, private
   API keys, or user-specific credentials.
 - A manifest SHOULD declare storage ownership when the app persists state. This
@@ -229,6 +236,16 @@ The initial manifest contract is:
       "failClosed": true
     }
   },
+  "credentials": {
+    "spotify": {
+      "connection": { "flag": "--connection", "default": "default" },
+      "actions": {
+        "music.library.list": ["library.list"],
+        "music.library.sync": ["library.list", "playlists.update"]
+      }
+    }
+  },
+  "engines": { "ravi": ">=3.261" },
   "storage": {
     "sqlite": [
       {
@@ -446,6 +463,49 @@ the router, with its own child context (spec `apps/router`, "Composition").
 - Apps MUST use `ravi context ...` and public `ravi ...` commands to consume the
   delegated capability.
 
+## Credential Rules
+
+- `credentials` is an object keyed by credential provider id, the id the
+  credential broker knows and the one used in
+  `use:credential:<provider>:<connection>`. Provider ids follow the broker's
+  identifier rule, as connection ids do: lowercase letters, numbers, dot,
+  underscore or dash (`^[a-z0-9][a-z0-9._-]*$`), so `google_ads` and
+  `my.provider` are provider ids. It has one entry per provider the app's CLI
+  resolves through the broker.
+- An entry has only `connection`, `health` and `actions`; each is optional.
+- `connection.flag` is the long flag the app's CLI reads to pick the broker
+  connection (`--connection`); `connection.default` is the connection the CLI
+  uses without the flag, written as a broker connection id
+  (`^[a-z0-9][a-z0-9._-]*$`). Connection ids belong to each installation: the
+  default is a suggestion, and the installer picks another connection with the
+  flag.
+- `health` names a declared, non-mutating operation that reports the state of
+  the connection (configured, active), such as `youtube.health`.
+- `actions` maps a declared operation id to the provider actions that
+  operation passes to the broker, spelled as the broker receives them, including
+  the reads a write performs before or after it. An operation that resolves no
+  credential is left out. An operation MAY appear under several providers.
+- The block declares and MUST NOT grant. The caller still needs
+  `use:credential:<provider>:<connection>` and `execute:<provider>:<action>`;
+  the broker alone decides whether an action is a read (provider integrations
+  register their reads in code), and a sensitive action still fails in an
+  agent turn as `approval_required` (`credentials/broker`).
+- The block holds provider ids, operation ids, action names, a flag and a
+  default connection name. It MUST NOT hold a secret, a secret path, a token or
+  a connection id that only one installation uses.
+- The store derives `grants.connections` from the provider ids (spec
+  `apps/store`); connection ids never reach the index.
+
+## Engine Rules
+
+- `engines.ravi` is a version range such as `>=3.261` or `^3.261.0`, read by
+  the same strict parser as `requires` (one to three comparators).
+- The index copies it into the version entry. Installs and updates from the
+  official index pick only a version whose range the running Ravi satisfies,
+  and an install from a folder refuses a range the running Ravi does not
+  satisfy (`APP_ENGINE_MISMATCH`, spec `apps/store`).
+- The router does not check `engines` when it runs an operation.
+
 ## CLI Process Rules
 
 - App input is argv plus any stdin explicitly documented by the app CLI.
@@ -545,6 +605,15 @@ the router, with its own child context (spec `apps/router`, "Composition").
   not an exact `x.y.z`, when an offered operation is undeclared, duplicated or
   the permission provider operation, when a range cannot be read, when an app
   requires its own service, and when `requires` forms a cycle.
+- Manifest validation MUST fail when `credentials` is not an object, a provider
+  key is not a provider id, an entry is not an object or has a key other than
+  `connection`, `health` and `actions`, `connection` is not an object with only
+  a long `flag` and a connection-id `default`, `health` is not a declared
+  non-mutating operation, `actions` is not an object, an `actions` key is not a
+  declared operation, or an action list is not a non-empty array of action
+  names. It SHOULD warn when a provider declares no actions.
+- Manifest validation MUST fail when `engines` is not an object or
+  `engines.ravi` is not a version range.
 - Manifest validation SHOULD warn on missing health checks, missing skill for
   agent-operated apps, missing storage ownership for stateful apps, missing
   event declarations for eventful apps, and human-only CLI interfaces.
@@ -595,6 +664,12 @@ the router, with its own child context (spec `apps/router`, "Composition").
   consumer grows with every provider upgrade and its manifest never shows it.
 - Making a missing provider invalidate the consumer's manifest, which forces an
   install order on the ecosystem instead of holding the run back.
+- Writing one installation's connection id into `credentials`, so every other
+  installation inherits a connection that is not theirs.
+- Declaring only the write of an operation that also reads (an update that
+  reads the current item first), so the operator grants less than the
+  operation asks the broker for.
+- Reading a declared action list as an approval or a grant: the broker decides.
 
 ## Restricted Turn Calls
 
