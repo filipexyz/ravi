@@ -62,12 +62,19 @@
   by this test, and stated in the SPEC from the command gate and one local
   run: difference (c), the turn context held for a detached job (403
   `PERMISSION_DENIED` with `job_continuation_read_only` on the routes,
-  "revoked" from the handler), and the Console listener, which is outside
-  this contract; the audit event the dispatcher emits for a read
+  "revoked" from the handler), the Console listener, which is outside this
+  contract, and the code of a bridge key refused for its authorization
+  (`AUTH_REQUIRED` inside its own expiry, `CONTEXT_EXPIRED` past it; read
+  from the gateway authentication); the audit event the dispatcher emits for a read
   that reaches the command MUST name the asking context and its parent (the
   test calls the dispatcher with the authentication the route resolved; a key
   refused at authentication never reaches it);
   no response, CLI output or audit event may contain the context key.
+
+- `bun test src/cli/commands/context.test.ts` MUST fail when the warning of
+  `context revoke --no-cascade` says that every child keeps its
+  authentication, or stops naming actor projections and bridge keys as the
+  keys that do not follow the ordinary child.
 
 - `bun test --preload ./src/test/isolated-runtime-preload.ts
   src/cli/registry-operator-credentials.test.ts` MUST exercise an installed

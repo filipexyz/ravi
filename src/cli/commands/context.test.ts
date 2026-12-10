@@ -1255,7 +1255,13 @@ describe("ContextCommands", () => {
       contextId: "ctx_123",
       options: { cascade: false, reason: "context_revoked" },
     });
-    expect(errors.join("\n")).toContain("--no-cascade leaves descendant contexts active");
+    const warning = errors.join("\n");
+    expect(warning).toContain("--no-cascade does not revoke the contexts issued under this one");
+    // The warning must not promise that every child stays live: projections and bridge keys do not.
+    expect(warning).toContain("Ordinary child rctx_* keys may keep auth");
+    expect(warning).toContain("Actor projections of this turn are still revoked");
+    expect(warning).toContain("bridge keys still depend on their authorization");
+    expect(warning).not.toContain("will keep auth");
   });
 
   it("fails on malformed capability specs", () => {

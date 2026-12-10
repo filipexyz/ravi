@@ -4,8 +4,9 @@
 // and the CLI process of a runtime, which forwards to that route. This file holds them to one answer, with the REAL
 // `ContextCommands` on the gateway handler and a real context registry, and pins what a caller who skips the CLI gets
 // when the answer is NO: a capability not held, an expired or revoked key, a child revoked with its parent, a provider
-// chain that cannot answer. It also pins the one YES a caller would not expect: a child whose parent was revoked
-// without cascade still answers. A difference between the ways in is a caller that may on one and may not on the other.
+// chain that cannot answer. It also pins the one YES a caller would not expect: an ORDINARY child (no actor
+// projection, no bridge key) whose parent was revoked without cascade still answers. A difference between the ways in
+// is a caller that may on one and may not on the other.
 import "reflect-metadata";
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -291,7 +292,7 @@ describe("context whoami and context check answer the same over every way in", (
     }
   });
 
-  it("keeps answering a child whose parent was revoked without cascade, until the child itself is revoked", async () => {
+  it("keeps answering an ordinary child whose parent was revoked without cascade, until the child itself is revoked", async () => {
     const { parent, child } = parentAndChild();
     expect((await overGateway("check", bearer(child), checkBody(HELD))).body.allowed).toBe(true);
 
@@ -321,7 +322,8 @@ describe("context whoami and context check answer the same over every way in", (
       expect(decision.body.allowed).toBe(allowed);
     }
 
-    // Ending the child takes a revoke of the child (or a cascading one above it).
+    // The child's own expiry ends it too. Short of that, ending it takes a revoke of the child (or a cascading one
+    // above it), which is what this fixture does.
     revokeRuntimeContext(child.contextId);
     const after = await overGateway("check", bearer(child), checkBody(HELD));
     expect(after.status).toBe(401);

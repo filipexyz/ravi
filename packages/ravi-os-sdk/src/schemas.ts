@@ -65170,7 +65170,7 @@ export const ContextRevokeInputSchema = {
     },
     "noCascade": {
       "default": false,
-      "description": "Do not revoke descendant contexts (use only for narrow rotation; emits a loud warning)",
+      "description": "Do not cascade the revoke through this context's lineage (narrow rotation only; warns). Ordinary child keys may stay authenticated; actor projections end with their source turn, bridge keys with their authorization",
       "type": "boolean"
     },
     "reason": {

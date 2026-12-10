@@ -183,7 +183,7 @@ ravi context revoke <context-id>
 |---|---|
 | A key holds only what its issuer holds | Each `--allow` entry is checked against the issuing context. An entry the issuer lacks fails the command. |
 | A key expires | `--ttl` defaults to `1h` and is capped by the issuer's expiry |
-| Revoking cascades | `ravi context revoke` also revokes every key issued from that one. `--no-cascade` keeps them. |
+| Revoking cascades | `ravi context revoke` also revokes every key issued from that one. `--no-cascade` turns the cascade off, and it does not keep every key: an ordinary key issued from that one may go on working until it expires or is revoked itself, a key that acts with a turn's actor is still revoked with that turn, and a key issued in a bridge turn stops when the bridge authorization does. |
 | Keys are never listed | `ravi context list` and `ravi context info` show ids, never keys |
 | Identity flags are admin-only | `--as-agent`, `--as-session-key`, `--as-session-name` and `--with-session-actor` |
 

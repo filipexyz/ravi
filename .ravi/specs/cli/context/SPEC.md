@@ -151,12 +151,19 @@ a read by name: a child gets a read the parent holds by that same name.
 |---|---|---|
 | a capability the context does not hold (`check`) | 200 | none: `allowed: false` |
 | no `Authorization` header | 403 | `PERMISSION_DENIED` |
-| a header that is not `Bearer rctx_*`, an unknown key, a revoked key (by its own revoke, by a cascading revoke of an ancestor, or as an actor projection of a turn context that was revoked or held for a detached job), a bridge key whose authorization is no longer in force | 401 | `AUTH_REQUIRED` |
+| a header that is not `Bearer rctx_*`, an unknown key, a revoked key (by its own revoke, by a cascading revoke of an ancestor, or as an actor projection of a turn context that was revoked or held for a detached job), a bridge key still inside its own expiry whose authorization is no longer in force | 401 | `AUTH_REQUIRED` |
 | an ordinary child key, itself neither revoked nor expired and holding the read, whose issuing parent was revoked without cascade | 200 | none: that revoke alone does not refuse the child |
-| an expired key | 401 | `CONTEXT_EXPIRED` |
+| an expired key that was not itself revoked, also a bridge key past its own expiry whose authorization is no longer in force | 401 | `CONTEXT_EXPIRED` |
 | a live key without the read it asks for | 403 | `PERMISSION_DENIED`, `error.capability` names the read |
 | a provider chain that cannot answer | 403 | `PERMISSION_DENIED` |
 | the turn context a finished turn left held for a detached job that still runs (job continuation), also when it holds the read | 403 | `PERMISSION_DENIED`, `error.capability` names the read; the message carries `job_continuation_read_only` |
+
+A key the registry refuses is classified by its own row, in this order:
+revoked (`AUTH_REQUIRED`), then expired (`CONTEXT_EXPIRED`), otherwise
+`AUTH_REQUIRED`. A key that is both revoked and expired is therefore
+`AUTH_REQUIRED`, and a bridge key refused because its authorization ended is
+`CONTEXT_EXPIRED` once it is also past its own expiry. The read is refused in
+every one of these cases; only the code differs.
 
 A turn context held for a detached job is live only for the job's own
 follow-up commands and a short list of reads; `context whoami` and `context
@@ -225,6 +232,13 @@ to another process MUST NOT take the parent's revocation as the end of the
 child, and MUST NOT count on the child staying live after it either: to end
 it, revoke the child, or revoke an ancestor with cascade (the default of `ravi
 context revoke`), and issue the child with the shortest TTL the work needs.
+
+The same bounds are what an operator reads: the description of `--no-cascade`
+(which feeds OpenAPI and the generated SDKs), the warning `context revoke
+--no-cascade` prints and the security guide MUST say that the option turns
+the cascade off, that an ordinary child MAY stay authenticated, and that
+actor projections and bridge keys do not follow that rule. None of them may
+say that every child stays live.
 
 ## Local operator is not a boundary
 
