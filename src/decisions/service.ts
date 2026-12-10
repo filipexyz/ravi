@@ -219,7 +219,7 @@ function notDecisionAnswerer(decision: Decision): never {
   const owner = decision.ownerType === "human" && decision.ownerId ? `contact ${decision.ownerId}` : decision.ownerType;
   throw new DecisionError(
     "DECISION_ANSWERER_NOT_OWNER",
-    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). A thread's decision is answered by its parent session (which may cite the owner's --source-message) or by the owner on the verified card; the operator's terminal on the default credential is refused; the source alone authorizes nobody.`,
+    `Decision ${decision.id} belongs to thread ${thread}, opened from session ${parentName} (owner: ${owner}). A thread's decision is answered by its parent session (which may cite the owner's --source-message), by the owner on the verified card, or by the legacy internal role of the local operator with no context; the terminal on the default credential is refused; the source alone authorizes nobody.`,
     {
       exitCode: 2,
       suggestedAction: `Ask session ${parentName} (it may cite the owner's --source-message) or the owner on the verified card to answer it.`,
