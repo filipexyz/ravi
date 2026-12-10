@@ -2568,7 +2568,16 @@ describe("ravi update --rollback after an update that stopped part way", () => {
       logs.push(String(line));
     });
     try {
-      const status = await runUpdate({ status: true }, { env: { RAVI_STATE_DIR: stateDir } });
+      // PM2 cannot be read at all: the status reads only the state.
+      const status = await runUpdate(
+        { status: true },
+        {
+          env: { RAVI_STATE_DIR: stateDir },
+          insideDaemonTree: () => {
+            throw new Error("Unable to read the managed PM2 processes");
+          },
+        },
+      );
       expect(status).toMatchObject({ mode: "status", result: { outcome: "failed" } });
     } finally {
       log.mockRestore();

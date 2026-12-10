@@ -25,7 +25,7 @@ export function pendingUpdateResultNotice(stateDir: string): string | null {
     try {
       seen = readFileSync(updateSupervisorResultSeenPath(stateDir), "utf8").trim();
     } catch {
-      // no-cause: Never read.
+      // no-cause: No seen file means nobody ran `ravi update --status` for any result yet; the notice shows.
     }
     if (seen === result.at) return null;
     return (

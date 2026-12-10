@@ -1512,6 +1512,14 @@ export async function runUpdate(
 ): Promise<RaviUpdateResult | RaviUpdateHandoff | RaviUpdateRollbackResult | RaviUpdateStatusResult> {
   const reporter = createReporter(options.json === true);
   const env = deps.env ?? process.env;
+  // `--status` only reads the state: it must answer when PM2 does not (that is when it is needed most).
+  if (options.status) {
+    try {
+      return printUpdateStatus(options, env);
+    } catch (error) {
+      failUpdate(options, error);
+    }
+  }
   let position: DaemonTreePosition = { inside: false, daemonCwd: null };
   try {
     position = readDaemonTreePosition(options, deps, env);
@@ -1525,7 +1533,6 @@ export async function runUpdate(
       failUpdate(options, error);
     }
   }
-  if (options.status) return printUpdateStatus(options, env);
   const execution = decideUpdateExecution({
     handoffEnv: env[UPDATE_HANDOFF_ENV],
     workerEnv: env[UPDATE_HANDOFF_WORKER_ENV],
