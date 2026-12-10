@@ -247,6 +247,83 @@ describe("codex live status", () => {
     });
   }
 
+  for (const [label, snapshot] of [
+    [
+      "a bucket that repeats the main id with a window above 100",
+      withRate(
+        { primary: { usedPercent: 10 } },
+        { rateLimitsByLimitId: { codex: { limitId: "codex", primary: { usedPercent: 101 } } } },
+      ),
+    ],
+    [
+      "another bucket with empty credits",
+      withRate(
+        { primary: { usedPercent: 10 } },
+        { rateLimitsByLimitId: { other: { limitId: "other", primary: { usedPercent: 5 }, credits: {} } } },
+      ),
+    ],
+    [
+      "a deduplicated bucket with a broken flag",
+      withRate(
+        { primary: { usedPercent: 10 } },
+        { rateLimitsByLimitId: { codex: { limitId: "codex", spendControlReached: "yes" } } },
+      ),
+    ],
+    ["a reset time past what a Date can hold", withRate({ primary: { usedPercent: 20, resetsAt: 1e20 } })],
+    ["a limit id with a line break", withRate({ limitId: "codex\nusage blocked", primary: { usedPercent: 20 } })],
+    ["a plan with spaces", withRate({ planType: "pro plan", primary: { usedPercent: 20 } })],
+    ["a credit balance with text", withRate({ credits: { hasCredits: true, unlimited: false, balance: "5\nmore" } })],
+    [
+      "an account e-mail with a line break",
+      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: "chatgpt", email: "a@b.c\nx" } } },
+    ],
+    [
+      "an account type that is not an identifier",
+      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: { nested: true } } } },
+    ],
+    ["an account answer that is a string", { ...withRate({ primary: { usedPercent: 20 } }), account: "chatgpt" }],
+  ] as const) {
+    it(`reports usage with ${label} as an unknown shape, before any bucket is chosen`, async () => {
+      const status = await readCodexSnapshot(snapshot as Record<string, unknown>);
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.windows).toEqual([]);
+      expect(status.usageAllowed).toBeNull();
+      expect(status.credits).toBeNull();
+      expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+    });
+  }
+
+  it("keeps provider keys, ids and RPC text out of every diagnostic", async () => {
+    const SENTINEL = "acct-sentinel-7f3a";
+    const cases: Record<string, unknown>[] = [
+      {
+        account: undefined,
+        accountError: { code: -32101, message: `account ${SENTINEL}@example.com is suspended` },
+        rateLimits: { rateLimits: { limitId: "codex", primary: validWindow } },
+      },
+      { rateLimitsError: { code: -32603, message: `no limits for ${SENTINEL}` } },
+      withRate({ primary: validWindow }, { rateLimitsByLimitId: { [SENTINEL]: { primary: { usedPercent: "x" } } } }),
+      withRate({ primary: validWindow }, { rateLimitsByLimitId: { [SENTINEL]: 7 } }),
+    ];
+    for (const snapshot of cases) {
+      const status = await readCodexSnapshot(snapshot);
+      expect(status.error).not.toBeNull();
+      expect(JSON.stringify(status)).not.toContain(SENTINEL);
+    }
+    clearRuntimeCredentialLiveStatusCache();
+    const claude = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({
+        status: 200,
+        retryAfterSeconds: null,
+        body: { five_hour: { utilization: 10, resets_at: null }, seven_day_acct_sentinel_7f3a: { utilization: "x" } },
+      }),
+    });
+    expect(claude.error?.code).toBe("unknown_shape");
+    expect(JSON.stringify(claude)).not.toContain("sentinel");
+  });
+
   it("reads an account without a usage limit from its credit flags", async () => {
     const status = await readCodexSnapshot(withRate({ credits: { hasCredits: true, unlimited: true, balance: null } }));
     expect(status.error).toBeNull();
@@ -537,6 +614,44 @@ describe("claude live status", () => {
       expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
     });
   }
+
+  for (const [label, reset] of [
+    ["a free-form date the JavaScript parser accepts", "March 1, 2027 00:00:00 GMT"],
+    ["a day that does not exist", "2027-02-30T00:00:00Z"],
+    ["hour 24", "2027-01-15T24:00:00Z"],
+    ["no offset", "2027-01-15T10:00:00"],
+    ["a date only", "2027-01-15"],
+    ["minute 60", "2027-01-15T10:60:00Z"],
+  ] as const) {
+    it(`reports a reset time with ${label} as an unknown shape`, async () => {
+      const status = await readClaudeBody({ five_hour: { utilization: 20, resets_at: reset } });
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.usageAllowed).toBeNull();
+    });
+  }
+
+  it("ignores seven_day_* keys that are not a short lowercase suffix", async () => {
+    const status = await readClaudeBody({
+      five_hour: { utilization: 12, resets_at: null },
+      "seven_day_Opus\nusage blocked": { utilization: 99, resets_at: null },
+      [`seven_day_${"x".repeat(41)}`]: { utilization: 99, resets_at: null },
+    });
+    expect(status.error).toBeNull();
+    expect(status.windows.map((window) => window.name)).toEqual(["five_hour"]);
+    expect(status.usageAllowed).toBe(true);
+  });
+
+  it("accepts ISO instants with Z, an offset and fractional seconds", async () => {
+    const status = await readClaudeBody({
+      five_hour: { utilization: 20, resets_at: "2027-01-15T10:00:00.123+03:00" },
+      seven_day: { utilization: 30, resets_at: "2028-02-29T23:59:59Z" },
+    });
+    expect(status.error).toBeNull();
+    expect(status.windows.map((window) => window.resetAt)).toEqual([
+      Date.parse("2027-01-15T10:00:00.123+03:00"),
+      Date.parse("2028-02-29T23:59:59Z"),
+    ]);
+  });
 
   it("reads only the known window when an inherited name comes along", async () => {
     const status = await readClaudeBody({

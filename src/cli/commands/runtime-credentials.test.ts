@@ -19,10 +19,13 @@ mock.module("../context.js", () => ({
 const actualLiveStatusModule = await import("../../runtime/credential-live-status.js");
 const originalReadLiveStatuses = actualLiveStatusModule.readRuntimeCredentialLiveStatuses;
 const liveReadCalls: Array<{ count: number; deadlineAt: number | undefined }> = [];
+// When set, the command receives these statuses instead of a real read (text-output tests only).
+let liveStatusOverride: Awaited<ReturnType<typeof originalReadLiveStatuses>> | null = null;
 mock.module("../../runtime/credential-live-status.js", () => ({
   ...actualLiveStatusModule,
-  readRuntimeCredentialLiveStatuses: (...args: Parameters<typeof originalReadLiveStatuses>) => {
+  readRuntimeCredentialLiveStatuses: async (...args: Parameters<typeof originalReadLiveStatuses>) => {
     liveReadCalls.push({ count: args[0].length, deadlineAt: args[1]?.deadlineAt });
+    if (liveStatusOverride) return liveStatusOverride;
     return originalReadLiveStatuses(...args);
   },
 }));
@@ -536,6 +539,44 @@ describe("runtime credentials agent-first contract", () => {
     const serialized = JSON.stringify(envelope) + captured.output;
     expect(serialized).not.toContain("RAVI_TEST_OPENAI_KEY");
     expect(serialized).not.toContain("OPENAI_API_KEY");
+  });
+
+  it("prints every credential in text even when one carries a time a Date cannot hold", async () => {
+    const commands = new RuntimeCredentialsCommands();
+    addCredential(commands);
+    const base = {
+      provider: "codex",
+      checkedAt: 0,
+      account: null,
+      plan: null,
+      usageAllowed: true,
+      limitReached: null,
+      credits: null,
+      error: null,
+    };
+    liveStatusOverride = [
+      {
+        ...base,
+        credentialId: "rc_a",
+        label: "first",
+        windows: [{ name: "codex", usedPercent: 20, windowMinutes: 300, resetAt: 1e23 }],
+      },
+      {
+        ...base,
+        credentialId: "rc_b",
+        label: "second",
+        windows: [{ name: "codex", usedPercent: 30, windowMinutes: 300, resetAt: 1_800_000_000_000 }],
+      },
+    ] as never;
+    try {
+      const captured = await captureConsoleAsync(() => commands.usage(undefined, false));
+      expect(captured.output).toContain("first");
+      expect(captured.output).toContain("resets ?");
+      expect(captured.output).toContain("second");
+      expect(captured.output).toContain("30% used");
+    } finally {
+      liveStatusOverride = null;
+    }
   });
 
   it("refuses an empty usage id instead of reading the whole pool", async () => {

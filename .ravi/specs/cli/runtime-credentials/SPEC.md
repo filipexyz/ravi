@@ -134,20 +134,40 @@ provider.
   credential that was not read MUST NOT come back as zero usage or as allowed.
   A refused Codex account read (`account/read` JSON-RPC error) is a
   `provider_error` with its code even when the rate limits came back.
-- Shape: a usage field this reader knows, present in a shape it does not know,
-  makes the whole credential `unknown_shape` (no windows, no credits,
-  `usageAllowed` null). That covers a used percentage that is not a finite
-  number from 0 to 100 (0 and 100 are readings), a window length or reset time
-  that is not a positive number (Codex) or an ISO date (Claude), a window or
-  bucket that is not an object, Codex credits without both `hasCredits` and
-  `unlimited` booleans (an empty `credits` object is not "no credits"), and a
-  usage permission, limit-reached type or spend-control flag of the wrong type.
-  Absent or null optional fields stay null. An answer with no window and no
-  credit balance is `unknown_shape`. Only `five_hour`, `seven_day` and
-  `seven_day_*` count as Claude windows, looked up as own names (an inherited
-  name such as `toString` is not a window); other keys are ignored. A Claude
-  window with null utilization and null reset is one the account has not
-  started and is skipped.
+- Shape: every provider field the output reads is validated BEFORE any
+  snapshot is chosen, deduplicated or displayed, and before `usageAllowed` is
+  decided. One field in a shape the reader does not know makes the whole
+  credential `unknown_shape` (no windows, no credits, `usageAllowed` null).
+  Absent or null optional fields stay null. The guards:
+  - used percentage (Codex `usedPercent`, Claude `utilization`): finite number
+    from 0 to 100 (0 and 100 are readings);
+  - Codex window length: positive finite number; Codex reset time: positive
+    epoch seconds whose milliseconds a Date can hold (at most 8.64e15 ms);
+  - Claude reset time: ISO 8601 instant with an explicit offset (`Z` or
+    `±hh:mm`), a real calendar day, hour at most 23, minute and second at most
+    59; other strings a JavaScript parser accepts are not reset times;
+  - Codex snapshots: the main one and EVERY per-limit bucket, including a
+    bucket that repeats the main id and is not shown, are read in full
+    (windows, credits, plan, limit-reached type, spend-control flag); windows,
+    buckets and credits must be objects; credits need boolean `hasCredits` and
+    `unlimited` (an empty `credits` object is not "no credits"); the balance is
+    a decimal string;
+  - provider strings that reach the output (limit id, plan, limit-reached
+    type, account type) are short identifiers
+    (`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`); the account e-mail is `local@domain`
+    without spaces or line breaks; usage permission and spend-control flag are
+    booleans.
+  An answer with no window and no credit balance is `unknown_shape`. Only
+  `five_hour`, `seven_day` and `seven_day_[a-z0-9_]{1,40}` count as Claude
+  windows, looked up as own names (an inherited name such as `toString` is not
+  a window); other keys are ignored. A Claude window with null utilization and
+  null reset is one the account has not started and is skipped.
+- Diagnostics: an `unknown_shape` message names the field by its role and
+  position ("per-limit bucket 2: primary window used percent"), never by a key,
+  id or text the provider chose. A Codex JSON-RPC error is reported with its
+  code only; the provider's free text is not copied.
+- Text output: a time that a Date cannot print shows `?`; one credential never
+  stops the listing of the others.
 - An empty id (`""` or blank) is `INVALID_ARGUMENT`; it never reads the whole
   pool. Omitting the id reads every credential.
 - `usageAllowed` source: for Codex it is the backend's own

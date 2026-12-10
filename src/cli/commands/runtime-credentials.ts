@@ -716,9 +716,12 @@ function describeLocalSecretShapeWarning(credential: RuntimeCredentialRecord | u
   return mismatch ? `${mismatch.message} (seen in this shell's env; not saved)` : null;
 }
 
+/** Never throws: one credential with an unprintable time must not stop the listing of the others. */
 function formatLiveTime(ms: number | null): string {
   if (ms === null) return "?";
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return "?";
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {

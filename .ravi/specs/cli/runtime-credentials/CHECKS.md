@@ -41,6 +41,13 @@
   permission, limit-reached type or spend-control flag of the wrong type;
   missing utilization next to a valid or exhausted window; only an inherited
   name such as `toString`; only windows not started; array or null body);
+  every per-limit bucket validated before dedup (a bucket repeating the main
+  id with a window above 100, another bucket with empty credits, a
+  deduplicated bucket with a broken flag); a Codex reset past what a Date can
+  hold; Claude reset times that are free-form, a day that does not exist, hour
+  24, minute 60, no offset or a date only; provider strings with spaces or line
+  breaks (limit id, plan, account type, e-mail) and a non-decimal balance; no
+  provider key, id or RPC text in any diagnostic (sentinel test);
   0 and 100 kept as readings; an account without a limit read from its
   credit flags; window allowlist by own name; binding choice; disabled credential not
   probed; cache key per secret source; command deadline; and, with a fake
@@ -51,7 +58,9 @@
   denied on `usage`, that `mutate:runtime.credentials:usage` is allowed, that
   the legacy group grant `execute:group:runtime_credentials` (the spelling the
   gateway checks) reaches `usage` exactly as it reaches `refresh`, that an
-  empty id is `INVALID_ARGUMENT` and never reads the pool, that
+  empty id is `INVALID_ARGUMENT` and never reads the pool, that the text output
+  prints `?` for a time a Date cannot hold and keeps listing the next
+  credentials, that
   `status` returns only `{credential, health}` or the listing, and that
   `usage` passes a 90 s probe budget, declares a 120 s gateway wait and
   answers at most 500 credentials with `truncated`.
