@@ -184,6 +184,15 @@ describe("--choice-json is validated, never guessed", () => {
       },
       /rótulo que não é o começo do texto completo/,
     );
+    // A label that is only "…" names nothing of its full text: refused.
+    refuse(
+      {
+        ...CHOICE,
+        options: [CHOICE.options[0], { id: "nada", label: "…", fullText: "Aprovar o deploy", risk: "none" }],
+        recommendation: null,
+      },
+      /rótulo que não é o começo do texto completo/,
+    );
     // A label cut with "…" still names the start of its full text.
     expect(
       parseDecisionChoice(

@@ -220,7 +220,7 @@ function boundedText(value: unknown, max: number, what: string, required = true)
     );
   const text = oneLine(value);
   if (required && !text) throw choiceError(`${what} is empty.`);
-  if (text.length > max) throw choiceError(`${what} has ${text.length} characters; keep it to ${max}.`);
+  if (text.length > max) throw choiceError(`${what} tem ${text.length} caracteres; o máximo é ${max}.`);
   return text;
 }
 
@@ -367,7 +367,7 @@ export function decisionOptionNeedsConfirmation(option: DecisionChoiceOption): b
 export function decisionChoiceProblem(choice: DecisionChoice): string | null {
   for (const option of choice.options) {
     const start = option.label.endsWith("…") ? option.label.slice(0, -1) : option.label;
-    if (!option.fullText.startsWith(start))
+    if (!start.trim() || !option.fullText.startsWith(start))
       return `a opção ${JSON.stringify(option.id)} tem rótulo que não é o começo do texto completo: quem clica lê o rótulo e o texto completo é o que fica gravado. Comece o fullText pelo label.`;
   }
   const length = formatDecisionChoice(choice).length;
