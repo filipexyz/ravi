@@ -24,6 +24,7 @@ import {
 } from "../cli/command-access.js";
 import { type CommandAccessOptions, getCommandAccessMetadata } from "../cli/decorators.js";
 import { configStore } from "../config-store.js";
+import type { SessionCloneCreated } from "../sessions/clone.js";
 import { nats as runtimeNats } from "../nats.js";
 import { authorizePermission, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
 import { getSession } from "../router/index.js";
@@ -254,7 +255,7 @@ export type ChatCommandResult =
       readonly code: string;
       readonly message: string;
       /** What exists when the clone stopped after creating the chat: the reply points at it. */
-      readonly created?: { readonly chatId: string; readonly sessionName: string };
+      readonly created?: SessionCloneCreated;
     }
   | { readonly kind: "failed" };
 
@@ -312,8 +313,20 @@ export type ChatCommandCloneOutcome =
       readonly kind: "refused";
       readonly code: string;
       readonly message: string;
-      readonly created?: { readonly chatId: string; readonly sessionName: string };
+      readonly created?: SessionCloneCreated;
     };
+
+/** A refused clone as the reply's result, keeping everything the reply needs about what exists. */
+export function cloneRefusalResult(
+  outcome: Extract<ChatCommandCloneOutcome, { kind: "refused" }>,
+): Extract<ChatCommandResult, { kind: "clone_refused" }> {
+  return {
+    kind: "clone_refused",
+    code: outcome.code,
+    message: outcome.message,
+    ...(outcome.created ? { created: outcome.created } : {}),
+  };
+}
 
 /** What tests replace. Every default reads the real stores. */
 export interface ChatCommandDeps {
@@ -823,12 +836,7 @@ async function run(
         // The audit carries only the code; the cause is what diagnosing a half-made clone needs.
         if (failedAfterWrites) log.warn("Clone stopped", { code: outcome.code, cause: outcome.message });
         return {
-          result: {
-            kind: "clone_refused",
-            code: outcome.code,
-            message: outcome.message,
-            ...(outcome.created ? { created: outcome.created } : {}),
-          },
+          result: cloneRefusalResult(outcome),
           outcome: {
             decision: failedAfterWrites ? "error" : "info",
             code: outcome.code,

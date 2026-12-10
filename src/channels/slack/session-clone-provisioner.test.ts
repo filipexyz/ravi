@@ -1,6 +1,15 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
-import { SessionCloneError } from "../../sessions/clone.js";
+import { routeChatToAgent } from "../../cli/channel-agent.js";
+import { sessionCloneSeedPublisher } from "../../cli/commands/sessions.js";
+import { configStore } from "../../config-store.js";
+import { SessionPromptPublishTimeoutError } from "../../omni/session-stream.js";
+import { commitMatchedRoute, matchRoute } from "../../router/resolver.js";
+import { getOrCreateSession, getSessionByName } from "../../router/sessions.js";
+import type { SessionEntry } from "../../router/types.js";
+import { runSessionClone, type SessionCloneDeps, SessionCloneError } from "../../sessions/clone.js";
+import { buildSessionRecap } from "../../sessions/recap.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { createSlackSessionCloneProvisioner } from "./session-clone-provisioner.js";
 
 const INPUT = {
@@ -50,6 +59,9 @@ describe("the Slack clone provisioner", () => {
     });
     await expect(provisioner.provision(INPUT)).rejects.toThrow(SessionCloneError);
     await expect(provisioner.provision(INPUT)).rejects.toThrow(/C0NEW.*not routed.*db locked/);
+    // The channel exists: the refusal says which one, so nobody is sent to create a second one.
+    const error = await provisioner.provision(INPUT).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).created).toEqual({ stage: "chat", chatId: "C0NEW", inviteFailed: true });
   });
 
   it("refuses when Slack returns no channel id or the router cannot see the route", async () => {
@@ -63,5 +75,140 @@ describe("the Slack clone provisioner", () => {
       sessionKeyFor: () => null,
     });
     await expect(unseen.provision(INPUT)).rejects.toThrow(/not visible/);
+    const error = await unseen.provision(INPUT).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).created).toEqual({ stage: "route", chatId: "C0NEW", inviteFailed: true });
+    const noIdError = await noId.provision(INPUT).catch((caught: unknown) => caught);
+    expect((noIdError as SessionCloneError).created).toBeUndefined();
+  });
+});
+
+describe("a Slack clone, with the real route, router and session store", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-slack-clone-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  /** The Slack API is the only fake: the route is written to the real store, as `channels-create --agent` does. */
+  function realProvisioner(chatId: string) {
+    return createSlackSessionCloneProvisioner({
+      channelsCreate: async (input) => ({
+        item: { id: chatId },
+        route: routeChatToAgent({
+          pattern: `group:${chatId.toLowerCase()}`,
+          agent: input.agentId,
+          accountId: input.raviChannel,
+          channel: "slack",
+        }),
+        invite: { status: "invited", count: 1 },
+      }),
+    });
+  }
+
+  function origin(): SessionEntry {
+    const row = getOrCreateSession("agent:main:slack:ravi-slack:dm:u0luis", "main", "/tmp/main", { name: "origem" });
+    return { ...row, lastChannel: "slack", lastTo: "D0LUIS", lastAccountId: "ravi-slack" };
+  }
+
+  function cloneDeps(
+    chatId: string,
+    transport: (sessionName: string, payload: Record<string, unknown>) => Promise<void>,
+  ): SessionCloneDeps {
+    return {
+      loadRecap: (session) =>
+        buildSessionRecap({
+          session,
+          tailLimit: 20,
+          history: {
+            available: true,
+            source: "chat-db",
+            totalMessages: 1,
+            messages: [{ role: "user", text: "magenta-realtime numa gpu?", time: "16:50" }],
+          },
+        }),
+      sessionNameTaken: (name) => getSessionByName(name) !== null,
+      createSession: ({ sessionKey, agentId, agentCwd, name }) =>
+        getOrCreateSession(sessionKey, agentId, agentCwd, { name }),
+      publishSeed: sessionCloneSeedPublisher({ type: "agent", id: "main" }, transport, {
+        delay: async () => {},
+      }),
+      provisioner: () => realProvisioner(chatId),
+    };
+  }
+
+  /** What Slack Socket Mode does with the first message a person posts in the new channel. */
+  function firstMessageLandsIn(chatId: string) {
+    configStore.refresh();
+    const matched = matchRoute(configStore.getConfig(), {
+      phone: "U0LUIS",
+      channel: "slack",
+      accountId: "ravi-slack",
+      isGroup: true,
+      groupId: chatId,
+      peerKind: "group",
+    });
+    if (!matched) throw new Error("the new channel has no route");
+    return commitMatchedRoute(matched, { phone: "U0LUIS", isGroup: true, groupId: chatId, peerKind: "group" });
+  }
+
+  it("delivers a seed that the busy stream lost once, to the session the first message lands in", async () => {
+    const seeds: string[] = [];
+    let calls = 0;
+    const plan = await runSessionClone(
+      { origin: origin(), name: "ravi-music", messages: 20, inviteActorIds: ["U0LUIS"], execute: true },
+      cloneDeps("C0MUSIC", async (sessionName) => {
+        calls++;
+        if (calls === 1) {
+          throw new SessionPromptPublishTimeoutError({
+            phase: "infrastructure",
+            attempts: 0,
+            messageId: undefined,
+            waitedMs: 7_000,
+            cause: new Error("TIMEOUT"),
+          });
+        }
+        seeds.push(sessionName);
+      }),
+    );
+    expect(plan.status).toBe("cloned");
+    expect(calls).toBe(2);
+    const first = firstMessageLandsIn("C0MUSIC");
+    expect(first.sessionKey).toBe(plan.clone?.sessionKey as string);
+    expect(first.createdSession).toBeFalsy();
+    // The seed and the first message share one session prompt stream: the seed answers in the same turn order.
+    expect(seeds).toEqual([first.sessionName]);
+    expect(first.sessionName).toBe("ravi-music");
+  });
+
+  it("routes the first message to the clone's session even when the seed never arrived", async () => {
+    const error = await runSessionClone(
+      { origin: origin(), name: "ravi-music", messages: 20, inviteActorIds: ["U0LUIS"], execute: true },
+      cloneDeps("C0MUSIC", async () => {
+        throw new SessionPromptPublishTimeoutError({
+          phase: "infrastructure",
+          attempts: 0,
+          messageId: undefined,
+          waitedMs: 7_000,
+          cause: new Error("TIMEOUT"),
+        });
+      }),
+    ).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).code).toBe("CLONE_SEED_NOT_DELIVERED");
+    expect((error as SessionCloneError).created).toMatchObject({
+      stage: "session",
+      chatId: "C0MUSIC",
+      sessionName: "ravi-music",
+      seedMayArrive: false,
+      seedFailure: "busy",
+    });
+    const first = firstMessageLandsIn("C0MUSIC");
+    expect(first.sessionName).toBe("ravi-music");
+    expect(first.createdSession).toBeFalsy();
+    expect(getSessionByName("ravi-music")?.sessionKey).toBe(first.sessionKey);
   });
 });

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
 import { getCommandAccessMetadata } from "../../cli/decorators.js";
-import { slackCommandChannel } from "./slash-command-handler.js";
+import { cloneRefusalResult } from "../../chat-commands/engine.js";
+import { type SessionCloneCreated, SessionCloneError } from "../../sessions/clone.js";
+import { refusedClone, slackCommandChannel } from "./slash-command-handler.js";
 import { renderSlackCommandResult } from "./slash-command-render.js";
 import { slackCommandHelpMessage } from "./slash-commands.js";
 
@@ -59,28 +61,97 @@ describe("/ravi clone in Slack", () => {
     expect(denied.text).toContain("clone sessions");
   });
 
-  it("points at the new chat when only the context did not arrive, in Portuguese and whole", () => {
-    const message = renderSlackCommandResult(
+  /** The way a refusal reaches the person: core error → Slack adapter → engine → render. */
+  function said(error: SessionCloneError): string {
+    const outcome = refusedClone(error);
+    if (outcome.kind !== "refused") throw new Error("expected a refusal");
+    return renderSlackCommandResult(cloneRefusalResult(outcome), "/ravi").text;
+  }
+
+  function seedFailed(created: Partial<Extract<SessionCloneCreated, { stage: "session" }>>): SessionCloneError {
+    return new SessionCloneError(
+      "CLONE_SEED_NOT_DELIVERED",
+      "The chat C0NEW and session pesquisa exist and are routed, but the copied context was not delivered: x".repeat(4),
       {
-        kind: "clone_refused",
-        code: "CLONE_SEED_NOT_DELIVERED",
-        message:
-          "The chat C0NEW and session pesquisa exist and answer, but the copied context was not delivered: x".repeat(4),
-        created: { chatId: "C0NEW", sessionName: "pesquisa" },
+        stage: "session",
+        chatId: "C0NEW",
+        sessionName: "pesquisa",
+        inviteFailed: false,
+        seedMayArrive: false,
+        seedFailure: "busy",
+        ...created,
       },
-      "/ravi",
     );
-    expect(message.text).toContain("<#C0NEW>");
-    expect(message.text).toContain("já responde");
-    expect(message.text).toContain("Não clone de novo");
-    expect(message.text).not.toContain("could not");
-    expect(message.text).not.toContain("…");
-    const failed = renderSlackCommandResult(
-      { kind: "clone_refused", code: "CLONE_PROVISION_FAILED", message: "Slack did not return the new channel id." },
-      "/ravi",
+  }
+
+  it("does not claim the context was lost when it may still arrive", () => {
+    const text = said(seedFailed({ seedMayArrive: true }));
+    expect(text).toContain("<#C0NEW>");
+    expect(text).toContain("ainda pode aparecer");
+    expect(text).toContain("Confira o canal antes de colar");
+    expect(text).not.toContain("não chegou");
+    expect(text).not.toContain("sobrecarregado");
+  });
+
+  it("says the context did not arrive, and why, only when that is known", () => {
+    const busy = said(seedFailed({ seedMayArrive: false, seedFailure: "busy" }));
+    expect(busy).toContain("<#C0NEW>");
+    expect(busy).toContain("não chegou lá: o Ravi estava ocupado");
+    expect(busy).toContain("Não clone de novo");
+    expect(busy).not.toContain("could not");
+    expect(busy).not.toContain("…");
+    const refused = said(seedFailed({ seedMayArrive: false, seedFailure: "error" }));
+    expect(refused).toContain("a entrega do contexto desta conversa falhou");
+    expect(refused).not.toContain("ocupado");
+  });
+
+  it("tells a person who was not added to the channel to ask for access before writing there", () => {
+    expect(said(seedFailed({ inviteFailed: true }))).toContain("Não consegui te adicionar ao canal");
+    expect(said(seedFailed({ inviteFailed: false }))).not.toContain("adicionar ao canal");
+  });
+
+  it("never sends the person to create another channel when one already exists", () => {
+    const unrouted = said(
+      new SessionCloneError("CLONE_PROVISION_FAILED", "Channel C0NEW was created but not routed to main.", {
+        stage: "chat",
+        chatId: "C0NEW",
+        inviteFailed: false,
+      }),
     );
-    expect(failed.text).toContain("Não consegui criar o canal");
-    expect(failed.text).not.toContain("Slack did not return");
+    expect(unrouted).toContain("<#C0NEW>");
+    expect(unrouted).toContain("Não crie outro canal");
+    expect(unrouted).toContain("ligar este canal ao agente");
+    expect(unrouted).not.toContain("outro nome");
+    const unseen = said(
+      new SessionCloneError("CLONE_PROVISION_FAILED", "Channel C0NEW was routed, but its route is not visible.", {
+        stage: "route",
+        chatId: "C0NEW",
+        inviteFailed: true,
+      }),
+    );
+    expect(unseen).toContain("<#C0NEW>");
+    expect(unseen).toContain("Não crie outro canal");
+    expect(unseen).toContain("Não consegui te adicionar ao canal");
+  });
+
+  it("shows no internal code or provider message to the person", () => {
+    for (const error of [
+      new SessionCloneError("CLONE_PROVISION_FAILED", "Slack did not return the new channel id."),
+      new SessionCloneError("CLONE_PROVISION_FAILED", "Channel C0NEW was created but not routed.", {
+        stage: "chat",
+        chatId: "C0NEW",
+        inviteFailed: false,
+      }),
+      seedFailed({}),
+    ]) {
+      const text = said(error);
+      expect(text).not.toMatch(/CLONE_[A-Z_]+/);
+      expect(text).not.toContain("Slack did not return");
+      expect(text).not.toContain("not routed");
+    }
+    expect(said(new SessionCloneError("CLONE_PROVISION_FAILED", "Slack did not return the new channel id."))).toContain(
+      "Não consegui criar o canal",
+    );
   });
 
   it("lists clone in the help and explains its usage", () => {

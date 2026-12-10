@@ -260,13 +260,16 @@ async function defaultCloneAccess(): Promise<InheritedCommandAccess | undefined>
   return access ? { group: "sessions", command: "clone", access } : undefined;
 }
 
-/** A refusal of the core, said as facts: its code and its own message. */
-function refusedClone(cause: SessionCloneError): ChatCommandCloneOutcome {
+/**
+ * A refusal of the core, said as facts: its code, its own message and, when the clone stopped half
+ * way, everything the core knows about what exists (stage, invite, whether the context may arrive).
+ */
+export function refusedClone(cause: SessionCloneError): ChatCommandCloneOutcome {
   return {
     kind: "refused",
     code: cause.code,
     message: cause.message,
-    ...(cause.created ? { created: { chatId: cause.created.chatId, sessionName: cause.created.sessionName } } : {}),
+    ...(cause.created ? { created: cause.created } : {}),
   };
 }
 

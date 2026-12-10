@@ -83,11 +83,15 @@ export function createSlackSessionCloneProvisioner(deps: SlackCloneProvisionerDe
       if (!chatId) {
         throw new SessionCloneError("CLONE_PROVISION_FAILED", "Slack did not return the new channel id.");
       }
+      const inviteResult = payload.invite as { status?: string } | undefined;
+      const inviteFailed = invite.length > 0 && inviteResult?.status !== "invited";
+      // From here the channel exists: every failure says which one, so nobody creates a second channel.
       const route = payload.route as { status?: string; accountId?: string; reason?: string } | undefined;
       if (route?.status !== "created" || !route.accountId) {
         throw new SessionCloneError(
           "CLONE_PROVISION_FAILED",
           `Channel ${chatId} was created but not routed to ${input.agentId}${route?.reason ? `: ${route.reason}` : ""}.`,
+          { stage: "chat", chatId, inviteFailed },
         );
       }
       const sessionKey = (deps.sessionKeyFor ?? defaultSessionKeyFor)({ chatId, routeAccountId: route.accountId });
@@ -95,15 +99,15 @@ export function createSlackSessionCloneProvisioner(deps: SlackCloneProvisionerDe
         throw new SessionCloneError(
           "CLONE_PROVISION_FAILED",
           `Channel ${chatId} was routed, but its route is not visible to the router yet.`,
+          { stage: "route", chatId, inviteFailed },
         );
       }
-      const inviteResult = payload.invite as { status?: string } | undefined;
       return {
         chatId,
         sessionKey,
         source: { channel: SLACK_CLONE_CHANNEL, accountId: input.origin.accountId, chatId },
         invited: inviteResult?.status === "invited" ? invite.length : 0,
-        inviteFailed: invite.length > 0 && inviteResult?.status !== "invited",
+        inviteFailed,
       };
     },
   };

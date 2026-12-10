@@ -4,7 +4,13 @@ import { getOrCreateSession } from "../../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../context.js";
 import { type PublishSessionPromptOptions, SessionPromptPublishTimeoutError } from "../../omni/session-stream.js";
-import { SESSION_CLONE_SEED_BUDGET_MS, SESSION_CLONE_SEED_RETRY_DELAYS_MS } from "../../sessions/clone-seed-retry.js";
+import {
+  SESSION_CLONE_BUDGET_MS,
+  SESSION_CLONE_REMOTE_TIMEOUT_MS,
+  SESSION_CLONE_SEED_BUDGET_MS,
+  SESSION_CLONE_SEED_RETRY_DELAYS_MS,
+  SessionCloneSeedDeliveryError,
+} from "../../sessions/clone-seed-retry.js";
 import { SessionCommands, sessionCloneSeedPublisher } from "./sessions.js";
 
 let stateDir: string | null = null;
@@ -57,6 +63,7 @@ describe("the clone seed under a busy daemon", () => {
     sessionName: "pesquisa",
     prompt: "[System] Inform: clone",
     source: { channel: "testchat", accountId: "acct", chatId: "C0NEW" },
+    deadlineAt: 1_000_000 + SESSION_CLONE_SEED_BUDGET_MS,
   };
 
   beforeEach(() => {
@@ -80,17 +87,17 @@ describe("the clone seed under a busy daemon", () => {
     };
   }
 
-  function busy(): SessionPromptPublishTimeoutError {
+  function busy(phase: "infrastructure" | "publish" = "infrastructure"): SessionPromptPublishTimeoutError {
     return new SessionPromptPublishTimeoutError({
-      phase: "infrastructure",
-      attempts: 0,
+      phase,
+      attempts: phase === "publish" ? 3 : 0,
       messageId: undefined,
       waitedMs: 7_000,
       cause: new Error("TIMEOUT"),
     });
   }
 
-  it("retries a setup check that timed out, with one stable message id, and delivers", async () => {
+  it("retries a setup check that timed out, with one message id for the whole clone, and delivers", async () => {
     const time = clock();
     const calls: Array<PublishSessionPromptOptions | undefined> = [];
     await sessionCloneSeedPublisher(
@@ -102,17 +109,29 @@ describe("the clone seed under a busy daemon", () => {
       time,
     )(seedInput);
     expect(calls).toHaveLength(3);
-    expect(new Set(calls.map((options) => options?.messageId))).toEqual(
-      new Set([`clone-seed:${seedInput.sessionKey}`]),
-    );
-    expect(calls.every((options) => options?.repeatable === true && typeof options.deadlineAt === "number")).toBe(true);
+    const ids = new Set(calls.map((options) => options?.messageId));
+    expect(ids.size).toBe(1);
+    expect([...ids][0]).toStartWith(`clone-seed:${seedInput.sessionKey}:`);
+    expect(calls.every((options) => options?.deadlineAt === seedInput.deadlineAt)).toBe(true);
     expect(time.waits).toEqual(SESSION_CLONE_SEED_RETRY_DELAYS_MS.slice(0, 2));
   });
 
-  it("stops inside the budget the stream keeps a message id for, and says the stream was busy", async () => {
+  it("draws an id nobody can publish in advance: two clones of the same session key get different ids", async () => {
+    const ids: Array<string | undefined> = [];
+    const publish = sessionCloneSeedPublisher({ type: "agent", id: "main" }, async (_name, _payload, options) => {
+      ids.push(options?.messageId);
+    });
+    const live = { ...seedInput, deadlineAt: Date.now() + 60_000 };
+    await publish(live);
+    await publish(live);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(ids[0]?.length).toBeGreaterThan(`clone-seed:${seedInput.sessionKey}:`.length + 30);
+  });
+
+  it("stops at the clone's deadline and says whether an attempt may have queued the seed", async () => {
     const time = clock();
-    const startedAt = time.now();
     const attempts: Array<{ at: number; deadlineAt: number | undefined }> = [];
+    const failures = [busy("publish"), busy(), busy(), busy()];
     let error: unknown;
     try {
       await sessionCloneSeedPublisher(
@@ -120,34 +139,49 @@ describe("the clone seed under a busy daemon", () => {
         async (_name, _payload, options) => {
           attempts.push({ at: time.now(), deadlineAt: options?.deadlineAt });
           time.advance(10_000);
-          throw busy();
+          throw failures.shift() ?? busy();
         },
         time,
       )(seedInput);
     } catch (caught) {
       error = caught;
     }
-    expect(error).toBeInstanceOf(SessionPromptPublishTimeoutError);
+    expect(error).toBeInstanceOf(SessionCloneSeedDeliveryError);
+    // The first attempt published and lost its ack; the later ones failed before sending. Still "may arrive".
+    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(true);
     expect(attempts.length).toBeGreaterThan(1);
-    // Every attempt starts inside the budget and is told the same deadline, so none outlives the id's window.
     for (const attempt of attempts) {
-      expect(attempt.at - startedAt).toBeLessThan(SESSION_CLONE_SEED_BUDGET_MS);
-      expect(attempt.deadlineAt).toBe(startedAt + SESSION_CLONE_SEED_BUDGET_MS);
+      expect(attempt.at).toBeLessThan(seedInput.deadlineAt);
+      expect(attempt.deadlineAt).toBe(seedInput.deadlineAt);
     }
   });
 
   it("does not retry what is not a timeout", async () => {
     let calls = 0;
-    await expect(
-      sessionCloneSeedPublisher(
-        { type: "agent", id: "main" },
-        async () => {
-          calls++;
-          throw new Error("refused");
-        },
-        clock(),
-      )(seedInput),
-    ).rejects.toThrow("refused");
+    const error = await sessionCloneSeedPublisher(
+      { type: "agent", id: "main" },
+      async () => {
+        calls++;
+        throw new Error("refused");
+      },
+      clock(),
+    )(seedInput).catch((caught: unknown) => caught);
     expect(calls).toBe(1);
+    expect(error).toBeInstanceOf(SessionCloneSeedDeliveryError);
+    expect((error as SessionCloneSeedDeliveryError).busy).toBe(false);
+  });
+});
+
+describe("ravi sessions clone through a remote gateway", () => {
+  it("declares a wait that covers the whole clone, so the caller does not give up before it ends", async () => {
+    const { getCommandsMetadata } = await import("../decorators.js");
+    const clone = getCommandsMetadata(SessionCommands).find((command) => command.name === "clone");
+    expect(clone?.remoteTimeoutMs).toBe(SESSION_CLONE_REMOTE_TIMEOUT_MS);
+    // Default remote wait is 30 s: the clone needs more.
+    expect(SESSION_CLONE_REMOTE_TIMEOUT_MS).toBeGreaterThan(SESSION_CLONE_BUDGET_MS);
+    const { idleSecondsForRemoteWait } = await import("../../sdk/gateway/http-serve.js");
+    expect(idleSecondsForRemoteWait(SESSION_CLONE_REMOTE_TIMEOUT_MS) * 1000).toBeGreaterThanOrEqual(
+      SESSION_CLONE_REMOTE_TIMEOUT_MS,
+    );
   });
 });

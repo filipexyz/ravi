@@ -13,6 +13,14 @@ import {
   type SessionCloneProvisionInput,
   validateSessionCloneName,
 } from "./clone.js";
+import {
+  deliverSessionCloneSeed,
+  SESSION_CLONE_BUDGET_MS,
+  SESSION_CLONE_REMOTE_TIMEOUT_MS,
+  SESSION_CLONE_SEED_BUDGET_MS,
+  SESSION_CLONE_SEED_RETRY_DELAYS_MS,
+  SessionCloneSeedDeliveryError,
+} from "./clone-seed-retry.js";
 import { buildSessionRecap, type SessionRecap } from "./recap.js";
 
 function origin(overrides: Partial<SessionEntry> = {}): SessionEntry {
@@ -330,7 +338,7 @@ describe("runSessionClone", () => {
     expect(recorded.seeds).toEqual([]);
   });
 
-  it("says the chat exists when only the seed failed", async () => {
+  it("says the chat exists when only the seed failed, and that an error which does not say may have queued it", async () => {
     const { deps } = fakes({
       publishSeed: async () => {
         throw new Error("queue down");
@@ -343,20 +351,55 @@ describe("runSessionClone", () => {
       expect(error).toBeInstanceOf(SessionCloneError);
       expect((error as SessionCloneError).message).toContain("room-2");
       expect((error as SessionCloneError).message).toContain("exist");
-      // Not "could not clone": the chat answers, only the copied context is missing.
+      // Not "could not clone": the chat is routed, only the copied context is missing.
       expect((error as SessionCloneError).code).toBe("CLONE_SEED_NOT_DELIVERED");
       expect((error as SessionCloneError).created).toEqual({
+        stage: "session",
         chatId: "room-2",
         sessionName: "x",
-        seedMayArrive: false,
+        inviteFailed: false,
+        seedMayArrive: true,
+        seedFailure: "error",
       });
     }
+  });
+
+  it("says the context was not queued only when the failure proves it, and keeps a failed invite", async () => {
+    const { deps } = fakes(
+      {
+        publishSeed: async () => {
+          throw new SessionCloneSeedDeliveryError(false, true, 2, new Error("setup timed out"));
+        },
+      },
+      {
+        provision: async (input) => ({
+          chatId: "room-2",
+          sessionKey: "agent:main:testchat:group:room-2",
+          source: { channel: "testchat", accountId: input.origin.accountId, chatId: "room-2" },
+          invited: 0,
+          inviteFailed: true,
+        }),
+      },
+    );
+    const error = await runSessionClone(
+      { origin: origin(), name: "x", messages: 20, inviteActorIds: ["U1"], execute: true },
+      deps,
+    ).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).code).toBe("CLONE_SEED_NOT_DELIVERED");
+    expect((error as SessionCloneError).created).toEqual({
+      stage: "session",
+      chatId: "room-2",
+      sessionName: "x",
+      inviteFailed: true,
+      seedMayArrive: false,
+      seedFailure: "busy",
+    });
   });
 
   it("says the context may still arrive when the publish may have reached the stream", async () => {
     const { deps } = fakes({
       publishSeed: async () => {
-        throw Object.assign(new Error("not confirmed"), { mayHaveRun: true });
+        throw new SessionCloneSeedDeliveryError(true, true, 3, new Error("not confirmed"));
       },
     });
     const error = await runSessionClone(
@@ -364,7 +407,201 @@ describe("runSessionClone", () => {
       deps,
     ).catch((caught: unknown) => caught);
     expect((error as SessionCloneError).code).toBe("CLONE_SEED_NOT_DELIVERED");
-    expect((error as SessionCloneError).created?.seedMayArrive).toBe(true);
+    const created = (error as SessionCloneError).created;
+    expect(created?.stage === "session" && created.seedMayArrive).toBe(true);
+  });
+
+  it("passes on what a provisioner says exists when it stops after creating the chat", async () => {
+    const { deps, recorded } = fakes(
+      {},
+      {
+        provision: async () => {
+          throw new SessionCloneError("CLONE_PROVISION_FAILED", "Channel room-2 was created but not routed.", {
+            stage: "chat",
+            chatId: "room-2",
+            inviteFailed: false,
+          });
+        },
+      },
+    );
+    const error = await runSessionClone(
+      { origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true },
+      deps,
+    ).catch((caught: unknown) => caught);
+    expect((error as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
+    expect((error as SessionCloneError).created).toEqual({ stage: "chat", chatId: "room-2", inviteFailed: false });
+    expect(recorded.created).toEqual([]);
+  });
+
+  it("measures the seed's deadline from the clone's start: a slow provisioning shortens it", async () => {
+    let clock = 1_000_000;
+    const deadlines: number[] = [];
+    const { deps } = fakes(
+      {
+        now: () => clock,
+        publishSeed: async (input) => {
+          deadlines.push(input.deadlineAt);
+        },
+      },
+      {
+        provision: async (input) => {
+          clock += 50_000; // Slack took 50 s to create, route and invite.
+          return {
+            chatId: "room-2",
+            sessionKey: "agent:main:testchat:group:room-2",
+            source: { channel: "testchat", accountId: input.origin.accountId, chatId: "room-2" },
+            invited: 0,
+            inviteFailed: false,
+          };
+        },
+      },
+    );
+    await runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps);
+    // Not now + 45 s (1_095_000): the clone's own budget ends at start + 75 s.
+    expect(deadlines).toEqual([1_000_000 + SESSION_CLONE_BUDGET_MS]);
+    const fast = fakes({ now: () => 5_000, publishSeed: async (input) => void deadlines.push(input.deadlineAt) });
+    await runSessionClone({ origin: origin(), name: "y", messages: 20, inviteActorIds: [], execute: true }, fast.deps);
+    expect(deadlines[1]).toBe(5_000 + SESSION_CLONE_SEED_BUDGET_MS);
+  });
+});
+
+describe("delivering the seed on a busy stream", () => {
+  function timeout(mayHaveRun: boolean): Error {
+    return Object.assign(new Error("Could not queue the session prompt"), {
+      code: "PROMPT_PUBLISH_TIMEOUT",
+      mayHaveRun,
+    });
+  }
+
+  function clockWith(start = 0) {
+    const time = { now: start, waits: [] as number[] };
+    return {
+      time,
+      timing: {
+        now: () => time.now,
+        delay: async (ms: number) => {
+          time.waits.push(ms);
+          time.now += ms;
+        },
+      },
+    };
+  }
+
+  it("retries only the stream's timeout, with the same send each time, until it is delivered", async () => {
+    const { time, timing } = clockWith();
+    let calls = 0;
+    await deliverSessionCloneSeed(
+      async () => {
+        calls++;
+        if (calls < 3) throw timeout(false);
+      },
+      SESSION_CLONE_SEED_BUDGET_MS,
+      timing,
+    );
+    expect(calls).toBe(3);
+    expect(time.waits).toEqual(SESSION_CLONE_SEED_RETRY_DELAYS_MS.slice(0, 2));
+  });
+
+  it("keeps a possible earlier delivery when a later attempt fails before sending", async () => {
+    const { timing } = clockWith();
+    const failures = [timeout(true), timeout(false), timeout(false), timeout(false)];
+    const error = await deliverSessionCloneSeed(
+      async () => {
+        throw failures.shift();
+      },
+      SESSION_CLONE_SEED_BUDGET_MS,
+      timing,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SessionCloneSeedDeliveryError);
+    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(true);
+    expect((error as SessionCloneSeedDeliveryError).busy).toBe(true);
+    expect((error as SessionCloneSeedDeliveryError).attempts).toBe(4);
+  });
+
+  it("keeps a possible earlier delivery when a later attempt is refused, and stops on the refusal", async () => {
+    const { timing } = clockWith();
+    const failures = [timeout(true), Object.assign(new Error("stream refused"), { mayHaveRun: false })];
+    let calls = 0;
+    const error = await deliverSessionCloneSeed(
+      async () => {
+        calls++;
+        throw failures.shift();
+      },
+      SESSION_CLONE_SEED_BUDGET_MS,
+      timing,
+    ).catch((caught: unknown) => caught);
+    expect(calls).toBe(2);
+    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(true);
+    expect((error as SessionCloneSeedDeliveryError).busy).toBe(false);
+  });
+
+  it("says nothing was queued only when every attempt failed before sending", async () => {
+    const { timing } = clockWith();
+    const error = await deliverSessionCloneSeed(
+      async () => {
+        throw timeout(false);
+      },
+      SESSION_CLONE_SEED_BUDGET_MS,
+      timing,
+    ).catch((caught: unknown) => caught);
+    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(false);
+    expect((error as SessionCloneSeedDeliveryError).busy).toBe(true);
+  });
+
+  it("treats an error that does not say as possibly queued", async () => {
+    const { timing } = clockWith();
+    const error = await deliverSessionCloneSeed(
+      async () => {
+        throw new Error("socket closed");
+      },
+      SESSION_CLONE_SEED_BUDGET_MS,
+      timing,
+    ).catch((caught: unknown) => caught);
+    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(true);
+    expect((error as SessionCloneSeedDeliveryError).busy).toBe(false);
+  });
+
+  it("starts no attempt after the deadline, even when a timer wakes late or a setup step overruns", async () => {
+    const time = { now: 0, starts: [] as number[] };
+    const deadlineAt = 20_000;
+    const error = await deliverSessionCloneSeed(
+      async () => {
+        time.starts.push(time.now);
+        time.now += 7_000; // the stream's setup check takes 7 s and times out
+        throw timeout(false);
+      },
+      deadlineAt,
+      {
+        now: () => time.now,
+        delay: async (ms: number) => {
+          time.now += ms + 15_000; // the timer wakes 15 s late
+        },
+      },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SessionCloneSeedDeliveryError);
+    // 0 → 7 s, then a 1 s wait that wakes at 23 s, past the deadline: no second attempt.
+    expect(time.starts).toEqual([0]);
+    expect((error as SessionCloneSeedDeliveryError).attempts).toBe(1);
+  });
+
+  it("says no attempt was made when the clone's budget was already spent", async () => {
+    let calls = 0;
+    const error = await deliverSessionCloneSeed(
+      async () => {
+        calls++;
+      },
+      500,
+      { now: () => 0, delay: async () => {} },
+    ).catch((caught: unknown) => caught);
+    expect(calls).toBe(0);
+    expect((error as SessionCloneSeedDeliveryError).attempts).toBe(0);
+    expect((error as SessionCloneSeedDeliveryError).mayHaveRun).toBe(false);
+  });
+
+  it("fits the whole clone inside what a remote caller waits for", () => {
+    // Worst case: the last attempt starts just before the budget ends and one setup step overruns it.
+    expect(SESSION_CLONE_REMOTE_TIMEOUT_MS).toBeGreaterThanOrEqual(SESSION_CLONE_BUDGET_MS + 7_000 + 7_000);
+    expect(SESSION_CLONE_SEED_BUDGET_MS).toBeLessThanOrEqual(SESSION_CLONE_BUDGET_MS);
   });
 });
 

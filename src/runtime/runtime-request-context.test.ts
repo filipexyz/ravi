@@ -3538,6 +3538,7 @@ describe("verified human work handoffs", () => {
       sessionName: `clone-cli-${sequence}`,
       prompt: "[System] Inform: clone",
       source: { channel: "testchat", accountId: "acct", chatId: "room-3" },
+      deadlineAt: Date.now() + 60_000,
     });
     expect(published).toHaveLength(1);
     const cliSeed = runtimeFor(
