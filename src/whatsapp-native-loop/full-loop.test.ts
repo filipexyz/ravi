@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { sendMediaWithOmniCli, sendStickerThroughNativeChannel } from "../cli/media-send.js";
 import { getContactById, upsertAgentPlatformIdentity, upsertContactFromPlatformIdentity } from "../contacts.js";
 import { currentOwnerContactIds, issueOwnerClaimCode } from "../permissions/owner-claim/service.js";
-import { dbCreateRoute, dbDeleteInstance, dbRecordChannelSentMessage, dbUpsertInstance } from "../router/router-db.js";
+import {
+  dbCreateRoute,
+  dbDeleteInstance,
+  dbRecordChannelSentMessage,
+  dbUpsertInstance,
+  getDb,
+} from "../router/router-db.js";
 import { listSessions } from "../router/sessions.js";
 import { tinyWebp } from "../test/webp.js";
 import { DEFAULT_LINE, FullLoop, startTestNats, type LineConfig, type TestNats } from "./harness.js";
@@ -208,6 +214,12 @@ describe("owner DM on an active native line (DMs closed, one open route for the 
     expect(prompts[0]!.content).toContain("## Ravi Command: #resumo-loop");
     expect(prompts[0]!.content).toContain("Original: #resumo-loop m-cmd-1");
     expect(prompts[0]!.agentId).toBe("wa-agent");
+    // The command is traced ONCE: the adapter writes its trace and the receipt of the turn writes the same one, and
+    // only the key they share (session, event, message, chat, account) keeps them from being two.
+    const traced = getDb()
+      .prepare("SELECT COUNT(*) AS n FROM session_events WHERE event_type = 'command.invoked' AND message_id = ?")
+      .get(sent.messageId) as { n: number };
+    expect(traced.n).toBe(1);
   });
 
   it("the agent's answer reaches sendText once, in the chat it came from", async () => {

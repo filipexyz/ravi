@@ -198,7 +198,18 @@ answered at once and privately.
   command and the chat record the route is matched against (which a message of that
   chat would create as well), plus, for a person the route holds for review, the held
   review a typed message of theirs would open. Never a message, receipt, session,
-  subscription, trace or event of the conversation.
+  subscription, trace or event of the conversation for a REFUSAL (a decision made before
+  the sequence starts).
+- A write of the infrastructure that fails in the middle of the sequence that materializes
+  the conversation (session, canonical message, participants, receipt) is not a refusal: what
+  was already written (the canonical message, the session binding, the subscription and the
+  participants) MAY stay without a turn. Nothing of the turn does: zero prompt, zero receipt,
+  zero trace of a command. The person is told the state could not be confirmed and not to send
+  it again now (privately for a slash command; a typed message is kept by the inbox and
+  delivered when it is redelivered). A new invocation is a new invocation. Whether that
+  sequence is one atomic transaction is a separate decision of the core, not of this
+  adapter. The subscription of the chat to the session is bookkeeping kept best effort: its
+  failure is logged and does not stop the command.
 - Anything that does not become a turn MUST be said only to the person who typed
   it, on the response URL, and MUST NOT reach the chat, the agent or its session.
   A chat the person is not admitted in MUST get one neutral sentence that names
@@ -223,15 +234,28 @@ answered at once and privately.
   (`traceAcceptedRaviCommand`, on every publication attempt, the reconciler's included),
   once per message of a chat of a session (session, event, message id, chat and account),
   inside one write transaction. A turn accepted by a runner that died before anything else
-  is traced when the reconciler publishes it.
+  is traced when the reconciler publishes it. A trace that cannot be written FAILS that
+  publication attempt before the receipt is claimed: the receipt stays pending, nothing is
+  published, and the next attempt (the reconciler's included) writes the trace and then
+  publishes. A command is never published without its trace.
 - Anything that throws after the response handle is stored and before the intake has the
-  command (the configuration, the receipt or chat lookup, the membership check) MUST be
-  answered to the person once, privately, saying that the state could not be confirmed and
-  not to send it again now; the ack is empty and nothing may be left written.
-- When the delivery to the agent fails after the ack, the person MUST be told to try
-  again only if nothing was accepted. A command whose ingress receipt exists is going
-  to run (its publication is retried by the reconciler) and the person MUST be told
-  not to send it again.
+  command (the configuration, the receipt or chat lookup, the membership check, the
+  route) MUST be answered to the person once, privately, saying that the state could not
+  be confirmed and not to send it again now. The ack is empty. The membership check has
+  three outcomes: the app is in the conversation; Slack says it is not (or cannot see
+  the conversation: `channel_not_found`), which gets the neutral sentence; Slack could not
+  say (no answer, an error, a timeout, an answer that is not one), which gets the
+  "could not confirm" sentence, never the neutral one, because it claims nothing.
+- When the delivery to the agent fails after the ack, the person is never invited to send
+  the command again: a command whose ingress receipt exists is going to run (its
+  publication is retried by the reconciler) and the person is told it is queued and not to
+  send it again; with no receipt the state is the unconfirmed one above.
+- A typed command that cannot render is said once: by the runner that wrote its trace
+  (once per message of a chat of a session). A repeat of the event (a redelivery, a second
+  runner, another envelope for the same Slack event) finds the trace and says nothing; if
+  the runner dies between the trace and the warning, the warning is lost, never repeated.
+  A message whose turn is already accepted (its ingress receipt exists) is not prepared
+  again: a registry that changed since never turns an accepted command into a refusal.
 - The turn carries the command's metadata (`commands`) and the trace event
   `command.invoked`, as the message would. It has no `sourceMessageId`: no Slack
   message exists to react to or anchor a status on.

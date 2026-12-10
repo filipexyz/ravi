@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dbBindCloudThreadRun } from "../../cloud-agents/chat-db.js";
@@ -35,6 +35,8 @@ import {
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
 import { SLACK_COMMAND_MAX_TEXT_LENGTH } from "./slash-commands.js";
+import { SlackApiError } from "./client.js";
+import { pruneProcessedSlackInboundEnvelopes } from "./inbound-inbox.js";
 import { SlackSocketModeService, type SlackSocketModeServiceOptions } from "./socket-mode.js";
 import type { SlackSocketEnvelope } from "./types.js";
 
@@ -367,10 +369,18 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       });
       return {
         actor: runtimeContext.metadata?.actorResolution,
-        capabilities: JSON.stringify(runtimeContext.capabilities ?? null),
+        principal: runtimeContext.metadata?.actorPrincipal,
+        // The ceiling as a collection of what is allowed, not as a string whose length could hide a difference.
+        capabilities: (runtimeContext.capabilities ?? [])
+          .map((capability) => `${capability.permission}:${capability.objectType}:${capability.objectId}`)
+          .sort(),
       };
     };
     expect(effective(asSlash)).toEqual(effective(asMessage));
+    // The effective principal is the contact that was linked to the Slack user, built from the fixture's own id,
+    // and not whatever both ways happen to resolve to.
+    expect(effective(asMessage).principal).toBe(`contact:${person.id}`);
+    expect(effective(asSlash).principal).toBe(`contact:${person.id}`);
     // The principal is the contact that was linked to the Slack user, and nobody else's, for both ways of typing.
     for (const turn of [asMessage, asSlash]) {
       const source = turn.payload.source as Record<string, unknown>;
@@ -378,6 +388,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     }
     // The ceiling of that person is not empty, and is the same whichever way the command arrived.
     expect(effective(asSlash).capabilities.length).toBeGreaterThan(10);
+    expect(new Set(effective(asSlash).capabilities)).toEqual(new Set(effective(asMessage).capabilities));
   });
 
   it("keeps what the person typed, character for character, in the arguments and the trace", async () => {
@@ -494,7 +505,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       });
     }
 
-    it("refuses when Slack cannot say, whether it fails, says nothing or the client has no such call", async () => {
+    it("says it could not confirm, and claims nothing, when Slack cannot say: it fails, says nothing, or the client has no such call", async () => {
       const runner = service();
       const answers: Array<() => Promise<unknown>> = [
         async () => {
@@ -502,15 +513,21 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         },
         async () => ({ ok: true }),
         async () => ({ ok: true, channel: {} }),
+        async () => ({ ok: true, channel: { is_im: true } }),
       ];
       for (const [index, answer] of answers.entries()) {
         conversationInfo = answer;
         await slash(runner, `env-doubt-${index}`, "resumo a", { channel: "C1" });
       }
       expect(published).toEqual([]);
-      expect(sentToPerson()).toHaveLength(3);
-      // The neutral sentence, not an answer about the agent's commands: nothing was read for them.
-      for (const said of sentToPerson()) expect(said).toContain("não responde a você neste chat");
+      expect(sentToPerson()).toHaveLength(4);
+      // The unconfirmed sentence, never the neutral one ("Ravi does not answer you here" would be a claim), and
+      // no invitation to send it again right now.
+      for (const said of sentToPerson()) {
+        expect(said).toContain("Não consegui confirmar o estado deste comando");
+        expect(said).toContain("Não envie de novo agora");
+        expect(said).not.toContain("não responde a você neste chat");
+      }
       const noCall = new SlackSocketModeService({
         appToken: "xapp-test",
         botToken: "xoxb-test",
@@ -526,8 +543,32 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           authTest: async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }),
         } as never,
       });
+      posts.length = 0;
       await slash(noCall, "env-nocall", "resumo a");
       expect(published).toEqual([]);
+      expect(sentToPerson()).toHaveLength(1);
+      expect(sentToPerson()[0]).toContain("Não consegui confirmar o estado deste comando");
+    });
+
+    it("says the neutral sentence only when Slack says the app is not there: not a member, or cannot see it", async () => {
+      const runner = service();
+      const answers: Array<() => Promise<unknown>> = [
+        async () => ({ ok: true, channel: { is_member: false } }),
+        async () => ({ ok: true, channel: { is_im: true, user: "U0SOMEONEELSE" } }),
+        async () => {
+          throw new SlackApiError("conversations.info", "channel_not_found");
+        },
+      ];
+      for (const [index, answer] of answers.entries()) {
+        conversationInfo = answer;
+        await slash(runner, `env-absent-${index}`, "resumo a", { channel: "C1" });
+      }
+      expect(published).toEqual([]);
+      expect(sentToPerson()).toHaveLength(3);
+      for (const said of sentToPerson()) {
+        expect(said).toContain("não responde a você neste chat");
+        expect(said).not.toContain("Não consegui confirmar");
+      }
     });
 
     it("remembers a confirmed membership for a minute and asks Slack again after that", async () => {
@@ -887,7 +928,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   });
 
   describe("when the delivery to the agent fails after the ack", () => {
-    it("tells the person to try again only when nothing was accepted", async () => {
+    it("never invites the person to send it again: nothing accepted is a state that could not be confirmed", async () => {
       const runner = service();
       (runner as unknown as { routeMessage: () => Promise<void> }).routeMessage = mock(async () => {
         throw new Error("boom");
@@ -896,8 +937,10 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       expect(published).toEqual([]);
       expect(count("channel_backend_ingress_receipts")).toBe(0);
       expect(sentToPerson()).toHaveLength(1);
-      expect(sentToPerson()[0]).toContain("nada rodou");
-      expect(sentToPerson()[0]).toContain("Tente de novo");
+      expect(sentToPerson()[0]).toContain("Não consegui confirmar o estado deste comando");
+      expect(sentToPerson()[0]).toContain("Não envie de novo agora");
+      expect(sentToPerson()[0]).not.toContain("Tente de novo");
+      expect(sentToPerson()[0]).not.toContain("nada rodou");
     });
 
     it("does not tell the person to send it again when it was accepted and only the publication failed", async () => {
@@ -1087,6 +1130,273 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           expect(sentToPerson()).toHaveLength(1);
           expect(sentToPerson()[0]).toContain("Não envie de novo agora");
           expect(sentToPerson()[0]).not.toContain("Tente de novo");
+        });
+      }
+    });
+
+    describe("[round 4] faults injected into each write and read of the flow", () => {
+      /** A SQLite trigger that refuses the write: the fault is in the database, as a real failure of it would be. */
+      function refuse(name: string, event: "INSERT" | "UPDATE", table: string, when = ""): () => void {
+        getDb().exec(
+          `CREATE TRIGGER ${name} BEFORE ${event} ON ${table} ${when ? `WHEN ${when}` : ""} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`,
+        );
+        return () => getDb().exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
+      const refuseInboxMark = () => {
+        // The inbox creates its table on first use: use it once so the fault has a table to live on.
+        pruneProcessedSlackInboundEnvelopes({ scopeId: ACCOUNT, olderThan: 0 });
+        return refuse("refuse_inbox_mark", "UPDATE", "slack_inbound_envelopes", "NEW.state = 'processed'");
+      };
+      const refuseCommandTrace = () =>
+        refuse("refuse_command_trace", "INSERT", "session_events", "NEW.event_type = 'command.invoked'");
+      /** The warnings said to a chat: the response of the session, which is what a typed failure becomes. */
+      function chatWarnings(): number {
+        return ((emitSpy?.mock.calls ?? []) as unknown[][]).filter((call) => String(call[0]).endsWith(".response"))
+          .length;
+      }
+      async function settle(runner: SlackSocketModeService, envelope: SlackSocketEnvelope): Promise<void> {
+        try {
+          await runner.handleEnvelope(envelope);
+        } catch {
+          // A failure the runner raises is what makes the inbox keep the envelope for another attempt.
+        }
+      }
+      const reconcileAll = async () => {
+        getDb().prepare("UPDATE channel_backend_ingress_receipts SET publish_claim_expires_at = 0").run();
+        return resumePendingChannelIngressPublications({
+          publishPrompt: (async (sessionName: string, payload: unknown) => {
+            published.push({ sessionName, payload: payload as unknown as Record<string, unknown> });
+          }) as never,
+          now: Date.now() + 3_600_000,
+        });
+      };
+
+      it("[B8] a slash command whose trace cannot be written is not published: the receipt waits and the next attempt traces, then publishes", async () => {
+        const lift = refuseCommandTrace();
+        const { calls } = await slash(service(), "env-b8-slash", "resumo a");
+        expect(calls).toEqual([{ envelopeId: "env-b8-slash", payload: undefined }]);
+        // Accepted durably, traced nowhere, published nowhere, and the person told it is queued.
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+        expect(published).toEqual([]);
+        expect(traceEvents("command.invoked")).toEqual([]);
+        expect(sentToPerson()).toHaveLength(1);
+        expect(sentToPerson()[0]).toContain("não envie de novo");
+
+        lift();
+        const outcome = await reconcileAll();
+        expect(outcome.published).toBe(1);
+        expect(published).toHaveLength(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+        // A repeat of the envelope, in another service, is the same command: no second publication, no second trace.
+        const { result } = await slash(service(), "env-b8-slash", "resumo a");
+        expect(result).toBe("duplicate");
+        await reconcileAll();
+        expect(published).toHaveLength(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+      });
+
+      it("[B8] a typed command whose trace cannot be written is not published either, and is traced then published by the next attempt", async () => {
+        const lift = refuseCommandTrace();
+        const runner = service();
+        await settle(runner, messageEnvelope("env-b8-typed", "#resumo a", { ts: "1713000000.001100" }));
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+        expect(published).toEqual([]);
+        expect(traceEvents("command.invoked")).toEqual([]);
+
+        lift();
+        await reconcileAll();
+        expect(published).toHaveLength(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+        // The inbox still holds the envelope: its redelivery adds neither a turn nor a trace nor a warning.
+        await service().resumePendingInboundEnvelopes();
+        await reconcileAll();
+        expect(published).toHaveLength(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+        expect(chatWarnings()).toBe(0);
+      });
+
+      // B11 (decision: the atomicity of this sequence is a separate decision of the core): a write of the
+      // infrastructure that fails in the middle of the sequence leaves exactly what was already written, and never
+      // a prompt, a receipt, a trace or an event of a turn; the person is told the state could not be confirmed;
+      // a new invocation is a new invocation.
+      const SEQUENCE_TABLES = [
+        "sessions",
+        "chat_participants",
+        "chat_messages",
+        "session_chat_subscriptions",
+        "channel_backend_ingress_receipts",
+      ];
+      const ALLOWED_RESIDUE = new Set([
+        "sessions",
+        "chat_participants",
+        "chat_messages",
+        "session_chat_subscriptions",
+        // The response handle of the command (a technical record) and the counters of the tables above.
+        "slack_interaction_response_urls",
+        // The durable inbox that holds the typed envelope for its redelivery.
+        "slack_inbound_envelopes",
+        "sqlite_sequence",
+      ]);
+      function tableCounts(): Record<string, number> {
+        const names = (
+          getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
+        ).map((row) => row.name);
+        return Object.fromEntries(names.map((name) => [name, count(name)]));
+      }
+      function grown(before: Record<string, number>, after: Record<string, number>): string[] {
+        return Object.keys(after).filter((name) => after[name] !== before[name]);
+      }
+
+      // The subscription of the chat to the session is bookkeeping the adapter keeps best effort (it logs and goes on):
+      // a command does not wait for it, so its failure is no failure of the sequence.
+      const BEST_EFFORT_TABLES = new Set(["session_chat_subscriptions"]);
+
+      for (const table of SEQUENCE_TABLES) {
+        it(`[B11] a slash command whose write to ${table} fails ${BEST_EFFORT_TABLES.has(table) ? "still runs (best effort bookkeeping)" : "leaves only the admissible residue and says it could not confirm"}`, async () => {
+          const runner = service();
+          const before = tableCounts();
+          const lift = refuse(`refuse_${table}`, "INSERT", table);
+          const { calls } = await slash(runner, `env-b11-${table}`, "resumo a");
+          lift();
+          expect(calls).toEqual([{ envelopeId: `env-b11-${table}`, payload: undefined }]);
+          if (BEST_EFFORT_TABLES.has(table)) {
+            expect(published).toHaveLength(1);
+            expect(count("channel_backend_ingress_receipts")).toBe(1);
+            expect(traceEvents("command.invoked")).toHaveLength(1);
+            expect(sentToPerson()).toEqual([]);
+            return;
+          }
+          const residue = grown(before, tableCounts());
+          expect(residue.filter((name) => !ALLOWED_RESIDUE.has(name))).toEqual([]);
+          expect(published).toEqual([]);
+          expect(count("channel_backend_ingress_receipts")).toBe(0);
+          expect(traceEvents("command.invoked")).toEqual([]);
+          expect(sentToPerson()).toHaveLength(1);
+          expect(sentToPerson()[0]).toContain("Não consegui confirmar o estado deste comando");
+          expect(sentToPerson()[0]).toContain("Não envie de novo agora");
+          expect(sentToPerson()[0]).not.toContain("Tente de novo");
+
+          // A new invocation, after the fault is gone, is a new invocation: one turn, one receipt, one trace.
+          await slash(service(), `env-b11-${table}-again`, "resumo a");
+          expect(published).toHaveLength(1);
+          expect(count("channel_backend_ingress_receipts")).toBe(1);
+          expect(traceEvents("command.invoked")).toHaveLength(1);
+        });
+
+        it(`[B11] a typed command whose write to ${table} fails ${BEST_EFFORT_TABLES.has(table) ? "still runs (best effort bookkeeping)" : "leaves only the admissible residue and is delivered by its redelivery"}`, async () => {
+          const runner = service();
+          const before = tableCounts();
+          const lift = refuse(`refuse_${table}_typed`, "INSERT", table);
+          await settle(runner, messageEnvelope(`env-b11-typed-${table}`, "#resumo a", { ts: "1713000000.001200" }));
+          lift();
+          if (BEST_EFFORT_TABLES.has(table)) {
+            expect(published).toHaveLength(1);
+            expect(count("channel_backend_ingress_receipts")).toBe(1);
+            expect(traceEvents("command.invoked")).toHaveLength(1);
+            expect(chatWarnings()).toBe(0);
+            return;
+          }
+          expect(grown(before, tableCounts()).filter((name) => !ALLOWED_RESIDUE.has(name))).toEqual([]);
+          expect(published).toEqual([]);
+          expect(count("channel_backend_ingress_receipts")).toBe(0);
+          expect(traceEvents("command.invoked")).toEqual([]);
+          expect(chatWarnings()).toBe(0);
+
+          // The inbox kept the envelope: its redelivery is the one turn.
+          await service().resumePendingInboundEnvelopes();
+          expect(published).toHaveLength(1);
+          expect(count("channel_backend_ingress_receipts")).toBe(1);
+          expect(traceEvents("command.invoked")).toHaveLength(1);
+        });
+      }
+
+      it("[reads] a slash command whose registry cannot be read is answered as unconfirmed and leaves no turn", async () => {
+        const dir = join(alphaCwd, ".ravi", "commands");
+        chmodSync(dir, 0o000);
+        try {
+          await slash(service(), "env-read-registry", "resumo a");
+        } finally {
+          chmodSync(dir, 0o755);
+        }
+        expect(published).toEqual([]);
+        expect(count("channel_backend_ingress_receipts")).toBe(0);
+        expect(traceEvents("command.invoked")).toEqual([]);
+        expect(sentToPerson()).toHaveLength(1);
+        expect(sentToPerson()[0]).toContain("Não envie de novo agora");
+        expect(sentToPerson()[0]).not.toContain(workspace);
+      });
+
+      it("[reads] a typed command whose receipt cannot be read leaves no turn and is delivered by its redelivery", async () => {
+        const runner = service();
+        getDb().exec("ALTER TABLE channel_backend_ingress_receipts RENAME TO receipts_hidden");
+        try {
+          await settle(runner, messageEnvelope("env-read-receipt", "#resumo a", { ts: "1713000000.001250" }));
+        } finally {
+          getDb().exec("ALTER TABLE receipts_hidden RENAME TO channel_backend_ingress_receipts");
+        }
+        expect(published).toEqual([]);
+        expect(count("channel_backend_ingress_receipts")).toBe(0);
+        expect(chatWarnings()).toBe(0);
+        await service().resumePendingInboundEnvelopes();
+        expect(published).toHaveLength(1);
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+      });
+
+      it("[B12] says a typed failure once for one Slack event, whichever envelope carries it", async () => {
+        const runner = service();
+        const ts = "1713000000.001300";
+        await runner.handleEnvelope(messageEnvelope("env-w-1", "#fechado a", { ts }));
+        await runner.handleEnvelope(messageEnvelope("env-w-2", "#fechado a", { ts }));
+        await service().handleEnvelope(messageEnvelope("env-w-3", "#fechado a", { ts }));
+        expect(traceEvents("command.failed")).toHaveLength(1);
+        expect(chatWarnings()).toBe(1);
+      });
+
+      it("[B12] says a typed failure once when the inbox cannot mark the envelope done and another service takes it again", async () => {
+        const lift = refuseInboxMark();
+        const first = service();
+        await settle(first, messageEnvelope("env-w-mark", "#fechado a", { ts: "1713000000.001310" }));
+        expect(chatWarnings()).toBe(1);
+        lift();
+        // The same envelope, the same event, in another service over the same database.
+        await service().resumePendingInboundEnvelopes();
+        expect(traceEvents("command.failed")).toHaveLength(1);
+        expect(chatWarnings()).toBe(1);
+        expect(published).toEqual([]);
+      });
+
+      const REGISTRY_CHANGES: Array<{ name: string; change: () => void }> = [
+        { name: "unchanged", change: () => {} },
+        { name: "altered", change: () => writeCommand(alphaCwd, "resumo", "Outro texto: $ARGUMENTS") },
+        { name: "removed", change: () => rmSync(join(alphaCwd, ".ravi", "commands", "resumo.md")) },
+        {
+          name: "disabled",
+          change: () => writeCommand(alphaCwd, "resumo", "---\ndisabled: true\n---\nNunca roda: $ARGUMENTS"),
+        },
+      ];
+      for (const [index, registry] of REGISTRY_CHANGES.entries()) {
+        it(`[B13] never announces an accepted typed command as refused when its definition is ${registry.name} and the inbox redelivers it`, async () => {
+          const lift = refuseInboxMark();
+          const first = service();
+          await settle(
+            first,
+            messageEnvelope(`env-b13-${registry.name}`, "#resumo a", { ts: `1713000000.00140${index}` }),
+          );
+          // Accepted and published once; only the inbox could not say so.
+          expect(published).toHaveLength(1);
+          expect(traceEvents("command.invoked")).toHaveLength(1);
+          lift();
+          registry.change();
+          await service().resumePendingInboundEnvelopes();
+          expect(published).toHaveLength(1);
+          expect(count("channel_backend_ingress_receipts")).toBe(1);
+          expect(traceEvents("command.invoked")).toHaveLength(1);
+          expect(traceEvents("command.failed")).toEqual([]);
+          expect(chatWarnings()).toBe(0);
+          expect(chatPosts).toEqual([]);
         });
       }
     });

@@ -208,6 +208,9 @@ interface SlashAgentCommandInput {
 /** The same for a held review, a closed policy and no route: nothing about the chat's setup is told to the person. */
 const SLASH_NOT_ADMITTED_TEXT =
   "O Ravi não responde a você neste chat, então o comando não foi enviado a nenhum agente.";
+/** Said when the state of a command could not be read: it may or may not have been taken, so no "send again". */
+const SLASH_STATE_UNCONFIRMED_TEXT =
+  "Não consegui confirmar o estado deste comando agora. Não envie de novo agora: se nada acontecer, tente mais tarde.";
 const SLACK_COMMAND_DEDUPE_MAX = 5_000;
 /** How long a confirmed "the app is in this conversation" answers a person's next slash command. */
 const SLACK_SLASH_MEMBERSHIP_TTL_MS = 60_000;
@@ -1229,9 +1232,10 @@ export class SlackSocketModeService {
 
   /**
    * A candidate for a command of the agent, after the ack and the origin check. The order is the contract:
-   * the argument limit first (nothing is read for a text that will not run), then whether Ravi knows the chat
-   * at all, then whether this very command already has a receipt, and only then the intake, which reads the
-   * agent's registry after it has admitted the person.
+   * the argument limit first (nothing is read for a text that will not run), then whether this very command
+   * already has a receipt (a command taken before is recognised before any answer of business), then whether
+   * Ravi knows the chat at all, whether the app is in it, and only then the intake, which reads the agent's
+   * registry after it has admitted the person.
    */
   private async processSlashAgentCommand(
     input: SlashAgentCommandInput,
@@ -1253,7 +1257,7 @@ export class SlackSocketModeService {
           envelopeKey: input.envelopeId ?? input.command.triggerId ?? "",
           ...(input.responseUrlId ? { responseUrlId: input.responseUrlId } : {}),
         },
-        "Não consegui confirmar o estado deste comando agora. Não envie de novo agora: se nada acontecer, tente mais tarde.",
+        SLASH_STATE_UNCONFIRMED_TEXT,
       );
       return "ignored";
     }
@@ -1307,7 +1311,14 @@ export class SlackSocketModeService {
 
     // And one the app is in right now: a record can outlive a bot that was removed, and a DM id is no proof that it
     // is the bot's own. Asked after the ack, closed on any doubt (no answer, no such method, an error, a timeout).
-    if (!(await this.slackAppIsInConversation(command.channelId, command.userId))) {
+    const membership = await this.slackAppMembership(command.channelId, command.userId);
+    if (membership === "unknown") {
+      // Slack could not say (no answer, an error, a timeout, an answer that is not one): the app may well be in the
+      // conversation, so the refusal is not the neutral "Ravi does not answer you here", which would be a claim.
+      await this.answerSlashInvocation(invocation, SLASH_STATE_UNCONFIRMED_TEXT);
+      return "ignored";
+    }
+    if (membership === "absent") {
       log.info("Slack slash command refused: the app is not in this conversation", {
         accountId: this.options.accountId,
         channelId: command.channelId,
@@ -1334,7 +1345,7 @@ export class SlackSocketModeService {
         invocation,
         accepted
           ? "Recebi o comando e ele já está na fila do agente, mas a entrega atrasou. Ele roda assim que der: não envie de novo."
-          : "Não consegui entregar esse comando ao agente, então nada rodou. Tente de novo em instantes.",
+          : SLASH_STATE_UNCONFIRMED_TEXT,
       );
       return accepted ? "processed" : "ignored";
     }
@@ -1382,12 +1393,17 @@ export class SlackSocketModeService {
    * person type a slash command in any conversation they can see, which includes a private channel the app was never
    * added to and a DM between two other people. True only on a positive answer; remembered for a minute.
    */
-  private async slackAppIsInConversation(channelId: string, userId: string): Promise<boolean> {
+  /**
+   * Whether the app is in the conversation now, in three states: `member` (Slack said so, or said it a minute ago),
+   * `absent` (Slack answered, and the app is not in it, or Slack says it cannot see the conversation) and `unknown`
+   * (no method, an error, a timeout, an answer that is not one). Only `absent` is a claim about the conversation.
+   */
+  private async slackAppMembership(channelId: string, userId: string): Promise<"member" | "absent" | "unknown"> {
     const key = `${channelId}:${userId}`;
     const seenAt = this.slashMembership.get(key);
-    if (seenAt !== undefined && this.now() - seenAt < SLACK_SLASH_MEMBERSHIP_TTL_MS) return true;
+    if (seenAt !== undefined && this.now() - seenAt < SLACK_SLASH_MEMBERSHIP_TTL_MS) return "member";
     const conversationsInfo = (this.webClient as Partial<SlackWebApiClient>).conversationsInfo;
-    if (typeof conversationsInfo !== "function") return false;
+    if (typeof conversationsInfo !== "function") return "unknown";
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
@@ -1400,18 +1416,28 @@ export class SlackSocketModeService {
         }),
       ]);
       const channel = recordField(response, "channel");
-      const isIm = channel?.is_im === true;
-      const inside = isIm ? stringField(channel, "user") === userId : channel?.is_member === true;
-      if (!inside) return false;
+      if (!channel) return "unknown";
+      let inside: boolean;
+      if (channel.is_im === true) {
+        const peer = stringField(channel, "user");
+        if (!peer) return "unknown";
+        inside = peer === userId;
+      } else {
+        // An answer that does not say whether the app is a member is not an answer.
+        if (typeof channel.is_member !== "boolean") return "unknown";
+        inside = channel.is_member;
+      }
+      if (!inside) return "absent";
       if (this.slashMembership.size >= 1_000) this.slashMembership.clear();
       this.slashMembership.set(key, this.now());
-      return true;
+      return "member";
     } catch (error) {
-      log.warn("Slack slash command: could not confirm the app is in the conversation; refusing", {
+      if (error instanceof SlackApiError && error.slackError === "channel_not_found") return "absent";
+      log.warn("Slack slash command: could not confirm whether the app is in the conversation", {
         accountId: this.options.accountId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return "unknown";
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -2484,8 +2510,9 @@ export class SlackSocketModeService {
       return;
     }
 
-    // A run's person writing in a thread bound to the run: a slash command is typed in no thread, so no run is bound
-    // to it and nothing here can fire for one. Were Slack to give a slash command a thread, this is the place to look.
+    // A run's person writing in a thread bound to the run: this adapter reads no thread from a slash command (it
+    // builds the message without one), so no run is bound to it and nothing here can fire for one. Were the adapter
+    // to read a thread for a slash command, this is the place to look.
     if (
       cloudChatActor.actorType === "contact" &&
       cloudChatActor.contactId &&
@@ -2691,8 +2718,19 @@ export class SlackSocketModeService {
       : null;
     const commandAgentId = chosenChildAgentId ?? matched.agentId;
     const commandAgent = routerConfig.agents[commandAgentId];
+    // A message whose turn was ALREADY accepted (its receipt exists: a redelivery, or a second runner) is not prepared
+    // again. The registry may have changed since, and a command accepted a moment ago must never be answered as a
+    // refusal now: its turn carries what it was accepted with, and the intake below recognises it as the same one.
+    const alreadyAccepted = Boolean(
+      dbGetChannelBackendIngressReceipt(
+        instanceId,
+        slackIngressIdempotencyKey(instanceId, message.channelId, message.ts),
+      ),
+    );
+    // A slash command whose turn was accepted is answered by its own first answer, never twice.
+    if (invocation && alreadyAccepted) return;
     const commandExpansion: InboundRaviCommandExpansion =
-      commandAgent && message.senderKind === "user" && cloudChatActor.actorType !== "agent"
+      !alreadyAccepted && commandAgent && message.senderKind === "user" && cloudChatActor.actorType !== "agent"
         ? prepareInboundRaviCommand({ rawText: commandRawText, agent: commandAgent, invalidName: "text" })
         : { status: "ready" };
     if (invocation) {
@@ -2972,9 +3010,13 @@ export class SlackSocketModeService {
       context,
     };
     if (commandExpansion.status === "failed") {
-      // A typed command that cannot render: said in the chat it was typed in, as on WhatsApp, and no turn.
-      traceInboundRaviCommandOnce(commandInput, commandExpansion);
-      await emitInboundRaviCommandFailure(commandInput, slackCommandFailureForPeople(commandExpansion.failure));
+      // A typed command that cannot render: said in the chat it was typed in, as on WhatsApp, and no turn. Said by the
+      // one that wrote the trace of it: a repeat of the event (the same runner, another one, a redelivery) finds the
+      // trace there and says nothing. If this runner dies between the trace and the warning, the warning is lost
+      // (never repeated): that is the stated contract of the typed failure.
+      if (traceInboundRaviCommandOnce(commandInput, commandExpansion)) {
+        await emitInboundRaviCommandFailure(commandInput, slackCommandFailureForPeople(commandExpansion.failure));
+      }
       return;
     }
 

@@ -677,13 +677,11 @@ async function publishAcceptedChannelIngressReceipt(
   status: "published" | "busy";
   receipt: ChannelBackendIngressReceiptRecord;
 }> {
-  // A command the turn carries is traced from its durable acceptance, here, before the publication that may fail: the
-  // intake that created the receipt, a repeat of it and the reconciler after a restart all pass this point.
-  try {
-    traceAcceptedRaviCommand(receipt);
-  } catch (error) {
-    log.warn("Channel ingress command trace failed", { receiptId: receipt.id, errorKind: errorKind(error) });
-  }
+  // A command the turn carries is traced from its durable acceptance, here, before the claim: the intake that created
+  // the receipt, a repeat of it and the reconciler after a restart all pass this point. A trace that cannot be
+  // written FAILS this attempt before anything is claimed or published, so the receipt stays pending and the next
+  // attempt (the reconciler's included) writes it: a command that runs is a command that was traced.
+  traceAcceptedRaviCommand(receipt);
   const claimId = randomUUID();
   const claim = dbClaimChannelBackendIngressPublication({
     receiptId: receipt.id,

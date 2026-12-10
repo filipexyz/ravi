@@ -22,7 +22,11 @@ import type {
 } from "../runtime/message-types.js";
 import { nats } from "../nats.js";
 import { getDb } from "../router/router-db.js";
-import { type RuntimeTraceEventInput, recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
+import {
+  type RuntimeTraceEventInput,
+  recordRuntimeTraceEvent,
+  recordRuntimeTraceEventOrThrow,
+} from "../session-trace/runtime-trace.js";
 import { logger } from "../utils/logger.js";
 import { expandRaviCommandPrompt, RaviCommandError } from "./index.js";
 
@@ -125,11 +129,15 @@ export function traceInboundRaviCommand(input: InboundRaviCommandInput, expansio
  * the session, the event, the message id, the chat and the account it came from, so two chats feeding one session
  * (the same timestamp in each) each keep their trace and the repeat of one message adds none. The check and the
  * insert are one write transaction, so two runners over one database cannot both write it.
+ *
+ * It returns whether THIS call wrote the row, and it throws when the write fails: whoever acts on "I wrote the
+ * trace" (the one warning of a typed failure) acts once, and a trace that is part of an acceptance is never lost
+ * silently.
  */
-function recordCommandTraceOnce(event: RuntimeTraceEventInput): void {
+function recordCommandTraceOnce(event: RuntimeTraceEventInput): boolean {
   const database = getDb();
-  database
-    .transaction(() => {
+  return database
+    .transaction((): boolean => {
       if (event.messageId) {
         const seen = database
           .prepare(
@@ -142,9 +150,10 @@ function recordCommandTraceOnce(event: RuntimeTraceEventInput): void {
             event.source?.chatId ?? null,
             event.source?.accountId ?? null,
           );
-        if (seen) return;
+        if (seen) return false;
       }
-      recordRuntimeTraceEvent(event);
+      recordRuntimeTraceEventOrThrow(event);
+      return true;
     })
     .immediate();
 }
@@ -155,10 +164,10 @@ function recordCommandTraceOnce(event: RuntimeTraceEventInput): void {
 export function traceInboundRaviCommandOnce(
   input: InboundRaviCommandInput,
   expansion: InboundRaviCommandExpansion,
-): void {
-  if (expansion.status !== "failed") return;
+): boolean {
+  if (expansion.status !== "failed") return false;
   const error = expansion.failure;
-  recordCommandTraceOnce({
+  return recordCommandTraceOnce({
     sessionKey: input.sessionKey,
     sessionName: input.sessionName,
     agentId: input.agent.id,
@@ -184,14 +193,14 @@ export function traceAcceptedRaviCommand(receipt: {
   sessionName: string;
   agentId: string;
   prompt?: Record<string, unknown>;
-}): void {
+}): boolean {
   const prompt = receipt.prompt;
   const commands = prompt?.commands;
-  if (!Array.isArray(commands) || commands.length === 0) return;
+  if (!Array.isArray(commands) || commands.length === 0) return false;
   const metadata = commands.at(-1) as RaviCommandPromptMetadata;
   const source = prompt?.source as MessageTarget | undefined;
   const context = prompt?.context as MessageContext | undefined;
-  recordCommandTraceOnce({
+  return recordCommandTraceOnce({
     sessionKey: receipt.sessionKey,
     sessionName: receipt.sessionName,
     agentId: receipt.agentId,
