@@ -158,6 +158,8 @@ ravi credentials broker exec --provider slack --connection main --action socket_
 
 You should see `Stored connection slack:main (keychain)` (or `vault`), then `executed: slack:main socket_mode.connect` and `secretResolved=yes`. That proves the secret is readable, not that Slack accepts it; step 4 checks that.
 
+The secret is either the two lines above (`SLACK_APP_TOKEN=...` and `SLACK_BOT_TOKEN=...`) or one JSON object (`{"appToken":"xapp-...","botToken":"xoxb-..."}`); both read back the same from the Keychain. If the channel shows `startup_failed: slack_secret_tokens_missing` in `ravi channels status`, the stored secret is missing the app token or the bot token, or one of them is blank (in either form): add the connection again with both tokens filled in.
+
 If `connections add` prints only `Command failed unexpectedly.`, check that you passed `--backend`, and that `VAULT_ADDR` and `VAULT_TOKEN` are set and valid (Linux) or the `security` tool exists (macOS).
 
 </Step>
