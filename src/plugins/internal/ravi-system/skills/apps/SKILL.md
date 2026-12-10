@@ -112,9 +112,12 @@ ravi apps allow <app-id> --agent <agent> --execute
 - Se o app declara `credentials`, o cartao do dono mostra todos os
   provedores (`credential provider <id>`) antes das operacoes, e uma
   atualizacao que passa a declarar ou deixa de declarar um provedor conta como
-  mudanca de permissao. Um app cujo `engines.ravi` esta versao do Ravi nao
-  satisfaz e recusado com `APP_ENGINE_MISMATCH`, tambem na instalacao por
-  pasta.
+  mudanca de permissao.
+- Sem `--version`, `install` e `update` da loja escolhem a versao mais nova
+  cujo `engines.ravi` esta versao do Ravi satisfaz e pulam as outras; se
+  nenhuma serve, o erro e `APP_NO_INSTALLABLE_VERSION`. Uma versao pedida com
+  `--version`, ou a instalacao por pasta, com `engines.ravi` que esta versao do
+  Ravi nao satisfaz e recusada com `APP_ENGINE_MISMATCH`.
 - Nao copie pastas para `~/.ravi/apps`: depois que a loja e usada, pasta sem
   recibo nao carrega. Ferramentas de escrita de arquivo do agente tambem nao
   escrevem ali.
