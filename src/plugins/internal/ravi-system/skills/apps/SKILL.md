@@ -109,6 +109,11 @@ ravi apps allow <app-id> --agent <agent> --execute
 - Operacao `script` com `input.dir` (ex.: `--posts posts`) le so uma pasta
   dentro do seu diretorio de trabalho, sem links simbolicos. Erros
   `APP_SCRIPT_*` dizem o que corrigir.
+- Se o app declara `credentials`, o cartao do dono mostra o provedor
+  (`credential provider <id>`) antes das operacoes, e uma atualizacao que
+  passa a declarar ou deixa de declarar um provedor conta como mudanca de
+  permissao. Um app cujo `engines.ravi` esta versao do Ravi nao satisfaz e
+  recusado com `APP_ENGINE_MISMATCH`, tambem na instalacao por pasta.
 - Nao copie pastas para `~/.ravi/apps`: depois que a loja e usada, pasta sem
   recibo nao carrega. Ferramentas de escrita de arquivo do agente tambem nao
   escrevem ali.
@@ -139,6 +144,11 @@ ravi apps check <app-id> --json
 - `manifest.context.allow`: capacidades Ravi delegadas ao processo filho.
 - `manifest.operations`: acoes e snapshots que agentes/UI podem chamar.
 - `manifest.permissions`: permissoes do dominio do app; requisitos, nao grants.
+- `manifest.credentials`: provedores de credencial que o app usa, a flag que
+  escolhe a conexao (ex.: `--connection`, com o padrao declarado) e as acoes do
+  provedor que cada operation pede ao broker. Declara, nao concede: o agente
+  ainda precisa de `use:credential:<provedor>:<conexao>` e
+  `execute:<provedor>:<acao>`.
 - `manifest.storage`: storage que o app possui.
 - `manifest.events`: eventos emitidos/consumidos.
 - `manifest.skills`: skills que ensinam agentes a operar o app.
@@ -221,7 +231,15 @@ operations internas do registry podem usar `interface: "builtin"`.
 6. Declare `context.allow` com a menor lista possivel. Uma lista vazia e valida
 quando o CLI nao precisa chamar outras superficies Ravi.
 
-7. Prove funcionalmente pelo alias público com HTTP/CLI fake. `apps check`
+7. Se o app usa credencial do broker, declare o provedor em `credentials`, com
+a flag que escolhe a conexao e as acoes do provedor que cada operation pede. A
+conexao nao entra no manifesto: cada instalacao do Ravi tem as suas, e a
+chamada escolhe uma pela flag declarada (sem a flag, vale o padrao). Nunca
+ponha no manifesto segredo, token ou uma conexao que so uma instalacao usa; o
+padrao e uma sugestao generica, como `default`. Declare tambem `engines.ravi`
+com a faixa de versoes do Ravi que o app suporta.
+
+8. Prove funcionalmente pelo alias público com HTTP/CLI fake. `apps check`
 valida o manifesto, mas não prova que a operação de domínio funciona:
 
 ```bash
