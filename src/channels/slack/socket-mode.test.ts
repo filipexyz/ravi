@@ -79,6 +79,7 @@ import {
   slackClientMessageId,
 } from "./socket-mode.js";
 import { SlackApiError, type SlackWebApiClient } from "./client.js";
+import { processChannelPresenceRequest } from "../presence-consumer.js";
 import { postSlackMarkdown } from "./markdown-delivery.js";
 import { buildSlackThreadCard } from "./thread-card.js";
 import {
@@ -3373,6 +3374,59 @@ describe("Slack Socket Mode routing", () => {
         },
       },
     ]);
+  });
+
+  it("an anchorless renew through the real Slack stack never clears the status under the owner's message", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const stack = new SlackPresenceStack(
+      new SlackAssistantThreadPresence(
+        {
+          setAssistantThreadStatus: async (input: Record<string, unknown>) => {
+            calls.push(input);
+            return { ok: true };
+          },
+        } as never,
+        { statusText: "is working..." },
+      ),
+      null,
+    );
+    const presenceState = { activeTargetsBySession: new Map() };
+    const owner = {
+      channel: "slack",
+      accountId: "ravi-slack",
+      chatId: "C0CLONE",
+      sourceMessageId: "1796474133.371679",
+    };
+    const anchorless = { channel: "slack", accountId: "ravi-slack", chatId: "C0CLONE" };
+
+    expect(stack.canShow(owner)).toBe(true);
+    expect(stack.canShow(anchorless)).toBe(false);
+
+    await processChannelPresenceRequest(
+      {
+        channelId: "slack",
+        sessionName: "nba-console",
+        active: true,
+        reason: "runtime-prompt.received",
+        timestamp: 1,
+        target: owner,
+      },
+      { deliveries: [stack], presenceState },
+    );
+    await processChannelPresenceRequest(
+      {
+        channelId: "slack",
+        sessionName: "nba-console",
+        active: true,
+        reason: "fallback-renew",
+        timestamp: 2,
+        target: anchorless,
+      },
+      { deliveries: [stack], presenceState },
+    );
+
+    // Before the fix the second request cleared the owner's status ("" on 1796474133.371679) and showed nothing.
+    expect(calls).toEqual([{ channelId: "C0CLONE", threadTs: "1796474133.371679", status: "is working..." }]);
   });
 
   it("uses the stable Slack thread as the native working presence indicator", async () => {

@@ -171,6 +171,29 @@ describe("the help", () => {
     expect(text).toContain("`/ravi stop <thread>`");
   });
 
+  it("claims nothing about what Slack accepts in a thread, and only tells to name the thread", () => {
+    const { text } = slackCommandHelpMessage("/ravi");
+
+    expect(text).not.toMatch(/does not accept|não aceita/i);
+    expect(text).not.toMatch(/payload|thread_ts/i);
+    expect(text).toContain("name the thread when you mean one");
+  });
+
+  it("reads the channel of the command as its target, whatever thread field a payload carries", () => {
+    const read = readSlackCommandPayload({
+      team_id: "T0B9FP1H2JE",
+      channel_id: "C0CPJ45QEHZ",
+      user_id: "U0BAA2B1LTS",
+      command: "/ravi",
+      text: "close",
+      thread_ts: "1796906814.780179",
+    });
+
+    expect(read?.channelId).toBe("C0CPJ45QEHZ");
+    expect(read).not.toHaveProperty("threadId");
+    expect(read).not.toHaveProperty("thread_ts");
+  });
+
   it("falls back to /ravi when the typed name is not a command name", () => {
     expect(slackCommandHelpMessage("`; drop").text).toContain("/ravi status");
   });
@@ -303,5 +326,24 @@ describe("the reference manifest in the docs", () => {
 
   it("lists the scope in the table the docs tell operators to follow", () => {
     expect(doc).toContain("| `commands` | The `/ravi` slash command |");
+  });
+});
+
+describe("the false platform limit is not written anywhere in the product", () => {
+  const FILES = [
+    "src/channels/slack/slash-commands.ts",
+    "src/channels/slack/thread-controls.ts",
+    "docs/channels/slack.mdx",
+    ".ravi/specs/channels/slack/commands/SPEC.md",
+    ".ravi/specs/channels/slack/commands/WHY.md",
+  ];
+
+  it("no text says Slack does not accept or run a command inside a thread", () => {
+    for (const file of FILES) {
+      const text = readFileSync(join(import.meta.dir, "../../../", file), "utf8");
+      expect(text).not.toMatch(/Slack does not (accept|run|let)[^.]*(inside|within) a thread/i);
+      expect(text).not.toMatch(/Slack não aceita comandos dentro de uma thread/i);
+      expect(text).not.toMatch(/payload carries no thread|payload has no thread|no `thread_ts`/i);
+    }
   });
 });

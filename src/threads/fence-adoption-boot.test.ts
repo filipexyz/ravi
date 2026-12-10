@@ -198,6 +198,9 @@ describe("transparent thread fence adoption at daemon entry", () => {
     await expect(adoptThreadFenceAtBoot(f.host)).rejects.toThrow("unknown outcome blocks the upgrade: outbox:7f3a");
     expect(() => assertRuntimeMaintenanceInactive(f.stateDir)).not.toThrow();
     expect(readUpgradeFailure(f.stateDir)?.failure).toContain("outbox:7f3a");
+    // The way back is the waypoint that starts under its own boundary, never 3.261113.2 (it crash-loops).
+    expect(readUpgradeFailure(f.stateDir)?.failure).toContain("reinstall 3.261113.3 to go back");
+    expect(readUpgradeFailure(f.stateDir)?.failure).not.toContain("3.261113.2");
     untouched(f.databasePath);
     expect(f.stops).toEqual(["ravi-channels"]);
     // The refusal keeps the intent: the runner the refused attempt stopped is not forgotten.
@@ -239,6 +242,11 @@ describe("transparent thread fence adoption at daemon entry", () => {
   it("without a boot record of the previous daemon it refuses before any write", async () => {
     const f = fixture({ receipts: { ravi: null } });
     await expect(adoptThreadFenceAtBoot(f.host)).rejects.toThrow("left no boot record");
+    // The step it gives is the release that registers through /bin/sh; 3.261113.2 crash-loops under its own boundary.
+    const refusal = await adoptThreadFenceAtBoot(f.host).catch((error: Error) => error.message);
+    expect(refusal).toContain("ravi update --version 3.261113.3");
+    expect(refusal).toContain("ravi daemon status");
+    expect(refusal).not.toContain("3.261113.2");
     expect(existsSync(join(maintenanceDir(f.stateDir), "interlock"))).toBe(false);
     untouched(f.databasePath);
   });

@@ -32,7 +32,7 @@
  * result says whether the server confirmed.
  */
 
-import { spawn } from "node:child_process";
+import { openExternal } from "../link/open-external.js";
 
 import { serve } from "bun";
 
@@ -144,19 +144,15 @@ function defaultPrompt(line: string): void {
   process.stderr.write(`${line}\n`);
 }
 
-function defaultOpenBrowser(url: string): void {
-  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? null : "xdg-open";
-  if (!opener) return;
-  try {
-    // An argument list, never a shell: the URL is not interpreted.
-    const child = spawn(opener, [url], { stdio: "ignore", detached: true });
-    child.on("error", () => {
-      // no-cause: no opener on this host; the URL is printed for the operator.
-    });
-    child.unref();
-  } catch {
+/**
+ * Open the authorization page through the CLI's shared opener, which checks
+ * the link again (https, plain http only on a loopback host) and never goes
+ * through a shell. A failure is ignored: the URL was already printed.
+ */
+export function defaultOpenBrowser(url: string, open: (url: string) => Promise<void> = openExternal): void {
+  open(url).catch(() => {
     // no-cause: the URL is printed; opening a browser is only a convenience.
-  }
+  });
 }
 
 /** The full URL of an http row, checked against its registration. */
