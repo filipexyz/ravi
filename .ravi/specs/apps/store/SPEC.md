@@ -175,10 +175,12 @@ can do without the operator's explicit, per-agent decision.
   `grantsDiff`, whose shape the `update` and `rollback` results already
   declare, and the plan carries it apart from `grantsAdded` and
   `grantsRemoved` (`credentialProviders`).
-- `engines.ravi` binds installs: from the official index only a version whose
-  range the running Ravi satisfies is picked, and an install from a folder
-  refuses a range the running Ravi does not satisfy with
-  `APP_ENGINE_MISMATCH`.
+- `engines.ravi` binds installs. Without `--version`, an official `install`
+  or `update` picks the newest version whose range the running Ravi satisfies
+  and skips the others; when none is left it fails with
+  `APP_NO_INSTALLABLE_VERSION`. A version named with `--version`, and an
+  install from a folder, whose range the running Ravi does not satisfy fail
+  with `APP_ENGINE_MISMATCH`.
 - An id that another source already declares MUST NOT be installed.
 - An update MUST wait 24 hours after `publishedAt` unless the version is marked
   `security` or the operator passes `--now`. When the grants change, exposure
