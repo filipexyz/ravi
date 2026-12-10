@@ -24,6 +24,9 @@ import {
 import {
   acknowledgeUpdateSupervisorResult,
   formatUpdateSupervisorResult,
+  type HaltedUpdate,
+  haltRunbook,
+  readHaltedUpdate,
   globalInstallMethodOf,
   readUpdateSupervisorResult,
   type UpdateSupervisorResult,
@@ -1349,6 +1352,7 @@ export type RaviUpdateStatusResult = {
   success: true;
   mode: "status";
   result: UpdateSupervisorResult | null;
+  halted: HaltedUpdate | null;
   text: string;
 };
 
@@ -1359,18 +1363,22 @@ export type RaviUpdateStatusResult = {
 function printUpdateStatus(options: RaviUpdateOptions, env: NodeJS.ProcessEnv): RaviUpdateStatusResult {
   assertUpdateSelectors(options);
   const stateDir = resolve(getRaviStateDir(env));
+  const halted = readHaltedUpdate(stateDir);
   const result = readUpdateSupervisorResult(0, stateDir);
-  const text = result
-    ? formatUpdateSupervisorResult(result, stateDir)
-    : `No update supervisor result is recorded in ${updateSupervisorResultPath(stateDir)}.`;
-  if (result) {
-    try {
-      acknowledgeUpdateSupervisorResult(stateDir, result);
-    } catch {
-      // no-cause: Reading the result is what matters; the notice on later commands keeps showing.
-    }
+  // A halted update comes first: its steps are what the operator runs, by hand; the last result follows.
+  const parts = [
+    ...(halted ? [haltRunbook(stateDir, halted).join("\n")] : []),
+    result
+      ? formatUpdateSupervisorResult(result, stateDir)
+      : `No update supervisor result is recorded in ${updateSupervisorResultPath(stateDir)}.`,
+  ];
+  const text = parts.join("\n\n");
+  try {
+    acknowledgeUpdateSupervisorResult(stateDir);
+  } catch {
+    // no-cause: Reading the result is what matters; the notice on later commands keeps showing.
   }
-  const status: RaviUpdateStatusResult = { success: true, mode: "status", result, text };
+  const status: RaviUpdateStatusResult = { success: true, mode: "status", result, halted, text };
   if (options.json) console.log(JSON.stringify(status));
   else console.log(text);
   return status;
@@ -1457,9 +1465,6 @@ async function runOperatorRollback(
           `What Ravi ${manifest.targetRelease} wrote since ${manifest.createdAt} leaves the live state; its files ` +
           `are kept in ${candidateDir}.`,
         install: `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
-        // Exactly these are stopped, each checked again (pm_id, pid, start, namespace) right before its removal.
-        stop: rollback.stopOnly.map((process) => ({ name: process.name, pmId: process.pm_id, pid: process.pid })),
-        ...(rollback.recovering ? { recovering: rollback.recovering } : {}),
         processes: rollback.previousProcesses
           .filter((process) => process.status === "online")
           .map((process) => process.name),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
 import {
   buildPm2Env,
@@ -778,6 +778,11 @@ describe("runVerifiedPm2Action", () => {
       ["another namespace", [entry(7, "ravi", 70, { namespace: "other" })]],
       ["an app named like the number", [daemon, entry(9, "7", 90)]],
       ["a namespace named like the number", [daemon, entry(9, "web", 90, { namespace: "7" })]],
+      // PM2 6 also matches a process whose script path, resolved against the CLI's directory, is the number.
+      [
+        "a script path that resolves to the number",
+        [daemon, entry(9, "web", 90, { execPath: resolve(process.cwd(), "7") })],
+      ],
     ] as const) {
       const probe = harness([...listed], [...listed]);
       const outcome = await runVerifiedPm2Action({ action: "delete", expected: daemon, ...probe });
@@ -825,6 +830,11 @@ describe("runVerifiedPm2Action", () => {
     expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...still })).toMatchObject({
       status: "failed",
     });
+    // Still on its way down is not stopped.
+    const stopping = harness([runner], [{ ...runner, status: "stopping" }]);
+    expect(runVerifiedPm2ActionSync({ action: "stop", expected: runner, ...stopping })).toMatchObject({
+      status: "failed",
+    });
   });
 });
 
@@ -834,6 +844,9 @@ describe("pm2StartRefusal", () => {
       ({ name, namespace, pm_id: 3, pid: 30, status: "online", cpu: 0, memory: 0 }) as Pm2Process;
     expect(pm2StartRefusal([app("bun")], "bun", "ravi-channels")).toContain("would read the script `bun`");
     expect(pm2StartRefusal([app("web", "bun")], "bun", "ravi-channels")).toContain("would read the script `bun`");
+    const scripted = { ...app("web"), execPath: "/srv/pkg/bun" } as Pm2Process;
+    expect(pm2StartRefusal([scripted], "bun", "ravi-channels", "/srv/pkg")).toContain("would read the script `bun`");
+    expect(pm2StartRefusal([scripted], "bun", "ravi-channels", "/elsewhere")).toBeNull();
     expect(pm2StartRefusal([app("ravi-channels")], "bun", "ravi-channels")).toContain("already lists");
     expect(pm2StartRefusal([app("web")], "bun", "ravi-channels")).toBeNull();
   });

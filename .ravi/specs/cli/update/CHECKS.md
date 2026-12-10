@@ -143,20 +143,20 @@
     reinstall fails; nothing restored while a stopped process is alive, with
     exact commands that move the live WAL and shared memory aside before a
     snapshot file comes back; with PM2 unreadable at the stop, nothing removed
-    (a snapshot or not; never by name); exactly the previewed processes
-    stopped, by pm_id, runner first, and nothing when PM2 lists another; the
-    previous release's CLI not run while PM2 lists a `ravi` registration (its
+    (a snapshot or not; never by name); refused before any stop while a
+    pre-PM2 service is present or a halted update is recorded; the
+    previous release's CLI    previous release's CLI not run while PM2 lists a `ravi` registration (its
     daemon start) or an app or namespace named `bun` (its runner start);
   - every PM2 mutation verified (`src/pm2.test.ts`): by pm_id, the measured
     incarnation (pid, start, namespace), refused with nothing run on another
-    incarnation, on an app or namespace named like the number, or on a PM2 it
-    cannot read; done only once the entry is gone (delete) or stopped (stop);
+    incarnation, on an app or namespace named like the number, on a script path
+    that resolves to the number, or on a PM2 it cannot read; done only once the
+    entry is gone (delete) or listed stopped (stop);
     collateral named; unknown when PM2 cannot be read after; a start refused on
     a script PM2 would read as another app or namespace, or on a registered
     name; the daemon's adoption stopping the one runner by pm_id and nothing on
     a homonym or several runners, and its resumption starting and removing it
-    by pm_id, nothing on a homonym, and not taking a runner online on another
-    bundle as the one it stopped;
+    by pm_id, nothing on a homonym;
   - every removal before the target guarded: a runner PM2 started again
     after the checks left alone (`failed`, nothing stopped); after a waypoint,
     a runner that was stopped kept when the daemon's boot record does not name
@@ -165,7 +165,13 @@
     when it starts; with no rollback plan, a coordinated restart whose
     predecessor PM2 refuses to remove recorded with PM2's answer and what runs,
     a predecessor PM2 started again left alone, and a first removal refused
-    recorded with nothing stopped;
+    recorded with nothing stopped; the restart removing nothing but the entry
+    its own start registered (an arrival after the start left alone), and, in
+    `src/cli/commands/daemon-restart-supervision.test.ts`, frozen at the first
+    ambiguity: no other daemon started after the successor is lost, the
+    successor kept when the intake cannot be stopped, the arrivals' cleanup
+    stopped at the first removal refused; after a waypoint, a runner that was
+    online kept when its boot record is not the waypoint's;
   - an update that halts, never rolling back by itself: the target that never
     gets ready (the snapshot kept, `failed` with the recovery record: phase,
     release, method, snapshot, the processes measured before the stop, what
@@ -179,14 +185,14 @@
     home directory is gone; a waypoint refused before any stop while a pre-PM2
     service is present; the waypoint's CLI not run while PM2 lists something
     under the name it starts;
-  - the recovery after a halt (`ravi update --rollback`): planned from the
-    recorded result (the snapshot from before the waypoint, not the newest;
-    exactly the processes the update left; PM2's record proving a release
-    before boot receipts), refused before any stop for a process the update
-    did not leave, a pre-PM2 service, no snapshot or a used one; and the
-    guide handed through the state: `ravi update --status` prints the record
-    and marks it read, every command (outside agents and PM2's processes)
-    points to it until then, and a converged update points nowhere;
+  - the halted update recorded for good: the first halt's record and
+    snapshot kept, a later attempt only appended; the steps by hand printed by
+    `ravi update --status` (without reading PM2) and kept in `RECOVERY.txt`
+    (each Ravi process by pm_id with its name and pid, the `mv -n` restore,
+    the install and start), with no start of an older release when there is no
+    snapshot; every command pointing to it until read and again after a new
+    halt; set aside once an update converges; `ravi update --rollback` refusing
+    while it is recorded;
   - the supervisor's entry leaving the package directory before the
     supervisor runs, only for a supervisor (not for the empty value its
     children get), and the CLI entry running the supervisor only through it;

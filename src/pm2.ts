@@ -8,7 +8,7 @@ import { redactDiagnosticText } from "./utils/error-diagnostic.js";
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute } from "node:path";
+import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
 
@@ -371,7 +371,22 @@ function describeEntry(entry: Pm2Process): string {
  * the caller measured (name, pid, namespace and, when known, start), and no other process has that number as its
  * name or namespace: PM2 reads a number as a name, then a namespace, before an id.
  */
-export function pm2TargetRefusal(listed: Pm2Process[], expected: Pm2Process): string | null {
+/**
+ * Whether PM2's CLI would resolve `selector` to `entry` before reading it as an id: PM2 6 compares a selector with
+ * each process's name, its namespace, and its `pm_exec_path` resolved against the CLI's working directory
+ * (`getProcessIdByName`).
+ */
+function pm2SelectorMatches(entry: Pm2Process, selector: string, cwd: string): boolean {
+  if (entry.name === selector || entry.namespace === selector) return true;
+  const execPath = entry.execPath ?? null;
+  return execPath !== null && (execPath === selector || execPath === resolve(cwd, selector));
+}
+
+export function pm2TargetRefusal(
+  listed: Pm2Process[],
+  expected: Pm2Process,
+  cwd: string = process.cwd(),
+): string | null {
   const current = listed.find((entry) => entry.pm_id === expected.pm_id);
   if (!current) return null;
   const sameIncarnation =
@@ -383,11 +398,9 @@ export function pm2TargetRefusal(listed: Pm2Process[], expected: Pm2Process): st
   if (!sameIncarnation)
     return `PM2 lists ${describeEntry(current)} under that pm_id, not the ${describeEntry(expected)} measured; it was left alone`;
   const id = String(expected.pm_id);
-  const homonym = listed.find(
-    (entry) => entry.pm_id !== expected.pm_id && (entry.name === id || entry.namespace === id),
-  );
+  const homonym = listed.find((entry) => entry.pm_id !== expected.pm_id && pm2SelectorMatches(entry, id, cwd));
   if (homonym)
-    return `PM2 would read ${id} as ${describeEntry(homonym)} (its name or namespace), not as ${describeEntry(expected)}; nothing ran`;
+    return `PM2 would read ${id} as ${describeEntry(homonym)} (its name, namespace or script path), not as ${describeEntry(expected)}; nothing ran`;
   return null;
 }
 
@@ -400,7 +413,7 @@ function judgePm2Action(
   output: string,
 ): VerifiedPm2Action {
   const left = after.find((entry) => entry.pm_id === expected.pm_id && entry.name === expected.name);
-  const done = action === "delete" ? !left : Boolean(left && left.status !== "online");
+  const done = action === "delete" ? !left : Boolean(left && left.status === "stopped");
   const collateral = before
     .filter((entry) => entry.pm_id !== expected.pm_id)
     .filter((entry) => {
@@ -502,8 +515,13 @@ export function runVerifiedPm2ActionSync(input: {
  * Why `pm2 start <script>` must not run now, or null: PM2 reads the script as an app name or namespace first, so an
  * app or a namespace named like it would be restarted instead (PM2 6: `bun` for a runner started as `pm2 start bun`).
  */
-export function pm2StartRefusal(listed: Pm2Process[], script: string, name: string): string | null {
-  const homonym = listed.find((entry) => entry.name === script || entry.namespace === script);
+export function pm2StartRefusal(
+  listed: Pm2Process[],
+  script: string,
+  name: string,
+  cwd: string = process.cwd(),
+): string | null {
+  const homonym = listed.find((entry) => pm2SelectorMatches(entry, script, cwd));
   if (homonym)
     return `PM2 would read the script \`${script}\` as ${describeEntry(homonym)} and restart it; nothing ran`;
   const registered = listed.find((entry) => entry.name === name);

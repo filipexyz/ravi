@@ -212,7 +212,7 @@ async function hopSteps(
     } catch (cause) {
       return failed("start", `PM2 could not be read before starting ${name} (${(cause as Error).message})`);
     }
-    const refusal = pm2StartRefusal(listed, name, name);
+    const refusal = pm2StartRefusal(listed, name, name, waypointTarget.cwd);
     if (refusal) return failed("start", `${name} was not started with Ravi ${waypoint}: ${refusal}`);
     log(`starting ${name} with Ravi ${waypoint}`);
     const started = await deps.run(deps.bunPath, [waypointTarget.bundlePath, command, "start"], {

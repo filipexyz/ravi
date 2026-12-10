@@ -207,8 +207,8 @@ export function planUpdateSnapshot(input: {
   free?: (directory: string) => number;
   /** Device of an existing path (test seam); the default is `stat().dev`. */
   device?: (path: string) => number;
-  /** A snapshot the next copy keeps (`takeUpdateSnapshot({ keep })`): it is not room for that copy. */
-  keep?: string | null;
+  /** Snapshots the next copy keeps (`takeUpdateSnapshot({ keep })`): they are not room for that copy. */
+  keep?: string | readonly string[] | null;
 }): UpdateSnapshotPlan {
   const directory = updateSnapshotsDir(input.stateDir);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -231,7 +231,8 @@ export function planUpdateSnapshot(input: {
   }
   const freeOnState = free(directory);
   // Earlier snapshots are pruned before the copy, except the one kept.
-  const reclaimableBytes = directoryBytes(directory) - (input.keep ? directoryBytes(join(directory, input.keep)) : 0);
+  const reclaimableBytes =
+    directoryBytes(directory) - keptIds(input.keep).reduce((sum, id) => sum + directoryBytes(join(directory, id)), 0);
   const plan: UpdateSnapshotPlan = {
     method,
     bytes,
@@ -342,7 +343,12 @@ function pruneStoreSiblings(stores: string[]): void {
 }
 
 /** Earlier snapshots go first: only the last update's snapshot is kept. */
-function pruneUpdateSnapshots(directory: string, keep: string | null = null): void {
+function keptIds(keep: string | readonly string[] | null | undefined): string[] {
+  if (!keep) return [];
+  return (typeof keep === "string" ? [keep] : [...keep]).filter(Boolean);
+}
+
+function pruneUpdateSnapshots(directory: string, keep: string | readonly string[] | null = null): void {
   let entries: string[];
   try {
     entries = readdirSync(directory);
@@ -351,7 +357,7 @@ function pruneUpdateSnapshots(directory: string, keep: string | null = null): vo
     throw cause;
   }
   for (const entry of entries) {
-    if (entry === keep || !SNAPSHOT_ID_PATTERN.test(entry)) continue;
+    if (keptIds(keep).includes(entry) || !SNAPSHOT_ID_PATTERN.test(entry)) continue;
     rmSync(join(directory, entry), { recursive: true, force: true });
   }
 }
@@ -368,7 +374,7 @@ export function takeUpdateSnapshot(input: {
   previousRelease: string;
   targetRelease: string;
   /** A snapshot that survives this one (the one taken before a waypoint); every other earlier one goes. */
-  keep?: string | null;
+  keep?: string | readonly string[] | null;
   now?: () => Date;
 }): UpdateSnapshotManifest {
   const root = updateSnapshotsDir(input.stateDir);

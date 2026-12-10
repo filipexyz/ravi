@@ -1179,11 +1179,12 @@ describe("managed update cutover readiness", () => {
     expect(result.events.indexOf("ready")).toBeLessThan(result.events.indexOf("start:ravi-channels"));
   });
 
-  it("keeps the predecessor when native intake cannot stop", async () => {
+  it("keeps the predecessor, and the successor too, when native intake cannot stop", async () => {
+    // The update's restart stops at that ambiguity: it removes neither the predecessor nor its own successor.
     const result = await exerciseRebind({ failIntakeStop: true });
     expect(result.ok).toBe(false);
-    expect(result.processes.map((process) => process.pid)).toEqual([10, 20]);
-    expect(result.events.at(-1)).toBe("save");
+    expect(result.processes.map((process) => process.pid)).toEqual([10, 20, 103]);
+    expect(result.events.filter((event) => event.startsWith("delete:ravi:"))).toEqual([]);
   });
 
   it("does not start channels when ownership never becomes ready", async () => {

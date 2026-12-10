@@ -74,6 +74,10 @@ import {
   UPDATE_PREVIOUS_RELEASE_UNAVAILABLE,
   UpdatePreviousReleaseUnavailableError,
   legacyServiceFiles,
+  readHaltedUpdate,
+  recordHaltedUpdate,
+  recoveryRunbookPath,
+  resolveHaltedUpdate,
   resolveUpdateRollbackPlan,
   UPDATE_LEGACY_SERVICE,
   UpdateLegacyServiceError,
@@ -181,7 +185,11 @@ type ManagedRuntimeRebindDependencies = {
     processes: Pm2Process[];
     stateDir: string;
   }) => UpdateRollbackPlan | null;
-  planSnapshot?: (input: { stateDir: string; stores: string[]; keep?: string | null }) => UpdateSnapshotPlan;
+  planSnapshot?: (input: {
+    stateDir: string;
+    stores: string[];
+    keep?: string | readonly string[] | null;
+  }) => UpdateSnapshotPlan;
   takeSnapshot?: typeof takeUpdateSnapshot;
   acquireOwnership?: (stateDir: string, stores: string[], timeoutMs: number) => { release(): void };
   /**
@@ -553,6 +561,11 @@ export async function rebindManagedRuntimeProcesses(
   if (channels?.status === "online" && daemon?.status !== "online") return false;
 
   const updateStartedAt = (dependencies.now ?? Date.now)();
+  // A halted update's snapshot is its way back: no later attempt prunes it until an update converges.
+  const haltedSnapshot = readHaltedUpdate(stateDir)?.recovery.snapshotId ?? null;
+  const keptSnapshots = [dependencies.keptSnapshot?.id ?? null, haltedSnapshot].filter(
+    (id): id is string => typeof id === "string",
+  );
   const initial = getProcesses();
   if (changedManagedProcesses(previousProcesses, initial)) return false;
 
@@ -638,7 +651,7 @@ export async function rebindManagedRuntimeProcesses(
     ? (dependencies.planSnapshot ?? planUpdateSnapshot)({
         stateDir,
         stores,
-        keep: dependencies.keptSnapshot?.id ?? null,
+        keep: keptSnapshots,
       })
     : null;
   const gone = (pid: number): boolean =>
@@ -710,12 +723,11 @@ export async function rebindManagedRuntimeProcesses(
         list: getProcesses,
         run: (args) => pm2(args),
       });
+      // A removal that happened counts, also when something else changed with it.
+      if (outcome.status === "done") removed.push(`${name} (pm_id ${entry.pm_id})`);
       if (outcome.collateral.length > 0)
         return `PM2 also removed ${outcome.collateral.join(", ")} while removing ${name} (pm_id ${entry.pm_id})`;
-      if (outcome.status === "done") {
-        removed.push(`${name} (pm_id ${entry.pm_id})`);
-        continue;
-      }
+      if (outcome.status === "done") continue;
       if (outcome.status === "absent") continue;
       if (outcome.status === "unknown") removalUnconfirmed = true;
       return outcome.reason ?? `PM2 could not remove ${name} (pm_id ${entry.pm_id})`;
@@ -798,13 +810,15 @@ export async function rebindManagedRuntimeProcesses(
           gone,
           warnings,
           dependencies,
+          keep: keptSnapshots,
         })
       : null;
 
   /** Why `replace` returned false, for the result an update with no rollback records. */
   let replaceFailure: string | null = null;
-  /** What PM2 listed right before the coordinated restart's own start. */
+  /** What PM2 listed right before the coordinated restart's own start, and the one entry that start registered. */
   let listedBeforeStart: Pm2Process[] | null = null;
+  let startedByUpdate: Pm2Process | null = null;
   const replaceFailed = (reason: string): false => {
     replaceFailure ??= reason;
     return false;
@@ -817,7 +831,7 @@ export async function rebindManagedRuntimeProcesses(
           getProcesses()
             .filter((process) => process.name === PM2_PROCESS_NAME)
             .map(asManaged),
-        start: ({ force }) => {
+        start: async ({ force }) => {
           // What PM2 listed right before this start: an entry not in it arrived after, and may be this start's.
           try {
             listedBeforeStart = getProcesses();
@@ -827,29 +841,37 @@ export async function rebindManagedRuntimeProcesses(
           }
           const args = [...daemonStart.args];
           if (force) args.splice(args.indexOf("--"), 0, "--force");
-          return execute(args, runtimeEnv, target.cwd);
+          const status = await execute(args, runtimeEnv, target.cwd);
+          // The one entry this start registered, read right after it: its identity (pm_id, pid, start) is what any
+          // later removal of a non-measured entry must match. None, or more than one, is an ambiguity.
+          try {
+            const arrived = getProcesses().filter(
+              (process) =>
+                process.name === PM2_PROCESS_NAME &&
+                !listedBeforeStart!.some((before) => before.pm_id === process.pm_id),
+            );
+            startedByUpdate = arrived.length === 1 ? arrived[0]! : null;
+          } catch {
+            // no-cause: Unread after the start, nothing this start registered can be told apart: none is removed.
+            startedByUpdate = null;
+          }
+          return status;
         },
+        freezeOnAmbiguity: true,
         // Every delete is verified (`runVerifiedPm2Action`): a predecessor only as the incarnation this update measured,
-        // anything else only if it arrived after this restart's own start. Whatever else is listed stays.
+        // anything else only as the one entry this restart's own start registered (same pm_id, pid and start).
+        // Whatever else is listed stays, and the restart stops there.
         deletePmId: async (pmId) => {
           let measured = initial.find((process) => process.pm_id === pmId);
           if (!measured) {
-            let current: Pm2Process | undefined;
-            try {
-              current = getProcesses().find((process) => process.pm_id === pmId);
-            } catch (cause) {
-              replaceFailed(`PM2 could not be read before removing pm_id ${pmId} (${(cause as Error).message})`);
-              return 1;
-            }
-            if (!current) return 0;
-            if (!listedBeforeStart || listedBeforeStart.some((process) => process.pm_id === pmId)) {
+            if (!startedByUpdate || startedByUpdate.pm_id !== pmId) {
               replaceFailed(
-                `PM2 lists ${current.name} pm_id ${pmId} pid ${current.pid}, which neither this update measured nor ` +
-                  "its own start registered; it was left alone",
+                `PM2 lists pm_id ${pmId}, which neither this update measured nor its own start registered; it was ` +
+                  "left alone",
               );
               return 1;
             }
-            measured = current;
+            measured = startedByUpdate;
           }
           const outcome = await runVerifiedPm2Action({
             action: "delete",
@@ -998,6 +1020,7 @@ export async function rebindManagedRuntimeProcesses(
   }
   /** Where the update is, for the recovery record of an update that stops part way. */
   let phase_: UpdateRecovery["phase"] = "stop";
+  let pendingExitPids: number[] = [];
   const recovery = (): UpdateRecovery | undefined => {
     const basis = original
       ? { plan: original.plan, manifest: original.manifest }
@@ -1027,6 +1050,7 @@ export async function rebindManagedRuntimeProcesses(
         .map(managedProcessIdentity),
       removed: [...(original?.removed ?? []), ...removed],
       listedAtHalt,
+      ...(pendingExitPids.length ? { pendingExitPids } : {}),
     };
   };
   const record = (
@@ -1036,6 +1060,22 @@ export async function rebindManagedRuntimeProcesses(
   ) => {
     console.error(`ravi update: ${message}`);
     const recordedSnapshot = original ? original.manifest : snapshot;
+    const haltRecord = outcome === "failed" ? recovery() : undefined;
+    // Once anything changed (a process removed, or the waypoint taken), the record of how to get back outlives any later
+    // supervisor result: the first one is kept as it is, later ones are appended (`halted.json`, `RECOVERY.txt`).
+    if (haltRecord && (original || removed.length > 0 || removalUnconfirmed || phase_ !== "stop")) {
+      try {
+        recordHaltedUpdate(stateDir, {
+          at: new Date().toISOString(),
+          targetRelease: target.version,
+          message,
+          recovery: haltRecord,
+        });
+        console.error(`ravi update: the steps to recover by hand are in ${recoveryRunbookPath(stateDir)}`);
+      } catch (cause) {
+        console.error(`ravi update: could not record the halted update: ${(cause as Error).message}`);
+      }
+    }
     try {
       recordUpdateSupervisorResult(stateDir, {
         outcome,
@@ -1048,7 +1088,7 @@ export async function rebindManagedRuntimeProcesses(
         message,
         commands: extra.commands ?? [],
         warnings,
-        ...(outcome === "failed" ? { recovery: recovery() } : {}),
+        ...(haltRecord ? { recovery: haltRecord } : {}),
       });
     } catch (cause) {
       console.error(`ravi update: could not record the supervisor result: ${(cause as Error).message}`);
@@ -1068,9 +1108,9 @@ export async function rebindManagedRuntimeProcesses(
         (manifest
           ? `The snapshot of Ravi ${basis.previousRelease}'s state (${manifest.createdAt}) is kept; `
           : `No snapshot was taken, and Ravi ${target.version} never started on the state; `) +
-        "`ravi update --status` shows what runs, and `ravi update --rollback` previews the way back " +
-        `to Ravi ${basis.previousRelease}.`,
-      { commands: ["ravi update --status", "ravi update --rollback", "ravi update --rollback --execute"] },
+        `The way back to Ravi ${basis.previousRelease} is by hand: \`ravi update --status\` prints the steps, also ` +
+        `kept in ${recoveryRunbookPath(stateDir)}.`,
+      { commands: ["ravi update --status", `cat ${recoveryRunbookPath(stateDir)}`] },
     );
   };
   // A stop that failed: with nothing stopped, the running release keeps serving and the result says so; with anything
@@ -1175,7 +1215,8 @@ export async function rebindManagedRuntimeProcesses(
           "the state the waypoint prepared: start the daemon, check it, and run the update again.",
         { commands: ["ravi daemon start", "ravi daemon status", `ravi update --version ${target.version}`] },
       );
-    const runnerLeftAfterWaypoint = (pids: number[]) =>
+    const runnerLeftAfterWaypoint = (pids: number[]) => {
+      pendingExitPids = pids;
       record(
         "failed",
         `Ravi ${hop} prepared the state and its daemon runs on it, but its channel runner (pid ${pids.join(", ")}) ` +
@@ -1186,6 +1227,7 @@ export async function rebindManagedRuntimeProcesses(
           commands: [`ps -p ${pids.join(",")}`, "ravi daemon status", `ravi update --version ${target.version}`],
         },
       );
+    };
     const secondPassAt = Date.now();
     try {
       // Before anything after the waypoint stops a process: the daemon PM2 lists is the waypoint's (its boot record
@@ -1205,17 +1247,18 @@ export async function rebindManagedRuntimeProcesses(
       // The waypoint started the runner only for its boot record: one that was stopped before stays stopped. Only
       // the waypoint's own runner goes (one entry, its boot record naming the waypoint); removed is not gone: the
       // next pass takes its snapshot only once that runner's process has exited too.
+      // Any runner PM2 lists now is the waypoint's (one entry, its boot record naming the waypoint), whether it was
+      // stopped before the update or not: a substitute never becomes a process the next pass may remove.
+      const runners = handoff.filter((process) => process.name === CHANNELS_PM2_PROCESS_NAME);
+      if (runners.length > 0) {
+        const runnerRelease = (dependencies.runnerBootRelease ?? channelRunnerBootRelease)({
+          target,
+          processes: handoff,
+          stateDir,
+        });
+        if (runnerRelease !== hop) throw new WaypointHandoffChangedError(hop, runnerRelease, handoff, "channel runner");
+      }
       if (channels?.status !== "online") {
-        const runners = handoff.filter((process) => process.name === CHANNELS_PM2_PROCESS_NAME);
-        if (runners.length > 0) {
-          const runnerRelease = (dependencies.runnerBootRelease ?? channelRunnerBootRelease)({
-            target,
-            processes: handoff,
-            stateDir,
-          });
-          if (runnerRelease !== hop)
-            throw new WaypointHandoffChangedError(hop, runnerRelease, handoff, "channel runner");
-        }
         const runnerPids = runners.filter((process) => process.pid > 0).map((process) => process.pid);
         const removal = await removeAll(CHANNELS_PM2_PROCESS_NAME, runners);
         if (removal) {
@@ -1303,6 +1346,11 @@ export async function rebindManagedRuntimeProcesses(
     throw error;
   }
   if (converged) {
+    try {
+      resolveHaltedUpdate(stateDir);
+    } catch (cause) {
+      console.error(`ravi update: could not set the earlier halted update aside: ${(cause as Error).message}`);
+    }
     record(
       "converged",
       `Ravi ${target.version} converged and stayed up for the stability window.` +
@@ -1337,6 +1385,7 @@ async function snapshotStoppedState(input: {
   gone: (pid: number) => boolean;
   warnings: string[];
   dependencies: ManagedRuntimeRebindDependencies;
+  keep: string[];
 }): Promise<UpdateSnapshotManifest | null> {
   const now = input.dependencies.now ?? Date.now;
   const wait = input.dependencies.wait ?? ((ms: number) => delay(ms));
@@ -1371,7 +1420,7 @@ async function snapshotStoppedState(input: {
       method: input.plan.method,
       previousRelease: input.rollbackPlan.previousRelease,
       targetRelease: input.target.version,
-      keep: input.dependencies.keptSnapshot?.id ?? null,
+      keep: input.keep,
     });
     console.error(
       `ravi update: snapshot ${snapshot.id} of Ravi ${input.rollbackPlan.previousRelease}'s state taken (${input.plan.method})`,
