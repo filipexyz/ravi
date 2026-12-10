@@ -524,8 +524,13 @@ export function assertSupersedeAuthority(
     if (old.origin.type === "thread") decisionAnswererRole(old);
     return;
   }
-  // A thread's decision settled wider is still that thread's: only its parent or the operator replaces it.
-  if (old.origin.type === "thread") decisionAnswererRole(old);
+  // A thread's decision settled wider is still that thread's: only its parent or the operator replaces it. The
+  // origin's own authorization comes first, as in the branch above: a caller who cannot read the thread is told
+  // "not found", never whose decision it is (its owner and its parent).
+  if (old.origin.type === "thread") {
+    assertDecisionOriginAuthorized(old.origin, "answer", old);
+    decisionAnswererRole(old);
+  }
   if (isLocalOperatorCaller()) return;
   if (replacement.ownerSourced && (replacement.scope.type === "org" || sameDecisionScope(replacement.scope, old.scope)))
     return;

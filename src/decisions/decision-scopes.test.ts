@@ -14,6 +14,7 @@ import {
   checkDecisionAnswer,
   WIDE_DECISION_ANSWER_MAX,
   resolveDecisionAnswerSource,
+  assertSupersedeAuthority,
   resolveDecisionOrigin,
   supersedeDecision,
 } from "./service.js";
@@ -362,6 +363,31 @@ describe("superseding a decision", () => {
       answerDecision(next.id, "Troca", undefined, msg.id, { scope: parseDecisionScope("org"), supersedes: old.id }),
     );
     expect(getDecision(old.id)?.status).toBe("superseded");
+  });
+
+  it("N3: a caller who cannot read the old thread's decision learns neither its owner nor its parent from the refusal", async () => {
+    const origin = await thread("n3");
+    const old = await operatorAnswer(origin, "old", "org");
+    getOrCreateSession("no-grant-reader", "main", state!, { name: "no-grant-reader", chatType: "channel" });
+    const reader = caller("no-grant-reader");
+    const attempt = () =>
+      runWithContext(reader, () =>
+        assertSupersedeAuthority(getDecision(old.id)!, {
+          scope: old.scope,
+          ownerSourced: false,
+          answeredAt: Date.now(),
+        }),
+      );
+    expect(attempt).toThrow();
+    let error: unknown;
+    try {
+      attempt();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({ code: "DECISION_NOT_FOUND" });
+    expect(String((error as Error).message)).not.toContain(OWNER);
+    expect(String((error as Error).message)).not.toContain(PARENT);
   });
 
   it("decisions supersede: only answered decisions, never itself, and an org one needs an owner-sourced replacement", async () => {
