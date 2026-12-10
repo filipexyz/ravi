@@ -375,6 +375,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-event-loop.reset-failure.test.ts",
     // Exhausted credential cooldown ends at the provider's real reset (event, header or notice), not 24 h later.
     "src/runtime/credential-reset-time.test.ts",
+    // Live account status reads each provider without spending quota; a failed read is an error state, never zero usage.
+    "src/runtime/credential-live-status.test.ts",
     // An empty credential pool holds the session and resumes it when a credential is usable, without a restart.
     "src/runtime/credential-unavailable.test.ts",
     "src/runtime/credential-wait.test.ts",

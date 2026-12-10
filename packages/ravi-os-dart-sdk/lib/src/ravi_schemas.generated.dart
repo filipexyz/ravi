@@ -65713,7 +65713,7 @@ class RaviSchemas {
     },
     "noCascade": {
       "default": false,
-      "description": "Do not revoke descendant contexts (use only for narrow rotation; emits a loud warning)",
+      "description": "Do not cascade the revoke through this context's lineage (narrow rotation only; warns). Ordinary child keys may stay authenticated; actor projections end with their source turn, bridge keys with their authorization",
       "type": "boolean"
     },
     "reason": {
@@ -109521,6 +109521,275 @@ class RaviSchemas {
       "type": "number"
     }
   },
+  "type": "object"
+}
+''';
+
+  static const runtimeCredentialsUsageInputSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Credential id (default: every credential, up to 500)",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+''';
+
+  static const runtimeCredentialsUsageReturnSchema = r'''
+{
+  "additionalProperties": false,
+  "properties": {
+    "total": {
+      "type": "number"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "usage": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "email"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checkedAt": {
+            "type": "number"
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "balance": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "hasCredits": {
+                    "type": "boolean"
+                  },
+                  "unlimited": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "hasCredits",
+                  "unlimited",
+                  "balance"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "unsupported",
+                      "disabled",
+                      "secret_unavailable",
+                      "provider_rate_limited",
+                      "provider_auth_rejected",
+                      "provider_error",
+                      "unknown_shape",
+                      "timeout"
+                    ],
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "retryAfterMs": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "retryable",
+                  "retryAfterMs"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "limitReached": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "source": {
+            "const": "provider-live",
+            "type": "string"
+          },
+          "usageAllowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "windows": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "resetAt": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "usedPercent": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "windowMinutes": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "usedPercent",
+                "windowMinutes",
+                "resetAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "credentialId",
+          "label",
+          "provider",
+          "source",
+          "checkedAt",
+          "account",
+          "plan",
+          "windows",
+          "usageAllowed",
+          "limitReached",
+          "credits",
+          "error"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "total",
+    "truncated",
+    "usage"
+  ],
   "type": "object"
 }
 ''';

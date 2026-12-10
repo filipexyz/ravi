@@ -20746,6 +20746,48 @@ export type RuntimeCredentialsStatusReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageInput = {
+  id?: string;
+};
+
+/** Return shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageReturn = {
+  total: number;
+  truncated: boolean;
+  usage: Array<{
+    account: ({
+      email: string | null;
+      type: string | null;
+    }) | null;
+    checkedAt: number;
+    credentialId: string;
+    credits: ({
+      balance: string | null;
+      hasCredits: boolean;
+      unlimited: boolean;
+    }) | null;
+    error: ({
+      code: "unsupported" | "disabled" | "secret_unavailable" | "provider_rate_limited" | "provider_auth_rejected" | "provider_error" | "unknown_shape" | "timeout";
+      message: string;
+      retryAfterMs: number | null;
+      retryable: boolean;
+    }) | null;
+    label: string;
+    limitReached: string | null;
+    plan: string | null;
+    provider: string;
+    source: "provider-live";
+    usageAllowed: boolean | null;
+    windows: Array<{
+      name: string;
+      resetAt: number | null;
+      usedPercent: number | null;
+      windowMinutes: number | null;
+    }>;
+  }>;
+};
+
 /** Input shape for `runtime.env.get`. */
 export type RuntimeEnvGetInput = {
   key: string;

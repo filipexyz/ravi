@@ -1,7 +1,7 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
-import { ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import { CONTRACT_EXIT_USAGE, ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination } from "../pagination.js";
 import {
@@ -12,6 +12,7 @@ import {
   runtimeCredentialsListReturnSchema,
   runtimeCredentialStatusReturnSchema,
   runtimeCredentialsStatusReturnSchema,
+  runtimeCredentialsUsageReturnSchema,
 } from "./operational-return-schemas.js";
 import {
   createRuntimeCredential,
@@ -26,6 +27,10 @@ import {
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
 import { previewRuntimeCredentialResolution } from "../../runtime/credential-resolver.js";
+import {
+  readRuntimeCredentialLiveStatuses,
+  type RuntimeCredentialLiveStatus,
+} from "../../runtime/credential-live-status.js";
 import { isDaemonRunArgv } from "../../daemon-stdin.js";
 import { findRuntimeCredentialSecretShapeMismatch } from "../../runtime/credential-secret-shape.js";
 import { refreshRuntimeCredential, refreshRuntimeCredentialPool } from "../../runtime/credential-refresh.js";
@@ -39,6 +44,13 @@ import type {
   RuntimeCredentialSecretBinding,
   RuntimeCredentialStatus,
 } from "../../runtime/credential-types.js";
+
+/** `usage` reads at most this many credentials per call (the store's page ceiling). */
+const USAGE_MAX_CREDENTIALS = 500;
+/** Time `usage` spends probing; credentials not reached by then come back as `timeout` without a call. */
+const USAGE_PROBE_BUDGET_MS = 90_000;
+/** The gateway waits for the probe budget plus one in-flight probe (15 s) and the answer. */
+const USAGE_REMOTE_TIMEOUT_MS = 120_000;
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -415,7 +427,11 @@ export class RuntimeCredentialsCommands {
     return payload;
   }
 
-  @Command({ name: "status", description: "Show credential health and provider health" })
+  @Command({
+    name: "status",
+    description:
+      "Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage)",
+  })
   @CommandAccess({ kind: "read", resource: "runtime.credentials", action: "status", risk: "low" })
   @Returns(runtimeCredentialsStatusReturnSchema)
   status(
@@ -444,6 +460,51 @@ export class RuntimeCredentialsCommands {
       return payload;
     }
     return this.list(undefined, undefined, undefined, true, asJson, undefined, undefined, undefined);
+  }
+
+  @Command({
+    name: "usage",
+    description:
+      "Ask the provider how much of each usage window is spent and when it resets (Claude subscription tokens today; Codex answers unsupported). Uses the stored credential against the provider's account endpoint; never spends model quota",
+    remoteTimeoutMs: USAGE_REMOTE_TIMEOUT_MS,
+  })
+  @CommandAccess({ kind: "mutate", resource: "runtime.credentials", action: "usage", risk: "high" })
+  @Returns(runtimeCredentialsUsageReturnSchema)
+  async usage(
+    @Arg("id", { required: false, description: "Credential id (default: every credential, up to 500)" }) id?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+  ) {
+    let credentials: RuntimeCredentialRecord[];
+    let total: number;
+    if (id !== undefined) {
+      // An empty id is a malformed single read, never a request for the whole pool.
+      if (id.trim() === "") {
+        const message = "The credential id is empty; pass a credential id, or omit it to read every credential.";
+        contractFail("runtime credentials usage", "INVALID_ARGUMENT", message, {
+          asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          diagnostic: errorDiagnostic(message, { operation: "runtime credentials usage" }),
+        });
+      }
+      const credential = getRuntimeCredential(id);
+      if (!credential) failRuntimeCredentialNotFound("runtime credentials usage", id, asJson);
+      credentials = [credential];
+      total = 1;
+    } else {
+      const page = listRuntimeCredentials({ includeDisabled: true, limit: USAGE_MAX_CREDENTIALS });
+      credentials = page.items;
+      total = page.total;
+    }
+    // Disabled credentials come back as `disabled` without a provider call.
+    const usage = await readRuntimeCredentialLiveStatuses(credentials, {
+      deadlineAt: Date.now() + USAGE_PROBE_BUDGET_MS,
+    });
+    const payload = { total, truncated: total > credentials.length, usage };
+    printPayload(payload, asJson, () => {
+      printLiveStatuses(usage);
+      if (payload.truncated) console.log(`\nShowing ${credentials.length} of ${total} credentials.`);
+    });
+    return payload;
   }
 
   @Command({ name: "disable", description: "Disable a runtime credential immediately" })
@@ -653,4 +714,36 @@ function describeLocalSecretShapeWarning(credential: RuntimeCredentialRecord | u
   if (!credential?.enabled || (credential.status !== "healthy" && credential.status !== "unknown")) return null;
   const mismatch = findRuntimeCredentialSecretShapeMismatch(credential);
   return mismatch ? `${mismatch.message} (seen in this shell's env; not saved)` : null;
+}
+
+/** Never throws: one credential with an unprintable time must not stop the listing of the others. */
+function formatLiveTime(ms: number | null): string {
+  if (ms === null) return "?";
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return "?";
+  // Cut at the "T", not at a fixed width: years past 9999 are written with six digits and a sign.
+  return `${date.toISOString().replace(/T(\d{2}:\d{2}).*$/, " $1")} UTC`;
+}
+
+function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {
+  console.log("\nAccount usage (asked to each provider):\n");
+  for (const item of statuses) {
+    const who = [item.account?.email, item.plan].filter(Boolean).join(" ");
+    console.log(`  ${item.label}  ${item.provider}${who ? `  ${who}` : ""}`);
+    if (item.error) {
+      const retry = item.error.retryAfterMs ? ` (retry in ${Math.ceil(item.error.retryAfterMs / 60_000)} min)` : "";
+      console.log(`    not read: ${item.error.code}: ${item.error.message}${retry}`);
+      continue;
+    }
+    for (const window of item.windows) {
+      const used = window.usedPercent === null ? "?" : `${window.usedPercent}%`;
+      console.log(`    ${window.name}: ${used} used, resets ${formatLiveTime(window.resetAt)}`);
+    }
+    if (item.credits) {
+      const balance = item.credits.unlimited ? "unlimited" : (item.credits.balance ?? "?");
+      console.log(`    credits: ${balance}`);
+    }
+    if (item.usageAllowed === false) console.log(`    usage blocked: ${item.limitReached ?? "limit reached"}`);
+    if (item.usageAllowed === null) console.log("    usage permission: unknown (the provider did not say)");
+  }
 }
