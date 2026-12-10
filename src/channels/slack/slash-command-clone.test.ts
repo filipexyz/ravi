@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { getCommandAccessMetadata } from "../../cli/decorators.js";
-import { slackCommandChannel } from "./slash-command-handler.js";
+import { cloneOutcomeFromPlan, slackCommandChannel } from "./slash-command-handler.js";
 import { renderSlackCommandResult } from "./slash-command-render.js";
 import { slackCommandHelpMessage } from "./slash-commands.js";
 
@@ -65,7 +65,35 @@ describe("/ravi clone in Slack", () => {
     );
     expect(message.text).toContain("<#C0CS87TG708>");
     expect(message.text).toContain("Não consegui confirmar que o resumo chegou; confira o canal.");
+    expect(message.text).not.toContain("as context");
     expect(message.text).not.toMatch(/tente de novo|try again|cole|paste|could not clone/i);
+  });
+
+  it("/ravi clone carries an unconfirmed seed from the runner's plan to the reply", () => {
+    const outcome = cloneOutcomeFromPlan({
+      status: "cloned",
+      name: "ravi-music",
+      origin: { sessionKey: "agent:main:main", sessionName: "main", channel: "slack" },
+      agentId: "main",
+      seed: { messages: 20, redacted: false, truncated: false },
+      clone: {
+        chatId: "C0CS87TG708",
+        sessionKey: "agent:main:slack:group:C0CS87TG708",
+        sessionName: "ravi-music",
+        invited: 1,
+        inviteFailed: false,
+        seedDelivered: false,
+      },
+    });
+    expect(outcome).toEqual({
+      kind: "cloned",
+      sessionName: "ravi-music",
+      chatId: "C0CS87TG708",
+      messages: 20,
+      redacted: false,
+      inviteFailed: false,
+      seedDelivered: false,
+    });
   });
 
   it("words the refusals a person can fix", () => {

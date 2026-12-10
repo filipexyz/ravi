@@ -354,20 +354,22 @@ describe("runSessionClone", () => {
     expect(recorded.created).toHaveLength(1);
   });
 
-  it("still refuses when the session could not be created after the chat", async () => {
+  it("refuses naming the chat that exists when the session could not be created after it", async () => {
     const { deps, recorded } = fakes({
       createSession: () => {
-        throw new SessionCloneError(
-          "CLONE_PROVISION_FAILED",
-          "The chat room-2 exists, but the session was not created.",
-        );
+        throw new Error("SQLITE_BUSY");
       },
     });
-    expect(
-      await refusal(
-        runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps),
-      ),
-    ).toBe("CLONE_PROVISION_FAILED");
+    try {
+      await runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps);
+      throw new Error("expected failure");
+    } catch (error) {
+      expect(error).toBeInstanceOf(SessionCloneError);
+      expect((error as SessionCloneError).code).toBe("CLONE_PROVISION_FAILED");
+      expect((error as SessionCloneError).message).toBe(
+        "The chat room-2 exists, but the session x was not created: SQLITE_BUSY",
+      );
+    }
     expect(recorded.seeds).toEqual([]);
   });
 });

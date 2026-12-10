@@ -356,12 +356,23 @@ export async function runSessionClone(request: SessionCloneRequest, deps: Sessio
     );
   }
 
-  const session = deps.createSession({
-    sessionKey: provisioned.sessionKey,
-    agentId: request.origin.agentId,
-    agentCwd: request.origin.agentCwd,
-    name,
-  });
+  let session: SessionEntry;
+  try {
+    session = deps.createSession({
+      sessionKey: provisioned.sessionKey,
+      agentId: request.origin.agentId,
+      agentCwd: request.origin.agentCwd,
+      name,
+    });
+  } catch (error) {
+    // The chat exists already: say which one, so nobody clones again into a duplicate.
+    throw new SessionCloneError(
+      "CLONE_PROVISION_FAILED",
+      `The chat ${provisioned.chatId} exists, but the session ${name} was not created: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
   const sessionName = session.name ?? session.sessionKey;
   // The chat and the session exist from here on: a seed that could not be confirmed is a
   // partial success, never a refusal (a refusal made people clone again and get a duplicate).

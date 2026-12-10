@@ -249,8 +249,11 @@ export function renderSlackCommandResult(result: ChatCommandResult, command: str
       return slackCommandMessage(`I could not interrupt (\`${result.code}\`).`);
 
     case "cloned": {
+      const context = result.seedDelivered
+        ? `, with the last ${result.messages} ${plural(result.messages, "message", "messages")} as context${result.redacted ? " (secrets masked)" : ""}`
+        : "";
       const lines = [
-        `Cloned \`${escapeMrkdwn(result.sessionName)}\` into <#${result.chatId}> (session \`${escapeMrkdwn(result.cloneName)}\`), with the last ${result.messages} ${plural(result.messages, "message", "messages")} as context${result.redacted ? " (secrets masked)" : ""}.`,
+        `Cloned \`${escapeMrkdwn(result.sessionName)}\` into <#${result.chatId}> (session \`${escapeMrkdwn(result.cloneName)}\`)${context}.`,
         "The new session goes on by itself: nothing there comes back here.",
       ];
       if (result.inviteFailed) lines.push("I could not invite you: join the channel yourself.");
