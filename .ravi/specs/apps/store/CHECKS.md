@@ -20,6 +20,10 @@ capability: store
 - An update MUST fail with `APP_UPDATE_COOLDOWN` inside 24 hours; rollback MUST return the previous version.
 - `apps index build` MUST fail when a published version is rebuilt with other files.
 - A local `code` app MUST fail without `--allow-code`; an id another source declares MUST fail with `APP_ID_CONFLICT`.
+- A manifest's `credentials` providers MUST appear, sorted, in `grants.connections` of its classification and index entry, and the class MUST stay `compose`; a manifest without the block MUST yield `[]` (`src/apps/store/store.test.ts`).
+- An update whose only change is a provider added to `grants.connections` MUST clear exposure (`src/apps/store/store.test.ts`).
+- The owner's install card MUST list `credential provider <id>` before operations, in Portuguese and English, even past the card's cap, and an update that drops a provider MUST list it under what the app loses (`src/permissions/grant-requests/app-requests.test.ts`).
+- An install from a folder MUST fail with `APP_ENGINE_MISMATCH` when the running Ravi is outside `engines.ravi`, and pass when it is inside (`src/apps/store/store.test.ts`).
 - Agent file writes under `apps/` and `app-store/` of the state directory MUST be refused.
 
 ## Manual Checks

@@ -40,6 +40,15 @@ ceiling; expanding it requires an explicit manifest and security review.
 `--json` remains an output option on `ravi yt`. It is useful to the router,
 agents, and automation, but it is not a protocol between the app and Ravi.
 
+The manifest's `credentials.youtube` block lets an owner and an operator see,
+before install and before granting, that the app uses a YouTube connection
+chosen with `--connection` and which provider actions each operation needs.
+It documents and never authorizes: the broker still decides with the
+caller's grants, and `provider-reads.ts` remains the only list that makes a
+YouTube action a read. The declaration is tested against the client entry
+points, so the list an operator grants from cannot drift silently from what
+the client asks the broker for.
+
 ## Legacy Gaps Corrected
 
 - `sde yt videos` uses `search.list` for the upload feed. The native app follows Google's implementation guidance and reads the channel uploads playlist, reducing quota cost and preserving pagination.
@@ -94,3 +103,6 @@ Financial operations: none. Revenue and ad-performance reports are intentionally
 - **Use SDK or tool operations as executors:** rejected because those surfaces
   can call the generic App Router and do not need another business
   implementation.
+- **Register provider reads from the manifest:** rejected because a manifest
+  is package data, and letting it widen the broker's read list would let a
+  package turn a write into an action that needs no approval.

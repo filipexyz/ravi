@@ -33,3 +33,11 @@ running `ravi apps index block` without `--id`.
   install; reinstall or roll back.
 - An app that "disappeared" for an agent: check `ravi apps verify` for
   `visible to` and quarantine.
+- `APP_ENGINE_MISMATCH`: the app's `engines.ravi` does not include the running
+  Ravi; update Ravi or install a version whose range includes it.
+- `APP_GRANTS_MISMATCH` right after an index rebuild: compare the error's
+  `diff` and `connections`; an index built before providers were derived from
+  `credentials` lists `connections: []`, so rebuild and re-sign it.
+- An update cleared exposure with no new command: check the plan's
+  `credentials:` line (or `grants.connections` in `--json`); a provider the
+  app starts or stops declaring is a change of grants.
