@@ -517,11 +517,15 @@ export class RuntimeCredentialsCommands {
       return payload;
     }
     const rename = runCredentialOp(op, id, asJson, () => previewRuntimeCredentialRename(id, label));
-    const current = runCredentialOp(op, id, asJson, () => getRuntimeCredential(id));
+    const current = runCredentialOp(op, id, asJson, () => {
+      const record = getRuntimeCredential(id);
+      if (!record) throw new Error(`Runtime credential not found: ${id}`);
+      return record;
+    });
     const payload = {
       executed: false,
       rename,
-      credential: current ? serializeRuntimeCredential(current, { includeBindings: true }) : null,
+      credential: serializeRuntimeCredential(current, { includeBindings: true }),
     };
     printPayload(payload, asJson, () =>
       console.log(

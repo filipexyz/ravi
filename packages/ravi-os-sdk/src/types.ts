@@ -20701,7 +20701,45 @@ export type RuntimeCredentialsRenameInput = {
 
 /** Return shape for `runtime.credentials.rename`. */
 export type RuntimeCredentialsRenameReturn = {
-  credential: (Record<string, unknown>) | null;
+  credential: {
+    agentAllowlist: string[];
+    authMethod: string | null;
+    authProfileRef: string | null;
+    bindings: Array<{
+      id: string;
+      remoteForward: boolean;
+      secretRef: string;
+      sensitive: boolean;
+      sourceHint: string | null;
+      sourceKind: string;
+      targetKind: string;
+      targetName: string;
+    }>;
+    createdAt: number;
+    enabled: boolean;
+    fingerprint: string;
+    id: string;
+    label: string;
+    lastErrorCode: string | null;
+    lastErrorMessageRedacted: string | null;
+    lastErrorReason: string | null;
+    modelAllowlist: string[];
+    modelDenylist: string[];
+    notes: string | null;
+    priority: number;
+    remoteForwardEnvKeys: string[];
+    resetAt: number | null;
+    runtimeProvider: string;
+    sensitiveEnvKeys: string[];
+    sessionCompatibilityKey: string | null;
+    sourceKind: string | null;
+    status: string;
+    strategyHint: string | null;
+    taskProfileAllowlist: string[];
+    updatedAt: number;
+    upstreamProvider: string | null;
+    weight: number | null;
+  };
   executed: boolean;
   rename: {
     changed: boolean;
@@ -20710,7 +20748,6 @@ export type RuntimeCredentialsRenameReturn = {
     previousLabel: string;
     runtimeProvider: string;
   };
-  [k: string]: unknown;
 };
 
 /** Input shape for `runtime.credentials.reset-health`. */

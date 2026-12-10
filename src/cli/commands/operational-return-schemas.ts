@@ -2056,6 +2056,52 @@ export const runtimeCredentialEnvelopeReturnSchema = z
   })
   .passthrough();
 
+const runtimeCredentialRenamedBindingSchema = z
+  .object({
+    id: z.string(),
+    sourceKind: z.string(),
+    targetKind: z.string(),
+    targetName: z.string(),
+    secretRef: z.string(),
+    sourceHint: z.string().nullable(),
+    sensitive: z.boolean(),
+    remoteForward: z.boolean(),
+  })
+  .strict();
+
+const runtimeCredentialRenamedCredentialSchema = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    runtimeProvider: z.string(),
+    upstreamProvider: z.string().nullable(),
+    modelAllowlist: z.array(z.string()),
+    modelDenylist: z.array(z.string()),
+    agentAllowlist: z.array(z.string()),
+    taskProfileAllowlist: z.array(z.string()),
+    priority: z.number(),
+    weight: z.number().nullable(),
+    enabled: z.boolean(),
+    status: z.string(),
+    authMethod: z.string().nullable(),
+    sourceKind: z.string().nullable(),
+    strategyHint: z.string().nullable(),
+    sessionCompatibilityKey: z.string().nullable(),
+    authProfileRef: z.string().nullable(),
+    fingerprint: z.string(),
+    sensitiveEnvKeys: z.array(z.string()),
+    remoteForwardEnvKeys: z.array(z.string()),
+    lastErrorCode: z.string().nullable(),
+    lastErrorReason: z.string().nullable(),
+    lastErrorMessageRedacted: z.string().nullable(),
+    resetAt: z.number().nullable(),
+    notes: z.string().nullable(),
+    createdAt: z.number(),
+    updatedAt: z.number(),
+    bindings: z.array(runtimeCredentialRenamedBindingSchema),
+  })
+  .strict();
+
 export const runtimeCredentialRenameReturnSchema = z
   .object({
     executed: z.boolean(),
@@ -2068,9 +2114,9 @@ export const runtimeCredentialRenameReturnSchema = z
         changed: z.boolean(),
       })
       .strict(),
-    credential: looseObjectSchema.nullable(),
+    credential: runtimeCredentialRenamedCredentialSchema,
   })
-  .passthrough();
+  .strict();
 
 export const runtimeCredentialStatusReturnSchema = z
   .object({

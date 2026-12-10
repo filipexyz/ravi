@@ -284,6 +284,7 @@ describe("runtime credential store and pool", () => {
       createRuntimeCredential(credentialInput("rcred_low", "OpenAI low", 1));
       createRuntimeCredential(credentialInput("rcred_high", "OpenAI high", 20));
       const before = getRuntimeCredential("rcred_high");
+      if (!before) throw new Error("fixture credential missing");
       const healthBefore = getRuntimeCredentialHealth("rcred_high");
       const selectedBefore = selectRuntimeCredential({ runtimeProvider: "codex", upstreamProvider: "openai" });
 
@@ -297,11 +298,11 @@ describe("runtime credential store and pool", () => {
         changed: true,
       });
       expect(credential.label).toBe("OpenAI principal");
-      const { label: _beforeLabel, updatedAt: _beforeUpdated, ...beforeRest } = before ?? ({} as never);
+      const { label: _beforeLabel, updatedAt: _beforeUpdated, ...beforeRest } = before;
       const { label: _afterLabel, updatedAt: _afterUpdated, ...afterRest } = credential;
       expect(afterRest).toEqual(beforeRest);
-      expect(credential.sessionCompatibilityKey).toBe(before?.sessionCompatibilityKey);
-      expect(credential.fingerprint).toBe(before?.fingerprint);
+      expect(credential.sessionCompatibilityKey).toEqual(before.sessionCompatibilityKey);
+      expect(credential.fingerprint).toEqual(before.fingerprint);
       expect(getRuntimeCredentialHealth("rcred_high")).toEqual(healthBefore);
 
       const selectedAfter = selectRuntimeCredential({ runtimeProvider: "codex", upstreamProvider: "openai" });
@@ -328,9 +329,10 @@ describe("runtime credential store and pool", () => {
     it("treats the same label as a no-op without bumping updatedAt", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
       const before = getRuntimeCredential("rcred_a");
+      if (!before) throw new Error("fixture credential missing");
       const { rename, credential } = renameRuntimeCredential("rcred_a", "OpenAI a");
       expect(rename.changed).toBe(false);
-      expect(credential.updatedAt).toBe(before?.updatedAt);
+      expect(credential.updatedAt).toEqual(before.updatedAt);
     });
 
     it("refuses a label already used by another credential of the same runtime provider, changing nothing", () => {
