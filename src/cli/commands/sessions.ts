@@ -67,6 +67,7 @@ import {
   type SessionClonePlan,
 } from "../../sessions/clone.js";
 import { ensureSessionCloneProvisioners } from "../../channels/session-clone-provisioners.js";
+import { SESSION_CLONE_SEED_BUDGET_MS, SESSION_CLONE_SEED_RETRY_DELAYS_MS } from "../../sessions/clone-seed-retry.js";
 import { nats } from "../../nats.js";
 import { SESSION_MODEL_CHANGED_TOPIC, type SessionModelChangedEvent } from "../../session-control.js";
 import {
@@ -2639,14 +2640,6 @@ function loadSessionReadTranscript(session: SessionEntry, maxMessages: number): 
     },
   };
 }
-
-/**
- * How long a clone keeps trying to deliver its seed. The prompt stream keeps a message id for its
- * age (60 s): every attempt inside this budget carries the same id, so a retry never queues twice.
- */
-export const SESSION_CLONE_SEED_BUDGET_MS = 45_000;
-/** Waits between seed attempts: a busy daemon needs seconds, not milliseconds. */
-export const SESSION_CLONE_SEED_RETRY_DELAYS_MS = [1_000, 3_000, 6_000] as const;
 
 type SessionCloneSeedTransport = (
   sessionName: string,
