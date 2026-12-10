@@ -150,6 +150,7 @@ describe("--choice-json is validated, never guessed", () => {
       "\u2066", // bidi isolate
       "\u061C", // arabic letter mark
       "\u200B", // zero-width space
+      "\u200D", // zero-width joiner outside an emoji
       "\u200F", // direction mark
       "\u2060", // word joiner
       "\u2062", // invisible operator
