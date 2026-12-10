@@ -262,7 +262,8 @@ export function classifyAppManifest(manifest: RaviAppManifest, options: Classify
     contextAllow: [...(manifest.context?.allow ?? [])].sort(),
     operations,
     hosts: [],
-    connections: [],
+    // The credential providers the manifest declares, never connection ids: those belong to each installation.
+    connections: isObject(manifest.credentials) ? Object.keys(manifest.credentials).sort() : [],
     hooks: hookGrantsOf(manifest, options.scriptSha256),
   };
   return { class: reasons.length === 0 ? "compose" : "code", reasons, grants };

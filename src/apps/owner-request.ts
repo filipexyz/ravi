@@ -6,6 +6,7 @@
 import { isAbsolute } from "node:path";
 import { getAppManifest } from "./service.js";
 import {
+  diffConnections,
   type PreparedChange,
   planRollback,
   prepareLocalInstall,
@@ -167,7 +168,10 @@ export function buildAppInstallPlan(
   const allowAgents = allowAgentsOf(input.allowAgents);
   const prepared = prepareLocalInstall(input.sourceDir, { allowCode: input.allowCode }, { env });
   const installed = readReceipt(prepared.plan.id, env);
-  const diff = describeGrantsDiff(prepared.plan.grantsDiff);
+  const diff = describeGrantsDiff(
+    prepared.plan.grantsDiff,
+    diffConnections(installed?.grants ?? null, prepared.plan.grants),
+  );
   return {
     profile: "app-install",
     appId: prepared.plan.id,
@@ -275,7 +279,10 @@ export async function buildOfficialAppPlan(
     prepared = await prepareOfficialInstall(input.id, { version: input.version, persist: input.dryRun !== true }, ctx);
   }
   const stagedDir = input.dryRun === true ? stagedDirFor(prepared.plan, ctx) : stageOfficialChange(prepared, ctx);
-  const diff = describeGrantsDiff(prepared.plan.grantsDiff);
+  const diff = describeGrantsDiff(
+    prepared.plan.grantsDiff,
+    diffConnections(installed?.grants ?? null, prepared.plan.grants),
+  );
   const dropped = exposureDropped(prepared, env);
   return {
     profile: "app-install",
@@ -302,7 +309,10 @@ export async function buildOfficialAppPlan(
 export function buildAppRollbackPlan(id: string, ctx: StoreOperationContext = {}): AppInstallGrantPlan {
   const env = ctx.env ?? process.env;
   const rollback = planRollback(id, ctx);
-  const diff = describeGrantsDiff(rollback.grantsDiff);
+  const diff = describeGrantsDiff(
+    rollback.grantsDiff,
+    diffConnections(readReceipt(rollback.id, env)?.grants ?? null, rollback.grants),
+  );
   const dropped = exposureDropped({ plan: rollback }, env);
   return {
     profile: "app-install",
