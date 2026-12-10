@@ -122,8 +122,9 @@ describe("what a tap on a retired control is told", () => {
     expect(retiredControlAnswer("either")).toContain("close <thread>");
     expect(retiredControlAnswer("either")).toContain("stop <thread>");
     for (const answer of [close, stop, retiredControlAnswer("either")]) {
-      // Slack runs no command inside a thread, so the answer says where to type it.
-      expect(answer).toContain("No canal ou na DM");
+      // A command typed inside a thread acts on the channel session (its payload has no thread): the answer says to name it.
+      expect(answer).toContain("nomeie a thread");
+      expect(answer).not.toMatch(/Slack não aceita/);
       expect(answer).toContain("status <thread>");
       expect(answer).toContain("Nada foi feito agora");
     }
