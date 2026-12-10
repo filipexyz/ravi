@@ -878,14 +878,6 @@ describe("independent review of c67913f (#1030)", () => {
   });
 });
 
-/**
- * Who may answer a thread's decision (05/12 incident: `nba-console`, a session of the broad `main` agent, answered
- * `dec_861e…` of another session's thread with the text of its own question, and the thread received it as recorded).
- * Being able to modify the waiting session is not authority over its questions. A thread's decision is answered by
- * its parent session (which may cite the owner's `--source-message`) and by the owner on the verified card; the legacy
- * internal role of the local operator with no context is still accepted and is not an instruction for the terminal on
- * the default credential.
- */
 describe("a task decision keeps its short human answers (B5)", () => {
   // A task is created by an agent and owned by a human; its owner answers "ok" to "Manter o horário?". The
   // three-character source minimum and the outcome-in-message rule belong to a thread's parent, not to a task.
@@ -951,6 +943,14 @@ describe("a task decision keeps its short human answers (B5)", () => {
   });
 });
 
+/**
+ * Who may answer a thread's decision (05/12 incident: `nba-console`, a session of the broad `main` agent, answered
+ * `dec_861e…` of another session's thread with the text of its own question, and the thread received it as recorded).
+ * Being able to modify the waiting session is not authority over its questions. A thread's decision is answered by
+ * its parent session (which may cite the owner's `--source-message`) and by the owner on the verified card; the legacy
+ * internal role of the local operator with no context is still accepted and is not an instruction for the terminal on
+ * the default credential.
+ */
 describe("only the decision's owner side answers a thread decision", () => {
   const BROAD = [
     { permission: "execute", objectType: "group", objectId: "decisions" },
