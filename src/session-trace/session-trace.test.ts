@@ -7,6 +7,8 @@ import { querySessionTrace } from "./query.js";
 import {
   recordAdapterRequestTrace,
   recordRuntimeMcpNameOverlap,
+  recordRuntimeTraceEvent,
+  recordRuntimeTraceEventOrThrow,
   recordTerminalTurnTrace,
   summarizeRuntimeCapabilities,
 } from "./runtime-trace.js";
@@ -45,6 +47,32 @@ describe("session trace query", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("lets a trace that is part of an acceptance say it failed, while the best-effort one stays silent", () => {
+    const input = {
+      sessionKey: "agent:main:trace-throw",
+      sessionName: "trace-throw",
+      agentId: "main",
+      eventType: "command.invoked",
+      eventGroup: "command",
+      status: "expanded",
+      messageId: "m-1",
+    };
+    getDb().exec(
+      "CREATE TRIGGER refuse_trace BEFORE INSERT ON session_events BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+    );
+    try {
+      // The best-effort writer swallows the failure (a trace never breaks what it describes).
+      expect(() => recordRuntimeTraceEvent(input)).not.toThrow();
+      // The one an acceptance depends on does not.
+      expect(() => recordRuntimeTraceEventOrThrow(input)).toThrow();
+      expect(listSessionEventsForTest(input.sessionKey)).toEqual([]);
+    } finally {
+      getDb().exec("DROP TRIGGER refuse_trace");
+    }
+    recordRuntimeTraceEventOrThrow(input);
+    expect(listSessionEventsForTest(input.sessionKey)).toHaveLength(1);
   });
 
   it("records a DM held by the owner guard as a route rejection keyed by the candidate session", () => {
