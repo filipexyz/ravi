@@ -81,7 +81,7 @@ describe("release that last prepared the state", () => {
 });
 
 describe("fence adoption waypoint", () => {
-  it("lets a fenced state or a state prepared by the waypoint or later through", () => {
+  it("lets a fenced state or a state prepared by 3.261113.2 or later through", () => {
     for (const preparedRelease of [null, "3.261019.1"]) {
       expect(() =>
         assertFenceAdoptionWaypoint({ readiness: "ready", preparedRelease, targetVersion: "3.261119.9" }),
@@ -106,7 +106,12 @@ describe("fence adoption waypoint", () => {
       const message = (refusal as Error).message;
       expect((refusal as UpdateWaypointRequiredError).code).toBe(UPDATE_WAYPOINT_REQUIRED);
       expect(message).toContain("Nothing was stopped");
-      expect(message).toContain(`ravi update --version ${FENCE_ADOPTION_MINIMUM_RELEASE}`);
+      // 3.261113.2 appears only as the oldest accepted state, never as the release to install.
+      expect(message).toContain(
+        "only once Ravi 3.261113.2 or later prepared it; this state goes through Ravi 3.261113.3",
+      );
+      expect(message).not.toContain("ravi update --version 3.261113.2");
+      expect(message).toContain(`ravi update --version 3.261113.3`);
       expect(message).toContain("ravi update --next");
       expect(message).toContain("installed package is already Ravi 3.261119.9");
     }
@@ -123,7 +128,7 @@ describe("waypoint for a daemon with no boot record", () => {
       "That daemon wrote no boot record (releases before 3.261104.2), and PM2 recorded no version for the daemon.",
     );
     expect(asks).toContain("run the same `ravi update` from a terminal with `--running-release <release>`");
-    expect(asks).toContain(`ravi update --version ${FENCE_ADOPTION_MINIMUM_RELEASE}`);
+    expect(asks).toContain(`ravi update --version 3.261113.3`);
 
     const refuses = new UpdateWaypointRequiredError(null, "3.261120.1", null, {
       reason: "PM2 recorded Ravi 3.261105.0 for the daemon, a release that writes a boot record",
@@ -131,7 +136,7 @@ describe("waypoint for a daemon with no boot record", () => {
     }).message;
     expect(refuses).toContain("a release that writes a boot record.");
     expect(refuses).not.toContain("--running-release <release>");
-    expect(refuses).toContain(`ravi update --version ${FENCE_ADOPTION_MINIMUM_RELEASE}`);
+    expect(refuses).toContain(`ravi update --version 3.261113.3`);
 
     expect(new UpdateWaypointRequiredError(null, "3.261120.1").message).not.toContain("boot record");
   });
@@ -154,7 +159,7 @@ describe("waypoint for a source checkout", () => {
     // Exact commands: the path in POSIX single quotes (`$` and quotes included), the tag fetched first, and the
     // restart flag the command requires.
     expect(message).toContain("git -C '/src/my $proj'\\''s ravi' fetch --tags");
-    expect(message).toContain(`git -C '/src/my $proj'\\''s ravi' switch --detach v${FENCE_ADOPTION_MINIMUM_RELEASE}`);
+    expect(message).toContain(`git -C '/src/my $proj'\\''s ravi' switch --detach v3.261113.3`);
     expect(message).toContain('ravi daemon restart -m "waypoint"');
     expect(message).toContain("ravi channels restart");
     expect(message).toContain("checkout is already Ravi 3.261119.9");
@@ -447,7 +452,7 @@ describe("supervisor refusal reaches the CLI", () => {
     expect(process.env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV]).toBeUndefined();
     const refusal = readSupervisorRefusal(since, stateDir);
     expect(refusal?.code).toBe(UPDATE_WAYPOINT_REQUIRED);
-    expect(refusal?.message).toContain(`ravi update --version ${FENCE_ADOPTION_MINIMUM_RELEASE}`);
+    expect(refusal?.message).toContain(`ravi update --version 3.261113.3`);
     expect(existsSync(join(stateDir, "ravi.db"))).toBe(true);
   });
 });

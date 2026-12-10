@@ -75,7 +75,7 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 ## Waypoint
 
 - A host whose state a release older than 3.261113.2 prepared goes through
-  3.261113.2 by itself when the update can roll back (a global install whose
+  3.261113.3 by itself when the update can roll back (a global install whose
   daemon wrote a boot receipt, 3.261104.2 on). It takes two installs and two
   boots; `supervisor.log` shows each step. A CLI older than this change stops
   waiting before that ends: read the outcome in
@@ -83,7 +83,7 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   later than the update's start: the file keeps the previous update's result
   until this one records its own), and do not restart anything while the
   update runs.
-- `UPDATE_ROLLED_BACK` naming the waypoint: 3.261113.2 did not install, start,
+- `UPDATE_ROLLED_BACK` naming the waypoint: 3.261113.3 did not install, start,
   prepare the state or hold, and the release that wrote the state runs again on
   its own state. Report the step from the message.
 - `UPDATE_ROLLED_BACK` with "no snapshot ... could be taken": neither the target
@@ -105,12 +105,12 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `failed` with "its channel runner (pid N) did not exit": PM2 no longer lists
   that process. Confirm it is gone (`ps -p N` lists none) before running the
   update again; the next update would not see it.
-- `failed` with "could not be installed again": 3.261113.2 runs on the state it
+- `failed` with "could not be installed again": 3.261113.3 runs on the state it
   prepared, which is a valid release of its own. Run the commands the result
   names, the install first (the package directory may hold no runnable bundle),
   when the registry answers.
 - After the waypoint and the update to the target, two snapshots are kept until
-  the next update: the target's way back to 3.261113.2, and the state before
+  the next update: the target's way back to 3.261113.3, and the state before
   the waypoint, of the release that wrote it (for a restore by hand).
 - `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`: the release the update would roll back
   to is not in the registry the installer reads (or it did not answer), so the

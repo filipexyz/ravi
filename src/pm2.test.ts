@@ -11,6 +11,9 @@ import {
   mergePathEntries,
   parsePm2Processes,
   pm2RegistrationLauncherMissing,
+  daemonRegistrationNeedsRecreate,
+  removeStaleDaemonRegistration,
+  DAEMON_PM2_INTERPRETER,
   runPm2,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
@@ -325,6 +328,248 @@ describe("PM2 registration launcher", () => {
       const exists = (path: string) => path === "/bin/sh";
       expect(pm2RegistrationLauncherMissing({ interpreter }, exists)).toBe(false);
     }
+  });
+});
+
+describe("daemon registration written by an earlier release", () => {
+  const exists = (path: string) => path === "/bin/sh" || path === "/pkg/.bun/dist/bundle/ravi-pm2-stdin";
+
+  it("keeps only the registration this release writes", () => {
+    expect(DAEMON_PM2_INTERPRETER).toBe("/bin/sh");
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/bin/sh" }, exists)).toBe(false);
+    expect(daemonRegistrationNeedsRecreate({ interpreter: " /bin/sh " }, exists)).toBe(false);
+  });
+
+  it("recreates the earlier wrapper registration even while its launcher still exists", () => {
+    // The wrapper's path contains "bun", so PM2 runs its own Bun container and the guard refuses the daemon.
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin" }, exists)).toBe(true);
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/pkg/dist/bundle/ravi-pm2-stdin" }, () => false)).toBe(true);
+    for (const interpreter of ["bun", "node", "none", "/usr/bin/env"])
+      expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(true);
+  });
+
+  it("does not judge a snapshot without an interpreter", () => {
+    for (const interpreter of ["", null, undefined])
+      expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(false);
+  });
+
+  it("removes a stale registration by its pm_id after offering its identifying fields to the backup", () => {
+    const removed: number[] = [];
+    const backedUp: unknown[] = [];
+    const stale = {
+      name: "ravi",
+      pm_id: 7,
+      interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin",
+      execPath: "/pkg/.bun/dist/bundle/index.js",
+      args: ["daemon", "run"],
+      cwd: "/pkg",
+      version: "3.260927.5",
+      pathEnv: "/opt/tools/bin:/usr/bin",
+    };
+    const runner = { ...stale, pm_id: 3, name: "ravi-channels", interpreter: "bun" };
+    const outcome = removeStaleDaemonRegistration({
+      list: () => (removed.length > 0 ? [runner] : [runner, stale]),
+      remove: (pmId) => {
+        removed.push(pmId);
+        return 0;
+      },
+      backup: (entry) => {
+        backedUp.push(entry);
+        return "/state/backup.json";
+      },
+      exists,
+    });
+    expect(outcome).toEqual({
+      replaced: true,
+      failed: false,
+      interpreter: stale.interpreter,
+      backup: "/state/backup.json",
+      pathEnv: "/opt/tools/bin:/usr/bin",
+    });
+    // The judged entry, by id: never "ravi" by name (that also removes duplicates and a namespace named ravi).
+    expect(removed).toEqual([7]);
+    expect(backedUp).toEqual([stale]);
+  });
+
+  it("leaves the official registration and an absent one alone", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 0, interpreter: "/bin/sh" }],
+        remove,
+        exists,
+      }),
+    ).toEqual({
+      replaced: false,
+      failed: false,
+    });
+    expect(removeStaleDaemonRegistration({ list: () => [], remove, exists })).toEqual({
+      replaced: false,
+      failed: false,
+    });
+  });
+
+  it("removes nothing with more than one ravi entry", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    const backup = () => {
+      throw new Error("must not back up");
+    };
+    // An official entry beside a stale one: a supervised restart in flight, left to it.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [
+          { name: "ravi", pm_id: 1, interpreter: "bun" },
+          { name: "ravi", pm_id: 2, interpreter: "/bin/sh" },
+        ],
+        remove,
+        backup,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: false });
+    // Only stale ones: the operator settles them.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [
+          { name: "ravi", pm_id: 1, interpreter: "bun" },
+          { name: "ravi", pm_id: 2, interpreter: "node" },
+        ],
+        remove,
+        backup,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "duplicate", interpreter: "bun", backup: null });
+  });
+
+  it("removes nothing when the caller may not remove (inside the daemon tree or a runtime turn)", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }],
+        remove: () => {
+          throw new Error("must not remove");
+        },
+        backup: () => {
+          throw new Error("must not back up");
+        },
+        exists,
+        refuseRemoval: () => "inside_daemon",
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "inside_daemon", interpreter: "bun", backup: null });
+  });
+
+  it("leaves a state written before the thread fence to the upgrade restart", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }],
+        remove: () => {
+          throw new Error("must not remove");
+        },
+        exists,
+        refuseRemoval: () => "pre_fence_state",
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "pre_fence_state", interpreter: "bun", backup: null });
+  });
+
+  it("removes nothing when the judged entry changed before the removal (PM2 reuses ids)", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    let reads = 0;
+    // The second read (right before the removal) shows the official registration under the reused id.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 0, pid: 100, interpreter: reads++ === 0 ? "bun" : "/bin/sh" }],
+        remove,
+        exists,
+      }),
+    ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("removes a crash-looping registration whose pid changes between reads", () => {
+    // The state boundary refuses it on every start and PM2 restarts it: a new pid at each read, same registration.
+    let reads = 0;
+    let removed = false;
+    const outcome = removeStaleDaemonRegistration({
+      list: () =>
+        removed
+          ? []
+          : [
+              {
+                name: "ravi",
+                pm_id: 0,
+                pid: 100 + reads++,
+                interpreter: "/pkg/.bun/ravi-pm2-stdin",
+                execPath: "/pkg/index.js",
+              },
+            ],
+      remove: () => {
+        removed = true;
+        return 0;
+      },
+      exists,
+    });
+    expect(outcome).toMatchObject({ replaced: true, failed: false });
+  });
+
+  it("removes nothing when another process is named or namespaced as the id (pm2 delete <id> would match it)", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    for (const other of [
+      { name: "4", pm_id: 9, interpreter: "node" },
+      { name: "api", namespace: "4", pm_id: 9, interpreter: "node" },
+    ])
+      expect(
+        removeStaleDaemonRegistration({
+          list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }, other],
+          remove,
+          exists,
+        }),
+      ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("does not report a replacement when the judged entry is still listed after the delete", () => {
+    // pm2 delete <id> resolved another process (a name or namespace equal to the id): the stale entry stays.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 1, pid: 50, interpreter: "bun" }],
+        remove: () => 0,
+        exists,
+      }),
+    ).toMatchObject({ replaced: false, failed: true, cause: "not_removed" });
+  });
+
+  it("reports the processes that disappeared with the removal, so nothing starts", () => {
+    let removed = false;
+    const outcome = removeStaleDaemonRegistration({
+      list: () =>
+        removed
+          ? []
+          : [
+              { name: "ravi", pm_id: 4, interpreter: "bun" },
+              { name: "api", pm_id: 9, interpreter: "node" },
+            ],
+      remove: () => {
+        removed = true;
+        return 0;
+      },
+      exists,
+    });
+    expect(outcome).toMatchObject({ failed: true, cause: "collateral", missing: ["api (id 9)"] });
+  });
+
+  it("reports a removal PM2 refused, so nothing starts over the stale registration", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 5, interpreter: "bun" }],
+        remove: () => 1,
+        exists,
+        refuseRemoval: () => null,
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "remove_refused", interpreter: "bun", backup: null });
   });
 });
 

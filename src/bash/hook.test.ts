@@ -1512,6 +1512,20 @@ describe("terminal-only commands", () => {
       expect(evaluateBashPermission(command, superadmin).denialType).not.toBe("terminal_only");
     }
   });
+
+  it("checks a long command for the terminal-only invocation in linear time", () => {
+    const bashOnly = {
+      agentId: "dev",
+      kind: "test-runtime",
+      capabilities: [{ permission: "use", objectType: "tool", objectId: "Bash" }],
+    };
+    // Every `=` could start the invocation's path prefix; this line took seconds while the guard was an expression.
+    const command = `echo ${"=".repeat(64_000)}`;
+    const started = performance.now();
+    const decision = evaluateBashPermission(command, bashOnly);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(decision.denialType).not.toBe("terminal_only");
+  });
 });
 
 describe("denial category", () => {

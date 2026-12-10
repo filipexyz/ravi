@@ -79,7 +79,7 @@ const REMOTE_SUGGESTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REMOTE_PROFILE_VALUE_PATTERN = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const REMOTE_PROFILE_CHOICES_MAX = 512;
 const REMOTE_PROFILE_INSPECTION_MESSAGE =
-  /^Unknown or empty permission profile: [a-z0-9][a-z0-9._:-]{0,159}\. Available profiles: [a-z0-9._:-]+(?:, (?:[a-z0-9._:-]+|\.\.\.))*\. Inspect built-ins with 'ravi skills show permissions' and stored profiles with 'ravi tags list --kind system --source permissions --json'\. Provide --capabilities <permission>:<objectType>:<objectId> to bootstrap a custom profile\.$/;
+  /^Unknown or empty permission profile: [a-z0-9][a-z0-9._:-]{0,159}\. Available profiles: [a-z0-9._:-]+(?:, [a-z0-9._:-]+)*\. Inspect built-ins with 'ravi skills show permissions' and stored profiles with 'ravi tags list --kind system --source permissions --json'\. Provide --capabilities <permission>:<objectType>:<objectId> to bootstrap a custom profile\.$/;
 // Canonical capability (`read:pages:list`, `admin:system:*`) and denial
 // metadata from the gateway envelope. Bounded so a hostile message cannot
 // smuggle free-form content through the denial projection.
