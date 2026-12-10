@@ -31,7 +31,7 @@ import {
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { cloudErrorToContractError, commandOperation, renderCloudContractError } from "./cloud-error-contract.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "./command-access.js";
-import { cliProcessUptimeMs, emitCliAuditEvent, readCliProcessCost } from "./audit.js";
+import { callerProcessCostHeaders, cliProcessUptimeMs, emitCliAuditEvent, readCliProcessCost } from "./audit.js";
 import { getContext, runWithContext } from "./context.js";
 import { omitRenderingFlags } from "./registry-snapshot.js";
 import {
@@ -488,6 +488,9 @@ async function dispatchRemoteCommand(input: DispatchRemoteCommandInput): Promise
       config: input.config,
       contextKey,
       cwd: process.cwd(),
+      // Read here, right before the request goes: the gateway runs the method, so this process can only say what
+      // it spent up to the sending. What it spends waiting for and printing the answer is not in these numbers.
+      processCostHeaders: callerProcessCostHeaders(readCliProcessCost(cliProcessUptimeMs())),
       timeoutMs: input.timeoutMs,
     });
   } catch (caughtError) {

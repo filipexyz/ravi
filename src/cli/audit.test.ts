@@ -3,9 +3,13 @@ import { ContractError } from "./agent-contract.js";
 import { nats } from "../nats.js";
 import {
   buildCliAuditPayload,
+  CALLER_PROCESS_COST_HEADERS,
+  CALLER_PROCESS_COST_MAX_MS,
+  callerProcessCostHeaders,
   type CliAuditEventOptions,
   cliProcessUptimeMs,
   emitCliAuditEvent,
+  parseCallerDeclaredProcessCost,
   readCliProcessCost,
   runWithCliAudit,
   sanitizeCliAuditValue,
@@ -471,6 +475,105 @@ describe("process cost in the CLI audit event", () => {
     expect(read.startupMs).toBe(before);
     for (const value of [read.cpuUserMs, read.cpuSystemMs]) {
       expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
+    }
+  });
+});
+
+describe("process cost a caller declares to the gateway", () => {
+  const completed: CliAuditEventOptions = {
+    group: "tasks",
+    name: "list",
+    input: { limit: "5" },
+    status: "completed",
+    outcome: "succeeded",
+    durationMs: 12,
+  };
+  const cost = { startupMs: 412, cpuUserMs: 903, cpuSystemMs: 127 };
+  const names = Object.values(CALLER_PROCESS_COST_HEADERS);
+
+  it("writes a cost as three headers and reads the same three numbers back, from zero to the ceiling", () => {
+    expect(callerProcessCostHeaders(cost)).toEqual({
+      "x-ravi-cli-startup-ms": "412",
+      "x-ravi-cli-cpu-user-ms": "903",
+      "x-ravi-cli-cpu-system-ms": "127",
+    });
+    expect(CALLER_PROCESS_COST_MAX_MS).toBe(3_600_000);
+    for (const value of [cost, { startupMs: 0, cpuUserMs: 0, cpuSystemMs: 0 }, { ...cost, cpuUserMs: 3_600_000 }]) {
+      expect(parseCallerDeclaredProcessCost(new Headers(callerProcessCostHeaders(value)))).toEqual(value);
+    }
+  });
+
+  it("reads no declaration when one of the three headers is missing, malformed, over the ceiling or sent twice", () => {
+    const valid = callerProcessCostHeaders(cost);
+    const forged = [
+      "-1",
+      "NaN",
+      "Infinity",
+      "3600001",
+      "99999999999999999999999",
+      "abc",
+      "",
+      "1.5",
+      "1e3",
+      "0x10",
+      "+5",
+      "007",
+      "5 5",
+      "5;rm",
+    ];
+    for (const name of names) {
+      const missing = new Headers(valid);
+      missing.delete(name);
+      expect(parseCallerDeclaredProcessCost(missing)).toBeUndefined();
+
+      const twice = new Headers(valid);
+      twice.append(name, valid[name] as string);
+      expect(twice.get(name)).toBe(`${valid[name]}, ${valid[name]}`);
+      expect(parseCallerDeclaredProcessCost(twice)).toBeUndefined();
+
+      for (const value of forged) {
+        const headers = new Headers(valid);
+        headers.set(name, value);
+        expect(parseCallerDeclaredProcessCost(headers)).toBeUndefined();
+      }
+    }
+    expect(parseCallerDeclaredProcessCost(new Headers())).toBeUndefined();
+  });
+
+  it("writes no header when there is no cost or one of its numbers is not one the gateway accepts", () => {
+    expect(callerProcessCostHeaders(undefined)).toEqual({});
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 3_600_001]) {
+      for (const key of Object.keys(cost)) {
+        expect(callerProcessCostHeaders({ ...cost, [key]: bad })).toEqual({});
+      }
+    }
+  });
+
+  it("puts a declared cost on a completed event under one name of its own, and changes no other field", () => {
+    const without = buildCliAuditPayload(completed);
+    const declared = buildCliAuditPayload({ ...completed, callerDeclaredProcessCost: cost });
+
+    expect(declared.callerDeclaredProcessCost).toEqual(cost);
+    expect(Object.keys(declared).filter((key) => !(key in without))).toEqual(["callerDeclaredProcessCost"]);
+    // `timestamp` and `cliInvocation` carry a clock and a random id, so they differ between any two payloads.
+    for (const key of Object.keys(without).filter((key) => key !== "timestamp" && key !== "cliInvocation")) {
+      expect(declared[key]).toEqual(without[key]);
+    }
+    expect(declared.durationMs).toBe(12);
+  });
+
+  it("puts no declared cost on an event that is not a completed one, or when a number is out of bounds", () => {
+    const payloads = [
+      buildCliAuditPayload({ ...completed, status: "started", callerDeclaredProcessCost: cost }),
+      buildCliAuditPayload({ ...completed, status: undefined, callerDeclaredProcessCost: cost }),
+    ];
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 3_600_001]) {
+      for (const key of Object.keys(cost)) {
+        payloads.push(buildCliAuditPayload({ ...completed, callerDeclaredProcessCost: { ...cost, [key]: bad } }));
+      }
+    }
+    for (const payload of payloads) {
+      expect("callerDeclaredProcessCost" in payload).toBe(false);
     }
   });
 });

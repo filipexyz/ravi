@@ -523,9 +523,14 @@ unreviewed `@CliOnly()` exceptions.
 ## Process cost in the audit event
 
 The statements below are the whole contract of the fields `startupMs`,
-`cpuUserMs` and `cpuSystemMs` of the audit event. Each names its case: `R`
-is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts` and `D` is
-`src/sdk/gateway/dispatcher.test.ts`.
+`cpuUserMs`, `cpuSystemMs` and `callerDeclaredProcessCost` of the audit
+event, and of the three request headers `x-ravi-cli-startup-ms`,
+`x-ravi-cli-cpu-user-ms` and `x-ravi-cli-cpu-system-ms`. Each names its
+case: `R` is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts`, `D`
+is `src/sdk/gateway/dispatcher.test.ts` and `S` is
+`src/sdk/gateway/server.test.ts`.
+
+A process that ran the method itself:
 
 - When a CLI process with no context key calls a command's method itself
   and the method returns, the one event it publishes, `completed` on
@@ -553,29 +558,129 @@ is `src/cli/registry.test.ts`, `A` is `src/cli/audit.test.ts` and `D` is
 - It adds none of the three when one of them, whichever, is `NaN`, positive
   infinity, `-1` or `1.5` (A, "publishes none of the three numbers when one
   of them is not a non-negative whole number").
+
+A process that forwards the command to the gateway:
+
 - A CLI process that has a gateway URL and a context key, forwards the
   command to the gateway and gets 200, does not call the command's method
-  and publishes no event, so no cost of that process is published (R,
-  "publishes no event from the process, and so no cost, for a command it
-  forwards to the gateway").
+  and publishes no event. The one request it sends has three headers whose
+  name starts with `x-ravi-cli-`, and they are the three named above (R,
+  "declares its cost to the gateway in three headers, and publishes no
+  event, for a command it forwards").
+- In that case the three values are a declaration the header reader accepts,
+  and they are read before the request is sent, so the CPU time goes only up
+  to the sending: the startup number is not less than the uptime the case
+  reads before it hands over the command line and not more than the uptime
+  read when the request is sent, and each CPU number is not less than the
+  CPU time the case reads before it hands over the command line and not more
+  than the one read when the request is sent. The stubbed gateway of the
+  case keeps the processor busy for 30 ms after that reading, before it
+  answers (same case).
+- The header writer writes a cost of 412, 903 and 127 as the three headers
+  with the values `412`, `903` and `127`. The header reader reads back the
+  same three numbers from what the writer wrote for that cost, for three
+  zeros and for a cost whose user CPU time is 3 600 000, which is the
+  ceiling (A, "writes a cost as three headers and reads the same three
+  numbers back, from zero to the ceiling").
+- The header writer writes no header when it is given no cost, or when one
+  of the three numbers, whichever, is `NaN`, positive infinity, `-1`, `1.5`
+  or 3 600 001 (A, "writes no header when there is no cost or one of its
+  numbers is not one the gateway accepts").
+- The header reader reads no declaration from no header at all, or when one
+  of the three headers, whichever, with the other two valid, is missing, was
+  appended a second time (its value then reads as the two joined by a
+  comma), or has one of the values `-1`, `NaN`, `Infinity`, `3600001`,
+  `99999999999999999999999`, `abc`, the empty string, `1.5`, `1e3`, `0x10`,
+  `+5`, `007`, `5 5` and `5;rm` (A, "reads no declaration when one of the
+  three headers is missing, malformed, over the ceiling or sent twice").
+- Given a `completed` event with a `durationMs` of 12 and a declared cost of
+  412, 903 and 127, the event builder adds one field,
+  `callerDeclaredProcessCost`, an object with `startupMs`, `cpuUserMs` and
+  `cpuSystemMs` of those values. It adds no other field, `durationMs` stays
+  12, and every field but `timestamp` and `cliInvocation` equals the one of
+  the same event built without the declared cost (A, "puts a declared cost
+  on a completed event under one name of its own, and changes no other
+  field").
+- It adds no `callerDeclaredProcessCost` when the event has status `started`
+  or no status, or when one of the three declared numbers, whichever, is
+  `NaN`, positive infinity, `-1`, `1.5` or 3 600 001 (A, "puts no declared
+  cost on an event that is not a completed one, or when a number is out of
+  bounds").
+
+The gateway, for a `POST` of `demo echo` over a socket:
+
+- With the context key of a caller that may run the command and the three
+  headers `3000000`, `2000000` and `1000000`, the gateway answers 200 with
+  the body it gives the same request without the three headers, and the one
+  event it publishes has `callerDeclaredProcessCost` with those three
+  numbers. That event has the fields of the event of the request without the
+  headers plus that one, each equal but `timestamp`, `cliInvocation` and
+  `durationMs`; its `durationMs` is a non-negative whole number under
+  60 000, and it has none of `startupMs`, `cpuUserMs` and `cpuSystemMs` (S,
+  "copies what an authenticated caller declared to the event of an answered
+  command, and to nothing else").
+- With one of the three headers, whichever, forged and the other two as
+  above, the gateway answers with the status and the body, but its
+  `requestId`, that it gives the same caller without the three headers, and
+  the one event it publishes has the fields of that caller's event without
+  the headers, each equal but `timestamp`, `cliInvocation` and `durationMs`,
+  and no `callerDeclaredProcessCost`. The forged values are `-1`, `NaN`,
+  `99999999999999999999999`, `3600001`, `a lot` and two header lines of
+  `3000000`; the callers are one that may run the command (200) and one
+  whose context has no capability (403). None of
+  `99999999999999999999999`, `3600001`, `a lot` and `3000000, 3000000` is in
+  what the gateway process wrote to its standard output and standard error
+  during the request, in the event or in the answer (S, "answers the same,
+  publishes the same event and writes no forged value when a declared
+  header is forged").
+- With the context key of a caller whose context has no capability and the
+  three headers `3000000`, `2000000` and `1000000`, the gateway answers 403
+  with the body, but its `requestId`, that it gives the same request without
+  the three headers, and the one event it publishes, `denied` with
+  `PERMISSION_DENIED`, has `callerDeclaredProcessCost` with those three
+  numbers and otherwise the fields of the event of the request without the
+  headers, each equal but `timestamp`, `cliInvocation` and `durationMs` (S,
+  "refuses a command the same with a declaration, and the denied event
+  carries it").
+- With no `authorization` header and the same three headers, the gateway
+  answers 403 with the body, but its `requestId`, that it gives the same
+  request without the three headers, and the one event it publishes has the
+  fields of the event of the request without the headers, each equal but
+  `timestamp`, `cliInvocation` and `durationMs`, and no
+  `callerDeclaredProcessCost` (S, "ignores the declaration of a caller that
+  sent no context key").
 - The `completed` event the gateway dispatcher publishes for a command it
-  answered with 200 carries `durationMs` and none of the three fields (D,
-  "publishes the completed event of an answered command with its duration
-  and without a process cost").
+  answered with 200, when it was handed no declared cost, carries
+  `durationMs` and none of `startupMs`, `cpuUserMs`, `cpuSystemMs` and
+  `callerDeclaredProcessCost` (D, "publishes the completed event of an
+  answered command with its duration and without a process cost").
 
 Not part of this contract, because no case observes it:
 
-- What a forwarding CLI process spent. Its cost is in no event.
+- That a declared number is true. `callerDeclaredProcessCost` is what the
+  sender of the request wrote in three headers, and any holder of a context
+  key can write them.
+- Readers of the declared numbers. The cases observe only that the answer is
+  the same with and without them.
+- What a forwarding CLI process spends after it sent the request: waiting
+  for the answer, reading it and printing it.
+- Requests the CLI sends to the gateway outside the forwarding of a
+  `ravi <group> <command>` (the hook transport, the MCP bridge, `context`
+  and `update`), and requests on the Console listener and on streaming
+  routes.
+- The declared cost on a gateway event of an outcome other than the two
+  above (a usage error, a command that failed).
 - CPU time of the gateway for one request. The gateway serves many requests
   in one process.
 - The events of a command refused before its method was called, of a command
   whose method threw, and of the root commands (`setup`, `stream`, `tui` and
-  the others that are not `ravi <group> <command>`).
+  the others that are not `ravi <group> <command>`), in a process that runs
+  the method itself.
 - Session events on `ravi.<sessionKey>.cli.<group>.<command>`.
 - Time spent before the process started (a launcher or a shell) and CPU time
   of child processes.
 - Totals or percentiles over events, and the field list of the trigger topic
-  catalog, which does not name the three fields.
+  catalog, which names none of these fields.
 
 ## Change protocol
 

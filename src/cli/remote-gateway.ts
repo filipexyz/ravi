@@ -523,6 +523,12 @@ export interface RemoteDispatchInput {
   contextKey: string;
   /** Caller's working directory; sent as `x-ravi-cwd` so relative file args resolve. */
   cwd?: string;
+  /**
+   * The `x-ravi-cli-*` headers in which this CLI process declares what it spent before it sent the request, as
+   * `callerProcessCostHeaders` built them. The caller builds them so that this module, which the hook entry loads
+   * too, imports nothing for it. Only names with that prefix are sent, so they never replace a header set here.
+   */
+  processCostHeaders?: Readonly<Record<string, string>>;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -1857,6 +1863,9 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   const parsedCwd = parseCallerCwd(input.cwd ?? process.cwd());
   if (parsedCwd.ok && parsedCwd.cwd) {
     headers[CALLER_CWD_HEADER] = parsedCwd.cwd;
+  }
+  for (const [name, value] of Object.entries(input.processCostHeaders ?? {})) {
+    if (name.startsWith("x-ravi-cli-")) headers[name] = value;
   }
   const body = JSON.stringify(input.body);
   const timeoutMs = input.timeoutMs ?? REMOTE_GATEWAY_DEFAULT_TIMEOUT_MS;

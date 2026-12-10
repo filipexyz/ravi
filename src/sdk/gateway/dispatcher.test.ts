@@ -632,7 +632,8 @@ describe("dispatch — body shape (flat-only)", () => {
 
   it("publishes the completed event of an answered command with its duration and without a process cost", async () => {
     // No `emitAudit` override: the event is the one the gateway publishes. The gateway runs many requests in one
-    // process, so it has no CPU time or startup time that belongs to one of them.
+    // process, so it has no CPU time or startup time that belongs to one of them. This caller declared no cost of
+    // its own either, so the event has no declared cost.
     const previousSuppressAudit = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
     delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
     const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
@@ -651,7 +652,8 @@ describe("dispatch — body shape (flat-only)", () => {
     const payload = published[0]?.payload ?? {};
     expect(payload).toMatchObject({ tool: "demo_echo", status: "completed", outcome: "succeeded" });
     expect(Number.isSafeInteger(payload.durationMs) && (payload.durationMs as number) >= 0).toBe(true);
-    expect(Object.keys(payload).filter((key) => ["startupMs", "cpuUserMs", "cpuSystemMs"].includes(key))).toEqual([]);
+    const costKeys = ["startupMs", "cpuUserMs", "cpuSystemMs", "callerDeclaredProcessCost"];
+    expect(Object.keys(payload).filter((key) => costKeys.includes(key))).toEqual([]);
   });
 
   it("gives a body key to the arg when an option shares its name", async () => {

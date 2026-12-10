@@ -1,7 +1,13 @@
 import "reflect-metadata";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { Command as CommanderCommand } from "commander";
-import { type CliProcessCost, cliProcessUptimeMs, readCliProcessCost } from "./audit.js";
+import {
+  CALLER_PROCESS_COST_HEADERS,
+  type CliProcessCost,
+  cliProcessUptimeMs,
+  parseCallerDeclaredProcessCost,
+  readCliProcessCost,
+} from "./audit.js";
 import { runWithContext } from "./context.js";
 import { Arg, Command, CommandAccess, CliOnly, Group, Option } from "./decorators.js";
 import { registerCommands } from "./registry.js";
@@ -662,18 +668,25 @@ describe("process cost in the audit event of a command", () => {
     expect(measured.cpuSystemMs).toBeLessThanOrEqual(after.cpuSystemMs);
   });
 
-  it("publishes no event from the process, and so no cost, for a command it forwards to the gateway", async () => {
+  it("declares its cost to the gateway in three headers, and publishes no event, for a command it forwards", async () => {
     capturedNegated.length = 0;
     const previousGatewayUrl = process.env.RAVI_GATEWAY_URL;
     const previousContextKey = process.env.RAVI_CONTEXT_KEY;
     const originalFetch = globalThis.fetch;
     const originalLog = console.log;
     const originalExit = process.exit;
-    const requests: string[] = [];
+    const requests: Array<{ url: string; headers: Headers; atSend: CliProcessCost }> = [];
     process.env.RAVI_GATEWAY_URL = "https://gateway.example.test";
     process.env.RAVI_CONTEXT_KEY = "rctx_remote_only";
-    globalThis.fetch = (async (input) => {
-      requests.push(String(input));
+    globalThis.fetch = (async (input, init) => {
+      requests.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        atSend: readCliProcessCost(cliProcessUptimeMs()),
+      });
+      // The answer costs CPU time the request could not have declared: it had already been sent.
+      const until = Date.now() + 30;
+      while (Date.now() < until) Math.sqrt(until);
       return Response.json({ ok: true });
     }) as typeof fetch;
     console.log = () => {};
@@ -681,6 +694,7 @@ describe("process cost in the audit event of a command", () => {
       throw new Error(`unexpected process.exit(${code})`);
     }) as typeof process.exit;
 
+    const before = readCliProcessCost(cliProcessUptimeMs());
     let events: Awaited<ReturnType<typeof published>>;
     try {
       events = await published((program) =>
@@ -699,8 +713,23 @@ describe("process cost in the audit event of a command", () => {
     }
 
     expect(capturedNegated).toEqual([]);
-    expect(requests).toEqual(["https://gateway.example.test/api/v1/negative/run"]);
+    expect(requests.map((request) => request.url)).toEqual(["https://gateway.example.test/api/v1/negative/run"]);
     expect(events).toEqual([]);
+
+    const request = requests[0];
+    if (!request) throw new Error("the command was not forwarded");
+    const sentNames = [...request.headers.keys()].filter((name) => name.startsWith("x-ravi-cli-")).sort();
+    expect(sentNames).toEqual(Object.values(CALLER_PROCESS_COST_HEADERS).sort());
+    const declared = parseCallerDeclaredProcessCost(request.headers);
+    if (!declared) throw new Error("the three headers are not a declaration the gateway accepts");
+    // Read in this process after the command line was handed over and before the request was sent: nothing of the
+    // 30 ms the answer took is in it.
+    expect(declared.startupMs).toBeGreaterThanOrEqual(before.startupMs);
+    expect(declared.startupMs).toBeLessThanOrEqual(request.atSend.startupMs);
+    expect(declared.cpuUserMs).toBeGreaterThanOrEqual(before.cpuUserMs);
+    expect(declared.cpuUserMs).toBeLessThanOrEqual(request.atSend.cpuUserMs);
+    expect(declared.cpuSystemMs).toBeGreaterThanOrEqual(before.cpuSystemMs);
+    expect(declared.cpuSystemMs).toBeLessThanOrEqual(request.atSend.cpuSystemMs);
   });
 });
 
