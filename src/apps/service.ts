@@ -1138,6 +1138,8 @@ function validateCredentials(value: unknown, operations: unknown, errors: string
     return;
   }
   const declared = isObject(operations) ? operations : {};
+  // Own entries only: `declared["__proto__"]` reads `Object.prototype`, which would pass for a declared operation.
+  const declaredOperation = (id: string): unknown => (Object.hasOwn(declared, id) ? declared[id] : undefined);
   for (const [provider, entry] of Object.entries(value)) {
     const path = `credentials.${provider}`;
     if (!CREDENTIAL_ID_PATTERN.test(provider)) {
@@ -1154,7 +1156,7 @@ function validateCredentials(value: unknown, operations: unknown, errors: string
     }
     if (entry.connection !== undefined) validateCredentialConnection(entry.connection, `${path}.connection`, errors);
     if (entry.health !== undefined) {
-      const operation = typeof entry.health === "string" ? declared[entry.health] : undefined;
+      const operation = typeof entry.health === "string" ? declaredOperation(entry.health) : undefined;
       if (typeof entry.health !== "string" || !entry.health.trim()) {
         errors.push(`${path}.health must be the id of a declared operation.`);
       } else if (!isObject(operation)) {
@@ -1173,7 +1175,7 @@ function validateCredentials(value: unknown, operations: unknown, errors: string
     }
     for (const [operationId, names] of actions) {
       const actionPath = `${path}.actions.${operationId}`;
-      if (!isObject(declared[operationId])) {
+      if (!isObject(declaredOperation(operationId))) {
         errors.push(`${actionPath} references undeclared operation "${operationId}".`);
       }
       if (
