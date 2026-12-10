@@ -1174,7 +1174,8 @@ async function* normalizeCodexEvents(
 
           if (event.type === "turn.failed") {
             // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
-            recordSessionThread(metadata.thread?.id ?? turnSessionId);
+            // Only a thread the event names for this turn: never the fallback of an earlier one.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             // While the fork waits, the session has no thread of its own yet: the parent's is never reported as its own.
             const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
@@ -1201,7 +1202,8 @@ async function* normalizeCodexEvents(
 
           if (event.type === "turn.completed") {
             // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
-            recordSessionThread(metadata.thread?.id ?? turnSessionId);
+            // Only a thread the event names for this turn: never the fallback of an earlier one.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             const skillVisibility = markLoadedFromInstructionSources(
               buildCodexSkillVisibilitySnapshot(syncedSkillNames),
               stringArray(event.instruction_sources),
@@ -1270,6 +1272,8 @@ async function* normalizeCodexEvents(
           { threadId: turnSessionId, turnId: activeTurnId },
         );
         const terminal = terminalTracker.fail({
+          // The session's own thread, as every completed or failed terminal reports it (none while a fork waits).
+          ...(previousSessionId ? { providerSessionId: previousSessionId } : {}),
           error: lastErrorMessage ?? `Codex CLI exited without a terminal event (${exitDetail})`,
           recoverable: true,
           failureKind: lastErrorMessage ? undefined : "transport",
@@ -1299,9 +1303,10 @@ async function* normalizeCodexEvents(
             { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
             { threadId: turnSessionId, turnId: activeTurnId },
           );
-          const terminal = terminalTracker.fail(
-            buildCodexTransportFailure(error, { result, stderrTail, lastErrorMessage, lastErrorEvent, metadata }),
-          );
+          const terminal = terminalTracker.fail({
+            ...buildCodexTransportFailure(error, { result, stderrTail, lastErrorMessage, lastErrorEvent, metadata }),
+            ...(previousSessionId ? { providerSessionId: previousSessionId } : {}),
+          });
           if (terminal) {
             yield terminal;
           }
@@ -1488,9 +1493,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let forcedKillTimer: ReturnType<typeof setTimeout> | null = null;
   let nextRequestId = 1;
   let currentThreadId: string | undefined;
-  // Whether the thread in use was opened by a confined turn, and the last thread opened without the mark.
+  // Whether the thread in use was opened by a confined turn. The session's own thread is the provider's (`resume`):
+  // one identity, recorded when Codex names it for a turn of other power, replays and recoveries included.
   let currentThreadConfined = false;
-  let unconfinedThreadId: string | undefined;
 
   /** Refuses a confined turn on a Codex whose feature list this review does not cover (fail closed). */
   const assertConfinedCodexFeaturesReviewed = async (): Promise<void> => {
@@ -1508,8 +1513,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           if (typeof name === "string" && name.trim()) names.push(name);
           else unreadable = true;
         }
+        // Only an absent cursor ends the list: an empty one (or one not text) is a list whose end is not confirmed.
         const next = response.nextCursor;
-        if (next !== undefined && next !== null && typeof next !== "string") unreadable = true;
+        if (next !== undefined && next !== null && (typeof next !== "string" || next === "")) unreadable = true;
         cursor = typeof next === "string" && next ? next : null;
         if (unreadable || !cursor) break;
       }
@@ -2653,10 +2659,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         input.hiddenSkills,
       );
     }
-    if (!resumeThreadId && !forkThreadId) {
-      // Do not let a rejected resumed thread leak into the fresh-thread fallback.
-      currentThreadId = undefined;
-    }
+    // The thread in use is the one this request opens, or none: a thread of an earlier turn (a confined one's, a
+    // rejected resume's, a fork's origin) never stands for it, not even in the failure of this request.
+    currentThreadId = undefined;
 
     const threadResponse = forkThreadId
       ? await sendRequest("thread/fork", {
@@ -2715,11 +2720,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     if (forkThreadId && !nextThreadId) {
       throw new Error("Codex app-server did not return a forked thread id");
     }
-    currentThreadId = firstString(
-      nextThreadId,
-      forkThreadId ? undefined : currentThreadId,
-      forkThreadId ? undefined : (resumeThreadId ?? undefined),
-    );
+    currentThreadId = firstString(nextThreadId, forkThreadId ? undefined : (resumeThreadId ?? undefined));
+    currentThreadConfined = isConfinedCodexTurn(input.env);
     if (resumeThreadId && currentThreadId) {
       // A persisted goal need not emit an update on resume. Older servers may
       // not implement goal/get; bound this optional capability probe.
@@ -2825,19 +2827,16 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         else {
           // A confined turn never reopens a thread: Codex keeps native tools of the config a thread was opened with,
           // so it always starts a fresh one with the confined config. A turn of other power never reopens a thread a
-          // confined turn opened: it goes back to the last thread opened without the mark.
+          // confined turn opened: it goes back to the session's own thread, the one the provider resumes (the last
+          // one Codex named for a turn of other power, interrupted, replayed or recovered ones included).
           const confined = isConfinedCodexTurn(input.env);
           if (confined) await assertConfinedCodexFeaturesReviewed();
           const reusable = confined
             ? null
             : currentThreadConfined
-              ? // Back to the last thread opened without the mark, even if its turn was interrupted; else the session's
-                // thread, which is never a confined one (`turn.complete`/`turn.failed` keep the last unmarked one).
-                (unconfinedThreadId ?? input.resume ?? null)
+              ? (input.resume ?? null)
               : (currentThreadId ?? input.resume ?? null);
           await bootstrapThread(input, reusable, confined ? null : (input.forkFrom ?? null));
-          currentThreadConfined = confined;
-          if (!confined) unconfinedThreadId = currentThreadId;
         }
       } finally {
         bootstrapPromise = null;
@@ -3085,7 +3084,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             turn.queue.push({
               type: "turn.failed",
               source: "codex.app-server",
-              thread_id: turn.threadId ?? currentThreadId,
+              // Only the thread this turn started on: a failure before it has one names none (never an earlier turn's).
+              thread_id: turn.threadId,
               turn_id: turn.turnId,
               ...error.failure,
               ...(error.method === "turn/start" && !turn.turnId && isCodexCapacityError(error.failure)

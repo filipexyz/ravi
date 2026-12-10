@@ -70,15 +70,18 @@
   of `CONFINED_CODEX_FEATURES_OFF` off (goals included), MUST be refused when
   the running Codex has a feature outside the review or its list cannot be
   read in full (an item without a name, a page without its list, a cursor
-  that is not text, pages left after the last read), MUST start a fresh thread (never `thread/resume`), and its thread MUST
+  that is not text or is empty, pages left after the last read), MUST start a fresh thread (never `thread/resume`), and its thread MUST
   NOT become the session's thread to resume nor be reopened by a turn of other
   power; it MUST NOT fork, and in a forked session its terminal, completed or
   failed, MUST NOT report the parent's thread (or any) as the session's.
-  The session's thread MUST be the last one a turn of other power ran on,
-  recorded when Codex names it even if that turn is interrupted, and every
-  later terminal MUST report it; a forked session's fork MUST stay pending
-  until a turn of other power names it, and no turn MUST resume the parent's
-  thread (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
+  The session's thread MUST be the last one Codex named for a turn of other
+  power, recorded even if that turn is interrupted and including a replay's
+  or a sub-agent recovery's thread; every later completed or failed terminal
+  MUST report it and a turn of other power after a confined one MUST resume
+  it; a failure MUST name only the thread its own turn opened (none when a
+  fork, resume or recovery fails first); a forked session's fork MUST stay
+  pending until a turn of other power names it, and no turn MUST resume the
+  parent's thread (`codex-provider.test.ts`, `codex-confined-features.test.ts`), and,
   in the agent's own sandbox,
   `approvalPolicy: untrusted`, whatever sandbox the agent picks
   (`codex-provider.test.ts`).

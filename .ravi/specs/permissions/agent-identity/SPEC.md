@@ -259,7 +259,7 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   confined turn opens its thread, the provider reads the running Codex's
   features (`experimentalFeature/list`): a feature outside the review, or a
   list that cannot be read in full (a page without its list, an item without
-  a name, a cursor that is not text, or pages left after the last one read), refuses the turn with a Portuguese sentence (fail
+  a name, a cursor that is not text or is empty, or pages left after the last one read), refuses the turn with a Portuguese sentence (fail
   closed), so an upgraded Codex never hands a confined person an unreviewed
   feature. The check is by feature name: a native tool Codex adds without a
   feature switch, or a changed behavior of a kept feature, is not caught by
@@ -271,17 +271,24 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   so a confined turn never reopens a thread: it always starts a fresh one
   with the confined config, its thread is never kept as the session's thread
   to resume, and a later turn of other power goes back to the last thread
-  opened without the mark. The session's thread is the last one a turn of
-  other power ran on, recorded as soon as Codex names it (`thread.started`,
-  `turn.started`), even when that turn is then interrupted: every later
-  terminal, a confined turn's included, reports that thread to the host. A
-  confined turn never forks either: in a session forked from another (a
-  thread of a chat), the fork's origin is kept apart from the session's own
-  thread, the fork waits until a turn of other power has Codex name it (a
-  fork that fails before any thread exists stays pending, and the next turn
-  forks again), and until then no turn reports a thread as the session's and
-  none resumes the parent's, so the host never stores the parent's thread
-  for the child and a later stream never resumes it. Cost: a confined person loses the Codex thread's
+  opened without the mark. The session's thread is one identity, the
+  provider's: the last thread Codex named for a turn of other power
+  (`thread.started`, `turn.started`, or a terminal naming the thread that
+  turn ran on), recorded even when that turn is then interrupted, and
+  including the thread a replay or a sub-agent recovery moved the turn to.
+  Every later completed or failed terminal, a confined turn's included,
+  reports that thread to the host (an interrupted terminal reports none: the
+  host stores no thread from it), and a turn of other power after a confined
+  one resumes it. A failure names only the thread its own turn opened: a
+  request that fails before Codex names one (a fork, a resume, a recovery)
+  names none, never the thread of an earlier turn. A confined turn never
+  forks either: in a session forked from another (a thread of a chat), the
+  fork's origin is kept apart from the session's own thread, the fork waits
+  until a turn of other power has Codex name it (a fork that fails before any
+  thread exists stays pending, and the next turn forks again), and until then
+  no turn reports a thread as the session's and none resumes the parent's,
+  so the host never stores the parent's thread for the child and a later
+  stream never resumes it. Cost: a confined person loses the Codex thread's
   memory across a daemon restart or a turn of other power, and their turns
   are not in the agent's thread. The refusal of an unknown name
   (`confinedToolDenial`) means a provider that retries under another name

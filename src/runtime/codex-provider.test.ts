@@ -1202,11 +1202,32 @@ rl.on("line", (line) => {
 
   /** How the fake app-server answers `experimentalFeature/list`, and which turns (1-based, across respawns) fail. */
   type SandboxServerOptions = {
-    features?: "reviewed" | "unknown" | "empty" | "error" | "paged" | "endless" | "nameless" | "nolist" | "badcursor";
+    features?:
+      | "reviewed"
+      | "unknown"
+      | "empty"
+      | "error"
+      | "paged"
+      | "endless"
+      | "nameless"
+      | "nolist"
+      | "badcursor"
+      | "emptycursor"
+      | "emptycursor";
     failTurns?: number[];
     interruptTurns?: number[];
     /** `thread/fork` calls (1-based) the app-server rejects: no thread exists for that turn. */
     failForks?: number[];
+    /** `thread/start` calls (1-based) the app-server rejects. */
+    failStarts?: number[];
+    /** App-server processes (1-based, across respawns) whose `initialize` fails, before any thread request. */
+    failInitialize?: number[];
+    /** `turn/start` calls (1-based) the app-server rejects after the turn's thread opened. */
+    rejectTurnStarts?: number[];
+    /** `thread_source` holds an interrupted turn of the first prompt's delivery, which a replay forks around. */
+    replaySource?: boolean;
+    /** `thread_sub_agent` refuses direct input: the turn recovers into a fresh top-level thread. */
+    subAgent?: boolean;
   };
   const writeSandboxRecordingServer = (
     cwd: string,
@@ -1242,6 +1263,7 @@ rl.on("line", (line) => {
     if (mode === "nameless") { send({ id: message.id, result: { data: [...reviewed, { enabled: true }], nextCursor: null } }); return; }
     if (mode === "nolist") { send({ id: message.id, result: { nextCursor: null } }); return; }
     if (mode === "badcursor") { send({ id: message.id, result: { data: reviewed, nextCursor: 2 } }); return; }
+    if (mode === "emptycursor") { send({ id: message.id, result: { data: reviewed, nextCursor: "" } }); return; }
     if (mode === "endless") { send({ id: message.id, result: { data: reviewed, nextCursor: "page_" + recorded("experimentalFeature/list") } }); return; }
     if (mode === "paged") {
       send({ id: message.id, result: message.params.cursor ? { data: unknown, nextCursor: null } : { data: reviewed, nextCursor: "page_2" } });
@@ -1256,25 +1278,48 @@ rl.on("line", (line) => {
       send({ id: message.id, error: { code: -32000, message: "fork unavailable" } });
       return;
     }
-    thread = "fork_" + recorded("thread/fork");
+    thread = options.replaySource && message.params.threadId === "thread_source" ? "thread_recovered" : "fork_" + recorded("thread/fork");
     send({ id: message.id, result: { thread: { id: thread, turns: [] }, model: "gpt-5", modelProvider: "openai" } });
     return;
   }
   if (message.id && message.method === "initialize") {
+    appendFileSync(requestsPath + ".init", "x\\n");
+    const spawned = readFileSync(requestsPath + ".init", "utf8").split("\\n").filter(Boolean).length;
+    if ((options.failInitialize ?? []).includes(spawned)) {
+      send({ id: message.id, error: { code: -32000, message: "initialize failed" } });
+      return;
+    }
     send({ id: message.id, result: {} });
     return;
   }
   if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/goal/get") { send({ id: message.id, result: { goal: null } }); return; }
   if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
     appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
     // Numbered across app-server respawns (each respawn is a new process): count the starts already recorded.
     const starts = readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"thread/start"')).length;
+    if (message.method === "thread/start" && (options.failStarts ?? []).includes(starts)) {
+      send({ id: message.id, error: { code: -32000, message: "thread unavailable" } });
+      return;
+    }
     thread = message.params.threadId ?? "thread_" + starts;
-    send({ id: message.id, result: { thread: { id: thread, turns: [] }, model: message.params.model, modelProvider: "openai" } });
+    const history = options.replaySource && thread === "thread_source"
+      ? [{ id: "turn_interrupted", status: "interrupted", items: [{ id: "user_interrupted", type: "userMessage", clientId: "ravi:delivery-3", content: [{ type: "text", text: "retry safely" }] }] }]
+      : [];
+    send({ id: message.id, result: { thread: { id: thread, turns: history }, model: message.params.model, modelProvider: "openai" } });
     return;
   }
   if (message.id && message.method === "turn/start") {
     appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    if (options.subAgent && message.params.threadId === "thread_sub_agent") {
+      send({ id: message.id, error: { code: -32600, message: "direct app-server input is not allowed for multi-agent v2 sub-agents" } });
+      return;
+    }
+    if ((options.rejectTurnStarts ?? []).includes(recorded("turn/start"))) {
+      send({ id: message.id, error: { code: -32000, message: "turn rejected" } });
+      return;
+    }
+    thread = message.params.threadId ?? thread;
     turns += 1;
     const turn = { id: "turn_" + turns, status: "inProgress" };
     send({ id: message.id, result: { turn } });
@@ -1306,7 +1351,7 @@ rl.on("line", (line) => {
   const runSandboxTurns = async (
     heldPerTurn: boolean[],
     agentId?: string,
-    options: SandboxServerOptions & { forkFrom?: string } = {},
+    options: SandboxServerOptions & { forkFrom?: string; resume?: string } = {},
   ) => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-sandbox-"));
     const requestsPath = join(cwd, "requests.jsonl");
@@ -1321,15 +1366,19 @@ rl.on("line", (line) => {
         env,
         ...(agentId ? { agentId } : {}),
         ...(options.forkFrom ? { resume: options.forkFrom, forkSession: true } : {}),
+        ...(options.resume ? { resume: options.resume } : {}),
         prompt: (async function* () {
           for (const [index, held] of heldPerTurn.entries()) {
             if (held) env.RAVI_TURN_HELD_BELOW_AGENT = "1";
             else delete env.RAVI_TURN_HELD_BELOW_AGENT;
+            // With a replay source, the first prompt is the redelivery of the turn `thread_source` holds interrupted.
+            const replay = options.replaySource && index === 0;
             yield {
               type: "user",
-              message: { role: "user", content: `turn ${index}` },
+              message: { role: "user", content: replay ? "retry safely" : `turn ${index}` },
               session_id: "",
               parent_tool_use_id: null,
+              ...(replay ? { clientMessageId: "ravi:delivery-3", replay: true } : {}),
             } satisfies RuntimePromptMessage;
           }
         })(),
@@ -1436,6 +1485,8 @@ rl.on("line", (line) => {
     ["nameless", "não foi possível ler"],
     ["nolist", "não foi possível ler"],
     ["badcursor", "não foi possível ler"],
+    // Only an absent cursor ends the list: an empty one does not confirm the end.
+    ["emptycursor", "não foi possível ler"],
   ] as const) {
     it(`refuses a confined turn on a Codex whose features are not all reviewed (${features}), before any thread opens`, async () => {
       const requests = await runSandboxTurns([true], "main", { features });
@@ -1551,6 +1602,137 @@ rl.on("line", (line) => {
       .map((event) => (event as { providerSessionId?: string }).providerSessionId ?? null);
     expect(reported).not.toContain("parent_thread");
     expect(reported.at(-1)).toBe("fork_2");
+  }, 30_000);
+
+  /** Each terminal's reported thread (`null` when none), in order. */
+  const reportedThreads = () =>
+    lastSandboxEvents
+      .filter((event) => event.type === "turn.complete" || event.type === "turn.failed")
+      .map((event) => [event.type, (event as { providerSessionId?: string }).providerSessionId ?? null]);
+  const openedThreads = (requests: Array<{ method: string; params: Record<string, unknown> }>) =>
+    requests
+      .filter((request) => request.method.startsWith("thread/"))
+      .map((request) => [request.method, (request.params.threadId as string | undefined) ?? null]);
+
+  // A fork failing at each point of its life: the failure never names a thread this turn did not open, the fork stays
+  // pending until one is named, and every later terminal and resume uses the one identity the session confirmed.
+  it("a fork that fails after a confined turn names no thread: never the confined one, and the fork stays pending", async () => {
+    const requests = await runSandboxTurns([true, false, false], "main", { forkFrom: "parent_thread", failForks: [1] });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+      ["thread/fork", "parent_thread"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", null],
+      ["turn.failed", null],
+      ["turn.complete", "fork_2"],
+    ]);
+  }, 30_000);
+
+  it("a turn of other power that fails before its thread request names no thread: never the confined one", async () => {
+    // The app-server of the third turn fails `initialize`: the transport still holds the confined turn's thread.
+    const requests = await runSandboxTurns([false, true, false, false], "main", { failInitialize: [3] });
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+      ["turn.failed", "thread_1"],
+      ["turn.complete", "thread_1"],
+    ]);
+    expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_1"]);
+  }, 30_000);
+
+  it("a fork named and then refused its turn is the session's own: the confined turn reports it, the next resumes it", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      forkFrom: "parent_thread",
+      rejectTurnStarts: [1],
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/start", null],
+      ["thread/resume", "fork_1"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.failed", "fork_1"],
+      ["turn.complete", "fork_1"],
+      ["turn.complete", "fork_1"],
+    ]);
+  }, 30_000);
+
+  it("after a replay forks around an interrupted turn, the next turn of other power resumes the recovered thread", async () => {
+    // The recovered thread excludes the interrupted turn: going back to its source would bring that turn back.
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_source",
+      replaySource: true,
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/resume", "thread_source"],
+      ["thread/fork", "thread_source"],
+      ["thread/start", null],
+      ["thread/resume", "thread_recovered"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_recovered"],
+      ["turn.complete", "thread_recovered"],
+      ["turn.complete", "thread_recovered"],
+    ]);
+  }, 30_000);
+
+  it("a replay whose fork fails keeps the session's thread: no terminal reports another", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_source",
+      replaySource: true,
+      failForks: [1],
+    });
+    expect(openedThreads(requests).slice(0, 2)).toEqual([
+      ["thread/resume", "thread_source"],
+      ["thread/fork", "thread_source"],
+    ]);
+    expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_source"]);
+    expect(reportedThreads()).toEqual([
+      ["turn.failed", "thread_source"],
+      ["turn.complete", "thread_source"],
+      ["turn.complete", "thread_source"],
+    ]);
+  }, 30_000);
+
+  it("after a sub-agent thread recovers into a top-level one, the next turn of other power resumes the top-level thread", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_sub_agent",
+      subAgent: true,
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/resume", "thread_sub_agent"],
+      ["thread/start", null],
+      ["thread/start", null],
+      ["thread/resume", "thread_1"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+    ]);
+  }, 30_000);
+
+  it("a sub-agent recovery that fails reports only the thread the session already had", async () => {
+    const requests = await runSandboxTurns([true, false, false], "main", {
+      resume: "thread_sub_agent",
+      subAgent: true,
+      failStarts: [2],
+    });
+    expect(openedThreads(requests).slice(0, 3)).toEqual([
+      ["thread/start", null],
+      ["thread/resume", "thread_sub_agent"],
+      ["thread/start", null],
+    ]);
+    const reported = reportedThreads();
+    expect(reported.slice(0, 2)).toEqual([
+      ["turn.complete", "thread_sub_agent"],
+      ["turn.failed", "thread_sub_agent"],
+    ]);
+    // The confined turn's thread is never reported nor resumed.
+    expect(reported.map(([, thread]) => thread)).not.toContain("thread_1");
+    expect(openedThreads(requests)).not.toContainEqual(["thread/resume", "thread_1"]);
   }, 30_000);
 
   it("a confined turn that fails is not kept as the session's thread either", async () => {
@@ -2149,6 +2331,23 @@ process.on("SIGTERM", () => {
         recoverable: true,
         failureKind: "transport",
       }),
+    ]);
+  });
+
+  it("an exit without a terminal event still reports the session's own thread, the one Codex named", async () => {
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "thread.started", thread_id: "thread_named" };
+          yield { type: "turn.started", thread_id: "thread_named", turn_id: "turn_1" };
+        })(),
+        result: Promise.resolve({ exitCode: 1, signal: null, stderr: "" }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const events = await collectEvents(provider.startSession(makeStartRequest(["named then lost"])).events);
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({ providerSessionId: "thread_named", failureKind: "transport" }),
     ]);
   });
 
