@@ -916,6 +916,7 @@ describe("clone <name>", () => {
             messages: 3,
             redacted: true,
             inviteFailed: false,
+            seedDelivered: false,
           };
         },
       },
@@ -934,6 +935,7 @@ describe("clone <name>", () => {
         messages: 3,
         redacted: true,
         inviteFailed: false,
+        seedDelivered: false,
       },
     ]);
     expect(h.audits[0]).toMatchObject({ subcommand: "clone", decision: "allowed", code: "ok" });

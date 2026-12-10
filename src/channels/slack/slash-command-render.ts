@@ -9,6 +9,7 @@
  */
 
 import type { ChatCommandResult, ChatThreadRow } from "../../chat-commands/engine.js";
+import { CLONE_SEED_UNCONFIRMED_TEXT } from "../../sessions/clone.js";
 import { type SlackCommandMessage, slackCommandHelpMessage, slackCommandMessage } from "./slash-commands.js";
 
 const TITLE_MAX_LENGTH = 70;
@@ -253,6 +254,7 @@ export function renderSlackCommandResult(result: ChatCommandResult, command: str
         "The new session goes on by itself: nothing there comes back here.",
       ];
       if (result.inviteFailed) lines.push("I could not invite you: join the channel yourself.");
+      if (!result.seedDelivered) lines.push(CLONE_SEED_UNCONFIRMED_TEXT);
       return slackCommandMessage(lines.join("\n"));
     }
 

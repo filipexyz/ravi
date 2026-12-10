@@ -287,6 +287,7 @@ describe("runSessionClone", () => {
       sessionName: "pesquisa",
       invited: 1,
       inviteFailed: false,
+      seedDelivered: true,
     });
     // The origin is not touched.
     expect(before).toEqual(origin());
@@ -330,20 +331,44 @@ describe("runSessionClone", () => {
     expect(recorded.seeds).toEqual([]);
   });
 
-  it("says the chat exists when only the seed failed", async () => {
-    const { deps } = fakes({
+  it("returns the clone, not a refusal, when the chat and the session exist and only the seed failed (ravi-music)", async () => {
+    const { deps, recorded } = fakes({
       publishSeed: async () => {
         throw new Error("queue down");
       },
     });
-    try {
-      await runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps);
-      throw new Error("expected failure");
-    } catch (error) {
-      expect(error).toBeInstanceOf(SessionCloneError);
-      expect((error as SessionCloneError).message).toContain("room-2");
-      expect((error as SessionCloneError).message).toContain("exist");
-    }
+    const plan = await runSessionClone(
+      { origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true },
+      deps,
+    );
+    expect(plan.status).toBe("cloned");
+    expect(plan.clone).toEqual({
+      chatId: "room-2",
+      sessionKey: "agent:main:testchat:group:room-2",
+      sessionName: "x",
+      invited: 0,
+      inviteFailed: false,
+      seedDelivered: false,
+    });
+    expect(recorded.provisions).toHaveLength(1);
+    expect(recorded.created).toHaveLength(1);
+  });
+
+  it("still refuses when the session could not be created after the chat", async () => {
+    const { deps, recorded } = fakes({
+      createSession: () => {
+        throw new SessionCloneError(
+          "CLONE_PROVISION_FAILED",
+          "The chat room-2 exists, but the session was not created.",
+        );
+      },
+    });
+    expect(
+      await refusal(
+        runSessionClone({ origin: origin(), name: "x", messages: 20, inviteActorIds: [], execute: true }, deps),
+      ),
+    ).toBe("CLONE_PROVISION_FAILED");
+    expect(recorded.seeds).toEqual([]);
   });
 });
 

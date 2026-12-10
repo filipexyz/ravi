@@ -128820,6 +128820,9 @@
                             "invited": {
                               "type": "number"
                             },
+                            "seedDelivered": {
+                              "type": "boolean"
+                            },
                             "sessionKey": {
                               "type": "string"
                             },
@@ -128832,7 +128835,8 @@
                             "sessionKey",
                             "sessionName",
                             "invited",
-                            "inviteFailed"
+                            "inviteFailed",
+                            "seedDelivered"
                           ],
                           "type": "object"
                         },

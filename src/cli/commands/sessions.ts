@@ -58,6 +58,7 @@ import {
 } from "./operational-return-schemas.js";
 import { buildSessionRecap, formatSessionRecap, parseSessionRecapTailCount } from "../../sessions/recap.js";
 import {
+  CLONE_SEED_UNCONFIRMED_TEXT,
   parseSessionCloneMessages,
   runSessionClone,
   SESSION_CLONE_DEFAULT_MESSAGES,
@@ -619,6 +620,7 @@ export const sessionCloneReturnSchema = z
         sessionName: z.string(),
         invited: z.number(),
         inviteFailed: z.boolean(),
+        seedDelivered: z.boolean(),
       })
       .strict()
       .nullable(),
@@ -7434,6 +7436,9 @@ export class SessionCommands {
       console.log(`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`);
       console.log(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
       if (plan.clone?.inviteFailed) console.log("  invite: failed (add the people to the chat by hand)");
+      if (plan.clone && !plan.clone.seedDelivered) {
+        console.log(`  context: ${CLONE_SEED_UNCONFIRMED_TEXT}`);
+      }
     }
     return plan;
   }

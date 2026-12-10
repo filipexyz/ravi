@@ -37,6 +37,7 @@ describe("/ravi clone in Slack", () => {
         messages: 12,
         redacted: true,
         inviteFailed: true,
+        seedDelivered: true,
       },
       "/ravi",
     );
@@ -45,6 +46,26 @@ describe("/ravi clone in Slack", () => {
     expect(message.text).toContain("12 messages");
     expect(message.text).toContain("secrets masked");
     expect(message.text).toContain("join the channel yourself");
+    expect(message.text).not.toContain("confira o canal");
+  });
+
+  it("an unconfirmed seed still links the new channel and asks to check it, never to clone or paste again", () => {
+    const message = renderSlackCommandResult(
+      {
+        kind: "cloned",
+        sessionName: "main",
+        cloneName: "ravi-music",
+        chatId: "C0CS87TG708",
+        messages: 20,
+        redacted: false,
+        inviteFailed: false,
+        seedDelivered: false,
+      },
+      "/ravi",
+    );
+    expect(message.text).toContain("<#C0CS87TG708>");
+    expect(message.text).toContain("Não consegui confirmar que o resumo chegou; confira o canal.");
+    expect(message.text).not.toMatch(/tente de novo|try again|cole|paste|could not clone/i);
   });
 
   it("words the refusals a person can fix", () => {

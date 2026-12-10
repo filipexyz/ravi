@@ -284,6 +284,7 @@ async function defaultCloneFromCommand(input: ChatCommandCloneInput): Promise<Ch
       messages: plan.seed.messages,
       redacted: plan.seed.redacted,
       inviteFailed: plan.clone.inviteFailed,
+      seedDelivered: plan.clone.seedDelivered,
     };
   } catch (error) {
     if (error instanceof SessionCloneError) return refusedClone(error);

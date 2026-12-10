@@ -48,7 +48,7 @@ A person copies the session they are in into a new chat with a name they choose:
 - `--invite` MUST be refused from a turn (`CLONE_INVITE_REQUIRES_OPERATOR`); only the operator's terminal names other people. `/ravi clone` invites only the verified person who asked.
 - No grant of the origin chat is copied. The new chat starts with none, so a person turn there gets the minimum (#953) and the asker acts with their own grants.
 - `/ravi clone` MUST ask the person for access to the origin session AND for the mutating capability `sessions clone` declares (read from the CLI metadata, as `close` and `stop` do); without that metadata, or with a non-mutating one, it MUST be refused.
-- A failure after the chat exists MUST say so (chat id and session name) instead of looking like nothing happened.
+- Once the chat and the session exist, a seed that could not be published MUST NOT refuse the clone: the result is `status: "cloned"` with `clone.seedDelivered: false`. The Slack reply links the new channel and says "Não consegui confirmar que o resumo chegou; confira o canal." (`CLONE_SEED_UNCONFIRMED_TEXT`), never asking to clone or paste again.
 
 ## Slack
 
