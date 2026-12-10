@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { nats } from "../nats.js";
+import { setInteractiveTerminalProbeForTests } from "../permissions/break-glass.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
@@ -1112,6 +1113,72 @@ describe("only the decision's owner side answers a thread decision", () => {
     const decision = await ask(await thread(), "link-owner");
     const answered = await answerDecision(decision.id, "ok");
     expect(answered.answeredBy).toBe("operator [answerer:operator]");
+  });
+
+  // N1 (review of 73e7c2b): the operator's terminal resolves ~/.ravi/credentials.json (an admin-bootstrap key bound
+  // to `bootstrap`), so it carries a context id and an agent id even though it is the operator's own hand. The same
+  // rule as break-glass, credentials and voice: only the INTERACTIVE terminal on the default credential counts.
+  describe("the operator's terminal on its default credential", () => {
+    // What the daemon issues for the operator's default credential: an admin-bootstrap key bound to `bootstrap`.
+    const bootstrapKey = {
+      contextId: "ctx_op",
+      kind: "admin-bootstrap",
+      agentId: "bootstrap",
+      capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "config:admin-bootstrap" }],
+    } as never;
+    const terminal = {
+      contextOrigin: "default-credential" as const,
+      contextId: "ctx_op",
+      context: bootstrapKey,
+      agentId: "bootstrap",
+    };
+
+    it("answers a thread decision as the operator", async () => {
+      const decision = await ask(await thread("t-op"), "term-op");
+      const restore = setInteractiveTerminalProbeForTests(() => true);
+      try {
+        const answered = await runWithContext(terminal, () => answerDecision(decision.id, "ok"));
+        expect(answered.answeredBy).toBe("agent:bootstrap [answerer:operator]");
+      } finally {
+        restore();
+      }
+    });
+
+    it("is refused when the same credential comes from a shell with no TTY, or through the gateway", async () => {
+      const decision = await ask(await thread("t-nop"), "term-nop");
+      let restore = setInteractiveTerminalProbeForTests(() => false);
+      try {
+        await expect(runWithContext(terminal, () => answerDecision(decision.id, "ok"))).rejects.toMatchObject({
+          code: "DECISION_ANSWERER_NOT_OWNER",
+        });
+      } finally {
+        restore();
+      }
+      restore = setInteractiveTerminalProbeForTests(() => true);
+      try {
+        await expect(
+          runWithContext(
+            { transport: "gateway", contextId: "ctx_op", context: bootstrapKey, agentId: "bootstrap" },
+            () => answerDecision(decision.id, "ok"),
+          ),
+        ).rejects.toMatchObject({ code: "DECISION_ANSWERER_NOT_OWNER" });
+      } finally {
+        restore();
+      }
+      expect(getDecision(decision.id)!.status).toBe("open");
+    });
+
+    it("an agent session with a TTY-looking shell is still no operator", async () => {
+      const decision = await ask(await thread("t-agent"), "term-agent");
+      const restore = setInteractiveTerminalProbeForTests(() => true);
+      try {
+        await expect(runWithContext(outsider(), () => answerDecision(decision.id, "ok"))).rejects.toMatchObject({
+          code: "DECISION_ANSWERER_NOT_OWNER",
+        });
+      } finally {
+        restore();
+      }
+    });
   });
 
   it("an outsider cannot replace another thread's answered decision either", async () => {
