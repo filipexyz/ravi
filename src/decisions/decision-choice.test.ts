@@ -447,6 +447,23 @@ describe("answering by option", () => {
     expect(getDecision(decision.id)?.status).toBe("open");
   });
 
+  it("an option names the revision it was read at; without it, or at an older one, nothing is recorded", async () => {
+    const origin = await thread();
+    const { decision } = await askWithChoice(origin, CHOICE);
+    await expect(
+      runWithContext(parent(), () => answerDecision(decision.id, "", undefined, undefined, { chosen: "hoje" })),
+    ).rejects.toMatchObject({ code: "DECISION_INVALID_ANSWER" });
+    await expect(
+      runWithContext(parent(), () =>
+        answerDecision(decision.id, "", undefined, undefined, {
+          chosen: "hoje",
+          chosenRevision: decision.revision + 1,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "DECISION_STALE_CARD" });
+    expect(getDecision(decision.id)?.status).toBe("open");
+  });
+
   it("a free-text answer still works on a question with options, and records no option", async () => {
     const origin = await thread();
     const { decision } = await askWithChoice(origin, CHOICE);
