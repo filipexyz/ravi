@@ -175,13 +175,25 @@
   included, taken out of a request error that quotes it), the processes
   checked again after the probe (a PM2 restart refused as
   `UPDATE_RUNTIME_CHANGED`, recorded through the supervisor's entry; a failed
-  read tried once more); an update that can roll back and `ravi update
-  --rollback` refused before any stop while a pre-PM2 service is present
-  ("refuses an update that can roll back, before any stop, while a pre-PM2
-  service is present", "refuses before any stop while a pre-PM2 service is
-  present"); and the supervisor's entry leaving the package directory before
-  it runs, only for a supervisor request, the CLI entry running the supervisor
-  only through it ("update supervisor working directory").
+  read tried once more); a pre-PM2 service found on disk, absent only when the
+  filesystem says so and present when its path cannot be inspected ("finds a
+  service file, says absent only when the filesystem says so, and fails closed
+  otherwise"); an update that can roll back and `ravi update --rollback`
+  refused before any stop while one is present, checked again right before the
+  first stop or removal, with the code `UPDATE_LEGACY_SERVICE` in the plan,
+  through the command and recorded as the supervisor's refusal ("refuses an
+  update that can roll back, before any stop, while a pre-PM2 service is
+  present", "checks the pre-PM2 service again right before the first stop",
+  "refuses before any stop while a pre-PM2 service is present", "refuses with
+  UPDATE_LEGACY_SERVICE as its code, in the plan and through the command",
+  "removes nothing while a pre-PM2 service is present at its first removal",
+  "records a pre-PM2 service as a refusal the command reports with its code");
+  the supervisor's entry leaving the package directory before it runs, only
+  for a supervisor request, the CLI entry running the supervisor only through
+  it ("update supervisor working directory"); and the state directory kept:
+  absolute from the CLI that starts the supervisor, a relative one anchored
+  where the supervisor started, and the same update lock held by two processes
+  for a relative state directory ("update supervisor state directory").
 - `bun test src/pm2.test.ts` MUST also prove the strict PM2 read: a failed read
   tried once more after its delay, a display read tried once and showing no
   processes, the reason in its error (PM2's last error line, no answer in

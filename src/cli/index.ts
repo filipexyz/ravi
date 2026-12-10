@@ -176,7 +176,7 @@ program
   .option("--execute", "Apply --rollback")
   .option(
     "--running-release <release>",
-    "The release the running daemon was started with, when it wrote no boot record (lets the update take a waypoint)",
+    "Accepted for older scripts and has no effect: the update no longer takes the waypoint by itself",
   )
   .option("--json", "Print a machine-readable result")
   .action(async (options: RaviUpdateOptions) => {

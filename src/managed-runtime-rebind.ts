@@ -6,7 +6,7 @@ import {
 import { spawn } from "node:child_process";
 import { which } from "bun";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isInsideDaemonProcessTree } from "./cli/daemon-process-tree.js";
 import { MANAGED_RUNTIME_READY_TIMEOUT_MS } from "./db/state-boundary.js";
 import {
@@ -507,6 +507,8 @@ export async function rebindManagedRuntimeProcesses(
       );
     } else if (unreceipted) runningReleaseUnknown = unreceipted;
   }
+  // Not reached since PR #1418: a state that needs the waypoint is refused above, before PM2 is read. The hop below
+  // stays until its redesign (backlog), unchanged from before.
   // The waypoint is taken by the update only with a rollback to the release that wrote this state, and never as a
   // downgrade of that release.
   const hop =
@@ -625,6 +627,12 @@ export async function rebindManagedRuntimeProcesses(
     );
   };
 
+  // Checked again right before the first stop: a pre-PM2 service that appeared since the first check (during the
+  // registry probe, say) refuses here, with nothing stopped yet.
+  if (rollbackPlan) {
+    const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
+    if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
+  }
   // Legacy owners do not hold the schema lock. They cannot coexist with a new
   // writer, even while PM2 reports both processes online.
   // On a pre-fence database the runner comes back through the ready daemon that adopted,
@@ -1082,6 +1090,9 @@ export function buildManagedRuntimeRebindSupervisorInvocation(
   });
   if (existsSync(join(target.cwd, ".git"))) env.RAVI_REPO = target.cwd;
   else delete env.RAVI_REPO;
+  // The supervisor starts in another directory than this CLI: a relative state directory goes absolute here, as this
+  // CLI resolves it, so both use the same state (its lock, log, snapshot and result).
+  if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = resolve(env.RAVI_STATE_DIR);
   env[MANAGED_RUNTIME_REBIND_ENV] = encodeManagedRuntimeRebindRequest(request);
   env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV] = String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS);
   return { command: process.execPath, args: [target.bundlePath], cwd: target.cwd, env };
@@ -1192,8 +1203,14 @@ export async function runUpdateSupervisorEntry(
   env: NodeJS.ProcessEnv = process.env,
   leave: () => void = leaveReplaceableWorkingDirectory,
   run: () => Promise<boolean> = () => maybeRunManagedRuntimeRebindFromEnv(),
+  startDirectory: string = process.cwd(),
 ): Promise<boolean> {
-  if (env[MANAGED_RUNTIME_REBIND_ENV]) leave();
+  if (env[MANAGED_RUNTIME_REBIND_ENV]) {
+    // A state directory a CLI passed as relative (an older one does) means the directory this supervisor started in:
+    // anchored before leaving it, so the lock, the log and the result stay the state that CLI chose.
+    if (env.RAVI_STATE_DIR) env.RAVI_STATE_DIR = resolve(startDirectory, env.RAVI_STATE_DIR);
+    leave();
+  }
   return run();
 }
 
@@ -1229,8 +1246,9 @@ export async function maybeRunManagedRuntimeRebindFromEnv(
         });
       } catch (error) {
         // Refused under the lock, before any stop: the reason reaches the CLI.
-        if ((error as { code?: unknown } | null)?.code === UPDATE_ROLLBACK_UNAVAILABLE)
-          throw recordSupervisorRefusal(UPDATE_ROLLBACK_UNAVAILABLE, (error as Error).message);
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code === UPDATE_ROLLBACK_UNAVAILABLE || code === UPDATE_LEGACY_SERVICE)
+          throw recordSupervisorRefusal(code, (error as Error).message);
         throw error;
       }
       if (!rolledBack) throw new Error("ravi update --rollback did not bring the previous release back");

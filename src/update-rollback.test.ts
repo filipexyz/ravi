@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
 import {
   acquireUpdateSupervisorLock,
@@ -41,8 +41,10 @@ import { hopThroughWaypoint, type WaypointHopDependencies, waypointPreparedState
 import {
   globalInstallMethodOf,
   previousReleaseCliEnv,
+  legacyServiceFiles,
   readUpdateSupervisorResult,
   resolveUnreceiptedRollbackPlan,
+  UpdateLegacyServiceError,
   resolveUpdateRollbackPlan,
   planOperatorRollback,
   rollBackUpdate,
@@ -384,6 +386,7 @@ function rollbackFixture(
   let restoredState = false;
   const deps: UpdateRollbackDependencies = {
     stateDir,
+    legacyServices: () => [],
     plan,
     manifest: input.untouched ? null : manifest,
     ...(input.untouched ? { stoppedPids: [300, 301] } : {}),
@@ -474,6 +477,107 @@ describe("update supervisor working directory", () => {
     const entry = readFileSync(join(import.meta.dir, "cli", "index.ts"), "utf8");
     expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) return;/);
     expect(entry).not.toContain("maybeRunManagedRuntimeRebindFromEnv");
+  });
+});
+
+describe("update supervisor state directory", () => {
+  it("anchors a relative state directory where the supervisor started, before it leaves that directory", async () => {
+    const env: NodeJS.ProcessEnv = { [MANAGED_RUNTIME_REBIND_ENV]: "request", RAVI_STATE_DIR: "state" };
+    const seen: string[] = [];
+    await runUpdateSupervisorEntry(
+      env,
+      () => seen.push(`leave with ${env.RAVI_STATE_DIR}`),
+      async () => true,
+      "/srv/ravi/package",
+    );
+    expect(seen).toEqual(["leave with /srv/ravi/package/state"]);
+    // And the CLI that starts it passes the state it resolved, absolute.
+    const install = globalInstall("3.2.0");
+    const invocation = buildManagedRuntimeRebindSupervisorInvocation(install.target, [], {
+      PATH: "/usr/bin",
+      RAVI_STATE_DIR: "relative/state",
+    });
+    expect(invocation.env.RAVI_STATE_DIR).toBe(join(process.cwd(), "relative", "state"));
+  });
+
+  it("holds the same update lock as another process for a relative state directory", async () => {
+    // Process A holds the lock of <package>/state; process B starts in <package> with RAVI_STATE_DIR=state, goes
+    // through the supervisor's entry (which leaves for another directory) and must find that lock taken.
+    const root = tempDir("ravi-relative-state-");
+    const packageDir = join(root, "package");
+    const home = join(root, "home");
+    mkdirSync(join(packageDir, "state"), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const rebind = JSON.stringify(new URL("./managed-runtime-rebind.ts", import.meta.url).href);
+    const holder = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { acquireUpdateSupervisorLock } = await import(${rebind}); acquireUpdateSupervisorLock(${JSON.stringify(
+          join(packageDir, "state"),
+        )}); console.log("held"); setTimeout(() => {}, 30000);`,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("the lock holder never took the lock")), 20_000);
+        holder.stdout!.on("data", (chunk) => {
+          if (!String(chunk).includes("held")) return;
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      const probe = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `const m = await import(${rebind});
+           let code = "none";
+           try {
+             await m.runUpdateSupervisorEntry(process.env, () => process.chdir(${JSON.stringify(home)}), async () => {
+               m.acquireUpdateSupervisorLock();
+               return true;
+             });
+           } catch (error) { code = String(error.code ?? error.message).split(":")[0]; }
+           console.log(code);`,
+        ],
+        {
+          cwd: packageDir,
+          env: { PATH: process.env.PATH, HOME: home, RAVI_STATE_DIR: "state", [MANAGED_RUNTIME_REBIND_ENV]: "request" },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(probe.stdout.trim().split("\n").at(-1), probe.stderr).toBe(UPDATE_IN_PROGRESS);
+    } finally {
+      holder.kill("SIGKILL");
+    }
+  });
+});
+
+describe("pre-PM2 service detection", () => {
+  it("finds a service file, says absent only when the filesystem says so, and fails closed otherwise", () => {
+    const home = tempDir("ravi-legacy-home-");
+    const agents = join(home, "Library", "LaunchAgents");
+    const plist = join(agents, "sh.ravi.daemon.plist");
+    const unit = join(home, "ravi.service");
+    expect(legacyServiceFiles(home, [plist, unit])).toEqual([]);
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(plist, "<plist/>");
+    expect(legacyServiceFiles(home, [plist, unit])).toEqual([plist]);
+    // The default paths are the launchd agent under the home directory and the systemd unit.
+    expect(legacyServiceFiles(home)).toContain(plist);
+    if (process.getuid?.() !== 0) {
+      chmodSync(agents, 0o000);
+      try {
+        const found = legacyServiceFiles(home, [plist]);
+        expect(found).toHaveLength(1);
+        expect(found[0]).toContain("não foi possível verificar");
+      } finally {
+        chmodSync(agents, 0o755);
+      }
+    }
   });
 });
 
@@ -688,6 +792,15 @@ describe("update rollback", () => {
     expect(outcome.commands).toEqual(["ravi daemon start", "ravi channels start", "ravi daemon status"]);
   });
 
+  it("removes nothing while a pre-PM2 service is present at its first removal", async () => {
+    const { deps, calls } = rollbackFixture();
+    const outcome = await rollBackUpdate({ ...deps, legacyServices: () => ["/etc/systemd/system/ravi.service"] });
+    expect(outcome).toMatchObject({ ok: false, step: "stop" });
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.message).toContain("UPDATE_LEGACY_SERVICE");
+    expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
+  });
+
   it("hands over the commands that finish a restore that stopped, then the previous release", async () => {
     const { deps } = rollbackFixture();
     const pending = { from: "/state/human-bridge/bridge.db", to: "/snap/candidate/6-bridge.db", done: false };
@@ -802,6 +915,8 @@ describe("update supervisor with a rollback plan", () => {
             channelsOnline: true,
           }),
           storePaths: () => [ravi],
+          // No pre-PM2 service on the test host, whatever the machine running the tests has.
+          legacyServices: () => [],
           planSnapshot: (plan) => planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1e12 }),
           rollBack: async (dependencies) => {
             rolledBack.push(dependencies.manifest);
@@ -915,6 +1030,19 @@ describe("update supervisor with a rollback plan", () => {
       expect(hopped, label).toBe(false);
       expect(fixture.events, label).toEqual([]);
     }
+  });
+
+  it("checks the pre-PM2 service again right before the first stop", async () => {
+    // Absent at the first check, present by the time the stop comes (it appeared during the registry probe).
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    let checks = 0;
+    await expect(
+      fixture.rebind({
+        legacyServices: () => (++checks > 1 ? ["/etc/systemd/system/ravi.service"] : []),
+      }),
+    ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
+    expect(checks).toBe(2);
+    expect(fixture.events).toEqual([]);
   });
 
   it("refuses an update that can roll back, before any stop, while a pre-PM2 service is present", async () => {
@@ -1330,6 +1458,33 @@ function operatorRollbackFixture(input: { running?: string; restored?: boolean; 
 }
 
 describe("ravi update --rollback", () => {
+  it("refuses with UPDATE_LEGACY_SERVICE as its code, in the plan and through the command", async () => {
+    const { stateDir, install, processes } = operatorRollbackFixture();
+    let planned: (Error & { code?: string }) | null = null;
+    try {
+      planOperatorRollback({ stateDir, processes, legacyServices: () => ["/etc/systemd/system/ravi.service"] });
+    } catch (error) {
+      planned = error as Error & { code?: string };
+    }
+    expect(planned?.code).toBe("UPDATE_LEGACY_SERVICE");
+    const failed = await runUpdate(
+      { rollback: true, json: true },
+      {
+        env: { PATH: "/usr/bin", RAVI_STATE_DIR: stateDir },
+        insideDaemonTree: () => false,
+        rollbackRuntime: {
+          getProcesses: () => processes,
+          ownPackageRoot: install.root,
+          legacyServices: () => ["/etc/systemd/system/ravi.service"],
+        },
+      },
+    ).then(
+      () => null,
+      (error: Error & { code?: string }) => error,
+    );
+    expect(failed?.code).toBe("UPDATE_LEGACY_SERVICE");
+  });
+
   it("refuses before any stop while a pre-PM2 service is present", () => {
     const { stateDir, processes } = operatorRollbackFixture();
     expect(() =>
@@ -2420,6 +2575,29 @@ describe("the registry probe before any stop", () => {
     expect(changedManagedProcesses(previous, [daemon(10, 2)])).toBe("ravi started again with the same pid 10");
     expect(changedManagedProcesses(previous, [daemon(10, 1), daemon(11, 1)])).toBe("ravi is listed 2 times, not once");
     expect(changedManagedProcesses(previous, [daemon(10, 1)])).toBeNull();
+  });
+
+  it("records a pre-PM2 service as a refusal the command reports with its code", async () => {
+    const stateDir = tempDir("ravi-legacy-state-");
+    const install = globalInstall("3.2.0");
+    process.env.RAVI_STATE_DIR = stateDir;
+    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
+    const invocation = buildManagedRuntimeRebindSupervisorInvocation(install.target, [], { PATH: "/usr/bin" });
+    const since = Date.now() - 1_000;
+    process.env[env] = invocation.env[env];
+    try {
+      await expect(
+        maybeRunManagedRuntimeRebindFromEnv(
+          () => false,
+          async () => {
+            throw new UpdateLegacyServiceError(["/etc/systemd/system/ravi.service"]);
+          },
+        ),
+      ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
+    } finally {
+      delete process.env[env];
+    }
+    expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_LEGACY_SERVICE");
   });
 
   it("records a missing release as a refusal the command reports with its code", async () => {

@@ -111,9 +111,9 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   names which credential went along: give the registry's host one the check
   reads (`_authToken`, `_auth` or `username` with `_password` in `~/.npmrc`,
   the token or user and password of bun's install registry, or
-  `user:password@` in the address). When the
-  release came from `--running-release`, check that value; otherwise run the
-  update again once the registry has it.
+  `user:password@` in the address). Then run the update again once the
+  registry has it. (`--running-release` no longer has any effect: the update
+  does not take the waypoint by itself.)
 - `UPDATE_RUNTIME_CHANGED`: PM2 started Ravi again while the update checked
   the registry, so the update stopped nothing and took no snapshot (a process
   started now runs the installed package). Run `ravi daemon status`, then the
@@ -140,10 +140,15 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   last two, run `ravi update --rollback` from a terminal with the `ravi` of the
   daemon's install. It says Ravi is not running
   under PM2 only when no supervisor holds the update lock: then an earlier
-  rollback was cut after its stop. Run the commands it gives, one per line and
-  in order, with nothing started meanwhile. The preview prints them and writes
-  nothing; a run with `--execute` (which stops nothing in that case) also keeps
-  them in `finish-by-hand.txt` in the snapshot's directory.
+  rollback was cut after its stop, and the state may be half restored. Do not
+  run the commands it prints (nor those in `finish-by-hand.txt`): a snapshot
+  copy may have changed since they were written, and moving it into the live
+  state would put a damaged store in service. Keep the state directory as it
+  is (copy it aside), start nothing, and escalate to the operator: an assisted
+  recovery is a separate piece of work (backlog).
+- `UPDATE_LEGACY_SERVICE`: a pre-PM2 service is present, or one of its paths
+  could not be checked. Nothing was stopped. Remove that service yourself (or
+  confirm it is unused and delete the file), then run the command again.
 
 ## Rollback
 
@@ -156,21 +161,13 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   had in that window (a message sent, a cron run) are not undone and may
   happen again under the previous release. Report the failure with
   `<state>/updates/supervisor.log` before trying that target again.
-- `UPDATE_ROLLBACK_FAILED`: run the commands in the message, in order. The step
-  says what the rollback left:
-  - `stop`: nothing was restored. The commands stop both processes, move every
-    live file of each store aside (WAL and shared memory too), put the
-    snapshot files back, then install and start the previous release. Do not
-    start the previous release on the current state.
-  - `restore`: do not start any release before the restore is finished.
-    `restore.json` in the snapshot directory lists every move and whether it
-    was done; the commands (`mv -n`, which never replaces a file) finish it,
-    then install and start the previous release. When the message says
-    nothing was moved, the state is still the target's.
-  - `reinstall`, `start`, `verify`: the state is restored. Install and start
-    the previous release; `start` and `verify` also name its log.
-  - `unknown`: the rollback itself failed. `restore.json` says whether the
-    state was restored; read it before running anything.
+- `UPDATE_ROLLBACK_FAILED`: do not run the restore or start commands the
+  message prints. A snapshot copy may have changed since the rollback checked
+  it, and moving it into the live state would put a damaged store in service.
+  Keep the state directory as it is (copy it aside), start nothing, and
+  escalate to the operator with the step it names, `restore.json` (in the
+  snapshot directory, when it exists) and `<state>/updates/supervisor.log`. An
+  assisted recovery is a separate piece of work (backlog).
 - A CLI older than this change may report "did not converge" while the
   supervisor is still rolling back. Wait for `supervisor-result.json` before
   acting.

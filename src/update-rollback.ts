@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -236,10 +237,27 @@ export const UPDATE_LEGACY_SERVICE = "UPDATE_LEGACY_SERVICE";
  * deletes them when it finds them, and a rollback starts the previous release through its own `ravi daemon start`: an
  * update that can roll back, and `ravi update --rollback`, refuse first while one is there.
  */
-export function legacyServiceFiles(home: string = homedir()): string[] {
-  return [join(home, "Library", "LaunchAgents", "sh.ravi.daemon.plist"), "/etc/systemd/system/ravi.service"].filter(
-    (path) => existsSync(path),
-  );
+export function legacyServiceFiles(
+  home: string = homedir(),
+  paths: readonly string[] = [
+    join(home, "Library", "LaunchAgents", "sh.ravi.daemon.plist"),
+    "/etc/systemd/system/ravi.service",
+  ],
+): string[] {
+  // Absent only when the filesystem says so (ENOENT, ENOTDIR): a path that cannot be inspected counts as present, so
+  // the caller refuses (fail closed) instead of taking an unreadable directory for no service.
+  const found: string[] = [];
+  for (const path of paths) {
+    try {
+      statSync(path);
+      found.push(path);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      found.push(`${path} (não foi possível verificar: ${code ?? describe(cause)})`);
+    }
+  }
+  return found;
 }
 
 /** The refusal while a pre-PM2 service is present: in Portuguese, with what to do. */
@@ -670,7 +688,7 @@ export function planOperatorRollback(input: {
   legacyServices?: () => string[];
 }): OperatorRollbackPlan {
   const legacy = (input.legacyServices ?? legacyServiceFiles)();
-  if (legacy.length > 0) throw new UpdateRollbackUnavailableError(legacyServiceRefusal(legacy));
+  if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
   const manifest = latestUpdateSnapshot(input.stateDir);
   if (!manifest)
     throw new UpdateRollbackUnavailableError(
@@ -974,6 +992,8 @@ export type UpdateRollbackOutcome =
 
 export type UpdateRollbackDependencies = {
   stateDir: string;
+  /** The pre-PM2 service files present (`legacyServiceFiles`; tests). */
+  legacyServices?: () => string[];
   plan: UpdateRollbackPlan;
   /**
    * The snapshot to put back. Null when the update stopped both processes but took no snapshot: the state is the
@@ -1192,6 +1212,11 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
 
     // 1. Stop the target. Only a process that is gone cannot write after the restore.
     step = "stop";
+    // The previous release's `ravi daemon start` stops and deletes a pre-PM2 service: checked again right before the
+    // first removal, which does not happen while one is there (or cannot be checked).
+    const legacy = (deps.legacyServices ?? legacyServiceFiles)();
+    if (legacy.length > 0)
+      return failed("stop", `${legacyServiceRefusal(legacy)} Nothing was removed.`, ["ravi daemon status"]);
     log(
       manifest
         ? `stopping Ravi ${manifest.targetRelease} to restore the state Ravi ${plan.previousRelease} wrote`

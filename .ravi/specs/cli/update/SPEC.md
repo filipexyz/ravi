@@ -146,18 +146,32 @@ CLI that run installed.
 - A release that can roll back starts the previous release, on a rollback,
   through that release's own `ravi daemon start`, which stops and deletes a
   pre-PM2 service (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,
-  `/etc/systemd/system/ravi.service`). While one is present, an update that can
-  roll back MUST refuse before any stop, and `ravi update --rollback` too, with
-  `UPDATE_LEGACY_SERVICE` and a message in Portuguese saying to remove that
-  service first. (`update-rollback.test.ts`: "refuses an update that can roll
-  back, before any stop, while a pre-PM2 service is present"; "refuses before
-  any stop while a pre-PM2 service is present".)
+  `/etc/systemd/system/ravi.service`). A path counts as absent only when the
+  filesystem says so (ENOENT, ENOTDIR); one that cannot be inspected counts as
+  present (fail closed). While one is present, an update that can roll back
+  MUST refuse before any stop, checked when the plan is made and again right
+  before the first stop, and `ravi update --rollback` MUST refuse when it plans
+  and again right before its first removal; both with the error code
+  `UPDATE_LEGACY_SERVICE` (recorded as the supervisor's refusal) and a message
+  in Portuguese saying to remove that service first. (`update-rollback.test.ts`:
+  "finds a service file, says absent only when the filesystem says so, and
+  fails closed otherwise"; "refuses an update that can roll back, before any
+  stop, while a pre-PM2 service is present"; "checks the pre-PM2 service again
+  right before the first stop"; "refuses with UPDATE_LEGACY_SERVICE as its
+  code, in the plan and through the command"; "removes nothing while a pre-PM2
+  service is present at its first removal"; "records a pre-PM2 service as a
+  refusal the command reports with its code".)
 - The supervisor starts in the package directory of the release the CLI
   installed, which a global install replaces (on Linux it is then deleted, and
   every command spawned from it fails). Its entry (`runUpdateSupervisorEntry`)
   MUST leave it for the home directory, or `/` without one, before the
   supervisor reads PM2, only for a supervisor request; every PM2 read runs from
-  that directory too. A strict PM2 read waits up to 30 s with a 64 MiB output
+  that directory too. The state directory stays the one the starting CLI
+  chose: that CLI passes it absolute, and the entry anchors a relative one (an
+  older CLI passes it so) to the directory the supervisor started in, before
+  leaving it, so the update lock, log, snapshot and result are the same
+  state's. ("update supervisor state directory": the anchoring, and the same
+  update lock held by two processes for a relative state directory.) A strict PM2 read waits up to 30 s with a 64 MiB output
   limit, MUST be tried once more after 1 s, and MUST fail closed naming the
   reason (no answer in time, more than the output limit, or PM2's exit status
   with its last error line); a display read tries once, 10 s, and shows no
