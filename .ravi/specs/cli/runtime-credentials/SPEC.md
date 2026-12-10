@@ -121,7 +121,8 @@ provider.
   `codex app-server` with the Codex login profile). A grant for `status`, or
   `read:runtime.credentials:*`, MUST NOT reach it. The operator holds it; no
   agent or contact receives it by default and this command adds no grant. The
-  legacy group grant `execute:group:runtime.credentials` also reaches it, as
+  legacy group grant `execute:group:runtime_credentials` (the gateway joins the
+  group segments with `_`; a grant spelled with a dot does not match) also reaches it, as
   it already reaches every mutation of the group (`add`, `import`,
   `refresh`): whoever holds it gains no new power.
 - Effects: it MUST NOT start a turn, spend model quota or write the pool.
@@ -131,13 +132,29 @@ provider.
 - Every credential in the answer carries `error` or a read. A failed read, an
   answer whose shape the reader does not know (`unknown_shape`), or a
   credential that was not read MUST NOT come back as zero usage or as allowed.
-  A window whose utilization is missing makes `usageAllowed` null, unless
-  another window is exhausted (`false`). Only `five_hour`, `seven_day` and
-  `seven_day_*` count as Claude windows; other keys are ignored.
+  A refused Codex account read (`account/read` JSON-RPC error) is a
+  `provider_error` with its code even when the rate limits came back.
+- Shape: a usage field this reader knows, present in a shape it does not know,
+  makes the whole credential `unknown_shape` (no windows, no credits,
+  `usageAllowed` null). That covers a used percentage that is not a finite
+  number from 0 to 100 (0 and 100 are readings), a window length or reset time
+  that is not a positive number (Codex) or an ISO date (Claude), a window or
+  bucket that is not an object, Codex credits without both `hasCredits` and
+  `unlimited` booleans (an empty `credits` object is not "no credits"), and a
+  usage permission, limit-reached type or spend-control flag of the wrong type.
+  Absent or null optional fields stay null. An answer with no window and no
+  credit balance is `unknown_shape`. Only `five_hour`, `seven_day` and
+  `seven_day_*` count as Claude windows, looked up as own names (an inherited
+  name such as `toString` is not a window); other keys are ignored. A Claude
+  window with null utilization and null reset is one the account has not
+  started and is skipped.
+- An empty id (`""` or blank) is `INVALID_ARGUMENT`; it never reads the whole
+  pool. Omitting the id reads every credential.
 - `usageAllowed` source: for Codex it is the backend's own
   `ordinaryUsageAllowed` (null when it does not say; never inferred). Claude's
   endpoint has no such field, so for Claude it is DERIVED from the windows:
-  `false` when one is at 100 %, null when one is unreadable, `true` otherwise.
+  `false` when one is at 100 %, `true` otherwise (every window was read, or the
+  answer is `unknown_shape`).
   A derived `true` does not rule out another block (e.g. an inference 429).
 - `retryAfterMs` is null when the provider sends no usable `Retry-After`
   (missing, empty or an HTTP date); it never reads as "retry now".

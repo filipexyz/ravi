@@ -172,6 +172,104 @@ describe("codex live status", () => {
     expect(status.usageAllowed).toBeNull();
   });
 
+  const readCodexSnapshot = (snapshot: Record<string, unknown>) => {
+    clearRuntimeCredentialLiveStatusCache();
+    return readRuntimeCredentialLiveStatus(codexProfileCredential, {
+      now: () => NOW,
+      readCodexAccount: async () => snapshot,
+    });
+  };
+  const validWindow = { usedPercent: 42, windowDurationMins: 300, resetsAt: 1_800_000_100 };
+  const withRate = (rate: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
+    rateLimits: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex", ...rate }, ...extra },
+  });
+
+  it("reports a refused account read as a provider error even when the rate limits came back", async () => {
+    const status = await readCodexSnapshot({
+      account: undefined,
+      accountError: { code: -32101, message: "account backend unavailable" },
+      rateLimits: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex", primary: validWindow } },
+    });
+    expect(status.error?.code).toBe("provider_error");
+    expect(status.error?.message).toContain("code -32101");
+    expect(status.error?.retryable).toBe(true);
+    expect(status.windows).toEqual([]);
+    expect(status.usageAllowed).toBeNull();
+    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+  });
+
+  for (const [label, snapshot] of [
+    ["an empty credits object and no window", withRate({ credits: {} })],
+    ["credits without the unlimited flag", withRate({ credits: { hasCredits: true, balance: "5" } })],
+    ["credits flags that are strings", withRate({ credits: { hasCredits: "true", unlimited: "false" } })],
+    ["credits that are not an object", withRate({ primary: validWindow, credits: "lots" })],
+    ["a credit balance that is a number", withRate({ credits: { hasCredits: true, unlimited: false, balance: 5 } })],
+    [
+      "a renamed usage field and a backend that says allowed",
+      withRate({ primary: { used: 10, windowDurationMins: 300 } }),
+    ],
+    ["a used percentage that is a string", withRate({ primary: { ...validWindow, usedPercent: "42" } })],
+    ["a negative used percentage", withRate({ primary: { ...validWindow, usedPercent: -5 } })],
+    ["a used percentage above 100", withRate({ primary: { ...validWindow, usedPercent: 140 } })],
+    ["a NaN used percentage", withRate({ primary: { ...validWindow, usedPercent: Number.NaN } })],
+    ["an infinite used percentage", withRate({ primary: { ...validWindow, usedPercent: Number.POSITIVE_INFINITY } })],
+    ["a window length of zero", withRate({ primary: { ...validWindow, windowDurationMins: 0 } })],
+    ["a window length that is a string", withRate({ primary: { ...validWindow, windowDurationMins: "300" } })],
+    ["a reset time that is negative", withRate({ primary: { ...validWindow, resetsAt: -1 } })],
+    ["a reset time that is an ISO string", withRate({ primary: { ...validWindow, resetsAt: "2027-01-01T00:00:00Z" } })],
+    ["a primary window that is a number", withRate({ primary: 42 })],
+    [
+      "a primary window that is a string next to a valid secondary",
+      withRate({ primary: "42%", secondary: validWindow }),
+    ],
+    ["a valid primary and a broken secondary", withRate({ primary: validWindow, secondary: { usedPercent: "x" } })],
+    ["a usage permission that is a string", withRate({ primary: validWindow }, { ordinaryUsageAllowed: "yes" })],
+    ["a limit-reached type that is not a string", withRate({ primary: validWindow, rateLimitReachedType: 1 })],
+    ["a spend-control flag that is not a boolean", withRate({ primary: validWindow, spendControlReached: "yes" })],
+    ["buckets that are not an object", withRate({ primary: validWindow }, { rateLimitsByLimitId: "codex" })],
+    ["a bucket that is not an object", withRate({ primary: validWindow }, { rateLimitsByLimitId: { other: 7 } })],
+    [
+      "a bucket with a broken window",
+      withRate({ primary: validWindow }, { rateLimitsByLimitId: { other: { primary: { usedPercent: 101 } } } }),
+    ],
+    ["an empty rate-limit snapshot", withRate({})],
+    ["a rate-limit snapshot that is an array", { rateLimits: { rateLimits: [validWindow] } }],
+  ] as const) {
+    it(`reports usage with ${label} as an unknown shape, never as a read`, async () => {
+      const status = await readCodexSnapshot(snapshot as Record<string, unknown>);
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.error?.retryable).toBe(false);
+      expect(status.windows).toEqual([]);
+      expect(status.usageAllowed).toBeNull();
+      expect(status.credits).toBeNull();
+      expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+    });
+  }
+
+  it("reads an account without a usage limit from its credit flags", async () => {
+    const status = await readCodexSnapshot(withRate({ credits: { hasCredits: true, unlimited: true, balance: null } }));
+    expect(status.error).toBeNull();
+    expect(status.windows).toEqual([]);
+    expect(status.credits).toEqual({ hasCredits: true, unlimited: true, balance: null });
+    expect(status.usageAllowed).toBe(true);
+    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+  });
+
+  it("keeps 0 and 100 as real readings and a missing window length or reset as unknown", async () => {
+    const status = await readCodexSnapshot(
+      withRate({
+        primary: { usedPercent: 0 },
+        secondary: { usedPercent: 100, windowDurationMins: null, resetsAt: null },
+      }),
+    );
+    expect(status.error).toBeNull();
+    expect(status.windows).toEqual([
+      { name: "codex", usedPercent: 0, windowMinutes: null, resetAt: null },
+      { name: "codex:secondary", usedPercent: 100, windowMinutes: null, resetAt: null },
+    ]);
+  });
+
   it("leaves usage permission unknown when the backend does not say, and reads every bucket", async () => {
     const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
       now: () => NOW,
@@ -394,19 +492,82 @@ describe("claude live status", () => {
     });
   }
 
-  it("treats a window without utilization as unknown, not as free", async () => {
-    const read = (body: unknown) =>
-      readRuntimeCredentialLiveStatus(claudeEnvCredential, {
-        now: () => NOW,
-        env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
-        fetchClaudeUsage: async () => ({ status: 200, retryAfterSeconds: null, body }),
-      });
-    const unknown = await read({ five_hour: { utilization: 20, resets_at: null }, seven_day: { resets_at: null } });
-    expect(unknown.error).toBeNull();
-    expect(unknown.usageAllowed).toBeNull();
+  const readClaudeBody = (body: unknown) => {
     clearRuntimeCredentialLiveStatusCache();
-    const blocked = await read({ five_hour: { utilization: 100, resets_at: null }, seven_day: { resets_at: null } });
-    expect(blocked.usageAllowed).toBe(false);
+    return readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({ status: 200, retryAfterSeconds: null, body }),
+    });
+  };
+
+  for (const [label, body] of [
+    [
+      "a known window without utilization next to a valid one",
+      { five_hour: { utilization: 20, resets_at: null }, seven_day: { resets_at: null } },
+    ],
+    [
+      "an exhausted window next to one without utilization",
+      { five_hour: { utilization: 100, resets_at: null }, seven_day: { resets_at: null } },
+    ],
+    ["a negative utilization", { five_hour: { utilization: -1, resets_at: null } }],
+    ["a utilization above 100", { five_hour: { utilization: 100.5, resets_at: null } }],
+    ["a NaN utilization", { five_hour: { utilization: Number.NaN, resets_at: null } }],
+    ["an infinite utilization", { five_hour: { utilization: Number.POSITIVE_INFINITY, resets_at: null } }],
+    ["a boolean utilization", { five_hour: { utilization: true, resets_at: null } }],
+    ["a reset that is a number", { five_hour: { utilization: 10, resets_at: 1_800_000_000 } }],
+    ["a reset that is not a date", { five_hour: { utilization: 10, resets_at: "tomorrow" } }],
+    ["a known window that is not an object", { five_hour: "42%" }],
+    [
+      "a seven_day_* window in an unknown shape",
+      { five_hour: { utilization: 10, resets_at: null }, seven_day_opus: [] },
+    ],
+    ["only an inherited name (toString)", { toString: { utilization: 10, resets_at: null } }],
+    ["only windows the account has not started", { five_hour: { utilization: null, resets_at: null } }],
+    ["an array body", [{ utilization: 10 }]],
+    ["a null body", null],
+  ] as const) {
+    it(`reports a 200 with ${label} as an unknown shape, never as allowed`, async () => {
+      const status = await readClaudeBody(body);
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.error?.retryable).toBe(false);
+      expect(status.windows).toEqual([]);
+      expect(status.usageAllowed).toBeNull();
+      expect(status.limitReached).toBeNull();
+      expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+    });
+  }
+
+  it("reads only the known window when an inherited name comes along", async () => {
+    const status = await readClaudeBody({
+      toString: { utilization: 99, resets_at: null },
+      constructor: { utilization: 99, resets_at: null },
+      five_hour: { utilization: 12, resets_at: "2027-01-15T10:00:00Z" },
+    });
+    expect(status.error).toBeNull();
+    expect(status.windows).toEqual([
+      { name: "five_hour", usedPercent: 12, windowMinutes: 300, resetAt: Date.parse("2027-01-15T10:00:00Z") },
+    ]);
+    expect(status.usageAllowed).toBe(true);
+    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
+  });
+
+  it("skips a window the account has not started and keeps the bounds 0 and 100 as real readings", async () => {
+    const fresh = await readClaudeBody({
+      five_hour: { utilization: 0, resets_at: null },
+      seven_day: { utilization: null, resets_at: null },
+      seven_day_opus: null,
+    });
+    expect(fresh.error).toBeNull();
+    expect(fresh.windows.map((window) => [window.name, window.usedPercent])).toEqual([["five_hour", 0]]);
+    expect(fresh.usageAllowed).toBe(true);
+    const exhausted = await readClaudeBody({
+      five_hour: { utilization: 3, resets_at: null },
+      seven_day_sonnet: { utilization: 100, resets_at: "2027-01-20T13:00:00Z" },
+    });
+    expect(exhausted.error).toBeNull();
+    expect(exhausted.usageAllowed).toBe(false);
+    expect(exhausted.limitReached).toBe("rate_limit_reached");
   });
 
   it("reads the token from the binding the Claude runtime uses", async () => {

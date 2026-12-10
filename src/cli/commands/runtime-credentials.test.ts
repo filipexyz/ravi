@@ -197,7 +197,8 @@ describe("RuntimeCredentialsCommands", () => {
     const deadline = liveReadCalls[0].deadlineAt ?? Number.NaN;
     expect(deadline).toBeGreaterThanOrEqual(before + 90_000);
     expect(deadline).toBeLessThanOrEqual(Date.now() + 90_000);
-  });
+    // Creating 501 rows takes several seconds on a loaded machine; the bound under test is the count, not the setup time.
+  }, 30_000);
   it("does not let a status-only grant reach the provider through usage", async () => {
     const { getCommandAccessMetadata } = await import("../decorators.js");
     const { enforceCliCommandAuthorization } = await import("../command-access.js");
@@ -223,7 +224,7 @@ describe("RuntimeCredentialsCommands", () => {
         },
         () =>
           enforceCliCommandAuthorization({
-            group: "runtime.credentials",
+            group: "runtime_credentials",
             command,
             access: access.get(command),
             source: "gateway",
@@ -240,7 +241,7 @@ describe("RuntimeCredentialsCommands", () => {
     expect(authorize(usageGrant, "usage").allowed).toBe(true);
     // The legacy group grant already allows every mutation of this group (add, import, refresh),
     // so it reaches usage too: no one gains power that they did not already hold.
-    const legacyGroup = [{ permission: "execute", objectType: "group", objectId: "runtime.credentials" }];
+    const legacyGroup = [{ permission: "execute", objectType: "group", objectId: "runtime_credentials" }];
     expect(authorize(legacyGroup, "refresh").allowed).toBe(true);
     expect(authorize(legacyGroup, "usage").allowed).toBe(true);
   });
@@ -535,6 +536,27 @@ describe("runtime credentials agent-first contract", () => {
     const serialized = JSON.stringify(envelope) + captured.output;
     expect(serialized).not.toContain("RAVI_TEST_OPENAI_KEY");
     expect(serialized).not.toContain("OPENAI_API_KEY");
+  });
+
+  it("refuses an empty usage id instead of reading the whole pool", async () => {
+    const commands = new RuntimeCredentialsCommands();
+    addCredential(commands);
+    for (const id of ["", "   "]) {
+      liveReadCalls.length = 0;
+      let thrown: unknown;
+      await captureConsoleAsync(async () => {
+        try {
+          await commands.usage(id, true);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(ContractError);
+      const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
+      expect(envelope.op).toBe("runtime credentials usage");
+      expect(envelope.error.code).toBe("INVALID_ARGUMENT");
+      expect(liveReadCalls).toHaveLength(0);
+    }
   });
 
   it("maps store not-found errors on disable to CREDENTIAL_NOT_FOUND (exit 1)", () => {

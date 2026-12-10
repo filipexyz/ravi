@@ -1,7 +1,7 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
-import { ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import { CONTRACT_EXIT_USAGE, ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination } from "../pagination.js";
 import {
@@ -476,7 +476,16 @@ export class RuntimeCredentialsCommands {
   ) {
     let credentials: RuntimeCredentialRecord[];
     let total: number;
-    if (id) {
+    if (id !== undefined) {
+      // An empty id is a malformed single read, never a request for the whole pool.
+      if (id.trim() === "") {
+        const message = "The credential id is empty; pass a credential id, or omit it to read every credential.";
+        contractFail("runtime credentials usage", "INVALID_ARGUMENT", message, {
+          asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          diagnostic: errorDiagnostic(message, { operation: "runtime credentials usage" }),
+        });
+      }
       const credential = getRuntimeCredential(id);
       if (!credential) failRuntimeCredentialNotFound("runtime credentials usage", id, asJson);
       credentials = [credential];

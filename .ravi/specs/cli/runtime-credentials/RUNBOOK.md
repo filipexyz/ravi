@@ -25,8 +25,9 @@
    - `provider_rate_limited`: the provider limits usage queries; wait
      `retryAfterMs`. Repeating the command inside that time returns the cached
      error without a call.
-   - `unknown_shape`: the provider changed its answer; fix the reader, do not
-     read it as "nothing used".
+   - `unknown_shape`: the provider changed its answer (a field missing, of
+     another type or out of range: the message names it); fix the reader, do
+     not read it as "nothing used".
    - `timeout` / `provider_error`: retry later; a Codex child left running
      after a timeout is a bug (look for `codex app-server` without a parent).
    Otherwise `windows[].resetAt` is the reset time. `usageAllowed` is the

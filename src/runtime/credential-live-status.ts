@@ -106,8 +106,62 @@ const CACHE_TTL_MS = 60_000;
 const MAX_RATE_LIMIT_CACHE_MS = 60 * 60_000;
 const KILL_GRACE_MS = 2_000;
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-/** Claude usage windows this reader knows. Any other key in the answer is ignored, never counted. */
-const CLAUDE_WINDOW_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
+/**
+ * Claude usage windows this reader knows, plus the `seven_day_*` family. Any
+ * other key in the answer is ignored, never counted. A Map, not an object
+ * literal: an inherited name such as `toString` must not look like a window.
+ */
+const CLAUDE_WINDOW_MINUTES = new Map<string, number>([
+  ["five_hour", 300],
+  ["seven_day", 10_080],
+]);
+
+function claudeWindowMinutes(name: string): number | null {
+  return CLAUDE_WINDOW_MINUTES.get(name) ?? (name.startsWith("seven_day_") ? 10_080 : null);
+}
+
+/**
+ * Marks an answer that carries usage fields in a shape this reader does not
+ * know. One such field makes the whole read `unknown_shape`: a half-read answer
+ * would let the operator trust a percentage or a permission that was guessed.
+ */
+interface ShapeCheck {
+  invalid: string | null;
+}
+
+function rejectShape(check: ShapeCheck, reason: string): null {
+  check.invalid ??= reason;
+  return null;
+}
+
+/** A used percentage the provider sent: a finite number from 0 to 100. Anything else is an unknown shape. */
+function readPercent(value: unknown, field: string, check: ShapeCheck): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) {
+    return rejectShape(check, `${field} is not a percentage from 0 to 100`);
+  }
+  return value;
+}
+
+/** An optional positive number (minutes, epoch seconds). Absent or null is null; any other value is an unknown shape. */
+function readOptionalPositive(value: unknown, field: string, check: ShapeCheck): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return rejectShape(check, `${field} is not a positive number`);
+  }
+  return value;
+}
+
+function readOptionalBoolean(value: unknown, field: string, check: ShapeCheck): boolean | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") return rejectShape(check, `${field} is not a boolean`);
+  return value;
+}
+
+function readOptionalString(value: unknown, field: string, check: ShapeCheck): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") return rejectShape(check, `${field} is not a string`);
+  return value;
+}
 /**
  * Error states decided before any provider call (no reader, wrong secret shape,
  * unset variable): cheap to recompute and never cached, so fixing the cause
@@ -268,19 +322,21 @@ export function mapCodexSnapshot(
       ),
     );
   }
+  if (snapshot.accountError) {
+    // A refused account read is a failed read even when the rate limits came back:
+    // the answer would otherwise drop the code and show no account as if none existed.
+    const rpc = snapshot.accountError;
+    return errorStatus(
+      credential,
+      checkedAt,
+      "provider_error",
+      `the Codex app-server refused the account read${rpc.code !== null ? ` (code ${rpc.code})` : ""}: ${redact(rpc.message)}`,
+      true,
+    );
+  }
   const limits = asRecord(snapshot.rateLimits);
   const rate = asRecord(limits?.rateLimits);
   if (!rate) {
-    if (snapshot.accountError && !account) {
-      const rpc = snapshot.accountError;
-      return errorStatus(
-        credential,
-        checkedAt,
-        "provider_error",
-        `the Codex app-server refused the account read${rpc.code !== null ? ` (code ${rpc.code})` : ""}: ${redact(rpc.message)}`,
-        true,
-      );
-    }
     return withAccount(
       errorStatus(
         credential,
@@ -292,17 +348,42 @@ export function mapCodexSnapshot(
     );
   }
 
+  const check: ShapeCheck = { invalid: null };
   const windows: RuntimeCredentialLiveWindow[] = [];
-  const mainLimitId = asString(rate.limitId) ?? "codex";
-  pushCodexWindows(windows, mainLimitId, rate);
-  const byLimitId = asRecord(limits?.rateLimitsByLimitId);
-  for (const [limitId, raw] of Object.entries(byLimitId ?? {})) {
-    const bucket = asRecord(raw);
-    const name = asString(bucket?.limitId) ?? limitId;
-    if (!bucket || name === mainLimitId) continue;
-    pushCodexWindows(windows, name, bucket);
+  const mainLimitId = readOptionalString(rate.limitId, "rateLimits.limitId", check) ?? "codex";
+  pushCodexWindows(windows, mainLimitId, rate, check);
+  const rawByLimitId = limits?.rateLimitsByLimitId;
+  const byLimitId = asRecord(rawByLimitId);
+  if (rawByLimitId !== undefined && rawByLimitId !== null && !byLimitId) {
+    rejectShape(check, "rateLimitsByLimitId is not an object");
   }
-  const credits = asRecord(rate.credits);
+  for (const [limitId, raw] of Object.entries(byLimitId ?? {})) {
+    if (raw === null || raw === undefined) continue;
+    const bucket = asRecord(raw);
+    if (!bucket) {
+      rejectShape(check, `rateLimitsByLimitId.${limitId} is not an object`);
+      continue;
+    }
+    const name = readOptionalString(bucket.limitId, `rateLimitsByLimitId.${limitId}.limitId`, check) ?? limitId;
+    if (name === mainLimitId) continue;
+    pushCodexWindows(windows, name, bucket, check);
+  }
+  const credits = readCodexCredits(rate.credits, check);
+  const usageAllowed = readOptionalBoolean(limits?.ordinaryUsageAllowed, "ordinaryUsageAllowed", check);
+  const reachedType = readOptionalString(rate.rateLimitReachedType, "rateLimitReachedType", check);
+  const spendControl = readOptionalBoolean(rate.spendControlReached, "spendControlReached", check);
+  const plan = readOptionalString(rate.planType, "rateLimits.planType", check);
+  if (check.invalid) {
+    return withAccount(
+      errorStatus(
+        credential,
+        checkedAt,
+        "unknown_shape",
+        `the Codex app-server answered usage in a shape this reader does not know (${check.invalid})`,
+        false,
+      ),
+    );
+  }
   if (windows.length === 0 && !credits) {
     return withAccount(
       errorStatus(
@@ -314,43 +395,57 @@ export function mapCodexSnapshot(
       ),
     );
   }
-  const limitReached =
-    asString(rate.rateLimitReachedType) ?? (rate.spendControlReached === true ? "spend_control_reached" : null);
+  const limitReached = reachedType ?? (spendControl === true ? "spend_control_reached" : null);
   return {
     ...baseStatus(credential, checkedAt),
     account: maskedAccount,
-    plan: asString(rate.planType) ?? asString(account?.planType),
+    plan: plan ?? asString(account?.planType),
     windows,
     // The backend's own permission. Null means it did not say; it is never inferred from percentages.
-    usageAllowed: typeof limits?.ordinaryUsageAllowed === "boolean" ? limits.ordinaryUsageAllowed : null,
+    usageAllowed,
     limitReached,
-    credits: credits
-      ? {
-          hasCredits: credits.hasCredits === true,
-          unlimited: credits.unlimited === true,
-          balance: asString(credits.balance),
-        }
-      : null,
+    credits,
   };
+}
+
+/**
+ * The credit balance, only when both flags are booleans. An empty or renamed
+ * object is an unknown shape: `hasCredits: false` must come from the provider,
+ * never from a missing field.
+ */
+function readCodexCredits(raw: unknown, check: ShapeCheck): RuntimeCredentialLiveStatus["credits"] {
+  if (raw === undefined || raw === null) return null;
+  const credits = asRecord(raw);
+  if (!credits) return rejectShape(check, "credits is not an object");
+  if (typeof credits.hasCredits !== "boolean" || typeof credits.unlimited !== "boolean") {
+    return rejectShape(check, "credits has no hasCredits/unlimited booleans");
+  }
+  const balance = readOptionalString(credits.balance, "credits.balance", check);
+  return { hasCredits: credits.hasCredits, unlimited: credits.unlimited, balance };
 }
 
 function pushCodexWindows(
   windows: RuntimeCredentialLiveWindow[],
   limitName: string,
   snapshot: Record<string, unknown>,
+  check: ShapeCheck,
 ) {
   for (const [slot, suffix] of [
     ["primary", ""],
     ["secondary", ":secondary"],
   ] as const) {
-    const window = asRecord(snapshot[slot]);
-    if (!window) continue;
-    windows.push({
-      name: `${limitName}${suffix}`,
-      usedPercent: asNumber(window.usedPercent),
-      windowMinutes: asNumber(window.windowDurationMins),
-      resetAt: secondsToMs(asNumber(window.resetsAt)),
-    });
+    const raw = snapshot[slot];
+    if (raw === undefined || raw === null) continue;
+    const window = asRecord(raw);
+    const field = `${limitName}.${slot}`;
+    if (!window) {
+      rejectShape(check, `${field} is not an object`);
+      continue;
+    }
+    const usedPercent = readPercent(window.usedPercent, `${field}.usedPercent`, check);
+    const windowMinutes = readOptionalPositive(window.windowDurationMins, `${field}.windowDurationMins`, check);
+    const resetsAt = readOptionalPositive(window.resetsAt, `${field}.resetsAt`, check);
+    windows.push({ name: `${limitName}${suffix}`, usedPercent, windowMinutes, resetAt: secondsToMs(resetsAt) });
   }
 }
 
@@ -445,39 +540,52 @@ export function mapClaudeUsage(
     );
   }
   const body = asRecord(response.body);
+  const check: ShapeCheck = { invalid: null };
   const windows: RuntimeCredentialLiveWindow[] = [];
   for (const [name, raw] of Object.entries(body ?? {})) {
-    const minutes = CLAUDE_WINDOW_MINUTES[name] ?? (name.startsWith("seven_day_") ? 10_080 : null);
+    const minutes = claudeWindowMinutes(name);
+    if (minutes === null || raw === null || raw === undefined) continue;
     const window = asRecord(raw);
-    if (minutes === null || !window) continue;
-    windows.push({
-      name,
-      usedPercent: asNumber(window.utilization),
-      windowMinutes: minutes,
-      resetAt: parseIsoMs(asString(window.resets_at)),
-    });
+    if (!window) {
+      rejectShape(check, `${name} is not an object`);
+      continue;
+    }
+    // A window the account has not started (no utilization and no reset) carries no usage.
+    if (window.utilization === null && (window.resets_at === null || window.resets_at === undefined)) continue;
+    const usedPercent = readPercent(window.utilization, `${name}.utilization`, check);
+    const resetAt = readClaudeReset(window.resets_at, `${name}.resets_at`, check);
+    windows.push({ name, usedPercent, windowMinutes: minutes, resetAt });
   }
-  if (!windows.some((window) => window.usedPercent !== null)) {
-    // An empty object, renamed fields or a non-numeric utilization: we cannot tell
-    // how much is used, so this is not an answer, and certainly not "nothing used".
+  if (check.invalid || windows.length === 0) {
+    // An empty object, renamed fields, a utilization that is not a percentage or only
+    // unknown keys: we cannot tell how much is used, so this is not an answer, and
+    // certainly not "nothing used".
     return errorStatus(
       credential,
       checkedAt,
       "unknown_shape",
-      "the provider answered without a usage window this reader knows",
+      check.invalid
+        ? `the provider answered usage in a shape this reader does not know (${check.invalid})`
+        : "the provider answered without a usage window this reader knows",
       false,
     );
   }
   const exhausted = windows.some((window) => window.usedPercent !== null && window.usedPercent >= 100);
-  const unknown = windows.some((window) => window.usedPercent === null);
   return {
     ...baseStatus(credential, checkedAt),
     windows,
-    // Claude does not say whether use is allowed: this is derived from the windows.
-    // One exhausted window blocks use; one window we cannot read makes the answer unknown, not allowed.
-    usageAllowed: exhausted ? false : unknown ? null : true,
+    // Claude does not say whether use is allowed: this is derived from the windows,
+    // every one of which was read. One exhausted window blocks use.
+    usageAllowed: !exhausted,
     limitReached: exhausted ? "rate_limit_reached" : null,
   };
+}
+
+function readClaudeReset(value: unknown, field: string, check: ShapeCheck): number | null {
+  if (value === undefined || value === null) return null;
+  const parsed = typeof value === "string" ? parseIsoMs(value) : null;
+  if (parsed === null) return rejectShape(check, `${field} is not an ISO date`);
+  return parsed;
 }
 
 function claudeErrorCode(body: unknown): string | null {
