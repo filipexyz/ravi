@@ -92,6 +92,53 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
     state, and no failure may write either credentials file. Existing
     runtime and explicit remote invocations MUST NOT gain a local operator
     fallback. No arbitrary environment or client file path is forwarded.
+15. `context whoami` and `context check` are ONE contract over three ways in:
+    the handler with the state on this machine, `POST
+    /api/v1/context/whoami` and `POST /api/v1/context/check` with the context
+    key as `Authorization: Bearer`, and the CLI process of a runtime, which
+    forwards to those routes. For the same context they MUST return the same
+    payload, for a context and for a child of it; `lastUsedAt` is the only
+    field two reads may differ in. A capability the context does not hold is
+    an ANSWER: HTTP 200 and exit 0 with `allowed: false`. A question that is
+    not answered is a REFUSAL (see "Asking without the CLI process") and MUST
+    NOT carry `allowed` or `contextId`, so a caller can never read a refusal
+    as a NO or as a YES. No way in may answer from an earlier answer: a key
+    revoked between two reads is refused on the second, and revoking a context
+    refuses its children. When the configured provider chain cannot answer, no
+    way in returns `allowed: true`. Every gateway read is audited under the
+    context that asked and its parent, and no answer, refusal or audit event
+    carries the `rctx_*` key.
+
+## Asking without the CLI process
+
+A caller that asks these two questions often (an integration that checks
+before every operation it runs) pays one process start per CLI call. The
+routes answer the same questions without one, and invariant 15 is what lets a
+caller move between the two.
+
+```
+POST /api/v1/context/whoami     Authorization: Bearer <context key>     {}
+POST /api/v1/context/check      Authorization: Bearer <context key>
+                                {"permission": "...", "objectType": "...", "objectId": "..."}
+```
+
+The context MUST hold the read it asks for: `read:context:whoami` and
+`read:context:check` by name, or `read:context:*`, or `execute:group:context`.
+The group does not let it issue a child with a read by name: a child gets a
+read the parent holds by that same name.
+
+| what the caller sent | HTTP | `error.code` |
+|---|---|---|
+| a capability the context does not hold (`check`) | 200 | none: `allowed: false` |
+| no `Authorization` header | 403 | `PERMISSION_DENIED` |
+| a header that is not `Bearer rctx_*`, an unknown key, a revoked key, a key whose ancestor was revoked | 401 | `AUTH_REQUIRED` |
+| an expired key | 401 | `CONTEXT_EXPIRED` |
+| a live key without the read it asks for | 403 | `PERMISSION_DENIED`, `error.capability` names the read |
+| a provider chain that cannot answer | 403 | `PERMISSION_DENIED` |
+
+The CLI process of a runtime exits non-zero on every refusal, with the same
+`error.code` in its JSON envelope. Revocation and expiry are read on every
+request: a caller MUST NOT keep an answer past the operation it asked for.
 
 ## Local operator is not a boundary
 
@@ -333,6 +380,9 @@ Under Bun `realpathSync` (and `.native`, and the async `realpath`) BLOCK the who
 
 - `bun test src/cli/commands/context.test.ts` green (contract blocks included),
   no new failures vs the `dev` baseline.
+- `bun test src/sdk/gateway/context-reads-transport.test.ts` green: the real
+  `ContextCommands` on the gateway handler, a real context registry and the
+  CLI process against that gateway (invariant 15).
 - Live checks (isolated `RAVI_STATE_DIR`): `context info ctx-nope --json` →
   `CONTEXT_NOT_FOUND`, exit 1; `context revoke <id> --json` → revoked; `context
   credentials remove <key> --json` → exit 3 and the entry still stored; the

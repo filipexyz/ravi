@@ -33,6 +33,22 @@
   permission provider reason, principal and operation survive the hook response
   while credentials remain redacted and denied tools never run.
 
+- `bun test src/sdk/gateway/context-reads-transport.test.ts` MUST hold
+  `context whoami` and `context check` to one answer over the handler, the
+  gateway route and the CLI process of a runtime, for a context and a child
+  that holds less than its parent. It MUST fail when `check` answers `allowed`
+  for a capability not held, when the gateway stops asking the caller for the
+  read (`read:context:whoami`, `read:context:check`), and when a revoked or an
+  expired key is accepted (both the registry and the gateway refuse it, so the
+  break has to be in both to show). A refusal (401 `AUTH_REQUIRED`, 401
+  `CONTEXT_EXPIRED`, 403 `PERMISSION_DENIED`) MUST NOT carry `allowed` or
+  `contextId`; a capability not held MUST be 200 with `allowed: false`; a key
+  revoked between two reads, or whose parent was revoked, MUST be refused on
+  the next read; a provider chain that cannot answer MUST never yield
+  `allowed: true`; the audit event of a gateway read MUST name the asking
+  context and its parent; no response, CLI output or audit event may contain
+  the context key.
+
 - `bun test --preload ./src/test/isolated-runtime-preload.ts
   src/cli/registry-operator-credentials.test.ts` MUST exercise an installed
   package fixture with distinct client and daemon stores: missing/empty/list,
