@@ -354,3 +354,19 @@ export function decisionChoiceProblem(choice: DecisionChoice): string | null {
     return `a pergunta com as opções tem ${length} caracteres e não cabe inteira no formulário (máximo ${DECISION_CHOICE_TEXT_MAX}). Encurte as opções ou a recomendação.`;
   return null;
 }
+
+/**
+ * The question a decision wait records: from an explicit `--choice-json`, the generated text and its options as data;
+ * from the old flags (`--ask/--options/--recommend`, or the report itself), the text exactly as before and no choice.
+ * Options are never guessed from text.
+ */
+export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson?: string }): {
+  text: string;
+  choice: DecisionChoice | null;
+} {
+  if (input.choiceJson !== undefined) {
+    const choice = parseDecisionChoice(input.choiceJson);
+    return { text: formatDecisionChoice(choice), choice };
+  }
+  return { text: formatDecisionQuestion(resolveDecisionQuestion(input)), choice: null };
+}

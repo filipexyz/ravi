@@ -146,6 +146,29 @@ describe("decision waits are recorded decisions", () => {
     expect(getDecision(first.decision.id)?.revision).toBe(2);
   });
 
+  it("a wait asked with the old flags stays text: asked again the same, its revision and deliveries are unchanged", async () => {
+    const origin = await thread();
+    const text = formatDecisionQuestion({
+      question: "Qual modo?",
+      options: ["vinculado", "conversa"],
+      recommendation: "vinculado",
+    });
+    const ask = () =>
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, "modo", text, { ownerContactIds: () => [OWNER], choice: null }),
+      );
+    const first = await ask();
+    expect(getDecision(first.id)?.choice).toBeNull();
+    const deliveries = () =>
+      getDb().query("SELECT id FROM decision_deliveries WHERE decision_id=?").all(first.id).length;
+    const before = deliveries();
+    const again = await ask();
+    expect(again.id).toBe(first.id);
+    expect(getDecision(first.id)?.revision).toBe(first.revision);
+    expect(getDecision(first.id)?.choice).toBeNull();
+    expect(deliveries()).toBe(before);
+  });
+
   it("a decision wait keeps the structured choice; asked again with other options it is a new revision carrying them", async () => {
     const { decisionChoiceFromQuestion, formatDecisionChoice } = await import("./question.js");
     const origin = await thread();

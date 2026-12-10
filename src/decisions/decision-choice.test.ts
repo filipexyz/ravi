@@ -11,6 +11,7 @@ import {
   formatDecisionChoice,
   formatDecisionQuestion,
   parseDecisionChoice,
+  decisionWaitQuestion,
   decisionChoiceProblem,
   parseDecisionQuestion,
   readStoredDecisionChoice,
@@ -268,6 +269,25 @@ async function askWithChoice(
     askDecision(origin, { key: "release", ask, choice, ownerType: "agent", ownerId: "main", blocks: true }),
   );
 }
+
+describe("a decision wait's question", () => {
+  it("the old flags stay text byte for byte, with no options as data; only --choice-json records them", () => {
+    for (const ask of REAL_DECISION_ASKS_ANONYMIZED) {
+      const question = parseDecisionQuestion(ask);
+      if (!question) continue;
+      const settled = decisionWaitQuestion({
+        ask: question.question,
+        options: question.options,
+        recommend: question.recommendation,
+        report: "relatório",
+      });
+      expect(settled).toEqual({ text: ask, choice: null });
+    }
+    expect(decisionWaitQuestion({ report: "Faço o deploy?" })).toEqual({ text: "Faço o deploy?", choice: null });
+    const explicit = decisionWaitQuestion({ report: "relatório", choiceJson: JSON.stringify(CHOICE) });
+    expect(explicit).toEqual({ text: formatDecisionChoice(CHOICE), choice: CHOICE });
+  });
+});
 
 describe("a stored choice", () => {
   it("is kept beside the question; the same text with a different choice is a new revision", async () => {

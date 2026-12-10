@@ -138,12 +138,8 @@ import { getRuntimeModelPreset } from "../../runtime/model-preset-store.js";
 import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../command-access.js";
 import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import {
-  decisionChoiceFromQuestion,
   decisionHeadline,
-  formatDecisionChoice,
-  formatDecisionQuestion,
-  parseDecisionChoice,
-  resolveDecisionQuestion,
+  decisionWaitQuestion,
   splitDecisionOptions,
   type DecisionChoice,
 } from "../../decisions/question.js";
@@ -9555,21 +9551,18 @@ export class SessionCommands {
         2,
       );
     // The question is settled before anything is published: a refused question sends no report and opens no wait.
-    // With --options, the same choices are also kept as data (risk unknown); the text stays what it always was.
     let decisionQuestion: string | null = null;
     let decisionChoice: DecisionChoice | null = null;
-    if (awaitingKind === "decision" && choiceJson !== undefined) {
-      decisionChoice = parseDecisionChoice(choiceJson);
-      decisionQuestion = formatDecisionChoice(decisionChoice);
-    } else if (awaitingKind === "decision") {
-      const resolved = resolveDecisionQuestion({
+    if (awaitingKind === "decision") {
+      const settled = decisionWaitQuestion({
         ask: ask ?? null,
         options,
         recommend: recommend ?? null,
         report: decodeLiteralLineBreaks(message),
+        ...(choiceJson !== undefined ? { choiceJson } : {}),
       });
-      decisionQuestion = formatDecisionQuestion(resolved);
-      decisionChoice = decisionChoiceFromQuestion(resolved);
+      decisionQuestion = settled.text;
+      decisionChoice = settled.choice;
     }
     if (ref?.trim() && awaitingKind === undefined) {
       throw new CliExpectedError("--ref only applies with --awaiting", "USAGE_ERROR", 2);
