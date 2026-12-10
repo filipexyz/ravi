@@ -45,6 +45,7 @@ import {
   isOverlayTurn,
 } from "../permissions/source/issued-marks.js";
 import type { ContextCapability, ContextRecord, ContextSource } from "../router/router-db.js";
+import { containsInvocation } from "./invocation-match.js";
 
 const log = logger.child("bash:hook");
 
@@ -1251,10 +1252,10 @@ function guardFailureDenial(error: unknown): BashPermissionDecision {
  * boundary. Matched on the literal invocation, path or wrapper included, with the shell levels the identity check
  * reads (here-doc data and `bash -c` text count).
  */
-const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
+const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ matches: (text: string) => boolean; reason: string }> = [
   {
     // `ravi whatsapp pair` draws the WhatsApp pairing secret on the terminal it runs in.
-    pattern: /(?:^|[\s;&|()`'"=])(?:\S*\/)?ravi\s+whatsapp\s+pair(?![\w-])/,
+    matches: (text) => containsInvocation(text, ["ravi", "whatsapp", "pair"]),
     reason:
       "ravi whatsapp pair draws the WhatsApp pairing secret on its terminal and runs only in the operator's own terminal, never from an agent turn. To pair from a turn, the operator asks in their own chat and the agent runs: ravi whatsapp link <account> --phone <digits> (the code goes only to the operator).",
   },
@@ -1263,7 +1264,7 @@ const TERMINAL_ONLY_COMMANDS: ReadonlyArray<{ pattern: RegExp; reason: string }>
 function checkTerminalOnlyCommands(command: string): { allowed: true } | { allowed: false; reason: string } {
   const text = shellTextForIdentityChecks(command);
   for (const rule of TERMINAL_ONLY_COMMANDS) {
-    if (rule.pattern.test(text) || rule.pattern.test(command)) return { allowed: false, reason: rule.reason };
+    if (rule.matches(text) || rule.matches(command)) return { allowed: false, reason: rule.reason };
   }
   return { allowed: true };
 }
