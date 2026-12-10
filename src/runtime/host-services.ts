@@ -59,12 +59,14 @@ import { formatSkillNotAuthorizedReason, isSkillAuthorizedForAgent } from "./ski
 import { isLibraryPluginSkillAllowedForTurn } from "../library/session-plugins.js";
 import { isOperatorOwnTurn } from "../library/turn.js";
 import {
+  confinedToolDenial,
   contextCan,
   fileWriteToolTargets,
   isFileWriteTool,
   providerConfigWriteDenial,
+  sessionTempRoot,
 } from "../permissions/provider-config-paths.js";
-import { isActorBreakGlassLimitedContext } from "../permissions/source/hold.js";
+import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
 import {
   commandLineRunsSkillRemediation,
   extractRequestedSkillsFromCommandLine,
@@ -575,7 +577,9 @@ async function authorizeRuntimeCommandExecution(
     !preliminary.allowed &&
     (preliminary.denialType === "env_spoofing" ||
       preliminary.denialType === "shell_syntax" ||
-      preliminary.denialType === "terminal_only")
+      preliminary.denialType === "terminal_only" ||
+      // A confined person has no shell: no executable grant would change that, so nobody is asked.
+      preliminary.blockType === "bash_confined_person_shell")
   ) {
     emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());
     return { approved: false, reason: preliminary.reason ?? "Command denied by Ravi policy." };
@@ -1007,7 +1011,7 @@ async function authorizeRuntimeToolUse(
   }
 
   const writeTargets = fileWriteToolTargets(request.toolName, request.input);
-  const restrictToWorkspace = isActorBreakGlassLimitedContext(options.context);
+  const restrictToWorkspace = confinedToSessionWorkspace(options.context);
   // A file-change approval that names no path (e.g. a Codex change known only
   // by item id) cannot be checked against the workspace: refuse it for a
   // limited person instead of approving an unchecked write.
@@ -1023,7 +1027,8 @@ async function authorizeRuntimeToolUse(
         agentId: options.agentId,
         targets: writeTargets,
         cwd: options.cwd,
-        restrictToWorkspace,
+        confined: restrictToWorkspace,
+        sessionTempRoot: sessionTempRoot(options.context.sessionKey),
       });
   if (configWriteDenial) {
     emitRuntimePolicyDenied(options, {
@@ -1034,6 +1039,29 @@ async function authorizeRuntimeToolUse(
       detail: { toolName: request.toolName },
     });
     return { approved: false, reason: configWriteDenial };
+  }
+
+  // Reads of a person held below the agent (or narrowed to chat grants) stay in the session workspace, as in the
+  // Claude tool hook: a provider's file-reading tool runs as the agent's operating-system user.
+  if (confinedToSessionWorkspace(options.context)) {
+    const readDenial = confinedToolDenial({
+      can: contextCan(options.context),
+      agentId: options.agentId,
+      toolName: request.toolName,
+      toolInput: request.input,
+      cwd: options.cwd,
+      sessionKey: options.context.sessionKey,
+    });
+    if (readDenial) {
+      emitRuntimePolicyDenied(options, {
+        type: "tool",
+        denied: `tool:${request.toolName}`,
+        reason: readDenial,
+        blockType: "runtime_held_read_outside_workspace",
+        detail: { toolName: request.toolName },
+      });
+      return { approved: false, reason: readDenial };
+    }
   }
 
   const deniedToolSkill = extractRequestedSkillsFromToolCall(request.toolName, request.input).find(
