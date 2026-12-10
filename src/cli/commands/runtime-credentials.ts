@@ -465,7 +465,7 @@ export class RuntimeCredentialsCommands {
   @Command({
     name: "usage",
     description:
-      "Ask each provider for the account behind a credential: plan, usage per window and when it resets. Uses the stored credential against the provider's account endpoint; never spends model quota",
+      "Ask the provider how much of each usage window is spent and when it resets (Claude subscription tokens today; Codex answers unsupported). Uses the stored credential against the provider's account endpoint; never spends model quota",
     remoteTimeoutMs: USAGE_REMOTE_TIMEOUT_MS,
   })
   @CommandAccess({ kind: "mutate", resource: "runtime.credentials", action: "usage", risk: "high" })

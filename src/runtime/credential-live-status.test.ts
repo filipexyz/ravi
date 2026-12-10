@@ -1,12 +1,7 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "bun:test";
 import {
   clearRuntimeCredentialLiveStatusCache,
-  maskEmail,
   parseRetryAfterSeconds,
-  readCodexAccountFromAppServer,
   redact,
   readRuntimeCredentialLiveStatus,
   readRuntimeCredentialLiveStatuses,
@@ -74,531 +69,29 @@ const NOW = 1_800_000_000_000;
 beforeEach(() => clearRuntimeCredentialLiveStatusCache());
 
 describe("codex live status", () => {
-  it("maps the account and the exhausted weekly window from the app-server", async () => {
-    const seen: { env?: Record<string, string> } = {};
-    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      env: { PATH: "/usr/bin", HOME: "/home/fixture", OPENAI_API_KEY: "must-not-leak" },
-      readCodexAccount: async ({ env }) => {
-        seen.env = env;
-        return {
-          account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
-          rateLimits: {
-            ordinaryUsageAllowed: false,
-            rateLimits: {
-              limitId: "codex",
-              primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1_800_100_000 },
-              secondary: null,
-              credits: { hasCredits: false, unlimited: false, balance: "0" },
-              planType: "pro",
-              rateLimitReachedType: "rate_limit_reached",
-            },
-          },
-        };
-      },
-    });
-    expect(status.error).toBeNull();
-    expect(status.account).toEqual({ type: "chatgpt", email: "pe***@example.com" });
-    expect(status.plan).toBe("pro");
-    expect(status.windows).toEqual([
-      { name: "codex", usedPercent: 100, windowMinutes: 10080, resetAt: 1_800_100_000_000 },
-    ]);
-    expect(status.usageAllowed).toBe(false);
-    expect(status.limitReached).toBe("rate_limit_reached");
-    // Only the profile home, PATH and HOME reach the child: no other secret from the daemon env.
-    expect(seen.env).toEqual({ CODEX_HOME: "/fixture/codex-home", PATH: "/usr/bin", HOME: "/home/fixture" });
-    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-  });
-
-  it("reports an API-key Codex credential as unsupported, not as healthy or empty", async () => {
-    const status = await readRuntimeCredentialLiveStatus(
+  it("answers every Codex credential as unsupported without starting anything", async () => {
+    let called = false;
+    for (const cred of [
+      codexProfileCredential,
       credential({ id: "rcred_codex_key", runtimeProvider: "codex", sourceKind: "env" }),
-      {
+    ]) {
+      clearRuntimeCredentialLiveStatusCache();
+      const status = await readRuntimeCredentialLiveStatus(cred, {
         now: () => NOW,
-        readCodexAccount: async () => {
+        fetchClaudeUsage: async () => {
+          called = true;
           throw new Error("must not be called");
         },
-      },
-    );
-    expect(status.error?.code).toBe("unsupported");
-    expect(status.windows).toEqual([]);
-  });
-
-  it("turns an app-server answer with no account data into an unknown shape, never an empty healthy read", async () => {
-    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      readCodexAccount: async () => ({}),
-    });
-    expect(status.error?.code).toBe("unknown_shape");
-    expect(status.usageAllowed).toBeNull();
-  });
-
-  it("reports a refused usage read as a provider error and keeps the account it did read", async () => {
-    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      readCodexAccount: async () => ({
-        account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
-        rateLimits: undefined,
-        rateLimitsError: { code: -32603, message: "usage backend unavailable" },
-      }),
-    });
-    expect(status.error?.code).toBe("provider_error");
-    expect(status.error?.message).toContain("code -32603");
-    expect(status.error?.retryable).toBe(true);
-    expect(status.account?.email).toBe("pe***@example.com");
-    expect(status.windows).toEqual([]);
-    expect(status.usageAllowed).toBeNull();
-    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-  });
-
-  it("reports an account read without the rate-limit snapshot as an unknown shape", async () => {
-    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      readCodexAccount: async () => ({
-        account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
-        rateLimits: { renamedLimits: {} },
-      }),
-    });
-    expect(status.error?.code).toBe("unknown_shape");
-    expect(status.account?.type).toBe("chatgpt");
-  });
-
-  it("reports a rate-limit snapshot without windows or credits as an unknown shape", async () => {
-    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      readCodexAccount: async () => ({ rateLimits: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex" } } }),
-    });
-    expect(status.error?.code).toBe("unknown_shape");
-    expect(status.usageAllowed).toBeNull();
-  });
-
-  const readCodexSnapshot = (snapshot: Record<string, unknown>) => {
-    clearRuntimeCredentialLiveStatusCache();
-    return readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      readCodexAccount: async () => snapshot,
-    });
-  };
-  const validWindow = { usedPercent: 42, windowDurationMins: 300, resetsAt: 1_800_000_100 };
-  const withRate = (rate: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
-    account: { account: { type: "chatgpt", email: "person@example.com", planType: "pro" } },
-    rateLimits: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex", ...rate }, ...extra },
-  });
-
-  it("reports a refused account read as a provider error even when the rate limits came back", async () => {
-    const status = await readCodexSnapshot({
-      account: undefined,
-      accountError: { code: -32101, message: "account backend unavailable" },
-      rateLimits: { ordinaryUsageAllowed: true, rateLimits: { limitId: "codex", primary: validWindow } },
-    });
-    expect(status.error?.code).toBe("provider_error");
-    expect(status.error?.message).toContain("code -32101");
-    expect(status.error?.retryable).toBe(true);
-    expect(status.windows).toEqual([]);
-    expect(status.usageAllowed).toBeNull();
-    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-  });
-
-  for (const [label, snapshot] of [
-    ["an empty credits object and no window", withRate({ credits: {} })],
-    ["credits without the unlimited flag", withRate({ credits: { hasCredits: true, balance: "5" } })],
-    ["credits flags that are strings", withRate({ credits: { hasCredits: "true", unlimited: "false" } })],
-    ["credits that are not an object", withRate({ primary: validWindow, credits: "lots" })],
-    ["a credit balance that is a number", withRate({ credits: { hasCredits: true, unlimited: false, balance: 5 } })],
-    [
-      "a renamed usage field and a backend that says allowed",
-      withRate({ primary: { used: 10, windowDurationMins: 300 } }),
-    ],
-    ["a used percentage that is a string", withRate({ primary: { ...validWindow, usedPercent: "42" } })],
-    ["a negative used percentage", withRate({ primary: { ...validWindow, usedPercent: -5 } })],
-    ["a used percentage above 100", withRate({ primary: { ...validWindow, usedPercent: 140 } })],
-    ["a NaN used percentage", withRate({ primary: { ...validWindow, usedPercent: Number.NaN } })],
-    ["an infinite used percentage", withRate({ primary: { ...validWindow, usedPercent: Number.POSITIVE_INFINITY } })],
-    ["a window length of zero", withRate({ primary: { ...validWindow, windowDurationMins: 0 } })],
-    ["a window length that is a string", withRate({ primary: { ...validWindow, windowDurationMins: "300" } })],
-    ["a reset time that is negative", withRate({ primary: { ...validWindow, resetsAt: -1 } })],
-    ["a reset time that is an ISO string", withRate({ primary: { ...validWindow, resetsAt: "2027-01-01T00:00:00Z" } })],
-    ["a primary window that is a number", withRate({ primary: 42 })],
-    [
-      "a primary window that is a string next to a valid secondary",
-      withRate({ primary: "42%", secondary: validWindow }),
-    ],
-    ["a valid primary and a broken secondary", withRate({ primary: validWindow, secondary: { usedPercent: "x" } })],
-    ["a usage permission that is a string", withRate({ primary: validWindow }, { ordinaryUsageAllowed: "yes" })],
-    ["a limit-reached type that is not a string", withRate({ primary: validWindow, rateLimitReachedType: 1 })],
-    ["a spend-control flag that is not a boolean", withRate({ primary: validWindow, spendControlReached: "yes" })],
-    ["buckets that are not an object", withRate({ primary: validWindow }, { rateLimitsByLimitId: "codex" })],
-    ["a bucket that is not an object", withRate({ primary: validWindow }, { rateLimitsByLimitId: { other: 7 } })],
-    [
-      "a bucket with a broken window",
-      withRate({ primary: validWindow }, { rateLimitsByLimitId: { other: { primary: { usedPercent: 101 } } } }),
-    ],
-    ["an empty rate-limit snapshot", withRate({})],
-    ["a rate-limit snapshot that is an array", { rateLimits: { rateLimits: [validWindow] } }],
-  ] as const) {
-    it(`reports usage with ${label} as an unknown shape, never as a read`, async () => {
-      const status = await readCodexSnapshot(snapshot as Record<string, unknown>);
-      expect(status.error?.code).toBe("unknown_shape");
+      });
+      expect(status.error?.code).toBe("unsupported");
+      expect(status.error?.message).toBe("a leitura de uso do Codex ainda não está disponível");
       expect(status.error?.retryable).toBe(false);
       expect(status.windows).toEqual([]);
       expect(status.usageAllowed).toBeNull();
-      expect(status.credits).toBeNull();
       expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-    });
-  }
-
-  for (const [label, snapshot] of [
-    [
-      "a bucket that repeats the main id with a window above 100",
-      withRate(
-        { primary: { usedPercent: 10 } },
-        { rateLimitsByLimitId: { codex: { limitId: "codex", primary: { usedPercent: 101 } } } },
-      ),
-    ],
-    [
-      "another bucket with empty credits",
-      withRate(
-        { primary: { usedPercent: 10 } },
-        { rateLimitsByLimitId: { other: { limitId: "other", primary: { usedPercent: 5 }, credits: {} } } },
-      ),
-    ],
-    [
-      "a deduplicated bucket with a broken flag",
-      withRate(
-        { primary: { usedPercent: 10 } },
-        { rateLimitsByLimitId: { codex: { limitId: "codex", spendControlReached: "yes" } } },
-      ),
-    ],
-    ["a reset time past what a Date can hold", withRate({ primary: { usedPercent: 20, resetsAt: 1e20 } })],
-    ["a limit id with a line break", withRate({ limitId: "codex\nusage blocked", primary: { usedPercent: 20 } })],
-    ["a plan with spaces", withRate({ planType: "pro plan", primary: { usedPercent: 20 } })],
-    ["a credit balance with text", withRate({ credits: { hasCredits: true, unlimited: false, balance: "5\nmore" } })],
-    [
-      "an account e-mail with a line break",
-      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: "chatgpt", email: "a@b.c\nx" } } },
-    ],
-    [
-      "an account type that is not an identifier",
-      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: { nested: true } } } },
-    ],
-    ["an account answer that is a string", { ...withRate({ primary: { usedPercent: 20 } }), account: "chatgpt" }],
-    [
-      "a per-limit bucket that is null",
-      withRate({ primary: { usedPercent: 10 } }, { rateLimitsByLimitId: { other: null } }),
-    ],
-    [
-      "a bucket key that is not an identifier and no limit id",
-      withRate(
-        { primary: { usedPercent: 10 } },
-        { rateLimitsByLimitId: { "fixture@example.test": { primary: { usedPercent: 5 } } } },
-      ),
-    ],
-    [
-      "an account e-mail with a control character",
-      {
-        ...withRate({ primary: { usedPercent: 20 } }),
-        account: { account: { type: "chatgpt", email: "\u0000a@b.c", planType: "pro" } },
-      },
-    ],
-    [
-      "an account plan outside the protocol while the main plan is valid",
-      {
-        ...withRate({ planType: "pro", primary: { usedPercent: 20 } }),
-        account: { account: { type: "chatgpt", planType: "pro plan" } },
-      },
-    ],
-    ["an undeclared key in a window", withRate({ primary: { usedPercent: 20, extra: 1 } })],
-    ["an undeclared key in a snapshot", withRate({ primary: { usedPercent: 20 }, surprise: 1 })],
-    [
-      "an undeclared key in a per-limit bucket",
-      withRate(
-        { primary: { usedPercent: 20 } },
-        { rateLimitsByLimitId: { other: { primary: { usedPercent: 5 }, surprise: 1 } } },
-      ),
-    ],
-    [
-      "an undeclared key in the account answer",
-      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: null, surprise: 1 } },
-    ],
-    [
-      "an undeclared key in the account",
-      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: "apiKey", surprise: 1 } } },
-    ],
-    [
-      "an account type outside the protocol",
-      { ...withRate({ primary: { usedPercent: 20 } }), account: { account: { type: "other" } } },
-    ],
-    ["an undeclared key at the top", withRate({ primary: { usedPercent: 20 } }, { surprise: true })],
-  ] as const) {
-    it(`reports usage with ${label} as an unknown shape, before any bucket is chosen`, async () => {
-      const status = await readCodexSnapshot(snapshot as Record<string, unknown>);
-      expect(status.error?.code).toBe("unknown_shape");
-      expect(status.windows).toEqual([]);
-      expect(status.usageAllowed).toBeNull();
-      expect(status.credits).toBeNull();
-      expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-    });
-  }
-
-  it("keeps provider keys, ids and RPC text out of every diagnostic", async () => {
-    const SENTINEL = "acct-sentinel-7f3a";
-    const cases: Record<string, unknown>[] = [
-      {
-        account: undefined,
-        accountError: { code: -32101, message: `account ${SENTINEL}@example.com is suspended` },
-        rateLimits: { rateLimits: { limitId: "codex", primary: validWindow } },
-      },
-      { rateLimitsError: { code: -32603, message: `no limits for ${SENTINEL}` } },
-      withRate({ primary: validWindow }, { rateLimitsByLimitId: { [SENTINEL]: { primary: { usedPercent: "x" } } } }),
-      withRate({ primary: validWindow }, { rateLimitsByLimitId: { [SENTINEL]: 7 } }),
-    ];
-    for (const snapshot of cases) {
-      const status = await readCodexSnapshot(snapshot);
-      expect(status.error).not.toBeNull();
-      expect(JSON.stringify(status)).not.toContain(SENTINEL);
     }
-    clearRuntimeCredentialLiveStatusCache();
-    const claude = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
-      now: () => NOW,
-      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
-      fetchClaudeUsage: async () => ({
-        status: 200,
-        retryAfterSeconds: null,
-        body: { five_hour: { utilization: 10, resets_at: null }, seven_day_acct_sentinel_7f3a: { utilization: "x" } },
-      }),
-    });
-    expect(claude.error?.code).toBe("unknown_shape");
-    expect(JSON.stringify(claude)).not.toContain("sentinel");
+    expect(called).toBe(false);
   });
-
-  it("reads an account without a usage limit from its credit flags", async () => {
-    const status = await readCodexSnapshot(withRate({ credits: { hasCredits: true, unlimited: true, balance: null } }));
-    expect(status.error).toBeNull();
-    expect(status.windows).toEqual([]);
-    expect(status.credits).toEqual({ hasCredits: true, unlimited: true, balance: null });
-    expect(status.usageAllowed).toBe(true);
-    expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-  });
-
-  it("keeps 0 and 100 as real readings and a missing window length or reset as unknown", async () => {
-    const status = await readCodexSnapshot(
-      withRate({
-        primary: { usedPercent: 0 },
-        secondary: { usedPercent: 100, windowDurationMins: null, resetsAt: null },
-      }),
-    );
-    expect(status.error).toBeNull();
-    expect(status.windows).toEqual([
-      { name: "codex", usedPercent: 0, windowMinutes: null, resetAt: null },
-      { name: "codex:secondary", usedPercent: 100, windowMinutes: null, resetAt: null },
-    ]);
-  });
-
-  it("leaves usage permission unknown when the backend does not say, and reads every bucket", async () => {
-    const status = await readRuntimeCredentialLiveStatus(codexProfileCredential, {
-      now: () => NOW,
-      readCodexAccount: async () => ({
-        rateLimits: {
-          rateLimits: {
-            limitId: "codex",
-            primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_100 },
-            spendControlReached: true,
-          },
-          rateLimitsByLimitId: {
-            codex: { limitId: "codex", primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_100 } },
-            codex_other: {
-              limitId: "codex_other",
-              primary: { usedPercent: 70, windowDurationMins: 10080, resetsAt: 1_800_500_000 },
-            },
-          },
-        },
-      }),
-    });
-    expect(status.error).toBeNull();
-    expect(status.usageAllowed).toBeNull();
-    expect(status.limitReached).toBe("spend_control_reached");
-    expect(status.windows.map((window) => [window.name, window.usedPercent])).toEqual([
-      ["codex", 10],
-      ["codex_other", 70],
-    ]);
-  });
-});
-
-describe("codex app-server child", () => {
-  const dirs: string[] = [];
-  afterAll(() => {
-    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** A fake `codex` on PATH that records its pid and a grandchild's pid in CODEX_HOME, then runs `body`. */
-  function fakeCodex(body: string) {
-    const root = mkdtempSync(join(tmpdir(), "live-status-codex-"));
-    dirs.push(root);
-    const bin = join(root, "bin");
-    const home = join(root, "home");
-    mkdirSync(bin);
-    mkdirSync(home);
-    writeFileSync(
-      join(bin, "codex"),
-      `#!/bin/sh\necho $$ > "$CODEX_HOME/pid"\nsleep 300 &\necho $! > "$CODEX_HOME/grandchild"\n${body}\n`,
-    );
-    chmodSync(join(bin, "codex"), 0o755);
-    const cred = credential({
-      id: `rcred_codex_${dirs.length}`,
-      runtimeProvider: "codex",
-      sourceKind: "provider-profile",
-      authProfileRef: home,
-    });
-    const env = { PATH: `${bin}:/bin:/usr/bin`, HOME: root };
-    const pids = () =>
-      ["pid", "grandchild"]
-        .map((name) => join(home, name))
-        .filter((path) => existsSync(path))
-        .map((path) => Number(readFileSync(path, "utf8").trim()));
-    return { cred, env, pids };
-  }
-
-  function alive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      // no-cause: ESRCH is the answer this probe asks for.
-      return false;
-    }
-  }
-
-  async function waitGone(pids: number[], ms: number): Promise<number[]> {
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
-      if (!pids.some(alive)) return [];
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    return pids.filter(alive);
-  }
-
-  it("kills the app-server and its process group when the probe times out", async () => {
-    const fake = fakeCodex("exec sleep 300");
-    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 1_000 });
-    expect(status.error?.code).toBe("timeout");
-    const pids = fake.pids();
-    expect(pids).toHaveLength(2);
-    expect(await waitGone(pids, 3_000)).toEqual([]);
-  });
-
-  it("escalates to SIGKILL when the app-server ignores SIGTERM", async () => {
-    const fake = fakeCodex("trap '' TERM\nexec sleep 300");
-    const status = await readRuntimeCredentialLiveStatus(fake.cred, {
-      env: fake.env,
-      timeoutMs: 1_000,
-      readCodexAccount: (input) => readCodexAccountFromAppServer({ ...input, killGraceMs: 200 }),
-    });
-    expect(status.error?.code).toBe("timeout");
-    const pids = fake.pids();
-    expect(pids).toHaveLength(2);
-    expect(await waitGone(pids, 3_000)).toEqual([]);
-  });
-
-  it("reports an app-server that exits at once as a provider error, without waiting for the timeout", async () => {
-    const fake = fakeCodex("exit 3");
-    const started = Date.now();
-    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
-    expect(status.error?.code).toBe("provider_error");
-    expect(status.error?.message).toContain("exited before answering");
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
-  });
-
-  it("reports a refused initialize as a provider error with its code", async () => {
-    const fake = fakeCodex(
-      ['read l; echo \'{"id":1,"error":{"code":-32001,"message":"not signed in"}}\'', "exec sleep 300"].join("\n"),
-    );
-    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
-    expect(status.error?.code).toBe("provider_error");
-    expect(status.error?.message).toContain("code -32001");
-    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
-  });
-
-  it("reports a refused account read, with no usage snapshot, as a provider error with its code", async () => {
-    const fake = fakeCodex(
-      [
-        'read l; echo \'{"id":1,"result":{}}\'',
-        'read l; read l; echo \'{"id":2,"error":{"code":-32002,"message":"account unavailable"}}\'',
-        'read l; echo \'{"id":3,"result":{}}\'',
-        "exec sleep 300",
-      ].join("\n"),
-    );
-    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
-    expect(status.error?.code).toBe("provider_error");
-    expect(status.error?.message).toContain("account read (code -32002)");
-    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
-  });
-
-  it("passes a JSON-RPC error through as a provider error and stops the child after answering", async () => {
-    const fake = fakeCodex(
-      [
-        'read l; echo \'{"id":1,"result":{}}\'',
-        'read l; read l; echo \'{"id":2,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}}}\'',
-        'read l; echo \'{"id":3,"error":{"code":-32600,"message":"usage unavailable"}}\'',
-        "exec sleep 300",
-      ].join("\n"),
-    );
-    const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
-    expect(status.error?.code).toBe("provider_error");
-    expect(status.error?.message).toContain("code -32600");
-    expect(status.account).toEqual({ type: "chatgpt", email: "pe***@example.com" });
-    expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
-  });
-
-  for (const [label, accountLine, code, fragment] of [
-    [
-      "an error object with a code",
-      `{"id":2,"error":{"code":-32101,"message":"acct-sentinel-7f3a"}}`,
-      "provider_error",
-      "code -32101",
-    ],
-    ["an error that is a string", `{"id":2,"error":"acct-sentinel-7f3a"}`, "provider_error", "malformed"],
-    ["an error that is null", `{"id":2,"error":null}`, "provider_error", "malformed"],
-    [
-      "an error beside a result",
-      `{"id":2,"error":{"code":-1},"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}}}`,
-      "provider_error",
-      "malformed",
-    ],
-    ["no result and no error", `{"id":2}`, "provider_error", "malformed"],
-    ["an error code that is not an integer", `{"id":2,"error":{"code":"x"}}`, "provider_error", "malformed"],
-    [
-      "an unknown envelope key",
-      `{"id":2,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}},"extra":1}`,
-      "provider_error",
-      "malformed",
-    ],
-    [
-      "a response to an id it never sent",
-      `{"id":9,"result":{"account":{"type":"chatgpt","email":"person@example.com","planType":"pro"}}}`,
-      "provider_error",
-      "did not send",
-    ],
-  ] as const) {
-    it(`fails the read when the account answer is ${label}, never reads it as no error`, async () => {
-      const fake = fakeCodex(
-        [
-          'read l; echo \'{"id":1,"result":{}}\'',
-          `read l; read l; echo '${accountLine}'`,
-          `read l; echo '{"id":3,"result":{"ordinaryUsageAllowed":true,"rateLimits":{"limitId":"codex","primary":{"usedPercent":10}}}}'`,
-          "exec sleep 300",
-        ].join("\n"),
-      );
-      const status = await readRuntimeCredentialLiveStatus(fake.cred, { env: fake.env, timeoutMs: 10_000 });
-      expect(status.error?.code).toBe(code);
-      expect(status.error?.message).toContain(fragment);
-      expect(status.usageAllowed).toBeNull();
-      expect(status.windows).toEqual([]);
-      expect(JSON.stringify(status)).not.toContain("sentinel");
-      expect(runtimeCredentialLiveStatusReturnSchema.safeParse(status).success).toBe(true);
-      expect(await waitGone(fake.pids(), 3_000)).toEqual([]);
-    });
-  }
 });
 
 describe("claude live status", () => {
@@ -743,6 +236,44 @@ describe("claude live status", () => {
       expect(status.usageAllowed).toBeNull();
       expect(JSON.stringify(status)).not.toContain(key.slice(10, 20) || key);
     }
+  });
+
+  for (const [label, body] of [
+    [
+      "an own __proto__ key at the top",
+      JSON.parse('{"five_hour":{"utilization":10,"resets_at":null},"__proto__":{"x":1}}'),
+    ],
+    [
+      "an own __proto__ key in a window",
+      JSON.parse('{"five_hour":{"utilization":10,"resets_at":null,"__proto__":{"x":1}}}'),
+    ],
+    [
+      "an own __proto__ key inside extra_usage",
+      JSON.parse('{"five_hour":{"utilization":10,"resets_at":null},"extra_usage":{"__proto__":{"x":1}}}'),
+    ],
+    ["an undeclared key in a window", { five_hour: { utilization: 10, resets_at: null, extra: 1 } }],
+  ] as const) {
+    it(`reports a 200 with ${label} as an unknown shape`, async () => {
+      const status = await readClaudeBody(body);
+      expect(status.error?.code).toBe("unknown_shape");
+      expect(status.windows).toEqual([]);
+      expect(status.usageAllowed).toBeNull();
+    });
+  }
+
+  it("does not take a 403 with an own __proto__ key as the inference-only answer", async () => {
+    clearRuntimeCredentialLiveStatusCache();
+    const status = await readRuntimeCredentialLiveStatus(claudeEnvCredential, {
+      now: () => NOW,
+      env: { FIXTURE_CLAUDE_TOKEN: OAUTH },
+      fetchClaudeUsage: async () => ({
+        status: 403,
+        retryAfterSeconds: null,
+        body: JSON.parse('{"error":{"details":{"error_code":"oauth_scope_insufficient"},"__proto__":{}}}'),
+      }),
+    });
+    expect(status.error?.code).toBe("provider_auth_rejected");
+    expect(status.usageAllowed).toBeNull();
   });
 
   it("reports a window with no utilization but a reset time as an unknown shape", async () => {
@@ -1070,12 +601,5 @@ describe("live status shell", () => {
     expect(redact("the Codex app-server exited before answering (exit 3)")).toBe(
       "the Codex app-server exited before answering (exit 3)",
     );
-  });
-
-  it("masks e-mail addresses", () => {
-    expect(maskEmail("person@example.com")).toBe("pe***@example.com");
-    expect(maskEmail("a@example.com")).toBe("a***@example.com");
-    expect(maskEmail("no-at-sign")).toBe("***");
-    expect(maskEmail(null)).toBeNull();
   });
 });

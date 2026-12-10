@@ -3,8 +3,9 @@
  *
  * The pool only knows what the runtime learned from its own failures (a 429
  * stamps `resetAt`, nothing else). This module asks the provider itself, on
- * demand, what the account behind a credential looks like: which account and
- * plan, how much of each usage window is spent and when it resets.
+ * demand, how much of each usage window is spent and when it resets. Today
+ * only Claude subscription tokens are read (a fixed HTTPS endpoint); Codex
+ * answers `unsupported` until its reader is rebuilt (see the backlog).
  *
  * Rules this module keeps:
  * - It never starts a turn, never spends model quota and never changes pool
@@ -14,20 +15,13 @@
  *   is an error state. It is never reported as zero usage and never as healthy.
  * - No secret leaves it. Tokens are read from the same place the resolver reads
  *   them (`env:` bindings) and only sent to the provider's own account endpoint.
- *   E-mail addresses are masked before they are returned.
  * - Never on the turn dispatch path: the only caller is an operator command.
  *   Results are cached briefly and a provider rate limit is honored by caching
  *   the error until the provider says to retry.
- * - A probe that runs out of time kills what it started: the Codex app-server
- *   child and its process group get SIGTERM and then SIGKILL.
  */
 
-import { createInterface } from "node:readline";
 import { z } from "zod";
-import type { ChildProcess } from "node:child_process";
-import { buildRuntimeCredentialProfileEnv } from "./credential-profile-env.js";
 import { classifyAnthropicSecretShape } from "./credential-secret-shape.js";
-import { spawnProviderProcess } from "./provider-unavailable.js";
 import type { RuntimeCredentialRecord } from "./credential-types.js";
 
 export type RuntimeCredentialLiveErrorCode =
@@ -41,7 +35,7 @@ export type RuntimeCredentialLiveErrorCode =
   | "timeout";
 
 export interface RuntimeCredentialLiveWindow {
-  /** Provider's window name, e.g. `five_hour`, `seven_day`, `codex`. */
+  /** Provider's window name, e.g. `five_hour`, `seven_day`. */
   name: string;
   usedPercent: number | null;
   windowMinutes: number | null;
@@ -70,28 +64,7 @@ export interface RuntimeCredentialLiveStatus {
   } | null;
 }
 
-/** A JSON-RPC error the app-server returned instead of a result. */
-/** A JSON-RPC failure: the error code, or `malformed` when the response itself is not valid JSON-RPC. */
-export interface CodexRpcError {
-  code: number | null;
-  malformed?: boolean;
-}
-
-export interface CodexAccountSnapshot {
-  account?: unknown;
-  rateLimits?: unknown;
-  accountError?: CodexRpcError | null;
-  rateLimitsError?: CodexRpcError | null;
-}
-
 export type ProviderHttpResult = { status: number; body: unknown; retryAfterSeconds: number | null };
-
-export interface CodexAppServerInput {
-  env: Record<string, string>;
-  timeoutMs: number;
-  /** Aborted when the probe runs out of time; the reader must stop and kill its child. */
-  signal: AbortSignal;
-}
 
 export interface RuntimeCredentialLiveDeps {
   env?: Record<string, string | undefined>;
@@ -99,14 +72,12 @@ export interface RuntimeCredentialLiveDeps {
   timeoutMs?: number;
   /** Epoch ms after which credentials not yet probed are reported as `timeout` without a call. */
   deadlineAt?: number;
-  readCodexAccount?: (input: CodexAppServerInput) => Promise<CodexAccountSnapshot>;
   fetchClaudeUsage?: (input: { token: string; timeoutMs: number; signal: AbortSignal }) => Promise<ProviderHttpResult>;
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const CACHE_TTL_MS = 60_000;
 const MAX_RATE_LIMIT_CACHE_MS = 60 * 60_000;
-const KILL_GRACE_MS = 2_000;
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 /** Largest epoch milliseconds a JavaScript Date can hold (±100 million days). */
 const MAX_DATE_MS = 8.64e15;
@@ -148,106 +119,7 @@ export function parseIsoInstantMs(value: string): number | null {
 // the allowlist stays exact.
 // ============================================================
 
-/** Strings that reach the output (limit ids, window names) are short identifiers: no spaces, no line breaks. */
-const PROVIDER_TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
-const CREDIT_BALANCE = /^-?\d{1,15}(?:\.\d{1,10})?$/;
-/** No spaces, no control characters, one `@`. */
-const ACCOUNT_EMAIL = /^[^\s@\p{Cc}]{1,64}@[A-Za-z0-9.-]{1,253}$/u;
-
 const percentSchema = z.number().min(0).max(100);
-const tokenSchema = z.string().regex(PROVIDER_TOKEN);
-const shortTextSchema = z.string().max(200);
-
-// Codex app-server protocol v2 (`codex app-server generate-ts`, codex-cli 0.174.0).
-const codexPlanTypeSchema = z.enum([
-  "free",
-  "go",
-  "plus",
-  "pro",
-  "prolite",
-  "promax",
-  "team",
-  "self_serve_business_prolite",
-  "self_serve_business_usage_based",
-  "business",
-  "ent26",
-  "enterprise_cbp_automation",
-  "enterprise_cbp_usage_based",
-  "enterprise",
-  "edu",
-  "edu_plus",
-  "edu_pro",
-  "sci",
-  "sci_plus",
-  "unknown",
-]);
-const codexReachedTypeSchema = z.enum([
-  "rate_limit_reached",
-  "workspace_owner_credits_depleted",
-  "workspace_member_credits_depleted",
-  "workspace_owner_usage_limit_reached",
-  "workspace_member_usage_limit_reached",
-]);
-const codexWindowSchema = z.strictObject({
-  usedPercent: percentSchema,
-  windowDurationMins: z.number().positive().nullable().optional(),
-  // Epoch seconds whose milliseconds a Date can hold.
-  resetsAt: z
-    .number()
-    .positive()
-    .max(MAX_DATE_MS / 1000)
-    .nullable()
-    .optional(),
-});
-const codexCreditsSchema = z.strictObject({
-  hasCredits: z.boolean(),
-  unlimited: z.boolean(),
-  balance: z.string().regex(CREDIT_BALANCE).nullable().optional(),
-});
-const codexSpendLimitSchema = z.strictObject({
-  limit: shortTextSchema,
-  used: shortTextSchema,
-  remainingPercent: z.number(),
-  resetsAt: z.number(),
-});
-const codexSnapshotSchema = z.strictObject({
-  limitId: tokenSchema.nullable().optional(),
-  limitName: shortTextSchema.nullable().optional(),
-  normalModelSlug: shortTextSchema.nullable().optional(),
-  primary: codexWindowSchema.nullable().optional(),
-  secondary: codexWindowSchema.nullable().optional(),
-  credits: codexCreditsSchema.nullable().optional(),
-  individualLimit: codexSpendLimitSchema.nullable().optional(),
-  spendControlReached: z.boolean().nullable().optional(),
-  planType: codexPlanTypeSchema.nullable().optional(),
-  rateLimitReachedType: codexReachedTypeSchema.nullable().optional(),
-});
-const codexRateLimitsSchema = z.strictObject({
-  ordinaryUsageAllowed: z.boolean().nullable().optional(),
-  rateLimits: codexSnapshotSchema,
-  // A bucket key becomes a window name when the bucket has no limitId, so it is a token too.
-  rateLimitsByLimitId: z.record(tokenSchema, codexSnapshotSchema).nullable().optional(),
-  // Never read: reset-credit details and the backend's banner.
-  rateLimitResetCredits: z.unknown().optional(),
-  accountId: shortTextSchema.nullable().optional(),
-  rateLimitUpsell: z.unknown().optional(),
-});
-const codexAccountSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("apiKey") }),
-  z.strictObject({
-    type: z.literal("chatgpt"),
-    email: z.string().regex(ACCOUNT_EMAIL).nullable().optional(),
-    planType: codexPlanTypeSchema,
-    workspaceName: shortTextSchema.nullable().optional(),
-  }),
-  z.strictObject({ type: z.literal("amazonBedrock"), usesCodexManagedCredentials: z.boolean() }),
-  z.strictObject({ type: z.literal("gcp") }),
-]);
-const codexAccountResponseSchema = z.strictObject({
-  account: codexAccountSchema.nullable(),
-  userId: shortTextSchema.nullable().optional(),
-  requiresOpenaiAuth: z.boolean().optional(),
-});
 
 // Claude usage endpoint (undocumented): the window keys Claude Code itself knows.
 const CLAUDE_WINDOWS = [
@@ -271,40 +143,15 @@ const claudeUsageSchema = z.strictObject({
   extra_usage: z.unknown().optional(),
 }) as z.ZodType<Partial<Record<(typeof CLAUDE_WINDOWS)[number][0], z.infer<typeof claudeWindowSchema> | null>>>;
 
-/** Field names this module's schemas declare; any other path segment is a provider key and is not echoed. */
-const DECLARED_FIELDS = new Set<string>([
-  ...Object.keys(codexWindowSchema.shape),
-  ...Object.keys(codexCreditsSchema.shape),
-  ...Object.keys(codexSpendLimitSchema.shape),
-  ...Object.keys(codexSnapshotSchema.shape),
-  ...Object.keys(codexRateLimitsSchema.shape),
-  "account",
-  "type",
-  "email",
-  "planType",
-  "workspaceName",
-  "usesCodexManagedCredentials",
-  "userId",
-  "requiresOpenaiAuth",
-  ...CLAUDE_WINDOWS.map(([name]) => name),
-  "utilization",
-  "resets_at",
-  "extra_usage",
-]);
-
 /**
- * Names where an answer left its schema by field path only: declared field
- * names and positions, never a key, id or text the provider chose (provider
- * keys show as `*`).
+ * Names where an answer left its schema: the issue kind and the field path.
+ * The schema is a strict allowlist with fixed keys, so a path holds only
+ * declared names; an undeclared key is reported without its name.
  */
 function describeShapeIssue(error: z.ZodError): string {
   const issue = error.issues[0];
   if (!issue) return "unknown";
-  const path = issue.path
-    .map((segment) =>
-      typeof segment === "number" ? `[${segment}]` : DECLARED_FIELDS.has(String(segment)) ? String(segment) : "*",
-    )
-    .join(".");
+  const path = issue.path.map((segment) => (typeof segment === "number" ? `[${segment}]` : String(segment))).join(".");
   const what = issue.code === "unrecognized_keys" ? "an undeclared key" : issue.code.replaceAll("_", " ");
   return path ? `${what} at ${path}` : what;
 }
@@ -406,7 +253,17 @@ async function probe(
   signal: AbortSignal,
 ): Promise<RuntimeCredentialLiveStatus> {
   const env = deps.env ?? process.env;
-  if (credential.runtimeProvider === "codex") return probeCodex(credential, deps, env, now, timeoutMs, signal);
+  if (credential.runtimeProvider === "codex") {
+    // The Codex reader (JSON-RPC to a local app-server) was taken out of this
+    // command until it can be rebuilt with one request per connection.
+    return localErrorStatus(
+      credential,
+      now(),
+      "unsupported",
+      "a leitura de uso do Codex ainda não está disponível",
+      false,
+    );
+  }
   if (credential.runtimeProvider === "claude") return probeClaude(credential, deps, env, now, timeoutMs, signal);
   return localErrorStatus(
     credential,
@@ -415,152 +272,6 @@ async function probe(
     `no live account reader for provider ${credential.runtimeProvider}`,
     false,
   );
-}
-
-async function probeCodex(
-  credential: RuntimeCredentialRecord,
-  deps: RuntimeCredentialLiveDeps,
-  env: Record<string, string | undefined>,
-  now: () => number,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<RuntimeCredentialLiveStatus> {
-  const profileEnv = buildRuntimeCredentialProfileEnv("codex", credential);
-  if (!profileEnv?.CODEX_HOME) {
-    return localErrorStatus(
-      credential,
-      now(),
-      "unsupported",
-      "only Codex login profiles report account usage; an API key does not expose a usage window",
-      false,
-    );
-  }
-  const childEnv: Record<string, string> = { CODEX_HOME: profileEnv.CODEX_HOME };
-  if (env.PATH) childEnv.PATH = env.PATH;
-  if (env.HOME) childEnv.HOME = env.HOME;
-  const reader = deps.readCodexAccount ?? readCodexAccountFromAppServer;
-  const snapshot = await reader({ env: childEnv, timeoutMs, signal });
-  return mapCodexSnapshot(credential, snapshot, now());
-}
-
-export function mapCodexSnapshot(
-  credential: RuntimeCredentialRecord,
-  snapshot: CodexAccountSnapshot,
-  checkedAt: number,
-): RuntimeCredentialLiveStatus {
-  // The account answer is parsed once; an account in an unknown shape is never shown.
-  // `undefined` means the account was not part of this snapshot (the real reader always
-  // sets either the result or an error); any value present is parsed.
-  const accountParse =
-    snapshot.accountError || snapshot.account === undefined
-      ? null
-      : codexAccountResponseSchema.safeParse(snapshot.account);
-  const account = accountParse?.success ? accountParse.data.account : null;
-  const maskedAccount = account
-    ? { type: account.type, email: account.type === "chatgpt" ? maskEmail(account.email ?? null) : null }
-    : null;
-  const accountPlan = account?.type === "chatgpt" ? account.planType : null;
-  const withAccount = (status: RuntimeCredentialLiveStatus): RuntimeCredentialLiveStatus => ({
-    ...status,
-    account: maskedAccount,
-    plan: accountPlan,
-  });
-
-  if (snapshot.rateLimitsError) {
-    return withAccount(
-      errorStatus(credential, checkedAt, "provider_error", describeRpcFailure("usage", snapshot.rateLimitsError), true),
-    );
-  }
-  if (snapshot.accountError) {
-    // A refused or malformed account answer is a failed read even when the rate limits came back.
-    return errorStatus(
-      credential,
-      checkedAt,
-      "provider_error",
-      describeRpcFailure("account", snapshot.accountError),
-      true,
-    );
-  }
-  if (accountParse && !accountParse.success) {
-    return errorStatus(
-      credential,
-      checkedAt,
-      "unknown_shape",
-      `the Codex app-server answered the account read in a shape this reader does not know (${describeShapeIssue(accountParse.error)})`,
-      false,
-    );
-  }
-  const limitsParse = codexRateLimitsSchema.safeParse(snapshot.rateLimits);
-  if (!limitsParse.success) {
-    return withAccount(
-      errorStatus(
-        credential,
-        checkedAt,
-        "unknown_shape",
-        `the Codex app-server answered the usage read in a shape this reader does not know (${describeShapeIssue(limitsParse.error)})`,
-        false,
-      ),
-    );
-  }
-  // From here on only the parsed object is read.
-  const limits = limitsParse.data;
-  const main = limits.rateLimits;
-  const mainLimitId = main.limitId ?? "codex";
-  const windows = codexWindows(mainLimitId, main);
-  for (const [key, bucket] of Object.entries(limits.rateLimitsByLimitId ?? {})) {
-    const name = bucket.limitId ?? key;
-    if (name === mainLimitId) continue;
-    windows.push(...codexWindows(name, bucket));
-  }
-  const credits = main.credits ?? null;
-  if (windows.length === 0 && !credits) {
-    return withAccount(
-      errorStatus(
-        credential,
-        checkedAt,
-        "unknown_shape",
-        "the Codex app-server answered without any usage window or credit balance",
-        false,
-      ),
-    );
-  }
-  const limitReached =
-    main.rateLimitReachedType ?? (main.spendControlReached === true ? "spend_control_reached" : null);
-  return {
-    ...baseStatus(credential, checkedAt),
-    account: maskedAccount,
-    plan: main.planType ?? accountPlan,
-    windows,
-    // The backend's own permission. Null means it did not say; it is never inferred from percentages.
-    usageAllowed: limits.ordinaryUsageAllowed ?? null,
-    limitReached,
-    credits: credits
-      ? { hasCredits: credits.hasCredits, unlimited: credits.unlimited, balance: credits.balance ?? null }
-      : null,
-  };
-}
-
-function codexWindows(limitName: string, snapshot: z.infer<typeof codexSnapshotSchema>): RuntimeCredentialLiveWindow[] {
-  const windows: RuntimeCredentialLiveWindow[] = [];
-  for (const [window, suffix] of [
-    [snapshot.primary, ""],
-    [snapshot.secondary, ":secondary"],
-  ] as const) {
-    if (!window) continue;
-    windows.push({
-      name: `${limitName}${suffix}`,
-      usedPercent: window.usedPercent,
-      windowMinutes: window.windowDurationMins ?? null,
-      resetAt: window.resetsAt == null ? null : window.resetsAt * 1000,
-    });
-  }
-  return windows;
-}
-
-/** The code only: the provider's error text is never copied into the answer. */
-function describeRpcFailure(read: "account" | "usage", failure: CodexRpcError): string {
-  if (failure.malformed) return `the Codex app-server answered the ${read} read with a malformed JSON-RPC response`;
-  return `the Codex app-server refused the ${read} read${failure.code !== null ? ` (code ${failure.code})` : ""}`;
 }
 
 /** The binding the Claude runtime reads its token from; another env binding only when that one is absent. */
@@ -653,6 +364,18 @@ export function mapClaudeUsage(
       response.status >= 500,
     );
   }
+  // Zod drops an own `__proto__` key before it checks for undeclared keys (zod
+  // 4.4.3, schemas.js:769 and :1496), so the allowlist would not see it: any
+  // such key anywhere in the answer fails it first.
+  if (hasReservedKey(response.body)) {
+    return errorStatus(
+      credential,
+      checkedAt,
+      "unknown_shape",
+      "the provider answered usage in a shape this reader does not know (a reserved key)",
+      false,
+    );
+  }
   const parsed = claudeUsageSchema.safeParse(response.body);
   if (!parsed.success) {
     return errorStatus(
@@ -693,9 +416,23 @@ export function mapClaudeUsage(
   };
 }
 
+/** The only field of a 403 body this reader uses: the error code that tells an inference-only token apart. */
+const claudeScopeErrorSchema = z.object({ error: z.object({ details: z.object({ error_code: z.string() }) }) });
+
 function claudeErrorCode(body: unknown): string | null {
-  const error = asRecord(asRecord(body)?.error);
-  return asString(asRecord(error?.details)?.error_code);
+  if (hasReservedKey(body)) return null;
+  const parsed = claudeScopeErrorSchema.safeParse(body);
+  return parsed.success ? parsed.data.error.details.error_code : null;
+}
+
+/** True when an own `__proto__` key appears at any depth (JSON.parse keeps it as an own property). */
+function hasReservedKey(value: unknown, depth = 0): boolean {
+  if (depth > 32 || value === null || typeof value !== "object") return false;
+  if (Object.hasOwn(value, "__proto__")) return true;
+  for (const child of Object.values(value)) {
+    if (hasReservedKey(child, depth + 1)) return true;
+  }
+  return false;
 }
 
 async function fetchClaudeUsageFromApi(input: {
@@ -732,130 +469,6 @@ export function parseRetryAfterSeconds(header: string | null): number | null {
   const seconds = Number(value);
   // A wait whose milliseconds are not a safe integer is unusable (and would print as Infinity).
   return Number.isSafeInteger(seconds * 1000) ? seconds : null;
-}
-
-/**
- * Asks a short-lived `codex app-server` for the account and its rate limits.
- * The child runs in its own process group so that a timeout (the signal) or an
- * early answer kills it and anything it spawned: SIGTERM, then SIGKILL.
- */
-export async function readCodexAccountFromAppServer(
-  input: CodexAppServerInput & { killGraceMs?: number },
-): Promise<CodexAccountSnapshot> {
-  if (input.signal.aborted) throw new Error("the probe was cancelled before the Codex app-server started");
-  const child: ChildProcess = spawnProviderProcess("codex", "codex", ["app-server"], {
-    env: input.env,
-    stdio: ["pipe", "pipe", "ignore"],
-    detached: true,
-  });
-  const pending = new Map<
-    number,
-    { resolve: (message: Record<string, unknown>) => void; reject: (error: Error) => void }
-  >();
-  const failAll = (error: Error) => {
-    for (const entry of pending.values()) entry.reject(error);
-    pending.clear();
-  };
-  child.stdin?.on("error", () => {
-    // no-cause: a closed stdin shows up as the child's exit, which rejects every pending request below.
-  });
-  child.once("exit", (code, signal) => {
-    failAll(new Error(`the Codex app-server exited before answering (${signal ?? `exit ${code}`})`));
-  });
-  child.once("error", (error) => failAll(error instanceof Error ? error : new Error(String(error))));
-  const onAbort = () => failAll(new Error("the probe ran out of time"));
-  input.signal.addEventListener("abort", onAbort, { once: true });
-
-  const lines = createInterface({ input: child.stdout! });
-  lines.on("line", (line) => {
-    let message: Record<string, unknown> | null = null;
-    try {
-      message = asRecord(JSON.parse(line));
-    } catch {
-      // no-cause: the app-server also prints non-JSON log lines; skipping one is not an error.
-      return;
-    }
-    if (!message || !("id" in message) || "method" in message) return; // notifications and server requests
-    const id = typeof message.id === "number" ? message.id : null;
-    const entry = id !== null ? pending.get(id) : undefined;
-    if (id === null || !entry) {
-      // A response to an id this reader never sent (or a non-numeric id) is a broken conversation.
-      failAll(new Error("the Codex app-server answered a request id this reader did not send"));
-      return;
-    }
-    pending.delete(id);
-    entry.resolve(message);
-  });
-  let nextId = 1;
-  const request = (method: string, params?: unknown) =>
-    new Promise<Record<string, unknown>>((resolve, reject) => {
-      if (input.signal.aborted) return reject(new Error("the probe ran out of time"));
-      const id = nextId++;
-      pending.set(id, { resolve, reject });
-      child.stdin!.write(`${JSON.stringify(params === undefined ? { id, method } : { id, method, params })}\n`);
-    });
-  try {
-    const init = readRpcResponse(
-      await request("initialize", { clientInfo: { name: "ravi-credentials-usage", version: "1" } }),
-    );
-    if (init.error) {
-      return { accountError: init.error, rateLimitsError: init.error };
-    }
-    child.stdin!.write(`${JSON.stringify({ method: "initialized" })}\n`);
-    const account = readRpcResponse(await request("account/read", {}));
-    const rateLimits = readRpcResponse(await request("account/rateLimits/read"));
-    return {
-      account: account.result,
-      accountError: account.error,
-      rateLimits: rateLimits.result,
-      rateLimitsError: rateLimits.error,
-    };
-  } finally {
-    input.signal.removeEventListener("abort", onAbort);
-    lines.close();
-    killProcessGroup(child, input.killGraceMs ?? KILL_GRACE_MS);
-  }
-}
-
-const rpcErrorObjectSchema = z.strictObject({
-  code: z.number().int(),
-  message: z.string().optional(),
-  data: z.unknown().optional(),
-});
-const rpcResponseSchema = z.union([
-  // A missing key fails even for z.unknown(): `{id}` alone is malformed.
-  z.strictObject({ jsonrpc: z.literal("2.0").optional(), id: z.number(), result: z.unknown() }),
-  z.strictObject({ jsonrpc: z.literal("2.0").optional(), id: z.number(), error: rpcErrorObjectSchema }),
-]);
-
-/**
- * Validates the JSON-RPC envelope before its result is read: exactly one of
- * `result` or an `error` object with an integer code. Anything else (an `error`
- * that is a string or null, `error` beside `result`, no `result`) is a malformed
- * response, which fails the read; it is never taken as "no error".
- */
-function readRpcResponse(message: Record<string, unknown>): { result: unknown; error: CodexRpcError | null } {
-  const parsed = rpcResponseSchema.safeParse(message);
-  if (!parsed.success) return { result: undefined, error: { code: null, malformed: true } };
-  if ("error" in parsed.data) return { result: undefined, error: { code: parsed.data.error.code } };
-  return { result: parsed.data.result, error: null };
-}
-
-/** SIGTERM to the child's process group, SIGKILL after a grace period if it is still there. */
-export function killProcessGroup(child: ChildProcess, graceMs: number): void {
-  const pid = child.pid;
-  if (pid === undefined) return;
-  const signalGroup = (signal: NodeJS.Signals) => {
-    try {
-      process.kill(-pid, signal);
-    } catch {
-      // no-cause: ESRCH means the group is already gone, which is the goal.
-    }
-  };
-  signalGroup("SIGTERM");
-  const timer = setTimeout(() => signalGroup("SIGKILL"), graceMs);
-  // Not cleared when the leader exits: a grandchild that ignored SIGTERM still gets the SIGKILL.
-  timer.unref?.();
 }
 
 function baseStatus(credential: RuntimeCredentialRecord, checkedAt: number): RuntimeCredentialLiveStatus {
@@ -911,13 +524,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => 
 }
 
 /** Keeps the first two characters of the local part and the whole domain. */
-export function maskEmail(value: string | null): string | null {
-  if (!value) return null;
-  const at = value.indexOf("@");
-  if (at <= 0) return "***";
-  return `${value.slice(0, Math.min(2, at))}***${value.slice(at)}`;
-}
-
 /**
  * Removes anything shaped like a credential from text that leaves this module:
  * provider keys (`sk-…`), bearer values, JWTs and long opaque tokens.
@@ -933,12 +539,4 @@ export function redact(message: string): string {
 
 function describeError(error: unknown): string {
   return redact(error instanceof Error ? error.message : String(error));
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
-
-function asString(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value : null;
 }
