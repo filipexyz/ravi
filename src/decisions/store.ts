@@ -4,7 +4,7 @@ import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { DecisionError, normalizeDecisionKey, parseDecisionOwner, sameDecisionScope } from "./model.js";
 import {
-  decisionChoiceProblem,
+  parseDecisionChoice,
   formatDecisionChoice,
   readStoredDecisionChoice,
   serializeDecisionChoice,
@@ -124,8 +124,26 @@ export function validateDecisionAsk(input: DecisionAsk): DecisionAsk {
   );
   const choice = input.choice ?? null;
   // The text every reader sees is generated from the choice; a different text would show one thing and accept another.
-  const problem = choice ? decisionChoiceProblem(choice) : null;
-  if (problem) throw new DecisionError("DECISION_INVALID_ASK", problem, { exitCode: 2 });
+  // Whoever built the choice (CLI, card, a future adapter), it is written only in its canonical, valid form: the same
+  // rules as --choice-json, so what is stored always reads back as written.
+  if (choice) {
+    let canonical: string;
+    try {
+      canonical = serializeDecisionChoice(parseDecisionChoice(serializeDecisionChoice(choice)));
+    } catch (error) {
+      const invalid = new DecisionError(
+        "DECISION_INVALID_ASK",
+        error instanceof Error ? error.message : String(error),
+        { exitCode: 2 },
+      );
+      invalid.cause = error;
+      throw invalid;
+    }
+    if (canonical !== serializeDecisionChoice(choice))
+      throw new DecisionError("DECISION_INVALID_ASK", "The choice is not in its canonical form (one-line texts).", {
+        exitCode: 2,
+      });
+  }
   if (choice && formatDecisionChoice(choice) !== ask)
     throw new DecisionError("DECISION_INVALID_ASK", "The question text must be the one its choice generates.", {
       exitCode: 2,

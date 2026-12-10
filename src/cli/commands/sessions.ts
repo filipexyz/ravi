@@ -9519,7 +9519,7 @@ export class SessionCommands {
     @Option({
       flags: "--choice-json <json>",
       description:
-        'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice {"kind":"single"|"yes_no","question":"...","options":[{"id":"a","label":"<=75","fullText":"...","risk":"none"|"irreversible"|"unknown"}],"recommendation":{"text":"...","optionId":"a"|null}}',
+        'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
     })
     choiceJson?: string,
   ) {

@@ -51,7 +51,8 @@ describe("structured choice: the text it generates", () => {
     let withChoice = 0;
     for (const ask of REAL_DECISION_ASKS_ANONYMIZED) {
       const question = parseDecisionQuestion(ask);
-      if (!question) continue; // a free-form question stays text: nothing is guessed from it
+      expect(question).not.toBeNull();
+      if (!question) continue;
       structured++;
       expect(formatDecisionQuestion(question)).toBe(ask);
       const choice = decisionChoiceFromQuestion(question);
@@ -67,8 +68,9 @@ describe("structured choice: the text it generates", () => {
       expect(choice!.options.every((option) => option.label.length <= DECISION_OPTION_LABEL_MAX)).toBe(true);
     }
     expect(REAL_DECISION_ASKS_ANONYMIZED.length).toBe(40);
-    expect(structured).toBeGreaterThanOrEqual(30);
-    expect(withChoice).toBeGreaterThanOrEqual(25);
+    // Every fixture round-trips; 28 of them have two or more options.
+    expect(structured).toBe(40);
+    expect(withChoice).toBe(28);
   });
 
   it("a choice generates the question, its options in full, the irreversible mark and the recommendation", () => {
@@ -130,6 +132,18 @@ describe("--choice-json is validated, never guessed", () => {
       ],
       recommendation: null,
     });
+  });
+
+  it("texts are one line: line breaks and runs of spaces become one space, so the generated question keeps its lines", () => {
+    const parsed = parseDecisionChoice(
+      JSON.stringify({
+        ...CHOICE,
+        options: [CHOICE.options[0], { ...CHOICE.options[1], fullText: "Apagar a release velha:\n  sem volta" }],
+        recommendation: { text: "Esperar\na revisão", optionId: null },
+      }),
+    );
+    expect(parsed.options[1]!.fullText).toBe("Apagar a release velha: sem volta");
+    expect(parsed.recommendation?.text).toBe("Esperar a revisão");
   });
 
   it("the label is the start of the full text, and the whole question fits the form without cutting", () => {
@@ -343,6 +357,22 @@ describe("a stored choice", () => {
     await expect(askWithChoice(origin, lying, formatDecisionChoice(lying))).rejects.toMatchObject({
       code: "DECISION_INVALID_ASK",
     });
+  });
+
+  it("the store writes a choice only in its canonical, valid form, whoever built it", async () => {
+    const origin = await thread();
+    const twins: DecisionChoice = { ...CHOICE, options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, id: "hoje" }] };
+    await expect(askWithChoice(origin, twins, formatDecisionChoice(twins))).rejects.toMatchObject({
+      code: "DECISION_INVALID_ASK",
+    });
+    const multiline: DecisionChoice = {
+      ...CHOICE,
+      options: [CHOICE.options[0]!, { ...CHOICE.options[1]!, fullText: "Apagar a release velha:\nsem volta" }],
+    };
+    await expect(askWithChoice(origin, multiline, formatDecisionChoice(multiline))).rejects.toMatchObject({
+      code: "DECISION_INVALID_ASK",
+    });
+    expect(getDb().query("SELECT id FROM decisions").all()).toEqual([]);
   });
 
   it("a task decision takes no structured choice in this version", async () => {

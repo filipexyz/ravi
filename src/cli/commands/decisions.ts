@@ -165,7 +165,7 @@ export class DecisionsCommands {
     @Option({
       flags: "--choice-json <json>",
       description:
-        'Structured choice instead of --ask (thread decisions): {"kind":"single"|"yes_no","question":"...","options":[{"id":"a","label":"<=75","fullText":"...","risk":"none"|"irreversible"|"unknown"}],"recommendation":{"text":"...","optionId":"a"|null}}; the question text is generated from it',
+        'Structured choice instead of --ask (thread decisions); the question text is generated from it. kind single|yes_no (yes_no: 2 options), 2-6 options, label <= 75 and the start of fullText (<= 500), risk none|irreversible|unknown (absent = unknown), recommendation.optionId optional. Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
     })
     choiceJson?: string,
     @Option({ flags: "--execute", description: "Required for a thread: publishes the question" }) execute?: boolean,
