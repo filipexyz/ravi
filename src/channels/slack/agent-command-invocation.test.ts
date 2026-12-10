@@ -1228,17 +1228,34 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         "session_chat_subscriptions",
         "channel_backend_ingress_receipts",
       ];
-      const ALLOWED_RESIDUE = new Set([
-        "sessions",
-        "chat_participants",
-        "chat_messages",
-        "session_chat_subscriptions",
-        // The response handle of the command (a technical record) and the counters of the tables above.
-        "slack_interaction_response_urls",
-        // The durable inbox that holds the typed envelope for its redelivery.
-        "slack_inbound_envelopes",
-        "sqlite_sequence",
-      ]);
+      // EXACTLY what each injected write leaves (every table of the database is read before and after): the tables
+      // the SPEC lists as admissible residue (canonical message, session binding, subscription, participants, the
+      // response handle of the slash command or the inbox that holds the typed envelope, and the counters). Nothing
+      // else may change, and never a receipt, a prompt, a trace or an event of a turn.
+      const HANDLE = (kind: "slash" | "typed") =>
+        kind === "slash" ? "slack_interaction_response_urls" : "slack_inbound_envelopes";
+      const EXPECTED_RESIDUE = (kind: "slash" | "typed", table: string): string[] =>
+        (
+          ({
+            sessions: [HANDLE(kind)],
+            chat_participants: [
+              "chat_messages",
+              "session_chat_subscriptions",
+              "sessions",
+              HANDLE(kind),
+              "sqlite_sequence",
+            ],
+            chat_messages: ["session_chat_subscriptions", "sessions", HANDLE(kind), "sqlite_sequence"],
+            channel_backend_ingress_receipts: [
+              "chat_messages",
+              "chat_participants",
+              "session_chat_subscriptions",
+              "sessions",
+              HANDLE(kind),
+              "sqlite_sequence",
+            ],
+          }) as Record<string, string[]>
+        )[table] ?? [];
       function tableCounts(): Record<string, number> {
         const names = (
           getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
@@ -1269,7 +1286,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
             return;
           }
           const residue = grown(before, tableCounts());
-          expect(residue.filter((name) => !ALLOWED_RESIDUE.has(name))).toEqual([]);
+          expect([...residue].sort()).toEqual(EXPECTED_RESIDUE("slash", table).sort());
           expect(published).toEqual([]);
           expect(count("channel_backend_ingress_receipts")).toBe(0);
           expect(traceEvents("command.invoked")).toEqual([]);
@@ -1298,7 +1315,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
             expect(chatWarnings()).toBe(0);
             return;
           }
-          expect(grown(before, tableCounts()).filter((name) => !ALLOWED_RESIDUE.has(name))).toEqual([]);
+          expect(grown(before, tableCounts()).sort()).toEqual(EXPECTED_RESIDUE("typed", table).sort());
           expect(published).toEqual([]);
           expect(count("channel_backend_ingress_receipts")).toBe(0);
           expect(traceEvents("command.invoked")).toEqual([]);
