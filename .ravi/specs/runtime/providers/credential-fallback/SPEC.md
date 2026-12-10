@@ -559,6 +559,7 @@ Minimum commands:
 - `ravi runtime credentials status`
 - `ravi runtime credentials test`
 - `ravi runtime credentials reset-health`
+- `ravi runtime credentials usage` (account usage as the provider reports it; contract in `cli/runtime-credentials`)
 
 Recommended add examples:
 

@@ -28923,6 +28923,24 @@ public struct RuntimeCredentialsStatusReturn: Codable, Sendable {
   }
 }
 
+public struct RuntimeCredentialsUsageReturn: Codable, Sendable {
+  public var total: Double
+  public var truncated: Bool
+  public var usage: [RaviJSON]
+
+  public init(total: Double, truncated: Bool, usage: [RaviJSON]) {
+    self.total = total
+    self.truncated = truncated
+    self.usage = usage
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case total = "total"
+    case truncated = "truncated"
+    case usage = "usage"
+  }
+}
+
 public struct RuntimeEnvGetReturn: Codable, Sendable {
   public var key: String
   public var origin: String
