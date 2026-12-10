@@ -21928,6 +21928,7 @@ export type SessionsCloneReturn = {
     chatId: string;
     inviteFailed: boolean;
     invited: number;
+    seedDelivered: boolean;
     sessionKey: string;
     sessionName: string;
   }) | null;

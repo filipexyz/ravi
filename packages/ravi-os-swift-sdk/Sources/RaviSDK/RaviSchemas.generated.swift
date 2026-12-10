@@ -115105,6 +115105,9 @@ public enum RaviSchemas {
               "invited": {
                 "type": "number"
               },
+              "seedDelivered": {
+                "type": "boolean"
+              },
               "sessionKey": {
                 "type": "string"
               },
@@ -115117,7 +115120,8 @@ public enum RaviSchemas {
               "sessionKey",
               "sessionName",
               "invited",
-              "inviteFailed"
+              "inviteFailed",
+              "seedDelivered"
             ],
             "type": "object"
           },

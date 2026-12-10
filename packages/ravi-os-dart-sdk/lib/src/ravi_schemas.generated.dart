@@ -115105,6 +115105,9 @@ class RaviSchemas {
             "invited": {
               "type": "number"
             },
+            "seedDelivered": {
+              "type": "boolean"
+            },
             "sessionKey": {
               "type": "string"
             },
@@ -115117,7 +115120,8 @@ class RaviSchemas {
             "sessionKey",
             "sessionName",
             "invited",
-            "inviteFailed"
+            "inviteFailed",
+            "seedDelivered"
           ],
           "type": "object"
         },
