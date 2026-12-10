@@ -425,6 +425,95 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
   return getRuntimeCredential(id) ?? failMissingCredential(id);
 }
 
+export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
+
+export interface RuntimeCredentialRename {
+  credentialId: string;
+  runtimeProvider: string;
+  previousLabel: string;
+  label: string;
+  changed: boolean;
+}
+
+/**
+ * Validate a new credential label. The label is display-only: it never takes part
+ * in selection, fingerprint or session compatibility, but it must stay free of
+ * control characters (it lands in logs and terminals) and short enough to read.
+ */
+export function normalizeRuntimeCredentialLabel(raw: string): string {
+  const label = raw.trim();
+  if (!label) throw new Error("Credential label is required");
+  if (label.length > RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH) {
+    throw new Error(`Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} characters)`);
+  }
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(label)) {
+    throw new Error("Credential label must not contain control characters");
+  }
+  return label;
+}
+
+function resolveRuntimeCredentialRename(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  rawLabel: string,
+): RuntimeCredentialRename {
+  const label = normalizeRuntimeCredentialLabel(rawLabel);
+  const existing = db.prepare("SELECT id, label, runtime_provider FROM runtime_credentials WHERE id = ?").get(id) as
+    | { id: string; label: string; runtime_provider: string }
+    | undefined;
+  if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+  const clash = db
+    .prepare("SELECT id FROM runtime_credentials WHERE runtime_provider = ? AND label = ? AND id <> ? LIMIT 1")
+    .get(existing.runtime_provider, label, id) as { id: string } | undefined;
+  if (clash) {
+    throw new Error(
+      `Credential label "${label}" is already used by ${clash.id} for runtime provider ${existing.runtime_provider}`,
+    );
+  }
+  return {
+    credentialId: existing.id,
+    runtimeProvider: existing.runtime_provider,
+    previousLabel: existing.label,
+    label,
+    changed: existing.label !== label,
+  };
+}
+
+/** Dry run of {@link renameRuntimeCredential}: same validation, no write. */
+export function previewRuntimeCredentialRename(id: string, rawLabel: string): RuntimeCredentialRename {
+  ensureRuntimeCredentialTables();
+  return resolveRuntimeCredentialRename(getDb(), id, rawLabel);
+}
+
+/**
+ * Change only the display label of a credential. Id, secrets, fingerprint, status,
+ * health, pool settings and the session compatibility key are left untouched, so
+ * live sessions keep their credential affinity and need no reset.
+ */
+export function renameRuntimeCredential(
+  id: string,
+  rawLabel: string,
+): { credential: RuntimeCredentialRecord; rename: RuntimeCredentialRename } {
+  ensureRuntimeCredentialTables();
+  const outcome: { rename?: RuntimeCredentialRename } = {};
+  executeWrite(
+    getDb(),
+    (db) => {
+      const resolved = resolveRuntimeCredentialRename(db, id, rawLabel);
+      outcome.rename = resolved;
+      if (!resolved.changed) return;
+      db.prepare("UPDATE runtime_credentials SET label = ?, updated_at = ? WHERE id = ?").run(
+        resolved.label,
+        Date.now(),
+        id,
+      );
+    },
+    { label: "runtime-credential-rename" },
+  );
+  if (!outcome.rename) throw new Error(`Runtime credential not found: ${id}`);
+  return { credential: getRuntimeCredential(id) ?? failMissingCredential(id), rename: outcome.rename };
+}
+
 export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const now = Date.now();

@@ -38,7 +38,7 @@ new brake was introduced; every mutation is declared below.
    `{success:false, op, error:{code, message, retryable, suggestedAction, suggestions?}}`.
 2. Exit codes MUST follow the taxonomy: `0` success · `1` error (not-found) ·
    `2` usage error · `3` blocked by policy.
-3. `status <id>`, `enable`, `disable`, `reset-health` and `refresh <id>` on an
+3. `status <id>`, `enable`, `disable`, `rename`, `reset-health` and `refresh <id>` on an
    unknown credential MUST exit 1 with `CREDENTIAL_NOT_FOUND` and up to 3
    `suggestions` built from credential ids and labels — even though the
    underlying store throws plain `Error`s for the same case.
@@ -47,8 +47,9 @@ new brake was introduced; every mutation is declared below.
    profile paths MUST NEVER appear in an envelope.
 5. `runtime credentials list` MUST accept `--fields a,b,c` for compact JSON
    output; human output stays complete.
-6. All mutations on the current surface stay unbraked and MUST be listed as
-   declared in the write classification below. If a destructive `remove` op is
+6. All mutations on the current surface stay unbraked, except `rename`, which
+   is a dry run unless `--execute` is given. Every op MUST be listed in the
+   write classification below. If a destructive `remove` op is
    ever added (it is already referenced by
    `.ravi/specs/runtime/providers/credential-fallback/SPEC.md`), it MUST ship
    with the `--execute` write brake from day one.
@@ -60,16 +61,32 @@ new brake was introduced; every mutation is declared below.
 | add | creates a managed pool entry (reversible via disable) | not braked (declared) |
 | import | references an existing provider-native profile (reversible via disable) | not braked (declared) |
 | enable / disable | reversible pair | not braked (declared) |
+| rename | changes only the display label (reversible by renaming back); operators and scripts address credentials by label | braked: dry run without `--execute` (declared) |
 | reset-health | recoverable health-state maintenance | not braked (declared) |
 | refresh | health maintenance / provider hook recovery | not braked (declared) |
 | remove | DOES NOT EXIST on the current surface | future op MUST be born braked |
 | exec | DOES NOT EXIST on the current surface | n/a |
 
+## `rename`
+
+`runtime credentials rename <id> <label> [--execute] [--json]` changes only the
+`label` of one credential. It MUST NOT change the id, secret bindings, fingerprint,
+`sessionCompatibilityKey`, status, health, priority or allow/deny lists, so live
+sessions keep their credential affinity and pool selection is unchanged (no
+session reset is needed). The label is trimmed, 1 to 80 characters, with no control
+or bidi-override characters, and MUST be unique among credentials of the same
+runtime provider; a clash or an invalid label fails without writing anything.
+Without `--execute` it prints the before and after and writes nothing; the result
+always carries `executed`, `rename {credentialId, runtimeProvider, previousLabel,
+label, changed}` and the redacted credential. Renaming to the current label is a
+no-op (`changed: false`). It uses the existing `mutate:runtime.credentials` access
+class (new action name, no new capability group).
+
 ## Official error cases
 
 | case | code | exit |
 |---|---|---|
-| credential not found (status / enable / disable / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
+| credential not found (status / enable / disable / rename / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
 
 ## Internal consumers

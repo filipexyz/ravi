@@ -24481,6 +24481,40 @@ class RuntimeCredentialsRefreshReturn {
 
 RuntimeCredentialsRefreshReturn runtimeCredentialsRefreshReturnFromJson(Object? json) => RuntimeCredentialsRefreshReturn.fromJsonValue(json);
 
+class RuntimeCredentialsRenameOptions {
+  const RuntimeCredentialsRenameOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class RuntimeCredentialsRenameReturn {
+  const RuntimeCredentialsRenameReturn({required this.credential, required this.executed, required this.rename});
+
+  final RaviJson credential;
+  final bool executed;
+  final RaviJson rename;
+
+  factory RuntimeCredentialsRenameReturn.fromJson(Map<String, Object?> json) {
+    return RuntimeCredentialsRenameReturn(
+      credential: RaviJson.from(json["credential"]),
+      executed: raviJsonAsBool(json["executed"]),
+      rename: RaviJson.from(json["rename"]),
+    );
+  }
+
+  static RuntimeCredentialsRenameReturn fromJsonValue(Object? json) {
+    return RuntimeCredentialsRenameReturn.fromJson(raviJsonObject(json, "RuntimeCredentialsRenameReturn"));
+  }
+}
+
+RuntimeCredentialsRenameReturn runtimeCredentialsRenameReturnFromJson(Object? json) => RuntimeCredentialsRenameReturn.fromJsonValue(json);
+
 class RuntimeCredentialsResetHealthReturn {
   const RuntimeCredentialsResetHealthReturn({required this.credential, required this.health});
 

@@ -108095,6 +108095,86 @@ export const RuntimeCredentialsRefreshReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `runtime.credentials.rename`. */
+export const RuntimeCredentialsRenameInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Apply the rename; without it only the before/after is shown",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Credential id",
+      "type": "string"
+    },
+    "label": {
+      "description": "New label (no secrets; unique per runtime provider; max 80 characters)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "label"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `runtime.credentials.rename`. */
+export const RuntimeCredentialsRenameReturnSchema = {
+  "additionalProperties": {},
+  "properties": {
+    "credential": {
+      "anyOf": [
+        {
+          "additionalProperties": {},
+          "properties": {},
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "executed": {
+      "type": "boolean"
+    },
+    "rename": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "credentialId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "previousLabel": {
+          "type": "string"
+        },
+        "runtimeProvider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "credentialId",
+        "runtimeProvider",
+        "previousLabel",
+        "label",
+        "changed"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "executed",
+    "rename",
+    "credential"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `runtime.credentials.reset-health`. */
 export const RuntimeCredentialsResetHealthInputSchema = {
   "additionalProperties": false,

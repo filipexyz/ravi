@@ -7,10 +7,12 @@ import {
   createRuntimeCredential,
   getRuntimeCredential,
   getRuntimeCredentialHealth,
+  previewRuntimeCredentialRename,
   reconcileRuntimeCredentialSecretShapes,
   recordRuntimeCredentialFailure,
   recordRuntimeCredentialLimitPressure,
   recordRuntimeCredentialSuccess,
+  renameRuntimeCredential,
   serializeRuntimeCredential,
 } from "./credential-store.js";
 import type { RuntimeCredentialInput } from "./credential-types.js";
@@ -275,5 +277,83 @@ describe("runtime credential store and pool", () => {
     expect(transition.health.lastFailureKind).toBeUndefined();
     expect(transition.health.lastFailureConfidence).toBeUndefined();
     expect(transition.health.consecutiveFailures).toBe(0);
+  });
+
+  describe("renameRuntimeCredential", () => {
+    it("changes only the label: id, fingerprint, affinity key, health, bindings and pool selection stay put", () => {
+      createRuntimeCredential(credentialInput("rcred_low", "OpenAI low", 1));
+      createRuntimeCredential(credentialInput("rcred_high", "OpenAI high", 20));
+      const before = getRuntimeCredential("rcred_high");
+      const healthBefore = getRuntimeCredentialHealth("rcred_high");
+      const selectedBefore = selectRuntimeCredential({ runtimeProvider: "codex", upstreamProvider: "openai" });
+
+      const { credential, rename } = renameRuntimeCredential("rcred_high", "  OpenAI principal  ");
+
+      expect(rename).toEqual({
+        credentialId: "rcred_high",
+        runtimeProvider: "codex",
+        previousLabel: "OpenAI high",
+        label: "OpenAI principal",
+        changed: true,
+      });
+      expect(credential.label).toBe("OpenAI principal");
+      const { label: _beforeLabel, updatedAt: _beforeUpdated, ...beforeRest } = before ?? ({} as never);
+      const { label: _afterLabel, updatedAt: _afterUpdated, ...afterRest } = credential;
+      expect(afterRest).toEqual(beforeRest);
+      expect(credential.sessionCompatibilityKey).toBe(before?.sessionCompatibilityKey);
+      expect(credential.fingerprint).toBe(before?.fingerprint);
+      expect(getRuntimeCredentialHealth("rcred_high")).toEqual(healthBefore);
+
+      const selectedAfter = selectRuntimeCredential({ runtimeProvider: "codex", upstreamProvider: "openai" });
+      expect(selectedAfter.credential?.id).toBe(selectedBefore.credential?.id);
+      expect(selectedAfter.credential?.sessionCompatibilityKey).toBe(
+        selectedBefore.credential?.sessionCompatibilityKey,
+      );
+    });
+
+    it("never exposes a secret value in the rename result", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      const { credential } = renameRuntimeCredential("rcred_a", "OpenAI b");
+      const serialized = JSON.stringify(serializeRuntimeCredential(credential, { includeBindings: true }));
+      expect(serialized).not.toContain("sk-test_actual_secret_value");
+    });
+
+    it("previews without writing", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      const preview = previewRuntimeCredentialRename("rcred_a", "OpenAI novo");
+      expect(preview).toMatchObject({ previousLabel: "OpenAI a", label: "OpenAI novo", changed: true });
+      expect(getRuntimeCredential("rcred_a")?.label).toBe("OpenAI a");
+    });
+
+    it("treats the same label as a no-op without bumping updatedAt", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      const before = getRuntimeCredential("rcred_a");
+      const { rename, credential } = renameRuntimeCredential("rcred_a", "OpenAI a");
+      expect(rename.changed).toBe(false);
+      expect(credential.updatedAt).toBe(before?.updatedAt);
+    });
+
+    it("refuses a label already used by another credential of the same runtime provider, changing nothing", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      createRuntimeCredential(credentialInput("rcred_b", "OpenAI b", 2));
+      expect(() => renameRuntimeCredential("rcred_b", "OpenAI a")).toThrow(/already used by rcred_a/);
+      expect(() => previewRuntimeCredentialRename("rcred_b", "OpenAI a")).toThrow(/already used by rcred_a/);
+      expect(getRuntimeCredential("rcred_b")?.label).toBe("OpenAI b");
+    });
+
+    it("allows the same label under a different runtime provider", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "Shared", 1));
+      createRuntimeCredential({ ...credentialInput("rcred_p", "Other", 1), runtimeProvider: "pi" });
+      expect(renameRuntimeCredential("rcred_p", "Shared").credential.label).toBe("Shared");
+    });
+
+    it("rejects empty, too long and control-character labels, and unknown ids", () => {
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      expect(() => renameRuntimeCredential("rcred_a", "   ")).toThrow(/label is required/);
+      expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(/too long/);
+      expect(() => renameRuntimeCredential("rcred_a", "bad\nlabel")).toThrow(/control characters/);
+      expect(() => renameRuntimeCredential("rcred_a", "bad\u202Elabel")).toThrow(/control characters/);
+      expect(() => renameRuntimeCredential("rcred_missing", "ok")).toThrow(/Runtime credential not found/);
+    });
   });
 });

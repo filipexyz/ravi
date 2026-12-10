@@ -122418,6 +122418,124 @@
         ]
       }
     },
+    "/api/v1/runtime/credentials/rename": {
+      "post": {
+        "operationId": "runtime.credentials.rename",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "execute": {
+                    "description": "Apply the rename; without it only the before/after is shown",
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "description": "Credential id",
+                    "type": "string"
+                  },
+                  "label": {
+                    "description": "New label (no secrets; unique per runtime provider; max 80 characters)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "properties": {
+                    "credential": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": {},
+                          "properties": {},
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "executed": {
+                      "type": "boolean"
+                    },
+                    "rename": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "changed": {
+                          "type": "boolean"
+                        },
+                        "credentialId": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "previousLabel": {
+                          "type": "string"
+                        },
+                        "runtimeProvider": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "credentialId",
+                        "runtimeProvider",
+                        "previousLabel",
+                        "label",
+                        "changed"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "executed",
+                    "rename",
+                    "credential"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success — body conforms to the `@Returns` schema."
+          },
+          "400": {
+            "description": "Bad request — body failed schema validation."
+          },
+          "401": {
+            "description": "Unauthorized — bearer token missing or invalid."
+          },
+          "403": {
+            "description": "Forbidden — caller lacks the required scope."
+          },
+          "500": {
+            "description": "Internal error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Change only the display label of a runtime credential (dry run unless --execute)",
+        "tags": [
+          "runtime"
+        ]
+      }
+    },
     "/api/v1/runtime/credentials/reset-health": {
       "post": {
         "operationId": "runtime.credentials.reset-health",

@@ -91,6 +91,45 @@ describe("RuntimeCredentialsCommands", () => {
     expect(runtimeCredentialsStatusReturnSchema.safeParse({}).success).toBe(false);
     expect(runtimeCredentialsStatusReturnSchema.safeParse({ total: 0 }).success).toBe(false);
   });
+  it("renames only the label: dry run by default, --execute applies, duplicates refuse without writing", async () => {
+    const { getReturnsMetadata } = await import("../decorators.js");
+    const renameSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("rename")!;
+    const { createRuntimeCredential, getRuntimeCredential } = await import("../../runtime/credential-store.js");
+    const binding = {
+      sourceKind: "env" as const,
+      targetKind: "env" as const,
+      targetName: "TEST_API_KEY",
+      secretRef: "env:TEST_API_KEY",
+      sensitive: true,
+      remoteForward: false,
+    };
+    const first = createRuntimeCredential({ runtimeProvider: "claude", label: "claude-a", bindings: [binding] });
+    const second = createRuntimeCredential({ runtimeProvider: "claude", label: "claude-b", bindings: [binding] });
+    const commands = new RuntimeCredentialsCommands();
+
+    const dry = captureConsole(() => commands.rename(first.id, "claude-principal", true, false));
+    expect(renameSchema.safeParse(dry.result).success).toBe(true);
+    expect(dry.result).toMatchObject({
+      executed: false,
+      rename: { previousLabel: "claude-a", label: "claude-principal" },
+    });
+    expect(getRuntimeCredential(first.id)?.label).toBe("claude-a");
+
+    const applied = captureConsole(() => commands.rename(first.id, "claude-principal", true, true));
+    expect(renameSchema.safeParse(applied.result).success).toBe(true);
+    expect(applied.result).toMatchObject({ executed: true, rename: { changed: true } });
+    expect(getRuntimeCredential(first.id)?.label).toBe("claude-principal");
+    expect(getRuntimeCredential(first.id)?.fingerprint).toBe(first.fingerprint);
+    expect(getRuntimeCredential(first.id)?.sessionCompatibilityKey).toBe(first.sessionCompatibilityKey);
+
+    expect(() => commands.rename(second.id, "claude-principal", true, true)).toThrow(/already used by/);
+    expect(getRuntimeCredential(second.id)?.label).toBe("claude-b");
+    expect(() => commands.rename(second.id, "claude-principal", true, false)).toThrow(/already used by/);
+
+    const human = captureConsole(() => commands.rename(first.id, "claude-principal", false, true));
+    expect(human.output).toContain("already has the label");
+  });
+
   it("adds and lists credential pools as redacted JSON", () => {
     const commands = new RuntimeCredentialsCommands();
     const added = captureConsole(() =>

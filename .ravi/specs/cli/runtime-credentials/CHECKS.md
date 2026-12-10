@@ -5,7 +5,7 @@
 - `runtime credentials status <unknown-id> --json` MUST exit 1 with the
   `CREDENTIAL_NOT_FOUND` envelope and up to three `suggestions` built from
   real credential ids and labels.
-- `runtime credentials enable|disable|reset-health <unknown-id> --json` MUST
+- `runtime credentials enable|disable|rename|reset-health <unknown-id> --json` MUST
   exit 1 with `CREDENTIAL_NOT_FOUND` even though the store raises a plain
   `Error` for that case.
 - `runtime credentials refresh <unknown-id> --json` MUST exit 1 with
@@ -15,6 +15,7 @@
   unredacted auth-profile paths MUST NOT appear.
 - `runtime credentials list --fields a,b,c --json` MUST return credential
   items containing only the requested fields.
+- `runtime credentials rename <id> <label>` MUST write nothing without `--execute`; with it, only `label` and `updatedAt` change (id, fingerprint, `sessionCompatibilityKey`, status, health and pool selection stay identical), a label already used in the same runtime provider or an invalid one (empty, over 80 characters, control or bidi characters) MUST fail without writing, and no secret value may appear in the result.
 - The declared unbraked mutations (`add`, `import`, `enable`, `disable`,
   `reset-health`, `refresh`) MUST keep immediate-write behavior; any future
   `remove` op MUST ship with the `--execute` write brake from its first

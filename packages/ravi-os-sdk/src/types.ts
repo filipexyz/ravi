@@ -20692,6 +20692,27 @@ export type RuntimeCredentialsRefreshReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `runtime.credentials.rename`. */
+export type RuntimeCredentialsRenameInput = {
+  execute?: boolean;
+  id: string;
+  label: string;
+};
+
+/** Return shape for `runtime.credentials.rename`. */
+export type RuntimeCredentialsRenameReturn = {
+  credential: (Record<string, unknown>) | null;
+  executed: boolean;
+  rename: {
+    changed: boolean;
+    credentialId: string;
+    label: string;
+    previousLabel: string;
+    runtimeProvider: string;
+  };
+  [k: string]: unknown;
+};
+
 /** Input shape for `runtime.credentials.reset-health`. */
 export type RuntimeCredentialsResetHealthInput = {
   id: string;

@@ -2056,6 +2056,22 @@ export const runtimeCredentialEnvelopeReturnSchema = z
   })
   .passthrough();
 
+export const runtimeCredentialRenameReturnSchema = z
+  .object({
+    executed: z.boolean(),
+    rename: z
+      .object({
+        credentialId: z.string(),
+        runtimeProvider: z.string(),
+        previousLabel: z.string(),
+        label: z.string(),
+        changed: z.boolean(),
+      })
+      .strict(),
+    credential: looseObjectSchema.nullable(),
+  })
+  .passthrough();
+
 export const runtimeCredentialStatusReturnSchema = z
   .object({
     credential: looseObjectSchema,

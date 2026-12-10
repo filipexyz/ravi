@@ -8,6 +8,7 @@ import {
   runtimeCredentialClassifyReturnSchema,
   runtimeCredentialEnvelopeReturnSchema,
   runtimeCredentialRefreshReturnSchema,
+  runtimeCredentialRenameReturnSchema,
   runtimeCredentialSelectReturnSchema,
   runtimeCredentialsListReturnSchema,
   runtimeCredentialStatusReturnSchema,
@@ -23,6 +24,8 @@ import {
   recordRuntimeCredentialFailure,
   resetRuntimeCredentialHealth,
   serializeRuntimeCredential,
+  previewRuntimeCredentialRename,
+  renameRuntimeCredential,
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
 import { previewRuntimeCredentialResolution } from "../../runtime/credential-resolver.js";
@@ -473,6 +476,60 @@ export class RuntimeCredentialsCommands {
     );
     const payload = { credential: serializeRuntimeCredential(credential, { includeBindings: true }) };
     printPayload(payload, asJson, () => console.log(`Enabled runtime credential ${credential.id}`));
+    return payload;
+  }
+
+  @Command({
+    name: "rename",
+    description: "Change only the display label of a runtime credential (dry run unless --execute)",
+  })
+  @CommandAccess({
+    kind: "mutate",
+    resource: "runtime.credentials",
+    action: "rename",
+    risk: "medium",
+    requiresConfirmation: true,
+  })
+  @Returns(runtimeCredentialRenameReturnSchema)
+  rename(
+    @Arg("id", { description: "Credential id" }) id: string,
+    @Arg("label", { description: "New label (no secrets; unique per runtime provider; max 80 characters)" })
+    label: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+    @Option({ flags: "--execute", description: "Apply the rename; without it only the before/after is shown" })
+    execute = false,
+  ) {
+    const op = "runtime credentials rename";
+    if (execute) {
+      const result = runCredentialOp(op, id, asJson, () => renameRuntimeCredential(id, label));
+      const payload = {
+        executed: true,
+        rename: result.rename,
+        credential: serializeRuntimeCredential(result.credential, { includeBindings: true }),
+      };
+      printPayload(payload, asJson, () =>
+        console.log(
+          result.rename.changed
+            ? `Renamed runtime credential ${result.credential.id}: "${result.rename.previousLabel}" -> "${result.rename.label}"`
+            : `Runtime credential ${result.credential.id} already has the label "${result.rename.label}"`,
+        ),
+      );
+      return payload;
+    }
+    const rename = runCredentialOp(op, id, asJson, () => previewRuntimeCredentialRename(id, label));
+    const current = runCredentialOp(op, id, asJson, () => getRuntimeCredential(id));
+    const payload = {
+      executed: false,
+      rename,
+      credential: current ? serializeRuntimeCredential(current, { includeBindings: true }) : null,
+    };
+    printPayload(payload, asJson, () =>
+      console.log(
+        `Dry run: would rename ${rename.credentialId} "${rename.previousLabel}" -> "${rename.label}"${
+          rename.changed ? "" : " (no change)"
+        }. Re-run with --execute to apply.`,
+      ),
+    );
     return payload;
   }
 

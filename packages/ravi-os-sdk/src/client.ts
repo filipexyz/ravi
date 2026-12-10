@@ -610,6 +610,7 @@ import type {
   RuntimeCredentialsImportReturn,
   RuntimeCredentialsListReturn,
   RuntimeCredentialsRefreshReturn,
+  RuntimeCredentialsRenameReturn,
   RuntimeCredentialsResetHealthReturn,
   RuntimeCredentialsSelectReturn,
   RuntimeCredentialsStatusReturn,
@@ -8650,6 +8651,16 @@ export class RaviClient {
           groupSegments: ["runtime","credentials"],
           command: "refresh",
           body: { id, ...(options ?? {}) },
+        });
+      },
+      /** Change only the display label of a runtime credential (dry run unless --execute) */
+      rename: async (id: string, label: string, options?: {
+        execute?: boolean;
+      }): Promise<RuntimeCredentialsRenameReturn> => {
+        return this.transport.call({
+          groupSegments: ["runtime","credentials"],
+          command: "rename",
+          body: { id, label, ...(options ?? {}) },
         });
       },
       /** Clear cooldown/error state for a credential */
