@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { nats } from "../nats.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { runWithContext, type ToolContext } from "../cli/context.js";
@@ -885,6 +886,16 @@ describe("independent review of c67913f (#1030)", () => {
 describe("a task decision keeps its short human answers (B5)", () => {
   // A task is created by an agent and owned by a human; its owner answers "ok" to "Manter o horário?". The
   // three-character source minimum and the outcome-in-message rule belong to a thread's parent, not to a task.
+  // Answering a task decision publishes a task event on the bus; CI has no NATS server, so the bus is stubbed here
+  // (a spy on the shared client, restored after each case, so nothing leaks to the other files of the run).
+  let emit: ReturnType<typeof spyOn> | null = null;
+  beforeEach(() => {
+    emit = spyOn(nats, "emit").mockResolvedValue(undefined as never);
+  });
+  afterEach(() => {
+    emit?.mockRestore();
+    emit = null;
+  });
   async function taskDecision(key: string): Promise<Decision> {
     const { task } = dbCreateTask({ title: "Agenda", instructions: "fixture", createdByAgentId: "main" });
     const { decision } = dbDecideTask(task.id, { key, ask: "Manter o horário?", ownerType: "human", ownerId: OWNER });
