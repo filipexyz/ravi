@@ -34,47 +34,70 @@
   while credentials remain redacted and denied tools never run.
 
 - `bun test src/sdk/gateway/context-reads-transport.test.ts` MUST hold
-  `context whoami` and `context check` to one answer over the handler, the
-  gateway route and the CLI process of a runtime, for a context and a child
-  that holds less than its parent. It MUST fail when `check` answers `allowed`
-  for a capability not held, when the gateway stops asking the caller for the
-  read (`read:context:whoami`, `read:context:check`), and when a revoked or an
-  expired key is accepted (both the registry and the gateway refuse it, so the
-  break has to be in both to show). A refusal (401 `AUTH_REQUIRED`, 401
-  `CONTEXT_EXPIRED`, 403 `PERMISSION_DENIED`) MUST NOT carry `allowed` or
-  `contextId`; a capability not held MUST be 200 with `allowed: false`; a key
-  revoked between two reads, by its own revoke or by a cascading revoke of an
-  ancestor, MUST be refused on the next read; an ordinary child (not an actor
-  projection, not a bridge key), itself neither revoked nor expired and
-  holding the read, whose issuing parent was revoked WITHOUT cascade (the
-  normal end of a turn, turn rotation, launch reclamation, `--no-cascade`)
-  MUST keep answering, because that revoke alone does not revoke it (the
-  test revokes the parent through the registry without cascade; it does not
-  run a turn to its end); this is not checked, and not promised, for every
-  child: an actor projection is revoked with the turn that supplies its
-  actor (`src/runtime/context-registry.test.ts`), and a bridge key is
-  refused once its authorization is no longer in force; a provider chain
-  that cannot answer MUST never yield `allowed: true`: the handler answers
-  `allowed: false` and the routes refuse with 403, difference (b) between
-  the ways in that invariant 15 declares; difference (a), the read asked by
-  the routes and not by the handler, is checked on the route side only (a
-  live key without the read gets 403 with `error.capability`); NOT exercised
-  by this test, and stated in the SPEC from the command gate and one local
-  run: difference (c), the turn context held for a detached job (403
-  `PERMISSION_DENIED` with `job_continuation_read_only` on the routes,
-  "revoked" from the handler), the Console listener, which is outside this
-  contract, and the code of a bridge key refused for its authorization
-  (`AUTH_REQUIRED` inside its own expiry, `CONTEXT_EXPIRED` past it; read
-  from the gateway authentication); the audit event the dispatcher emits for a read
-  that reaches the command MUST name the asking context and its parent (the
-  test calls the dispatcher with the authentication the route resolved; a key
-  refused at authentication never reaches it);
-  no response, CLI output or audit event may contain the context key.
+  `context whoami` and `context check` to invariant 15 over the handler, the
+  gateway route and the CLI process of a runtime. The SPEC names one of these
+  cases beside every statement it makes; a case that is renamed or removed
+  MUST take its statement in the SPEC with it. It MUST fail when `check`
+  answers `allowed` for a capability not held, when the gateway stops asking
+  the caller for the read (`read:context:whoami`, `read:context:check`), and
+  when a revoked or an expired key is accepted (both the registry and the
+  gateway refuse it, so the break has to be in both to show). Each case MUST
+  keep proving:
+  - "gives the gateway caller the identity the handler gives, for a context
+    and for its child": the same `whoami` payload from the handler and the
+    route, `lastUsedAt` apart, for a context and for a child that holds less.
+  - "gives the gateway caller the decision the handler gives, allowed or
+    not": the same `check` payload; a capability not held is 200 with
+    `allowed: false`.
+  - "never answers allowed when the configured provider chain cannot
+    answer": the handler answers `allowed: false`, the routes refuse both
+    reads with 403 `PERMISSION_DENIED`, and the default chain answers again.
+  - "refuses a missing, malformed, unknown, expired or revoked key before any
+    answer": 403 `PERMISSION_DENIED` without a header; 401 `AUTH_REQUIRED`
+    for a header that is not `Bearer rctx_*`, an unknown key and a revoked
+    key; 401 `CONTEXT_EXPIRED` for an expired key; no `allowed` and no
+    `contextId` in any of them.
+  - "refuses a live key that was not granted the read, apart from the answer
+    NO": 403 `PERMISSION_DENIED` with `error.capability` and `error.stage:
+    command_access`, no `allowed`; one read by name does not open the other;
+    a parent that holds the reads through the group cannot issue a child
+    with a read by name.
+  - "opens both reads to a wildcard grant on the context resource and to the
+    system admin grant": `read:context:*` and `admin:system:*`.
+  - "keeps answering an ordinary child whose parent was revoked without
+    cascade, until the child itself is revoked": the parent is revoked
+    through the registry with `cascade: false` and gets 401; the child keeps
+    its 200 on both routes and its identity on the handler, and gets 401
+    once it is revoked itself. The case does not run a turn and issues no
+    actor projection and no bridge key.
+  - "stops answering a key the moment it is revoked, and its children with a
+    cascading revoke": both keys answer, then both get 401 `AUTH_REQUIRED`.
+  - "records each gateway read under the context that asked and its parent,
+    without the key": the audit event of the dispatcher for an answered
+    `check`. The case calls the dispatcher with the authentication the route
+    resolved, not the route's own emitter.
+  - "prints from the CLI process what the gateway answers, and fails with the
+    gateway's code": exit 0 with the route's payload for an answer, non-zero
+    with the route's `error.code` for an expired key, a revoked key and a
+    key without the read.
 
-- `bun test src/cli/commands/context.test.ts` MUST fail when the warning of
-  `context revoke --no-cascade` says that every child keeps its
-  authentication, or stops naming actor projections and bridge keys as the
-  keys that do not follow the ordinary child.
+  NOT exercised by this test and not promised by the SPEC ("Not part of this
+  contract"): how long a child stays live, the life cycle of a turn, the
+  turn context held for a detached job (owned by `.ravi/specs/cli/SPEC.md`
+  and `src/jobs/continuation.test.ts`), what the handler answers to a live
+  key without the read, the group grant as a way to ask, the Console
+  listener, the end of a bridge authorization and the audit of a refused
+  read. What the SPEC states about actor projections, a key with an invalid
+  bridge authority and the cap of a child's expiry is proven by the cases it
+  names in `src/runtime/context-registry.test.ts` and
+  `src/sdk/gateway/auth-expiration.test.ts`.
+
+- `bun test src/cli/commands/context.test.ts` ("revokes a context and prints
+  the updated state in --json mode") MUST fail when the warning of `context
+  revoke --no-cascade` stops saying that the revoke does not cascade through
+  the lineage, says that every child keeps its authentication or that no
+  context issued under the revoked one is revoked, or stops naming actor
+  projections and bridge keys.
 
 - `bun test --preload ./src/test/isolated-runtime-preload.ts
   src/cli/registry-operator-credentials.test.ts` MUST exercise an installed

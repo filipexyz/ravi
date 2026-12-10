@@ -96,37 +96,25 @@ invariant stronger than most: context keys (`rctx_*`) ARE credentials.
     the handler with the state on this machine, `POST
     /api/v1/context/whoami` and `POST /api/v1/context/check` with the context
     key as `Authorization: Bearer`, and the CLI process of a runtime, which
-    forwards to those routes. For the same context, every way in that
-    answers MUST return the same payload, for a context and for a child of
-    it; `lastUsedAt` is the only field two reads may differ in. The ways in
-    do NOT all refuse the same questions, and these differences are part of
-    this contract: (a) the read (`read:context:whoami`, `read:context:check`)
-    is asked by the gate in front of the routes, not by the handler, so a
-    live key without the read is answered by the handler and refused by the
-    routes with 403 `PERMISSION_DENIED`; (b) when the configured provider
-    chain cannot answer, the handler answers `check` with `allowed: false`
-    and the routes refuse both reads with 403 `PERMISSION_DENIED`; (c) a
-    turn context held for a detached job is refused by the routes with 403
-    `PERMISSION_DENIED` and fails in the handler as a revoked key does (see
-    "Asking without the CLI process"). A caller that moves from one way in
-    to another MUST expect them. A capability the context does not hold is
-    an ANSWER: HTTP 200 and exit 0 with `allowed: false`. A question that is
-    not answered is a REFUSAL (see "Asking without the CLI process") and MUST
-    NOT carry `allowed` or `contextId`, so a caller can never read a refusal
-    as a NO or as a YES. No way in may answer from an earlier answer: a key
-    revoked between two reads is refused on the second. Whether a key is live
-    is decided when that key is presented, never inferred from the state of
-    its issuing parent. `context revoke` revokes the descendants too, unless
-    `--no-cascade`, so they are refused on their next read. A revoke that
-    does not cascade does not, by itself, revoke the ordinary children in the
-    issuer's lineage, and this contract promises nothing more about them:
-    "A child can outlive its parent" says what still ends a child. When the
+    forwards to those routes. This invariant and the sections it points to
+    state ONLY what a named test case proves: the case is named beside each
+    statement under "Asking without the CLI process", and "Not part of this
+    contract" lists what no case proves and this spec therefore does not
+    promise. For the same context, the handler and the route MUST return the
+    same payload, for a context and for a child that holds less than it, and
+    the CLI process MUST print what the route answers; `lastUsedAt` is the
+    only field two reads may differ in. A capability the context does not
+    hold is an ANSWER: HTTP 200 and exit 0 with `allowed: false`. A question
+    that is not answered is a REFUSAL: it MUST NOT carry `allowed`, so a
+    caller can never read a refusal as a NO or as a YES, and the CLI process
+    exits non-zero with the route's `error.code`. A key revoked between two
+    reads MUST be refused on the second, and so MUST a child that a
+    cascading revoke took with it. A revoke that does not cascade MUST NOT,
+    by itself, refuse an ordinary child of the revoked context. When the
     configured provider chain cannot answer, no way in returns `allowed:
-    true`. Every gateway read that reaches the command, answered or refused
-    by the command gate, is audited under the context that asked and its
-    parent. A key refused at authentication (malformed, unknown, revoked or
-    expired) never reaches the command, so that audit does not cover it. No
-    answer, refusal or audit event carries the `rctx_*` key.
+    true`. The audit event of an answered read names the context that asked
+    and its parent. No answer, refusal or audit event carries the `rctx_*`
+    key.
 
 ## Asking without the CLI process
 
@@ -141,104 +129,157 @@ POST /api/v1/context/check      Authorization: Bearer <context key>
                                 {"permission": "...", "objectType": "...", "objectId": "..."}
 ```
 
-The context MUST hold the read it asks for, through at least one of:
-`read:context:whoami` and `read:context:check` by name, `read:context:*`,
-`execute:group:context`, or `admin:system:*`. Grant the reads by name to a
-caller that needs nothing else. The group does not let it issue a child with
-a read by name: a child gets a read the parent holds by that same name.
+Every statement about what a way in answers, from here to "Not part of this
+contract", is followed by the case that proves it. Up to that section, a case
+named without a file is a case of
+`src/sdk/gateway/context-reads-transport.test.ts`.
 
-| what the caller sent | HTTP | `error.code` |
-|---|---|---|
-| a capability the context does not hold (`check`) | 200 | none: `allowed: false` |
-| no `Authorization` header | 403 | `PERMISSION_DENIED` |
-| a header that is not `Bearer rctx_*`, an unknown key, a revoked key (by its own revoke, by a cascading revoke of an ancestor, or as an actor projection of a turn context that was revoked or held for a detached job), a bridge key still inside its own expiry whose authorization is no longer in force | 401 | `AUTH_REQUIRED` |
-| an ordinary child key, itself neither revoked nor expired and holding the read, whose issuing parent was revoked without cascade | 200 | none: that revoke alone does not refuse the child |
-| an expired key that was not itself revoked, also a bridge key past its own expiry whose authorization is no longer in force | 401 | `CONTEXT_EXPIRED` |
-| a live key without the read it asks for | 403 | `PERMISSION_DENIED`, `error.capability` names the read |
-| a provider chain that cannot answer | 403 | `PERMISSION_DENIED` |
-| the turn context a finished turn left held for a detached job that still runs (job continuation), also when it holds the read | 403 | `PERMISSION_DENIED`, `error.capability` names the read; the message carries `job_continuation_read_only` |
+The context MUST hold the read it asks for. These grants open the reads:
+`read:context:whoami` and `read:context:check` by name, where one read
+granted by name does not open the other ("refuses a live key that was not
+granted the read, apart from the answer NO"), and `read:context:*` and
+`admin:system:*`, each of which opens both ("opens both reads to a wildcard
+grant on the context resource and to the system admin grant"). Grant the
+reads by name to a caller that needs nothing else. A parent that holds the
+reads only through the group `execute:group:context` cannot issue a child
+with a read by name: a child gets a read the parent holds by that same name
+("refuses a live key that was not granted the read, apart from the answer
+NO").
 
-A key the registry refuses is classified by its own row, in this order:
-revoked (`AUTH_REQUIRED`), then expired (`CONTEXT_EXPIRED`), otherwise
-`AUTH_REQUIRED`. A key that is both revoked and expired is therefore
-`AUTH_REQUIRED`, and a bridge key refused because its authorization ended is
-`CONTEXT_EXPIRED` once it is also past its own expiry. The read is refused in
-every one of these cases; only the code differs.
+| what the caller sent | HTTP | `error.code` | proven by |
+|---|---|---|---|
+| a capability the context does not hold (`check`) | 200 | none: `allowed: false` | "gives the gateway caller the decision the handler gives, allowed or not" |
+| no `Authorization` header | 403 | `PERMISSION_DENIED` | "refuses a missing, malformed, unknown, expired or revoked key before any answer" |
+| a header that is not `Bearer rctx_*`, an unknown key, a revoked key | 401 | `AUTH_REQUIRED` | "refuses a missing, malformed, unknown, expired or revoked key before any answer" |
+| a key past its expiry that was not revoked | 401 | `CONTEXT_EXPIRED` | "refuses a missing, malformed, unknown, expired or revoked key before any answer" |
+| a key that answered before and was then revoked, by its own revoke or by a cascading revoke of its parent | 401 | `AUTH_REQUIRED` | "stops answering a key the moment it is revoked, and its children with a cascading revoke" |
+| an ordinary child key, itself neither revoked nor expired and holding the read, whose issuing parent was revoked without cascade | 200 | none: that revoke alone does not refuse the child | "keeps answering an ordinary child whose parent was revoked without cascade, until the child itself is revoked" |
+| a live key without the read it asks for | 403 | `PERMISSION_DENIED`; `error.capability` names the read and `error.stage` is `command_access` | "refuses a live key that was not granted the read, apart from the answer NO" |
+| a provider chain that cannot answer | 403 | `PERMISSION_DENIED` | "never answers allowed when the configured provider chain cannot answer" |
 
-A turn context held for a detached job is live only for the job's own
-follow-up commands and a short list of reads; `context whoami` and `context
-check` are not on that list, so the routes refuse them at the command gate.
-The handler with the state on this machine does not resolve a held context at
-all and fails as it does for a revoked one. A detached job therefore cannot
-use these two reads once its turn has ended.
+No refusal in the table carries `allowed`, and the refusals of the case
+"refuses a missing, malformed, unknown, expired or revoked key before any
+answer" carry no `contextId` either.
 
-The Console listener is not a way in of this contract. A request there is
-authenticated by the signed Console invocation and authorized by its signed
-grant alone: the `Authorization` header is not read, no `rctx_*` key is
-resolved, and no row of the table above describes its answers.
+- The handler and the route return the same `whoami` payload for a context
+  and for its child, and the child's payload names its parent in
+  `lineage.parentContextId` and lists the child's own capabilities ("gives the
+  gateway caller the identity the handler gives, for a context and for its
+  child").
+- The handler and the route return the same `check` payload, `allowed: true`
+  or `allowed: false`; a child answers NO for a capability its parent holds
+  and it was not issued ("gives the gateway caller the decision the handler
+  gives, allowed or not").
+- When the provider chain cannot answer, the handler answers `check` with
+  `allowed: false` and the routes refuse both reads. The chain is read per
+  question: with the default chain back, the same key is answered again
+  ("never answers allowed when the configured provider chain cannot answer").
+- The CLI process of a runtime prints what the route answers and exits 0 for
+  an answer, `allowed: false` included. For an expired key, a revoked key and
+  a live key without the read it exits non-zero with the route's
+  `error.code` in its JSON envelope and without `allowed`. It creates no
+  database in its own state directory ("prints from the CLI process what the
+  gateway answers, and fails with the gateway's code").
+- The audit event the gateway dispatcher emits for an answered `check` names
+  the command, the context that asked, its parent and its agent, with outcome
+  `succeeded` also when the answer is NO ("records each gateway read under
+  the context that asked and its parent, without the key"). The case calls
+  the dispatcher with the authentication the route resolved.
+- The context key is in none of the outputs these cases inspect for it: the
+  identity, the decision, the refusals at authentication, at the command
+  gate and for the provider chain, the refusals after a cascading revoke,
+  the audit event and what the CLI process prints.
 
-The CLI process of a runtime exits non-zero on every refusal, with the same
-`error.code` in its JSON envelope. Revocation, expiry and the authority a key
-depends on are read on every request: a caller MUST NOT keep an answer past
-the operation it asked for.
+A caller MUST NOT keep an answer past the operation it asked for: a revoke is
+seen by the next read ("stops answering a key the moment it is revoked, and
+its children with a cascading revoke") and the provider chain is read per
+question.
 
 ### A child can outlive its parent
 
 Revocation is recorded per key, and a read looks at the key it was given.
-These are the revokes that do not cascade through the lineage of the revoked
-context:
+This is everything this spec states about a key issued under a context that
+is then revoked, each with the case that proves it:
 
-- the normal end of a turn, the most frequent of them: when an agent's turn
-  completes, its turn context is revoked without cascade
-  (`turn_context_completed`);
-- the turn context of an agent is replaced when the turn rotates, and the
-  previous one is revoked without cascade;
-- a new runtime launch reclaims a turn context left live by a runtime that is
-  gone, without cascade;
-- `ravi context revoke <id> --no-cascade`.
+- An ordinary child (not an actor projection, not a key of a bridge turn),
+  itself neither revoked nor expired and holding the read, still gets 200
+  from both routes after its issuing parent is revoked without cascade. The
+  handler gives it the same identity, `whoami` still names the revoked parent
+  in `lineage.parentContextId`, and the parent itself gets 401
+  `AUTH_REQUIRED` ("keeps answering an ordinary child whose parent was revoked
+  without cascade, until the child itself is revoked"). The case revokes the
+  parent through the registry with `cascade: false`; it does not run a turn.
+- That child gets 401 `AUTH_REQUIRED` once it is revoked itself (same case).
+- A revoke that cascades revokes the children too, and they get 401
+  `AUTH_REQUIRED` on their next read ("stops answering a key the moment it is
+  revoked, and its children with a cascading revoke").
+- A key past its own expiry gets 401 `CONTEXT_EXPIRED` ("refuses a missing,
+  malformed, unknown, expired or revoked key before any answer"), and a
+  child's expiry is capped at issue by the expiry of its parent
+  (`src/runtime/context-registry.test.ts`, "issues a child context with
+  explicit least-privilege capabilities").
+- An actor projection (a child that acts with the actor of a session's turn)
+  stops resolving when the turn context that supplies its actor is revoked,
+  also without cascade (`src/runtime/context-registry.test.ts`, "revokes the
+  projected child even when the source turn is revoked without cascade").
+- A stored key whose bridge authority is not valid gets 401 `AUTH_REQUIRED`
+  (`src/sdk/gateway/auth-expiration.test.ts`, "never authorizes a stored
+  context whose bridge authority is invalid"; that case asks another gateway
+  route, not these two).
+- `ravi context revoke --no-cascade` revokes with the cascade off and warns
+  that the revoke does not cascade through the lineage, that ordinary child
+  keys MAY keep their authentication until they expire or are revoked, that
+  actor projections of the turn are still revoked and that bridge keys still
+  depend on their authorization (`src/cli/commands/context.test.ts`, "revokes
+  a context and prints the updated state in --json mode").
 
-A turn that does not end normally is not in this list: a turn that is aborted
-or superseded, and a turn whose context, actor or authority stopped being
-valid while it ran, revoke the turn context WITH cascade, and its children
-are refused on their next read.
+A caller that hands a child key to another process MUST NOT take the parent's
+revocation as the end of the child, and MUST NOT count on the child staying
+live after it either. To end a child, revoke it, or revoke an ancestor with
+cascade.
 
-A turn that ends while a detached job it started still runs is not revoked at
-that moment: its turn context is held for the job (job continuation, in the
-table above). Its actor projections are revoked then; its ordinary children
-are revoked then only if the turn was aborted or superseded, and otherwise
-when the hold is released after the last job finishes, because that release
-is a cascading revoke.
+### Not part of this contract
 
-None of the revokes in the list, by itself, revokes an ordinary child: a key
-issued under the revoked context that is neither an actor projection nor a
-bridge key. While such a child is itself neither revoked nor expired and
-holds the read it asks for, it still gets 200 from both routes, and `whoami`
-still names the revoked parent in `lineage.parentContextId`.
+No case named above exercises what follows, so this spec promises none of it.
+Where another spec owns the subject, that spec and its tests are the
+contract.
 
-This is NOT a promise that every key issued under the parent stays live. Two
-kinds of key depend on something other than their own revocation and expiry:
-
-- an actor projection (a child that acts with the actor of a session's turn)
-  is revoked together with the turn context that supplies the actor, with or
-  without cascade, also when that turn is not its issuing parent, and also
-  when that turn context is held for a detached job instead of revoked;
-- a key issued under a bridge turn carries that turn's authorization and is
-  refused as soon as the authorization is no longer in force, which can be
-  before the key's own expiry.
-
-What bounds an ordinary child is its own expiry, capped at issue by the expiry
-its parent had then, when the parent had one. A caller that hands a child key
-to another process MUST NOT take the parent's revocation as the end of the
-child, and MUST NOT count on the child staying live after it either: to end
-it, revoke the child, or revoke an ancestor with cascade (the default of `ravi
-context revoke`), and issue the child with the shortest TTL the work needs.
-
-The same bounds are what an operator reads: the description of `--no-cascade`
-(which feeds OpenAPI and the generated SDKs), the warning `context revoke
---no-cascade` prints and the security guide MUST say that the option turns
-the cascade off, that an ordinary child MAY stay authenticated, and that
-actor projections and bridge keys do not follow that rule. None of them may
-say that every child stays live.
+- How long a child stays live. The list above says which revokes and which
+  expiry refuse a key; nothing here promises that a key keeps answering for
+  any length of time.
+- The life cycle of a turn: which turn endings revoke the turn context with
+  cascade and which without. Owned by `runtime/context-keys`.
+- Job continuation, the turn context held for a detached job. Owned by
+  `.ravi/specs/cli/SPEC.md` (the rule that starts "A turn that ends while a
+  detached job it registered still runs") and `src/jobs/continuation.test.ts`.
+  This spec promises no retention. What the owner states: the hold applies
+  to the completion, abort or supersession of a turn whose context is still
+  valid. Completion and supersession are the cases "holds the turn context
+  for the job instead of revoking it" and "is dead to every consumer except
+  the CLI command gate" of `src/jobs/continuation.test.ts`; abort is the case
+  "an aborted turn with a running job keeps the job's hold but revokes what
+  borrowed the turn" of
+  `src/runtime/runtime-request-context-lifetime.test.ts`. An actor that loses
+  eligibility is never held, also with a live job (`src/jobs/continuation.test.ts`,
+  "never holds for an eligibility revocation, a turn with no job, or a dead
+  job"): its turn context is revoked with cascade, and the next read with
+  that key gets 401 `AUTH_REQUIRED` (the revoked-key row of the table). No
+  case asserts the children of an ineligible actor's turn: the cascade there
+  is the `turn_actor_no_longer_eligible` stop in
+  `src/runtime/runtime-request-context.ts`. What `context whoami` and
+  `context check` answer to a held context is not stated here.
+- What the handler answers to a live key without the read. The cases ask the
+  routes only.
+- Any other grant the command gate accepts for these reads, the group
+  `execute:group:context` among them. Owned by the command gate.
+- The Console listener. It is not a way in of this contract, and no row of
+  the table describes its answers.
+- When the authorization of a bridge turn ends, and the code a bridge key
+  gets when it is also past its own expiry.
+- The audit of a refused read, and the route's own audit emitter.
+- The wording of the `--no-cascade` option description and of the security
+  guide. No test reads them; the generated OpenAPI and SDK schemas are held
+  to the option description by the drift checks.
 
 ## Local operator is not a boundary
 

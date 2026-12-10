@@ -1256,8 +1256,10 @@ describe("ContextCommands", () => {
       options: { cascade: false, reason: "context_revoked" },
     });
     const warning = errors.join("\n");
-    expect(warning).toContain("--no-cascade does not revoke the contexts issued under this one");
-    // The warning must not promise that every child stays live: projections and bridge keys do not.
+    expect(warning).toContain("--no-cascade does not cascade the revoke through this context's lineage");
+    // The warning says what the option does, not that nothing issued under the context is revoked: projections are.
+    expect(warning).not.toContain("does not revoke the contexts issued under this one");
+    // Nor may it promise that every child stays live: projections and bridge keys do not.
     expect(warning).toContain("Ordinary child rctx_* keys may keep auth");
     expect(warning).toContain("Actor projections of this turn are still revoked");
     expect(warning).toContain("bridge keys still depend on their authorization");

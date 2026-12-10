@@ -513,7 +513,7 @@ export class ContextCommands {
     }
     if (noCascade) {
       console.error(
-        "WARNING: --no-cascade does not revoke the contexts issued under this one. Ordinary child rctx_* keys may keep auth until they expire or are revoked. Actor projections of this turn are still revoked, and bridge keys still depend on their authorization.",
+        "WARNING: --no-cascade does not cascade the revoke through this context's lineage. Ordinary child rctx_* keys may keep auth until they expire or are revoked. Actor projections of this turn are still revoked, and bridge keys still depend on their authorization.",
       );
     }
     const cascade = !noCascade;
