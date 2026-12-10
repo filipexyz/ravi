@@ -22,7 +22,6 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { registerCommands } from "./registry.js";
 import { AGENT_CONTRACT_DOMAINS } from "./agent-contract-domains.js";
-import * as allCommands from "./commands/index.js";
 import {
   argsForUsageContract,
   CONTRACT_EXIT_USAGE,
@@ -36,15 +35,12 @@ import {
   stateNotReadyToContractError,
   unexpectedErrorToContractError,
 } from "./agent-contract.js";
-import { runDoctor } from "./commands/doctor.js";
-import { runSetup } from "./commands/setup.js";
 import {
   leaveReplaceableWorkingDirectory,
   MANAGED_RUNTIME_REBIND_ENV,
   maybeRunManagedRuntimeRebindFromEnv,
 } from "../managed-runtime-rebind.js";
-import { daemonUpdateArgs, runUpdate, type RaviUpdateOptions } from "./commands/update.js";
-import { runCloudAuthRootCommand, runLogin, runLogout, runWhoami } from "./commands/cloud-auth.js";
+import type { RaviUpdateOptions } from "./commands/update.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
 import { configureCliLogging } from "./logging.js";
 import { spawnDirectTui } from "./tui-launcher.js";
@@ -84,12 +80,25 @@ if (isRootVersionRequest(process.argv.slice(2))) {
 program
   .name("ravi")
   .description("Ravi Bot CLI - Claude-powered bot management")
-  .addHelpText("after", `\nRoot options:\n  ravi --version    Print Ravi CLI version\n${buildRootOperationalHelp()}`);
+  .addHelpText(
+    "after",
+    () => `\nRoot options:\n  ravi --version    Print Ravi CLI version\n${buildRootOperationalHelp()}`,
+  );
 
 program.showSuggestionAfterError();
 
-// Register all command groups (auto-discovered from barrel)
-registerCommands(program, Object.values(allCommands) as Array<new () => object>);
+// These exact read-only context paths need only the context family. Load the
+// same decorated classes into the canonical registry, without initializing
+// unrelated command groups. Every other invocation (including ambiguous help,
+// aliases and unknown commands) keeps the full command tree and suggestions.
+const argv = process.argv.slice(2);
+const contextRead = argv[0] === "context" && ["whoami", "check", "info"].includes(argv[1] ?? "");
+// PM2 requires the CLI bundle synchronously; lazy loading must not introduce
+// top-level await in this entrypoint.
+const commands = contextRead
+  ? (require("./commands/context.js") as typeof import("./commands/context.js"))
+  : (require("./commands/index.js") as typeof import("./commands/index.js"));
+registerCommands(program, Object.values(commands) as Array<new () => object>);
 
 // Manual v2 contract, installed per migrated domain group: commander usage
 // errors (unknown flag, missing required argument) exit 2 with the error
@@ -123,6 +132,7 @@ program
   .option("--domain <domain>", "Run one doctor domain")
   .action(async (options: { json?: boolean; full?: boolean; strict?: boolean; domain?: string }) => {
     refuseRootCommandInRuntimeSession("doctor", options.json);
+    const { runDoctor } = await import("./commands/doctor.js");
     await runWithCliAudit(
       {
         group: "_root",
@@ -147,6 +157,7 @@ program
   .description("Wizard interativo de configuração")
   .action(async () => {
     refuseRootCommandInRuntimeSession("setup");
+    const { runSetup } = await import("./commands/setup.js");
     await runWithCliAudit(
       {
         group: "_root",
@@ -173,6 +184,7 @@ program
   )
   .option("--json", "Print a machine-readable result")
   .action(async (options: RaviUpdateOptions) => {
+    const { daemonUpdateArgs, runUpdate } = await import("./commands/update.js");
     // From a turn, the daemon runs it (`ravi daemon update`): it checks that the turn is the operator's own, hands the
     // install to a detached worker and reports the outcome to the session after the restart. --rollback stays a
     // terminal command.
@@ -220,6 +232,7 @@ program
       intervalSeconds?: string;
     }) => {
       refuseRootCommandInRuntimeSession("login", options.json);
+      const { runCloudAuthRootCommand, runLogin } = await import("./commands/cloud-auth.js");
       await runWithCliAudit(
         {
           group: "_root",
@@ -240,6 +253,7 @@ program
   .option("--json", "Print raw JSON result")
   .action(async (options: { console?: string; json?: boolean }) => {
     refuseRootCommandInRuntimeSession("whoami", options.json);
+    const { runCloudAuthRootCommand, runWhoami } = await import("./commands/cloud-auth.js");
     await runWithCliAudit(
       {
         group: "_root",
@@ -259,6 +273,7 @@ program
   .option("--json", "Print raw JSON result")
   .action(async (options: { console?: string; json?: boolean }) => {
     refuseRootCommandInRuntimeSession("logout", options.json);
+    const { runCloudAuthRootCommand, runLogout } = await import("./commands/cloud-auth.js");
     await runWithCliAudit(
       {
         group: "_root",
