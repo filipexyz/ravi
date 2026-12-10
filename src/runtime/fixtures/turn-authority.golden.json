@@ -2,6 +2,12 @@
   "no-grant-ungoverned-chat": {
     "capabilities": [
       {
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
+        "source": "actor-break-glass"
+      },
+      {
         "permission": "execute",
         "objectType": "executable",
         "objectId": "bun",
@@ -354,6 +360,9 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "use:tool:Bash"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
       "turnCapabilityCount": 0,
@@ -495,6 +504,12 @@
   },
   "blocked-contact": {
     "capabilities": [
+      {
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
+        "source": "actor-break-glass"
+      },
       {
         "permission": "execute",
         "objectType": "executable",
@@ -848,6 +863,9 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "use:tool:Bash"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
       "turnCapabilityCount": 0,
@@ -856,6 +874,12 @@
   },
   "unknown-contact-id": {
     "capabilities": [
+      {
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
+        "source": "actor-break-glass"
+      },
       {
         "permission": "execute",
         "objectType": "executable",
@@ -1209,6 +1233,9 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 50,
+      "actorBreakGlassWithheld": [
+        "use:tool:Bash"
+      ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,
       "turnCapabilityCount": 0,
@@ -1586,6 +1613,12 @@
   "with-task-barrier": {
     "capabilities": [
       {
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
+        "source": "actor-break-glass"
+      },
+      {
         "permission": "execute",
         "objectType": "executable",
         "objectId": "bun",
@@ -1959,6 +1992,9 @@
       "agentIdentityPrincipal": "agent_identity:golden-agent:chat:<chat>",
       "agentIdentityCompartment": "chat:<chat>",
       "agentIdentityCapabilityCount": 52,
+      "actorBreakGlassWithheld": [
+        "use:tool:Bash"
+      ],
       "taskSelfCapabilityCount": 2,
       "taskSelfTaskId": "<task>",
       "actorCapabilityCount": 0,
@@ -1985,6 +2021,12 @@
         "permission": "deny_execute",
         "objectType": "executable",
         "objectId": "*",
+        "source": "actor-break-glass"
+      },
+      {
+        "permission": "deny_use",
+        "objectType": "tool",
+        "objectId": "Bash",
         "source": "actor-break-glass"
       },
       {
@@ -2342,7 +2384,8 @@
       "agentIdentityCapabilityCount": 51,
       "actorBreakGlassWithheld": [
         "admin:system:*",
-        "execute:executable:*"
+        "execute:executable:*",
+        "use:tool:Bash"
       ],
       "actorCapabilityCount": 0,
       "surfaceCapabilityCount": 0,

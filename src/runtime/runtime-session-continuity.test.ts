@@ -101,6 +101,33 @@ describe("runtime session continuity", () => {
     });
   });
 
+  it("a child whose turns stored no thread of its own never resumes the parent's thread without forking it", () => {
+    // A Codex turn held below the agent in a forked child reports no thread, so the host stores none for the child:
+    // the next stream either forks the parent again or starts fresh, never resumes the parent's thread as the child's.
+    getOrCreateSession(PARENT_SESSION_KEY, "agent-a", "/tmp/agent-a");
+    updateProviderSession(PARENT_SESSION_KEY, "codex", "parent-provider-session");
+    for (const hasSessionHistory of [false, true]) {
+      const continuity = resolveRuntimeSessionContinuity({
+        dbSessionKey: THREAD_SESSION_KEY,
+        runtimeProviderId: "codex",
+        supportsSessionFork: true,
+        supportsSessionResume: true,
+        storedProviderSessionId: undefined,
+        canResumeStoredSession: false,
+        defaultRuntimeProviderId: "codex",
+        hasSessionHistory,
+      });
+      expect(continuity).toEqual(
+        hasSessionHistory
+          ? {}
+          : {
+              forkFromProviderSessionId: "parent-provider-session",
+              resumeProviderSessionId: "parent-provider-session",
+            },
+      );
+    }
+  });
+
   it("forks from a forced route parent session key", () => {
     getOrCreateSession(ALIAS_PARENT_SESSION_KEY, "ravi-hil", "/tmp/ravi-hil", { name: "ravi-hil" });
     updateProviderSession(ALIAS_PARENT_SESSION_KEY, "codex", "parent-provider-session");
