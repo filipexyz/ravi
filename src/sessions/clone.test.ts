@@ -584,6 +584,29 @@ describe("delivering the seed on a busy stream", () => {
     expect((error as SessionCloneSeedDeliveryError).attempts).toBe(1);
   });
 
+  it("does not wait for an attempt there will be no time for", async () => {
+    const time = { now: 0, waits: [] as number[] };
+    let calls = 0;
+    await deliverSessionCloneSeed(
+      async () => {
+        calls++;
+        time.now += 7_000;
+        throw timeout(false);
+      },
+      8_500,
+      {
+        now: () => time.now,
+        delay: async (ms: number) => {
+          time.waits.push(ms);
+          time.now += ms;
+        },
+      },
+    ).catch(() => {});
+    // After the first attempt 1.5 s are left: a 1 s wait would leave less than an attempt needs.
+    expect(calls).toBe(1);
+    expect(time.waits).toEqual([]);
+  });
+
   it("says no attempt was made when the clone's budget was already spent", async () => {
     let calls = 0;
     const error = await deliverSessionCloneSeed(

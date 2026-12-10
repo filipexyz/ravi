@@ -11,7 +11,8 @@ import {
   SESSION_CLONE_SEED_RETRY_DELAYS_MS,
   SessionCloneSeedDeliveryError,
 } from "../../sessions/clone-seed-retry.js";
-import { SessionCommands, sessionCloneSeedPublisher } from "./sessions.js";
+import { SessionCloneError } from "../../sessions/clone.js";
+import { SessionCommands, sessionCloneCliError, sessionCloneSeedPublisher } from "./sessions.js";
 
 let stateDir: string | null = null;
 
@@ -183,5 +184,60 @@ describe("ravi sessions clone through a remote gateway", () => {
     expect(idleSecondsForRemoteWait(SESSION_CLONE_REMOTE_TIMEOUT_MS) * 1000).toBeGreaterThanOrEqual(
       SESSION_CLONE_REMOTE_TIMEOUT_MS,
     );
+  });
+});
+
+describe("a clone refusal at the CLI", () => {
+  it("exits 1 when the clone wrote something and 2 when it stopped before any write", () => {
+    expect(sessionCloneCliError(new SessionCloneError("CLONE_NAME_TAKEN", "taken")).exitCode).toBe(2);
+    expect(sessionCloneCliError(new SessionCloneError("CLONE_PROVISION_FAILED", "no id")).exitCode).toBe(1);
+    const seed = new SessionCloneError("CLONE_SEED_NOT_DELIVERED", "lost", {
+      stage: "session",
+      chatId: "C0NEW",
+      sessionName: "pesquisa",
+      inviteFailed: false,
+      seedMayArrive: false,
+      seedFailure: "busy",
+    });
+    expect(sessionCloneCliError(seed).exitCode).toBe(1);
+    expect(sessionCloneCliError(seed).code).toBe("CLONE_SEED_NOT_DELIVERED");
+  });
+
+  it("tells the operator what to do about what exists, and nothing when nothing was created", () => {
+    expect(
+      sessionCloneCliError(new SessionCloneError("CLONE_PROVISION_FAILED", "no id")).suggestedAction,
+    ).toBeUndefined();
+    const lost = sessionCloneCliError(
+      new SessionCloneError("CLONE_SEED_NOT_DELIVERED", "lost", {
+        stage: "session",
+        chatId: "C0NEW",
+        sessionName: "pesquisa",
+        inviteFailed: false,
+        seedMayArrive: false,
+        seedFailure: "busy",
+      }),
+    ).suggestedAction;
+    expect(lost).toContain("Do not clone again");
+    expect(lost).toContain("paste");
+    const pending = sessionCloneCliError(
+      new SessionCloneError("CLONE_SEED_NOT_DELIVERED", "maybe", {
+        stage: "session",
+        chatId: "C0NEW",
+        sessionName: "pesquisa",
+        inviteFailed: false,
+        seedMayArrive: true,
+        seedFailure: "busy",
+      }),
+    ).suggestedAction;
+    expect(pending).toContain("may still arrive");
+    const unrouted = sessionCloneCliError(
+      new SessionCloneError("CLONE_PROVISION_FAILED", "not routed", {
+        stage: "chat",
+        chatId: "C0NEW",
+        inviteFailed: false,
+      }),
+    ).suggestedAction;
+    expect(unrouted).toContain("C0NEW");
+    expect(unrouted).toContain("route it");
   });
 });

@@ -2643,6 +2643,15 @@ type SessionCloneSeedTransport = (
   options?: PublishSessionPromptOptions,
 ) => Promise<void>;
 
+/**
+ * A clone refusal as the CLI's error: exit 1 when the clone wrote something (a chat, a route, a
+ * session), 2 when it stopped before any write, with what to do about what exists.
+ */
+export function sessionCloneCliError(error: SessionCloneError): CliExpectedError {
+  const failedAfterWrites = error.code === "CLONE_PROVISION_FAILED" || error.code === "CLONE_SEED_NOT_DELIVERED";
+  return new CliExpectedError(error.message, error.code, failedAfterWrites ? 1 : 2, cloneRecovery(error));
+}
+
 /** What the operator does after a clone that stopped half way; nothing when nothing was created. */
 function cloneRecovery(error: SessionCloneError): string | undefined {
   const created = error.created;
@@ -7457,8 +7466,7 @@ export class SessionCommands {
       });
     } catch (error) {
       if (error instanceof SessionCloneError) {
-        const failedAfterWrites = error.code === "CLONE_PROVISION_FAILED" || error.code === "CLONE_SEED_NOT_DELIVERED";
-        throw new CliExpectedError(error.message, error.code, failedAfterWrites ? 1 : 2, cloneRecovery(error));
+        throw sessionCloneCliError(error);
       }
       throw error;
     }

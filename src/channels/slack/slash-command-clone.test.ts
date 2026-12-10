@@ -57,6 +57,18 @@ describe("/ravi clone in Slack", () => {
     expect(invalid.text).toContain("/ravi clone pesquisa-voz");
     const taken = renderSlackCommandResult({ kind: "clone_refused", code: "CLONE_NAME_TAKEN", message: "" }, "/ravi");
     expect(taken.text).toContain("Já existe");
+    const unbound = renderSlackCommandResult(
+      { kind: "clone_refused", code: "CLONE_ORIGIN_UNBOUND", message: "This session is not bound" },
+      "/ravi",
+    );
+    expect(unbound.text).toBe("Esta sessão não está ligada a um chat, então não há o que clonar.");
+    const unsupported = renderSlackCommandResult(
+      { kind: "clone_refused", code: "CLONE_CHANNEL_UNSUPPORTED", message: "Cloning is not available" },
+      "/ravi",
+    );
+    expect(unsupported.text).toBe("Ainda não dá para clonar a sessão deste chat.");
+    const other = renderSlackCommandResult({ kind: "clone_refused", code: "SOMETHING_ELSE", message: "boom" }, "/ravi");
+    expect(other.text).toBe("Não consegui clonar esta sessão. Tente de novo em alguns minutos.");
     const denied = renderSlackCommandResult({ kind: "not_authorized_command", operation: "clone" }, "/ravi");
     expect(denied.text).toContain("clone sessions");
   });

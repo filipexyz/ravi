@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,6 +13,7 @@ import {
 } from "../runtime/runtime-control-errors.js";
 import type { RuntimeControlResult } from "../runtime/types.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { logger } from "../utils/logger.js";
 import {
   CHAT_COMMAND_MAX_AGE_MS,
   CHAT_COMMAND_SESSION_RIGHT,
@@ -1007,5 +1008,49 @@ describe("clone <name>", () => {
     const outcome = await runChatCommand(h.channel("clone pesquisa"), h.deps);
     expect(outcome).toEqual({ decision: "info", code: "CLONE_NAME_TAKEN" });
     expect(h.replies).toEqual([{ kind: "clone_refused", code: "CLONE_NAME_TAKEN", message: "taken" }]);
+  });
+
+  it("passes on what a half-made clone left, audits it as an error and logs the core's cause", async () => {
+    const created = {
+      stage: "session",
+      chatId: "C0NEW",
+      sessionName: "pesquisa",
+      inviteFailed: true,
+      seedMayArrive: true,
+      seedFailure: "busy",
+    } as const;
+    const warn = spyOn(Object.getPrototypeOf(logger) as { warn: (message: string, data?: unknown) => void }, "warn");
+    try {
+      const h = harness({
+        deps: {
+          cloneSession: async () => ({
+            kind: "refused",
+            code: "CLONE_SEED_NOT_DELIVERED",
+            message: "The chat C0NEW and session pesquisa exist and are routed",
+            created,
+          }),
+        },
+      });
+      const outcome = await runChatCommand(h.channel("clone pesquisa"), h.deps);
+      expect(outcome).toEqual({ decision: "error", code: "CLONE_SEED_NOT_DELIVERED" });
+      expect(h.replies).toEqual([
+        {
+          kind: "clone_refused",
+          code: "CLONE_SEED_NOT_DELIVERED",
+          message: "The chat C0NEW and session pesquisa exist and are routed",
+          created,
+        },
+      ]);
+      expect(
+        warn.mock.calls.some(
+          ([message, data]) =>
+            message === "Clone stopped" &&
+            (data as { code?: string; cause?: string }).code === "CLONE_SEED_NOT_DELIVERED" &&
+            (data as { cause?: string }).cause?.includes("C0NEW"),
+        ),
+      ).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
