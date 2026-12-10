@@ -8,7 +8,7 @@ import { buildChannelsPm2Env, buildChannelsPm2StartArgs } from "../daemon-stdin.
 import { openStateDatabase } from "../db/state-boundary.js";
 import { runtimeStateDatabasePaths } from "../db/state-paths.js";
 import { managedRuntimeBundlePath } from "../managed-runtime.js";
-import { getPm2Process, getPm2Processes, runPm2, type Pm2Process } from "../pm2.js";
+import { getPm2Processes, pm2TargetRefusal, runPm2, runVerifiedPm2ActionSync, type Pm2Process } from "../pm2.js";
 import type { MaintenanceProcess } from "../runtime-maintenance.js";
 import {
   readLastRuntimeBootReceipt,
@@ -99,10 +99,56 @@ export function liveBootIdentity(
   };
 }
 
-/** Stops through the launcher, which also keeps it stopped until an explicit start. */
+/** The one PM2 entry named `name`, read now; anything else (none, several) is refused by the caller. */
+function soleRegistration(name: string): { entry: Pm2Process | null; reason: string | null } {
+  const entries = getPm2Processes({ strict: true }).filter((entry) => entry.name === name);
+  if (entries.length === 1) return { entry: entries[0]!, reason: null };
+  return { entry: null, reason: `PM2 lists ${entries.length} entries named ${name}, not one` };
+}
+
+const pm2Status = (args: string[]) => ({ success: runPm2(args).status === 0, output: "" });
+
+/**
+ * Stops through the launcher, which also keeps it stopped until an explicit start. By the pm_id of the one entry of
+ * that name, read again right before (no homonym of the number) and after (nothing else stopped): never by name, which
+ * PM2 also resolves to a namespace.
+ */
 export async function liveStop(name: MaintenanceProcess["name"]): Promise<void> {
-  const result = runPm2(["stop", name]);
-  if (result.status !== 0) throw new Error(`THREAD_FENCE_ADOPTION_BLOCKED: pm2 stop ${name} exited ${result.status}`);
+  const { entry, reason } = soleRegistration(name);
+  if (!entry) throw new Error(`THREAD_FENCE_ADOPTION_BLOCKED: ${reason}; nothing was stopped`);
+  const outcome = runVerifiedPm2ActionSync({
+    action: "stop",
+    expected: entry,
+    list: () => getPm2Processes({ strict: true }),
+    run: pm2Status,
+  });
+  if (outcome.collateral.length > 0)
+    throw new Error(`THREAD_FENCE_ADOPTION_BLOCKED: stopping ${name} also stopped ${outcome.collateral.join(", ")}`);
+  if (outcome.status !== "done" && outcome.status !== "absent")
+    throw new Error(`THREAD_FENCE_ADOPTION_BLOCKED: ${outcome.reason ?? `pm2 stop ${entry.pm_id} failed`}`);
+}
+
+/** `pm2 start <pm_id>` of the one runner entry, refused when PM2 would read the number as another process. */
+function startRegisteredRunner(): number {
+  const { entry } = soleRegistration("ravi-channels");
+  if (!entry) return 1;
+  const before = getPm2Processes({ strict: true });
+  if (pm2TargetRefusal(before, entry)) return 1;
+  return runPm2(["start", String(entry.pm_id)]).status;
+}
+
+/** Removes the one runner entry by pm_id, verified; 0 when there is none. */
+function removeRegisteredRunner(): number {
+  const entries = getPm2Processes({ strict: true }).filter((entry) => entry.name === "ravi-channels");
+  if (entries.length === 0) return 0;
+  if (entries.length > 1) return 1;
+  const outcome = runVerifiedPm2ActionSync({
+    action: "delete",
+    expected: entries[0]!,
+    list: () => getPm2Processes({ strict: true }),
+    run: pm2Status,
+  });
+  return outcome.collateral.length === 0 && (outcome.status === "done" || outcome.status === "absent") ? 0 : 1;
 }
 
 function isJetStreamNotFound(error: unknown): boolean {
@@ -372,9 +418,9 @@ export function resumeChannelsAfterUpgradeLive(stateDir = getRaviStateDir()): Ch
       databasePath: join(stateDir, "ravi.db"),
       ownBundlePath,
       registry: liveRegistrations,
-      startExisting: () => runPm2(["start", "ravi-channels"]).status,
+      startExisting: startRegisteredRunner,
       recreate: () => {
-        if (getPm2Process("ravi-channels") && runPm2(["delete", "ravi-channels"]).status !== 0) return 1;
+        if (removeRegisteredRunner() !== 0) return 1;
         const args = buildChannelsPm2StartArgs({ bundlePath: ownBundlePath, processes: getPm2Processes() });
         const started = runPm2(
           args,

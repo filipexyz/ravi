@@ -22,7 +22,11 @@ import {
   updateSupervisorRunning,
 } from "../../managed-runtime-rebind.js";
 import {
+  acknowledgeUpdateSupervisorResult,
+  formatUpdateSupervisorResult,
   globalInstallMethodOf,
+  readUpdateSupervisorResult,
+  type UpdateSupervisorResult,
   updateSupervisorResultPath,
   planOperatorRollback,
   isRaviRelease,
@@ -71,6 +75,8 @@ export interface RaviUpdateOptions {
   /** Back to the release before the last update, with its state (preview unless `execute`). */
   rollback?: boolean;
   execute?: boolean;
+  /** Print the last update's recorded result (what runs, what to do next) and mark it read. */
+  status?: boolean;
   /**
    * The release the running daemon was started with, when it wrote no boot record (before 3.261104.2): lets the
    * update take the waypoint with a rollback to it. Checked against PM2's record when that one is usable.
@@ -816,6 +822,21 @@ function assertUpdateSelectors(options: RaviUpdateOptions): void {
   if (options.execute && !options.rollback) {
     fail("--execute applies only to --rollback.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
   }
+  if (
+    options.status &&
+    (options.rollback ||
+      options.next ||
+      options.stable ||
+      options.version ||
+      options.expectedIntegrity ||
+      options.runningRelease)
+  ) {
+    fail(
+      "--status only reads the last update's result; it takes no other option but --json.",
+      "USAGE_ERROR",
+      CONTRACT_EXIT_USAGE,
+    );
+  }
   if (options.runningRelease !== undefined) {
     if (options.rollback) {
       fail("--running-release applies to an update, not to --rollback.", "USAGE_ERROR", CONTRACT_EXIT_USAGE);
@@ -1324,6 +1345,37 @@ function readDaemonTreePosition(
  * through the update's own rollback (`update-rollback.ts`). A preview unless `--execute`; only from a terminal,
  * because it stops the daemon; one update at a time (`<state>/updates/update.lock`).
  */
+export type RaviUpdateStatusResult = {
+  success: true;
+  mode: "status";
+  result: UpdateSupervisorResult | null;
+  text: string;
+};
+
+/**
+ * `ravi update --status`: the last update's recorded result, read from the state (not from a daemon that may be down,
+ * nor from a CLI that may have returned before its supervisor ended), and marked read.
+ */
+function printUpdateStatus(options: RaviUpdateOptions, env: NodeJS.ProcessEnv): RaviUpdateStatusResult {
+  assertUpdateSelectors(options);
+  const stateDir = resolve(getRaviStateDir(env));
+  const result = readUpdateSupervisorResult(0, stateDir);
+  const text = result
+    ? formatUpdateSupervisorResult(result, stateDir)
+    : `No update supervisor result is recorded in ${updateSupervisorResultPath(stateDir)}.`;
+  if (result) {
+    try {
+      acknowledgeUpdateSupervisorResult(stateDir, result);
+    } catch {
+      // no-cause: Reading the result is what matters; the notice on later commands keeps showing.
+    }
+  }
+  const status: RaviUpdateStatusResult = { success: true, mode: "status", result, text };
+  if (options.json) console.log(JSON.stringify(status));
+  else console.log(text);
+  return status;
+}
+
 async function runOperatorRollback(
   options: RaviUpdateOptions,
   deps: UpdateExecutionDeps,
@@ -1405,6 +1457,9 @@ async function runOperatorRollback(
           `What Ravi ${manifest.targetRelease} wrote since ${manifest.createdAt} leaves the live state; its files ` +
           `are kept in ${candidateDir}.`,
         install: `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
+        // Exactly these are stopped, each checked again (pm_id, pid, start, namespace) right before its removal.
+        stop: rollback.stopOnly.map((process) => ({ name: process.name, pmId: process.pm_id, pid: process.pid })),
+        ...(rollback.recovering ? { recovering: rollback.recovering } : {}),
         processes: rollback.previousProcesses
           .filter((process) => process.status === "online")
           .map((process) => process.name),
@@ -1454,7 +1509,7 @@ async function runOperatorRollback(
 export async function runUpdate(
   options: RaviUpdateOptions = {},
   deps: UpdateExecutionDeps = {},
-): Promise<RaviUpdateResult | RaviUpdateHandoff | RaviUpdateRollbackResult> {
+): Promise<RaviUpdateResult | RaviUpdateHandoff | RaviUpdateRollbackResult | RaviUpdateStatusResult> {
   const reporter = createReporter(options.json === true);
   const env = deps.env ?? process.env;
   let position: DaemonTreePosition = { inside: false, daemonCwd: null };
@@ -1470,6 +1525,7 @@ export async function runUpdate(
       failUpdate(options, error);
     }
   }
+  if (options.status) return printUpdateStatus(options, env);
   const execution = decideUpdateExecution({
     handoffEnv: env[UPDATE_HANDOFF_ENV],
     workerEnv: env[UPDATE_HANDOFF_WORKER_ENV],

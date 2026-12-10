@@ -1376,7 +1376,14 @@ export function resumeChannelsAfterUpgrade(host: ChannelsResumeHost): ChannelsRe
   if (!databaseHasThreadFence(host.databasePath)) return "fence-missing";
   const registrations = host.registry().filter((entry) => entry.name === "ravi-channels");
   let outcome: ChannelsResumeOutcome;
-  if (registrations.length === 1 && registrations[0]!.online) outcome = "already-running";
+  // Already running only on this daemon's bundle: a runner of another release online beside it is recreated (by its
+  // pm_id, verified), never taken as the one the upgrade stopped.
+  if (
+    registrations.length === 1 &&
+    registrations[0]!.online &&
+    samePath(registrations[0]!.scriptPath, host.ownBundlePath)
+  )
+    outcome = "already-running";
   else if (registrations.length === 1 && samePath(registrations[0]!.scriptPath, host.ownBundlePath))
     outcome = host.startExisting() === 0 ? "started" : "failed";
   else outcome = host.recreate() === 0 ? "started" : "failed";

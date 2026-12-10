@@ -39,11 +39,14 @@ import {
   clearedPm2ContextEnv,
   PM2_PROCESS_NAME,
   type Pm2Process,
+  pm2StartRefusal,
+  runVerifiedPm2Action,
   stableWorkingDirectory,
 } from "./pm2.js";
 import { readRuntimeBootReceipt } from "./runtime-process-identity.js";
 import { observeStableManagedRuntime } from "./runtime-stability.js";
 import { compareRaviVersions } from "./update-preflight.js";
+import { updateSupervisorResultSeenPath } from "./update-result-notice.js";
 import { settleThreadFenceLeftovers } from "./threads/fence-adoption.js";
 import {
   acquireStateStoreOwnership,
@@ -234,6 +237,31 @@ export function resolveUpdateRollbackPlan(input: {
 }
 
 export const UPDATE_ROLLBACK_UNAVAILABLE = "UPDATE_ROLLBACK_UNAVAILABLE";
+
+export const UPDATE_LEGACY_SERVICE = "UPDATE_LEGACY_SERVICE";
+
+/**
+ * The launchd agent and the systemd unit of Ravi before PM2. Every release's `ravi daemon start` stops and deletes
+ * them when it finds them (`cleanupLegacyServices`), so an update or a rollback that runs another release's CLI refuses
+ * first while one is there: removing a service is the operator's call.
+ */
+export function legacyServiceFiles(home: string = homedir()): string[] {
+  return [join(home, "Library", "LaunchAgents", "sh.ravi.daemon.plist"), "/etc/systemd/system/ravi.service"].filter(
+    (path) => existsSync(path),
+  );
+}
+
+export class UpdateLegacyServiceError extends Error {
+  readonly code = UPDATE_LEGACY_SERVICE;
+  constructor(files: string[], what: string) {
+    super(
+      `${UPDATE_LEGACY_SERVICE}: ${what} runs another release's \`ravi daemon start\`, which stops and deletes the ` +
+        `service Ravi ran under before PM2 (${files.join(", ")}). Nothing was stopped. Remove that service yourself ` +
+        "(or confirm it is not in use and delete the file), then run it again.",
+    );
+    this.name = "UpdateLegacyServiceError";
+  }
+}
 
 export const UPDATE_PREVIOUS_RELEASE_UNAVAILABLE = "UPDATE_PREVIOUS_RELEASE_UNAVAILABLE";
 
@@ -626,6 +654,10 @@ export type OperatorRollbackPlan = {
   runningRelease: string;
   /** What runs now; the rollback brings back the processes that are online. */
   previousProcesses: ManagedRuntimeProcessSnapshot[];
+  /** The Ravi processes the rollback stops, exactly: what PM2 lists now, each checked again before its removal. */
+  stopOnly: Pm2Process[];
+  /** Set when the plan recovers an update that stopped part way (its recorded result), not a converged one. */
+  recovering?: { phase: string; at: string };
 };
 
 /**
@@ -643,6 +675,10 @@ export function planOperatorRollback(input: {
   /** Keep the commands of a rollback cut short in `finish-by-hand.txt` (an executing run; never the preview). */
   keepCommands?: boolean;
 }): OperatorRollbackPlan {
+  // An update that stopped part way recorded what it left: the recovery plans from that record, not from the newest
+  // snapshot (after a waypoint that one is the waypoint's state) nor from a daemon that may not run.
+  const last = readUpdateSupervisorResult(0, input.stateDir);
+  if (last?.outcome === "failed" && last.recovery) return planRecovery(input, last, last.recovery);
   const manifest = latestUpdateSnapshot(input.stateDir);
   if (!manifest)
     throw new UpdateRollbackUnavailableError(
@@ -692,6 +728,91 @@ export function planOperatorRollback(input: {
     previousProcesses: input.processes
       .filter((process) => process.name === PM2_PROCESS_NAME || process.name === CHANNELS_PM2_PROCESS_NAME)
       .map(({ name, status, pid, createdAt }) => ({ name, status, pid, createdAt: createdAt ?? null })),
+    stopOnly: input.processes.filter(
+      (process) => process.name === PM2_PROCESS_NAME || process.name === CHANNELS_PM2_PROCESS_NAME,
+    ),
+  };
+}
+
+/**
+ * The way back from an update that stopped part way, planned from what it recorded: its snapshot of the release
+ * before it (before the waypoint, if one was taken), and the processes it left. Refused, before any stop, when the
+ * snapshot is gone, used or unusable, when a pre-PM2 service is there (the previous release's CLI would remove it),
+ * or when PM2 lists a Ravi process the update did not leave.
+ */
+function planRecovery(
+  input: { stateDir: string; processes: Pm2Process[]; legacyServices?: () => string[] },
+  result: UpdateSupervisorResult,
+  recovery: UpdateRecovery,
+): OperatorRollbackPlan {
+  const refuse = (reason: string): never => {
+    throw new UpdateRollbackUnavailableError(
+      `the update to Ravi ${result.targetRelease} stopped at ${recovery.phase} (${result.at}), and ${reason}`,
+    );
+  };
+  if (!recovery.snapshotId)
+    refuse(
+      "it took no snapshot to go back to: follow the commands its result gives (`ravi update --status`), which " +
+        "start nothing on a state that may have changed.",
+    );
+  let manifest: UpdateSnapshotManifest;
+  try {
+    manifest = readUpdateSnapshot(input.stateDir, recovery.snapshotId!);
+  } catch (cause) {
+    return refuse(`its snapshot ${recovery.snapshotId} cannot be read (${describe(cause)}).`);
+  }
+  if (manifest.previousRelease !== recovery.previousRelease)
+    refuse(`its snapshot ${manifest.id} is of Ravi ${manifest.previousRelease}, not Ravi ${recovery.previousRelease}.`);
+  const snapshotDir = join(updateSnapshotsDir(input.stateDir), manifest.id);
+  if (existsSync(join(snapshotDir, "restore.json")))
+    refuse(
+      `its snapshot ${manifest.id} was already restored, or a restore of it was cut short (see its restore.json).`,
+    );
+  const unusable = updateSnapshotUnusable(input.stateDir, manifest);
+  if (unusable) refuse(`its snapshot ${manifest.id} cannot be put back: it ${unusable} (${snapshotDir}/files).`);
+  const legacy = (input.legacyServices ?? legacyServiceFiles)();
+  if (legacy.length > 0)
+    refuse(
+      `Ravi ${recovery.previousRelease}'s \`ravi daemon start\` would stop and delete the pre-PM2 service ` +
+        `(${legacy.join(", ")}): remove it yourself first.`,
+    );
+  const ravi = input.processes.filter(
+    (process) => process.name === PM2_PROCESS_NAME || process.name === CHANNELS_PM2_PROCESS_NAME,
+  );
+  // Only what the update left (the same pm_id and pid it recorded) is stopped. When it could not read PM2 then, only
+  // processes running from this install's package are.
+  for (const process of ravi) {
+    const left = recovery.listedAtHalt
+      ? recovery.listedAtHalt.some((known) => known.pmId === process.pm_id && known.pid === process.pid)
+      : (() => {
+          const root = findRaviPackageRoot(managedRuntimeBundlePath(process));
+          return root !== null && normalizeRuntimePath(root) === normalizeRuntimePath(recovery.packageRoot);
+        })();
+    if (!left)
+      refuse(
+        `PM2 lists ${process.name} (pm_id ${process.pm_id}, pid ${process.pid}), which the update did not leave: ` +
+          "check what started it (`pm2 jlist`) before any recovery.",
+      );
+  }
+  return {
+    manifest,
+    runningRelease: result.targetRelease,
+    plan: {
+      previousRelease: recovery.previousRelease,
+      method: recovery.method,
+      packageRoot: recovery.packageRoot,
+      channelsOnline: recovery.channelsOnline,
+      // A release before boot receipts comes back proven by PM2's record, as its waypoint plan was.
+      ...(compareRaviVersions(recovery.previousRelease, BOOT_RECEIPTS_RELEASE) < 0 ? { evidence: "pm2" as const } : {}),
+    },
+    previousProcesses: recovery.inventory.map(({ name, status, pid, createdAt }) => ({
+      name,
+      status,
+      pid,
+      createdAt,
+    })),
+    stopOnly: ravi,
+    recovering: { phase: recovery.phase, at: result.at },
   };
 }
 
@@ -772,7 +893,7 @@ function warnUnrecorded(cause: unknown): void {
  */
 export async function superviseOperatorRollback(deps: OperatorRollbackSupervisorDependencies): Promise<boolean> {
   const { stateDir } = deps;
-  const { manifest, plan, previousProcesses, runningRelease } = planOperatorRollback({
+  const { manifest, plan, previousProcesses, runningRelease, stopOnly } = planOperatorRollback({
     stateDir,
     keepCommands: true,
     processes: deps.getProcesses(),
@@ -797,6 +918,7 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
       plan,
       manifest,
       previousProcesses,
+      stopOnly,
       bunPath: deps.bunPath,
       run: deps.run,
       getProcesses: deps.getProcesses,
@@ -857,6 +979,55 @@ export type UpdateSupervisorResult = {
   message: string;
   commands: string[];
   warnings: string[];
+  /** An update that stopped part way: what `ravi update --rollback` recovers from (no automatic rollback). */
+  recovery?: UpdateRecovery;
+};
+
+/** A PM2 entry as the update saw it: enough to tell the same incarnation again, nothing of its environment. */
+export type ManagedProcessIdentity = {
+  name: string;
+  pmId: number;
+  pid: number;
+  namespace: string | null;
+  createdAt: number | null;
+  status: string;
+};
+
+export function managedProcessIdentity(process: Pm2Process): ManagedProcessIdentity {
+  return {
+    name: process.name,
+    pmId: process.pm_id,
+    pid: process.pid,
+    namespace: process.namespace ?? null,
+    createdAt: process.createdAt ?? null,
+    status: process.status,
+  };
+}
+
+/**
+ * What an update that stopped part way leaves for its recovery. The supervisor never rolls back by itself: it freezes
+ * where it is, and the operator recovers with `ravi update --rollback`, which plans from this record.
+ */
+export type UpdateRecovery = {
+  /** Where it stopped: `stop`, `snapshot`, `waypoint`, `second-pass`, `target`. */
+  phase: string;
+  /** The release to go back to (before the waypoint, if one was taken), and how it was installed. */
+  previousRelease: string;
+  method: GlobalInstallMethod;
+  packageRoot: string;
+  /** Whether the runner was online before the update. */
+  channelsOnline: boolean;
+  /** The snapshot of `previousRelease`'s state (before the waypoint), or null when none was taken. */
+  snapshotId: string | null;
+  /** When the update began (ms), and the release that had prepared the state then (`readPreparedStateRelease`). */
+  startedAt: number;
+  preparedRelease: string | null;
+  /** The Ravi processes measured before the first stop. */
+  inventory: ManagedProcessIdentity[];
+  /** What this update's own deletes removed and confirmed. */
+  removed: string[];
+  /** The Ravi processes PM2 listed when the update stopped, or null when PM2 could not be read then. */
+  listedAtHalt: ManagedProcessIdentity[] | null;
 };
 
 export function updateSupervisorResultPath(stateDir: string): string {
@@ -902,6 +1073,45 @@ export function readUpdateSupervisorResult(sinceMs: number, stateDir: string): U
   }
 }
 
+/**
+ * The last result any supervisor recorded, as `ravi update --status` prints it: the outcome, the message, the
+ * commands in order and where they are kept. An older CLI may return to the terminal before the supervisor ends and
+ * print only a generic failure; this file is what outlives it.
+ */
+export function formatUpdateSupervisorResult(result: UpdateSupervisorResult, stateDir: string): string {
+  const lines = [
+    `Last update: ${result.outcome} at ${result.at} (Ravi ${result.previousRelease ?? "?"} -> Ravi ${result.targetRelease}).`,
+    result.message,
+  ];
+  const recovery = result.recovery;
+  if (recovery) {
+    const listed = recovery.listedAtHalt
+      ? recovery.listedAtHalt.length
+        ? recovery.listedAtHalt
+            .map((entry) => `${entry.name} pm_id ${entry.pmId} pid ${entry.pid} ${entry.status}`)
+            .join("; ")
+        : "no Ravi process"
+      : "unknown (PM2 could not be read)";
+    lines.push(
+      `Stopped at: ${recovery.phase}. Removed by the update: ${recovery.removed.join(", ") || "nothing"}.`,
+      `PM2 listed then: ${listed}.`,
+      recovery.snapshotId
+        ? `Snapshot to go back to: ${join(updateSnapshotsDir(stateDir), recovery.snapshotId)} (Ravi ${recovery.previousRelease}).`
+        : "No snapshot was taken.",
+    );
+  }
+  if (result.commands.length > 0) lines.push("Next, in order:", ...result.commands.map((command) => `  ${command}`));
+  lines.push(
+    `Recorded in ${updateSupervisorResultPath(stateDir)}; the supervisor log is ${join(stateDir, "updates", "supervisor.log")}.`,
+  );
+  return lines.join("\n");
+}
+
+/** Marks the last result as read by the operator (`ravi update --status`): the next commands stop pointing to it. */
+export function acknowledgeUpdateSupervisorResult(stateDir: string, result: UpdateSupervisorResult): void {
+  writeFileSync(updateSupervisorResultSeenPath(stateDir), `${result.at}\n`, { mode: 0o600 });
+}
+
 /** Keys the supervisor carries for the target that must not reach the previous release's CLI. */
 const TARGET_ONLY_ENV = new Set([
   "RAVI_BUNDLE",
@@ -930,21 +1140,6 @@ type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean };
  * `snapshot`: the snapshot cannot be put back, and the rollback stopped nothing. `unknown`: the rollback itself
  * threw, outside any step it tracks.
  */
-/**
- * Whether a failed `pm2 delete <name>` said only that PM2 lists no process or namespace of that name (PM2's
- * `Process or Namespace <name> not found`). Any other error line beside it, or another name, is a failure.
- */
-export function pm2AnsweredNotFound(output: string, name: string): boolean {
-  const lines = output
-    .replace(/\u001b\[[0-9;]*m/g, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const notFound = `[PM2][ERROR] Process or Namespace ${name} not found`;
-  if (!lines.includes(notFound)) return false;
-  return lines.every((line) => line === notFound || !/error|denied|EACCES|EPERM|ENOENT|ECONN|fail/i.test(line));
-}
-
 export type UpdateRollbackStep = "snapshot" | "stop" | "restore" | "reinstall" | "start" | "verify" | "unknown";
 
 export type UpdateRollbackOutcome =
@@ -961,6 +1156,8 @@ export type UpdateRollbackOutcome =
 
 export type UpdateRollbackDependencies = {
   stateDir: string;
+  /** The processes a previewed rollback stops: exactly these (same pm_id and pid), or nothing. */
+  stopOnly?: Pm2Process[];
   /** Where the reinstall runs: a directory no install replaces (tests). */
   workingDirectory?: () => string;
   plan: UpdateRollbackPlan;
@@ -1187,47 +1384,56 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
         : `bringing Ravi ${plan.previousRelease} back on its untouched state`,
     );
     const pids = waited;
-    // Every pid PM2 lists before the first removal: a removal that fails must not leave one out of the guidance.
-    let entries: Pm2Process[] | null;
+    // Every pid PM2 lists before the first removal: a removal that fails must not leave one out of the guidance. A PM2
+    // that cannot be read removes nothing: no name is ever a target, it may be another process or a namespace.
+    let listed: Pm2Process[];
     try {
-      const listed = deps.getProcesses();
-      entries = [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME].flatMap((name) =>
-        listed.filter((process) => process.name === name),
-      );
+      listed = deps.getProcesses();
     } catch (cause) {
-      // With a snapshot, a list PM2 cannot give does not leave the host half down: both go by name, and the store
-      // locks taken before the restore prove no daemon still owns the state. Without one, nothing guards the start.
-      if (!manifest) throw cause;
-      log(`PM2 could not be read (${describe(cause)}); removing both processes by name`);
-      entries = null;
+      return failed(
+        "stop",
+        unrestored(`PM2 could not be read (${describe(cause)}), so nothing was removed.`),
+        manualRestore(),
+      );
     }
-    if (entries) {
-      for (const entry of entries) if (entry.pid > 0) pids.add(entry.pid);
-      for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
-        for (const entry of entries.filter((process) => process.name === name)) {
-          const result = await deps.run("pm2", ["delete", String(entry.pm_id)], { env, stream: false });
-          if (!result.success) {
-            return failed(
-              "stop",
-              unrestored(`PM2 could not remove ${name} (pm_id ${entry.pm_id}): ${result.output.trim()}.`),
-              manualRestore(),
-            );
-          }
-        }
-      }
-    } else {
-      for (const name of [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME]) {
-        const result = await deps.run("pm2", ["delete", name], { env, stream: false });
-        // PM2 answers a name it does not list with "not found": that process is already gone. Only that exact answer,
-        // for that name and with no other error beside it, counts.
-        if (!result.success && !pm2AnsweredNotFound(result.output, name)) {
-          return failed(
-            "stop",
-            unrestored(`PM2 could not be read, and could not remove ${name}: ${result.output.trim()}.`),
-            manualRestore(),
-          );
-        }
-      }
+    const entries = [CHANNELS_PM2_PROCESS_NAME, PM2_PROCESS_NAME].flatMap((name) =>
+      listed.filter((process) => process.name === name),
+    );
+    // A rollback the operator previewed removes exactly what the preview listed: anything else stops it before any
+    // removal.
+    const stranger = deps.stopOnly
+      ? entries.find((entry) => !deps.stopOnly!.some((known) => known.pm_id === entry.pm_id && known.pid === entry.pid))
+      : undefined;
+    if (stranger)
+      return failed(
+        "stop",
+        unrestored(
+          `PM2 lists ${stranger.name} (pm_id ${stranger.pm_id}, pid ${stranger.pid}), which the rollback did not ` +
+            "plan to stop, so nothing was removed. Preview the rollback again.",
+        ),
+        manualRestore(),
+      );
+    for (const entry of entries) if (entry.pid > 0) pids.add(entry.pid);
+    for (const entry of entries) {
+      const measured = deps.stopOnly?.find((known) => known.pm_id === entry.pm_id) ?? entry;
+      const outcome = await runVerifiedPm2Action({
+        action: "delete",
+        expected: measured,
+        list: deps.getProcesses,
+        run: (args) => deps.run("pm2", args, { env, stream: false }),
+      });
+      if (outcome.collateral.length > 0)
+        return failed(
+          "stop",
+          unrestored(`PM2 also removed ${outcome.collateral.join(", ")} while removing ${entry.name}.`),
+          manualRestore(),
+        );
+      if (outcome.status === "done" || outcome.status === "absent") continue;
+      return failed(
+        "stop",
+        unrestored(`${outcome.reason ?? `PM2 could not remove ${entry.name} (pm_id ${entry.pm_id})`}.`),
+        manualRestore(),
+      );
     }
     if (!(await waitFor(() => [...pids].every((pid) => !deps.pidAlive(pid)), deps.exitTimeoutMs ?? 30_000))) {
       return failed("stop", unrestored("A removed process did not exit."), manualRestore());
@@ -1311,6 +1517,26 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       return !phaseRecorded || phase(managed) === "ready";
     };
     const startTimeoutMs = deps.startTimeoutMs ?? 60_000;
+    // The previous release's own CLI starts it, and that code is not this one's: it must find nothing to remove or
+    // reuse. A name still registered, or an app or namespace named like the script it starts (`bun`, for a runner of
+    // a release before 3.261113.3), stops the rollback here, before that CLI runs.
+    const startRefusal = (name: string, script: string | null): string | null => {
+      let listed: Pm2Process[];
+      try {
+        listed = deps.getProcesses();
+      } catch (cause) {
+        return `PM2 could not be read (${describe(cause)})`;
+      }
+      return script ? pm2StartRefusal(listed, script, name) : pm2StartRefusal(listed, name, name);
+    };
+    const daemonRefusal = startRefusal(PM2_PROCESS_NAME, null);
+    if (daemonRefusal)
+      return failed(
+        "start",
+        `Ravi ${plan.previousRelease} is installed and ${stateIs.toLowerCase()}, but its daemon was not started: ` +
+          `${daemonRefusal}.`,
+        ["pm2 jlist", ...startCommands],
+      );
     log(`starting the daemon with Ravi ${plan.previousRelease}`);
     const daemonStart = await deps.run(deps.bunPath, [target.bundlePath, "daemon", "start"], {
       cwd: target.cwd,
@@ -1335,6 +1561,14 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       let started = false;
       const attempts = deps.channelStartAttempts ?? 3;
       for (let attempt = 1; attempt <= attempts && !started; attempt += 1) {
+        const runnerRefusal = attempt === 1 ? startRefusal(CHANNELS_PM2_PROCESS_NAME, "bun") : startRefusal("", "bun");
+        if (runnerRefusal)
+          return failed(
+            "start",
+            `The daemon runs Ravi ${plan.previousRelease} on ${onState}, but the channel runner was not started: ` +
+              `${runnerRefusal}.`,
+            ["pm2 jlist", "ravi channels start", "ravi channels status"],
+          );
         log(`starting the channel runner with Ravi ${plan.previousRelease} (attempt ${attempt})`);
         const channelsStart = await deps.run(deps.bunPath, [target.bundlePath, "channels", "start"], {
           cwd: target.cwd,
