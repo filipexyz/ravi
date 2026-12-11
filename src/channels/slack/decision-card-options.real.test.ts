@@ -658,6 +658,54 @@ describe("an option click, end to end with the real store and resolver", () => {
     expect(getDecision(decision.id)!.status).toBe("open");
   });
 
+  it("options that read the same once Slack abbreviates the buttons get no button, only the form; distinct ones keep theirs", async () => {
+    const origin = await thread();
+    const card = (decisionKey: string) => {
+      const pending = listDecisions({ type: "thread", id: REQUEST }, true).filter((entry) => entry.key === decisionKey);
+      return buildSlackThreadCard("Decide", { status: "waiting", decisions: slackThreadCardDecisions(pending) });
+    };
+    const option = (id: string, label: string) => ({ id, label, fullText: label, risk: "none" as const });
+    // The case of the review: the target only at the end of two long labels (56 and 57 characters).
+    const lookAlike = await ask(origin, "relatorio", {
+      kind: "single",
+      question: "Qual relatório consultar?",
+      options: [
+        option("azul", "Consultar o relatório mensal consolidado da unidade Azul"),
+        option("verde", "Consultar o relatório mensal consolidado da unidade Verde"),
+      ],
+      recommendation: null,
+    });
+    expect(lookAlike.choice!.options.map((entry) => entry.label.length)).toEqual([56, 57]);
+    const ambiguous = card("relatorio");
+    for (const blocks of [ambiguous.blocks, ambiguous.fallbackBlocks]) {
+      const shown = JSON.stringify(blocks);
+      expect(shown).not.toContain("ravi_decision_option_");
+      expect(shown).not.toContain(`${lookAlike.id}:${lookAlike.revision}:verde`);
+      expect(shown).toContain("Outra resposta…");
+      expect(shown).toContain(
+        "As opções ficariam iguais nos botões abreviados pelo Slack; responda em “Outra resposta…”",
+      );
+    }
+    expect(clickRows(lookAlike.id)).toBe(0);
+    // The control: long labels that differ within what the client shows keep their buttons.
+    const distinct = await ask(origin, "unidade", {
+      kind: "single",
+      question: "Qual unidade?",
+      options: [
+        option("azul", "Unidade Azul: consultar o relatório mensal consolidado"),
+        option("verde", "Unidade Verde: consultar o relatório mensal consolidado"),
+      ],
+      recommendation: null,
+    });
+    const clear = card("unidade");
+    for (const blocks of [clear.blocks, clear.fallbackBlocks]) {
+      const shown = JSON.stringify(blocks);
+      expect(shown).toContain(`${distinct.id}:${distinct.revision}:azul`);
+      expect(shown).toContain(`${distinct.id}:${distinct.revision}:verde`);
+      expect(shown).not.toContain("As opções ficariam iguais");
+    }
+  });
+
   it("finds a recorded click only by its decision and its own id", async () => {
     const origin = await thread();
     const decision = await ask(origin, "model");

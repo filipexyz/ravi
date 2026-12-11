@@ -282,6 +282,12 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         text: { type: "plain_text", text, emoji: false },
       });
     });
+    // Two buttons that would read the same once the client abbreviates them (the target only at the end of long labels)
+    // let a click record an option the person could not tell apart: then no option of this decision gets a button.
+    const lookAlike = slackButtonsLookAlike(
+      options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
+    );
+    const noDirectButtons = decision.questionWithheld || lookAlike;
     blocks.push({
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
@@ -290,7 +296,7 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         // did not see. It stays answerable through the form ("Outra resposta…"). The action id keeps the option's
         // position among all options, so the other buttons still name theirs.
         ...options.flatMap((option, optionIndex) =>
-          decision.questionWithheld || option.contentWithheld
+          noDirectButtons || option.contentWithheld
             ? []
             : [
                 {
@@ -318,11 +324,11 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     const notes = [
       ...(decision.questionWithheld
         ? ["O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”"]
-        : []),
+        : lookAlike
+          ? ["As opções ficariam iguais nos botões abreviados pelo Slack; responda em “Outra resposta…”"]
+          : []),
       ...options
-        .map((option, at) =>
-          option.contentWithheld && !decision.questionWithheld ? shownLabel(option.label, at) : null,
-        )
+        .map((option, at) => (option.contentWithheld && !noDirectButtons ? shownLabel(option.label, at) : null))
         .filter((label): label is string => label !== null)
         .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
       ...options
@@ -342,6 +348,23 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
   });
   if (responders.length) blocks.push({ type: "actions", block_id: "ravi_decision_actions", elements: responders });
   return blocks;
+}
+
+/**
+ * How much of a button's text a Slack client is sure to show: the field takes 75 characters, but the client may
+ * abbreviate the label from about 30 (Block Kit button element reference).
+ */
+export const SLACK_BUTTON_VISIBLE_CHARS = 30;
+
+/** Whether two of these button texts read the same once abbreviated to what the client is sure to show. */
+export function slackButtonsLookAlike(texts: readonly string[]): boolean {
+  const seen = new Set<string>();
+  for (const text of texts) {
+    const visible = text.replace(/\s+/g, " ").trim().slice(0, SLACK_BUTTON_VISIBLE_CHARS);
+    if (seen.has(visible)) return true;
+    seen.add(visible);
+  }
+  return false;
 }
 
 /** The most text one card section carries (Slack allows 3000). */
