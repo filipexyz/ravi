@@ -17,7 +17,8 @@
 - The owner's own DM is held: the owner contact is not tagged
   `permission-owner`, or the sender's platform identity is linked to another
   contact. Tag the right contact and check the identity link.
-- The owner's DM to a NEW Slack app is held: the log line (and the review event) carries `ownerHold` and
+- The owner's DM to a NEW Slack app is held: the line `Slack DM held by the owner guard: operator recovery` (and the
+  review event) carries `ownerHold` and
   `operatorCommand`. `sender_unlinked`: the new app has never seen the owner; if it is the owner, run the command
   (`ravi contacts link <owner> --channel slack --id <U…> --instance <instance>`) from the operator's terminal and ask
   the owner to write again. `identity_taken`: the id already belongs to another contact on that instance (often one

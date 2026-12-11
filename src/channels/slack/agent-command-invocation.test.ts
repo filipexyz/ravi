@@ -677,6 +677,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(said[0]).not.toMatch(/resumo|alpha|beta|tres linhas/i);
     expect(posts[0]?.body.response_type).toBe("ephemeral");
     expect(events.filter((event) => event.topic === "ravi.inbound.command")).toEqual([]);
+    // The held-DM notice is never posted for a slash command: its own ephemeral answer is the only reply.
+    expect(chatPosts).toEqual([]);
   });
 
   it("does not run in a conversation Ravi does not know: a private channel it is not in, or a DM of two other people", async () => {

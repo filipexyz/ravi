@@ -96,21 +96,28 @@ wherever it runs, shared session or not, a group included (spec
 
 ## A held DM says why (Slack)
 
-- Slack identities stay scoped to the receiving instance. A new Slack app does not recognize the owner until the
-  operator links the owner's Slack user id to the owner contact on that instance; Ravi never links it by itself.
-- When the guard holds a person's (never a bot's) DM with `non_owner_dm_to_owner_session`, the held log line and the
-  review event (`ravi.contacts.pending`, when the entry is new) carry `ownerHold` and `operatorCommand`:
-  `sender_unlinked` (the id resolves to no contact on this instance; if the sender is the owner,
+- A new Slack instance never GAINS an owner by inference: nothing in this path writes an owner link; the operator
+  links the owner's Slack user id to the owner contact on that instance. Not part of this contract: a legacy owner
+  link stored in the empty instance scope keeps resolving on any instance with no local link (the identity resolver's
+  legacy fallback); requiring a current link per instance is a separate change with a migration.
+- When the guard holds a person's (never a bot's) DM with `non_owner_dm_to_owner_session`, the identity is read AFTER
+  contact intake (`discovered` and `pending` give the id to a contact first). The log line and the review event
+  (`ravi.contacts.pending`) carry `ownerHold` and `operatorCommand`; the event goes out for a new pending entry and
+  again when the reason differs from the last one this process announced for that person (after a restart, the next
+  held DM announces once more): `sender_unlinked` (the id resolves to no contact on this instance; if the sender is the owner,
   `ravi contacts link <owner> --channel slack --id <U…> --instance <instance>`) or `identity_taken` (the id resolves
   to another contact on this instance, so linking again does not move it; if that contact is the owner's,
   `ravi contacts merge <that-contact> <owner> --execute`). `<owner>` is filled in when exactly one owner contact
-  exists. Nothing runs the command; the DM stays held.
+  exists. Every command travels with `operatorCommandCondition` ("only if this sender is the verified owner: the
+  command gives them the owner's access to the shared session"): the guard holds colleagues too. Nothing runs the
+  command; the DM stays held.
 - The person who wrote reads, the first time their DM is held (a new pending entry), one notice in that DM: the
   message was not delivered, this app does not recognize them yet, whoever administers this Ravi must release them,
   and to send it again afterwards. It names no identifier, rule or command; never in a group, never to a bot, never for
   a slash command (answered on its own). It is sent after the review event, and a notice that fails changes nothing
   else.
-- Not covered: a held message in a shared channel gets no notice.
+- Not covered: a held message in a shared channel gets no notice; a person whose pending entry was rejected (the entry
+  is removed) is told again on their next DM.
 
 ## The owner's turn
 

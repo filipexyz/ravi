@@ -837,6 +837,8 @@ export class SlackPresenceStack implements NativePresenceDelivery {
 }
 
 export class SlackSocketModeService {
+  /** Last owner-hold reason announced per account + sender in this process (bounded), so a new reason is announced. */
+  private readonly announcedOwnerHold = new Map<string, string>();
   private readonly webClient: SlackWebApiClient;
   private readonly getRouterConfig: () => RouterConfig;
   private readonly publishPrompt: PublishPrompt;
@@ -2395,8 +2397,11 @@ export class SlackSocketModeService {
     intakeMode: "off" | "discovered" | "pending";
     defaultTags?: string[] | null;
     isGroup: boolean;
-    /** Why the owner's shared session held this person, when that is why (carried in the review event). */
-    ownerHold?: SlackOwnerHoldDiagnosis | null;
+    /**
+     * Set when the owner guard held this person's DM (`non_owner_dm_to_owner_session`): the canonical chat id the
+     * identity is resolved in, after intake, to say why and what the operator runs.
+     */
+    ownerHoldChatId?: string | null;
     /** False for a slash invocation, which is answered on its own. */
     notifySender?: boolean;
   }): Promise<void> {
@@ -2415,7 +2420,43 @@ export class SlackSocketModeService {
       chatId: input.message.channelId,
       isGroup: input.isGroup,
     });
-    if (!isNew) return;
+    // Read AFTER intake: intake may just have given this id to a contact, and then the recovery is a merge, not a
+    // link the CLI would refuse.
+    const ownerHold = input.ownerHoldChatId
+      ? diagnoseSlackOwnerHold({
+          senderContactId: resolveSlackActorIdentity({
+            chatId: input.ownerHoldChatId,
+            instanceAliases: input.instanceAliases,
+            platformUserId: profileUserId,
+            senderKind: input.message.senderKind,
+          }).contactId,
+          platformUserId: profileUserId,
+          instanceId: input.instanceId,
+        })
+      : null;
+    if (ownerHold) {
+      log.warn("Slack DM held by the owner guard: operator recovery", {
+        accountId: input.accountId,
+        channelId: input.message.channelId,
+        userId: input.message.userId,
+        ownerHold: ownerHold.reason,
+        operatorCommand: ownerHold.operatorCommand,
+        operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
+      });
+    }
+    // The review event goes out for a new pending entry, and again when the owner-hold reason differs from the last
+    // one this process announced for the person (a pending entry never hides a new reason).
+    const holdKey = `${input.accountId}\u0000${input.message.userId}`;
+    const reasonChanged = ownerHold !== null && this.announcedOwnerHold.get(holdKey) !== ownerHold.reason;
+    if (!isNew && !reasonChanged) return;
+    if (ownerHold) {
+      this.announcedOwnerHold.delete(holdKey);
+      this.announcedOwnerHold.set(holdKey, ownerHold.reason);
+      if (this.announcedOwnerHold.size > 5_000) {
+        const oldest = this.announcedOwnerHold.keys().next().value;
+        if (oldest !== undefined) this.announcedOwnerHold.delete(oldest);
+      }
+    }
     // Same events the omni path emits for a new pending sender or chat; a hold by the owner's shared session also
     // says why and the operator's command (never acted on here).
     for (const event of pendingReviewEvents({
@@ -2428,11 +2469,12 @@ export class SlackSocketModeService {
       try {
         await this.publishInteraction(
           event.topic,
-          input.ownerHold
+          ownerHold
             ? {
                 ...event.payload,
-                ownerHold: input.ownerHold.reason,
-                operatorCommand: input.ownerHold.operatorCommand,
+                ownerHold: ownerHold.reason,
+                operatorCommand: ownerHold.operatorCommand,
+                operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
               }
             : event.payload,
         );
@@ -2445,7 +2487,7 @@ export class SlackSocketModeService {
     }
     // The person who wrote learns, once (the first time they are held), that the message was not delivered and why,
     // in their own DM only. After the events, so a notice that fails never costs the operator's review event.
-    if (!input.isGroup && input.notifySender !== false && input.message.senderKind === "user") {
+    if (isNew && !input.isGroup && input.notifySender !== false && input.message.senderKind === "user") {
       await this.noticeHeldSender(input.message);
     }
   }
@@ -2675,7 +2717,7 @@ export class SlackSocketModeService {
     // session the commit will land in: a route that forces a session
     // redirects there, away from `matched.sessionKey`.
     let ownerSessionBlocked = false;
-    let ownerHold: SlackOwnerHoldDiagnosis | null = null;
+    let ownerHoldChatId: string | null = null;
     if (!isGroup && matched) {
       const landingSessionKey = previewCommittedSessionKey(matched, { threadId: routeThreadId });
       const senderContactId = resolveSlackActorIdentity({
@@ -2687,19 +2729,15 @@ export class SlackSocketModeService {
       const ownerGuard = evaluateOwnerDmGuard({ peerKind, sessionKey: landingSessionKey, senderContactId });
       if (ownerGuard.blocked) {
         ownerSessionBlocked = true;
-        // A person (never a bot) held out of the owner's shared session: say why and the one command that admits
-        // them IF they are the owner (for example the owner writing to a new Slack app). It never links anyone: only
-        // the operator does, from the terminal (spec channels/owner-dm-guard, "A held DM says why").
+        // A person (never a bot) held out of the owner's shared session: the hold below says why and the one command
+        // that admits them IF they are the owner, read AFTER contact intake (spec channels/owner-dm-guard, "A held DM
+        // says why"). It never links anyone: only the operator does, from the terminal.
         if (
           ownerGuard.reason === "non_owner_dm_to_owner_session" &&
           message.senderKind === "user" &&
           isSharedOwnerSessionKey(landingSessionKey)
         ) {
-          ownerHold = diagnoseSlackOwnerHold({
-            senderContactId,
-            platformUserId: message.slackUserId ?? message.userId,
-            instanceId,
-          });
+          ownerHoldChatId = canonicalChat.id;
         }
         log.warn("Slack DM from a non-owner held: it would land in the owner's shared session", {
           accountId: routeAccountId,
@@ -2708,7 +2746,6 @@ export class SlackSocketModeService {
           sessionKey: landingSessionKey,
           reason: ownerGuard.reason,
           ...("code" in ownerGuard ? { code: ownerGuard.code } : {}),
-          ...(ownerHold ? { ownerHold: ownerHold.reason, operatorCommand: ownerHold.operatorCommand } : {}),
         });
       }
     }
@@ -2727,7 +2764,7 @@ export class SlackSocketModeService {
         intakeMode: instanceConfig?.contactIntakeMode ?? "off",
         defaultTags: instanceConfig?.defaultContactTags ?? null,
         isGroup,
-        ownerHold,
+        ownerHoldChatId,
         notifySender: !invocation,
       });
       log.info("Slack inbound held for owner review", {
@@ -3426,6 +3463,13 @@ function hasSlackBotInstallationProof(input: {
  */
 export const SLACK_HELD_DM_NOTICE =
   "Recebi sua mensagem, mas ela não foi entregue: este app do Ravi ainda não reconhece você. Quem administra este Ravi precisa liberar seu acesso; depois disso, mande a mensagem de novo.";
+
+/**
+ * Travels with every `operatorCommand`, in the log line and the review event: the guard holds colleagues too, and the
+ * command gives whoever it names the owner's access.
+ */
+export const SLACK_OWNER_HOLD_COMMAND_CONDITION =
+  "only if this sender is the verified owner: the command gives them the owner's access to the shared session";
 
 /** Why a person's Slack DM was held out of the owner's shared session, with the operator's one-line command. */
 export type SlackOwnerHoldDiagnosis =

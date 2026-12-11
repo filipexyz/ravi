@@ -78,6 +78,7 @@ import {
   createSlackNativeRuntimesFromEnv,
   diagnoseSlackOwnerHold,
   SLACK_HELD_DM_NOTICE,
+  SLACK_OWNER_HOLD_COMMAND_CONDITION,
   slackClientMessageId,
 } from "./socket-mode.js";
 import { SlackApiError, type SlackWebApiClient } from "./client.js";
@@ -6623,6 +6624,7 @@ describe("Slack owner DM guard", () => {
       expect(pending[0]!.payload).toMatchObject({
         ownerHold: "sender_unlinked",
         operatorCommand: `ravi contacts link ${ownerId} --channel slack --id ${newAppUser} --instance ${accountId}`,
+        operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
       });
       expect(run.posted).toEqual([{ channel: "D0NEWAPP", text: SLACK_HELD_DM_NOTICE }]);
     });
@@ -6643,6 +6645,100 @@ describe("Slack owner DM guard", () => {
         operatorCommand: `ravi contacts merge ${peerId} ${ownerId} --execute`,
       });
       expect(run.posted).toEqual([{ channel: "D0PEER", text: SLACK_HELD_DM_NOTICE }]);
+    });
+
+    for (const intakeMode of ["discovered", "pending"] as const) {
+      it(`reads the identity AFTER contact intake (${intakeMode}): the command is a merge, never a link the CLI refuses`, async () => {
+        const { ownerId } = seedContacts({ tagOwner: true });
+        const config = routerConfig();
+        config.instances![accountId] = {
+          ...config.instances![accountId]!,
+          contactIntakeMode: intakeMode,
+        } as InstanceConfig;
+        const published: Array<{ sessionName: string }> = [];
+        const events: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+        const posted: Array<Record<string, unknown>> = [];
+        const runner = service(config, published, {
+          events,
+          postMessage: async (input) => {
+            posted.push(input);
+            return { ok: true };
+          },
+        });
+        await runner.handleEnvelope(dm(`Ev-intake-${intakeMode}`, "D0NEWAPP", newAppUser, "1713000000.000350"));
+
+        expect(published).toHaveLength(0);
+        const intakeContact = resolvePlatformIdentity({
+          channel: "slack",
+          instanceId: accountId,
+          platformUserId: newAppUser,
+        })?.ownerId;
+        expect(intakeContact).toBeTruthy();
+        expect(intakeContact).not.toBe(ownerId);
+        const pending = events.filter((event) => event.topic === "ravi.contacts.pending");
+        expect(pending).toHaveLength(1);
+        expect(pending[0]!.payload).toMatchObject({
+          ownerHold: "identity_taken",
+          operatorCommand: `ravi contacts merge ${intakeContact} ${ownerId} --execute`,
+        });
+        // The link the earlier diagnosis would have recommended is exactly what the store refuses.
+        expect(() =>
+          linkContactIdentity(ownerId, { channel: "slack", platformUserId: newAppUser, instanceId: accountId }),
+        ).toThrow();
+        expect(posted).toEqual([{ channel: "D0NEWAPP", text: SLACK_HELD_DM_NOTICE }]);
+      });
+    }
+
+    it("announces a new reason for a person already pending, with no second notice", async () => {
+      const { ownerId, peerId } = seedContacts({ tagOwner: true });
+      const run = heldRun();
+      await run.runner.handleEnvelope(dm("Ev-reason-1", "D0NEWAPP", newAppUser, "1713000000.000360"));
+      // The id is given to another contact meanwhile: the recovery changes from link to merge.
+      linkContactIdentity(peerId, { channel: "slack", platformUserId: newAppUser, instanceId: accountId });
+      await run.runner.handleEnvelope(dm("Ev-reason-2", "D0NEWAPP", newAppUser, "1713000000.000370"));
+      await run.runner.handleEnvelope(dm("Ev-reason-3", "D0NEWAPP", newAppUser, "1713000000.000380"));
+
+      expect(run.published).toHaveLength(0);
+      expect(
+        run.events.filter((event) => event.topic === "ravi.contacts.pending").map((event) => event.payload.ownerHold),
+      ).toEqual(["sender_unlinked", "identity_taken"]);
+      expect(run.events.at(-1)!.payload.operatorCommand).toBe(`ravi contacts merge ${peerId} ${ownerId} --execute`);
+      expect(run.posted).toHaveLength(1);
+    });
+
+    it("never posts the held notice in a group held for review (allowlist)", async () => {
+      seedContacts({ tagOwner: true });
+      const config = routerConfig();
+      config.instances![accountId] = { ...config.instances![accountId]!, groupPolicy: "allowlist" } as InstanceConfig;
+      const run = { published: [] as Array<{ sessionName: string }>, posted: [] as Array<Record<string, unknown>> };
+      const runner = service(config, run.published, {
+        postMessage: async (input) => {
+          run.posted.push(input);
+          return { ok: true };
+        },
+      });
+      await runner.handleEnvelope({
+        envelope_id: "Ev-group-held",
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: "Ev-group-held",
+          event_time: 1_713_000_000,
+          event: {
+            type: "message",
+            channel: "C0GROUP",
+            channel_type: "channel",
+            user: peerUser,
+            text: "<@ULOCAL> oi",
+            ts: "1713000000.000390",
+          },
+        },
+      });
+
+      expect(run.published).toHaveLength(0);
+      expect(listAccountPendingChats(accountId)).toMatchObject([{ chatId: "C0GROUP" }]);
+      expect(run.posted).toEqual([]);
     });
 
     it("a notice that fails to go out still leaves the review event and the hold", async () => {
@@ -6709,8 +6805,9 @@ describe("Slack owner DM guard", () => {
     seedContacts({ tagOwner: true });
     const published: Array<{ sessionName: string }> = [];
     const authTest = mock(async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T123" }));
+    const postMessage = mock(async () => ({ ok: true, ts: "1713000000.999800" }));
 
-    await service(routerConfig(), published, { authTest }).handleEnvelope({
+    await service(routerConfig(), published, { authTest, postMessage }).handleEnvelope({
       envelope_id: "Ev-foreign-bot",
       type: "events_api",
       payload: {
@@ -6733,6 +6830,9 @@ describe("Slack owner DM guard", () => {
 
     expect(authTest).toHaveBeenCalled();
     expect(published).toHaveLength(0);
+    // Held, and never sent the held-DM notice: a bot gets nothing back.
+    expect(listAccountPendingContacts(accountId).length + listAccountPendingChats(accountId).length).toBeGreaterThan(0);
+    expect(postMessage).not.toHaveBeenCalled();
   });
 
   it("holds a colleague whose chat a person or an agent attached to the owner's session", async () => {
@@ -6867,6 +6967,7 @@ describe("Slack owner DM guard", () => {
           isGroup: false,
           ownerHold: "identity_taken",
           operatorCommand: `ravi contacts merge ${peerId} ${ownerId} --execute`,
+          operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
         },
       },
     ]);
