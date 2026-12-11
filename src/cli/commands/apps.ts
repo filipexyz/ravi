@@ -347,15 +347,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * A manifest value inside one line of `apps show`, which also shows invalid manifests: control characters (escape
- * sequences and line breaks included), the line and paragraph separators and the bidirectional marks are printed as
- * `\uXXXX`, so a value can neither drive the terminal nor start a line of its own. `--json` keeps the manifest as is.
+ * One line of the text output of `apps list`, `apps show` and `apps check`, which also print invalid manifests and
+ * the errors that quote them: control characters (escape sequences and line breaks included), the line and paragraph
+ * separators and the bidirectional marks are printed as `\uXXXX`, so a manifest value can neither drive the terminal
+ * nor start a line of its own. `--json` keeps the manifest and the errors as they are.
  */
 function escapeControls(value: string): string {
   return value.replace(
     /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
+}
+
+function printLine(line: string): void {
+  console.log(escapeControls(line));
 }
 
 /** The credential providers and the engine range a manifest declares, read as-is: `apps check` reports malformed ones. */
@@ -367,16 +372,16 @@ function manifestDeclarationLines(manifest: unknown): string[] {
     const connection = isRecord(declaration.connection) ? declaration.connection : {};
     const parts: string[] = [];
     if (typeof connection.flag === "string") {
-      const fallback = typeof connection.default === "string" ? escapeControls(connection.default) : null;
-      parts.push(`flag ${escapeControls(connection.flag)}${fallback === null ? "" : `, default "${fallback}"`}`);
+      const fallback = typeof connection.default === "string" ? `, default "${connection.default}"` : "";
+      parts.push(`flag ${connection.flag}${fallback}`);
     }
-    if (typeof declaration.health === "string") parts.push(`health ${escapeControls(declaration.health)}`);
+    if (typeof declaration.health === "string") parts.push(`health ${declaration.health}`);
     const operations = isRecord(declaration.actions) ? Object.keys(declaration.actions).length : 0;
     parts.push(`${operations} ${operations === 1 ? "operation declares" : "operations declare"} actions`);
-    lines.push(`credentials: ${escapeControls(provider)} (${parts.join("; ")})`);
+    lines.push(`credentials: ${provider} (${parts.join("; ")})`);
   }
   if (isRecord(manifest.engines) && typeof manifest.engines.ravi === "string") {
-    lines.push(`engines: ravi ${escapeControls(manifest.engines.ravi)}`);
+    lines.push(`engines: ravi ${manifest.engines.ravi}`);
   }
   return lines;
 }
@@ -384,7 +389,7 @@ function manifestDeclarationLines(manifest: unknown): string[] {
 function printAppLine(record: z.infer<typeof appSummarySchema>): void {
   const status = record.valid ? "ok" : "invalid";
   const interfaces = record.interfaceNames.length > 0 ? record.interfaceNames.join(",") : "none";
-  console.log(`- ${record.id} :: ${record.source} :: ${status} :: ${interfaces} :: ${record.name ?? "(unnamed)"}`);
+  printLine(`- ${record.id} :: ${record.source} :: ${status} :: ${interfaces} :: ${record.name ?? "(unnamed)"}`);
 }
 
 @Group({
@@ -530,20 +535,20 @@ export class AppsCommands {
         return payload;
       }
 
-      console.log(`${app.id} :: ${app.name ?? "(unnamed)"}`);
-      console.log(`version: ${app.version ?? "unknown"}`);
-      console.log(`source: ${app.source}`);
-      console.log(`path: ${app.path}`);
-      console.log(`interfaces: ${app.interfaceNames.join(", ") || "none"}`);
-      for (const line of manifestDeclarationLines(app.manifest)) console.log(line);
-      console.log(`status: ${app.valid ? "ok" : "invalid"}`);
+      printLine(`${app.id} :: ${app.name ?? "(unnamed)"}`);
+      printLine(`version: ${app.version ?? "unknown"}`);
+      printLine(`source: ${app.source}`);
+      printLine(`path: ${app.path}`);
+      printLine(`interfaces: ${app.interfaceNames.join(", ") || "none"}`);
+      for (const line of manifestDeclarationLines(app.manifest)) printLine(line);
+      printLine(`status: ${app.valid ? "ok" : "invalid"}`);
       if (app.errors.length > 0) {
-        console.log("errors:");
-        for (const error of app.errors) console.log(`  - ${error}`);
+        printLine("errors:");
+        for (const error of app.errors) printLine(`  - ${error}`);
       }
       if (app.warnings.length > 0) {
-        console.log("warnings:");
-        for (const warning of app.warnings) console.log(`  - ${warning}`);
+        printLine("warnings:");
+        for (const warning of app.warnings) printLine(`  - ${warning}`);
       }
       return payload;
     } catch (error) {
@@ -582,14 +587,14 @@ export class AppsCommands {
           `${payload.results.filter((result) => !result.ok).length} of ${payload.checked} app manifest(s) failed.`,
         );
         for (const result of payload.results.filter((entry) => !entry.ok)) {
-          console.log(`- ${result.id} :: ${result.path}`);
-          for (const error of result.errors) console.log(`  error: ${error}`);
+          printLine(`- ${result.id} :: ${result.path}`);
+          for (const error of result.errors) printLine(`  error: ${error}`);
         }
       }
 
       for (const result of payload.results.filter((entry) => entry.warnings.length > 0)) {
-        console.log(`warnings for ${result.id}:`);
-        for (const warning of result.warnings) console.log(`  - ${warning}`);
+        printLine(`warnings for ${result.id}:`);
+        for (const warning of result.warnings) printLine(`  - ${warning}`);
       }
       if (!payload.ok && getContext({ localOnly: true })?.suppressCliOutput !== true) process.exitCode = 1;
       return payload;

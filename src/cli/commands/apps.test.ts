@@ -328,12 +328,14 @@ describe("AppsCommands", () => {
     expect(lines).toContain("engines: ravi >=3.261");
   });
 
-  it("escapes control characters in the declarations it shows and keeps the manifest as written in JSON", () => {
+  it("escapes control characters in every text line and keeps the manifest and its errors as written in JSON", () => {
     const root = makeRepo();
     const appDir = join(root, "src", "apps", "videos");
     mkdirSync(appDir, { recursive: true });
+    // A provider id that clears the screen and starts a line of its own, and other controls in every value.
+    const provider = "you\u001b[2J\r\ntube";
     const credentials = {
-      "you\ntube": {
+      [provider]: {
         connection: { flag: "--connection\u009b31m", default: "\u001b[2J\u001b[H" },
         health: "videos.health\u202e",
       },
@@ -343,7 +345,7 @@ describe("AppsCommands", () => {
       JSON.stringify({
         schema: "ravi.app/v1",
         id: "videos",
-        name: "Videos",
+        name: "Videos\u001b]0;owned\u0007",
         version: "0.1.0",
         description: "Control characters fixture.",
         interfaces: { cli: { command: "ravi videos", json: true } },
@@ -360,25 +362,54 @@ describe("AppsCommands", () => {
     const commands = new AppsCommands();
 
     const show = captureJson(() => commands.show("videos", true)) as {
-      app: { valid: boolean; manifest: { credentials: unknown; engines: unknown } };
+      app: { valid: boolean; errors: string[]; manifest: { credentials: unknown; engines: unknown } };
     };
     expect(show.app.valid).toBe(false);
     expect(show.app.manifest.credentials).toEqual(credentials);
     expect(show.app.manifest.engines).toEqual({ ravi: ">=3.261\r\nengines: ravi *" });
+    expect(show.app.errors.some((error) => error.startsWith(`credentials.${provider} provider id must use`))).toBe(
+      true,
+    );
 
-    const lines: string[] = [];
-    const originalLog = console.log;
-    console.log = (value?: unknown) => lines.push(String(value));
-    try {
-      commands.show("videos");
-    } finally {
-      console.log = originalLog;
+    const printed = (run: () => unknown): string[] => {
+      const lines: string[] = [];
+      const originalLog = console.log;
+      console.log = (value?: unknown) => lines.push(String(value));
+      try {
+        run();
+      } finally {
+        console.log = originalLog;
+      }
+      return lines;
+    };
+    const shown = printed(() => commands.show("videos"));
+    const checked = printed(() => commands.check("videos"));
+    // `apps check` fails an invalid manifest with exit 1. Cleared here: Bun keeps the code when it is set to
+    // `undefined`, as the afterEach does, and the test run would then exit 1.
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    const listed = printed(() => commands.list());
+    for (const line of [...shown, ...checked, ...listed]) {
+      expect(line).not.toMatch(/[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u);
     }
-    const declarations = lines.filter((line) => line.startsWith("credentials:") || line.startsWith("engines:"));
-    expect(declarations).toEqual([
-      'credentials: you\\u000atube (flag --connection\\u009b31m, default "\\u001b[2J\\u001b[H"; health videos.health\\u202e; 0 operations declare actions)',
-      "engines: ravi >=3.261\\u000d\\u000aengines: ravi *",
-    ]);
+    const escaped = "you\\u001b[2J\\u000d\\u000atube";
+    expect(shown[0]).toBe("videos :: Videos\\u001b]0;owned\\u0007");
+    expect(shown).toContain(
+      `credentials: ${escaped} (flag --connection\\u009b31m, default "\\u001b[2J\\u001b[H"; health videos.health\\u202e; 0 operations declare actions)`,
+    );
+    expect(shown).toContain("engines: ravi >=3.261\\u000d\\u000aengines: ravi *");
+    expect(shown.some((line) => line.startsWith(`  - credentials.${escaped} provider id must use`))).toBe(true);
+    expect(shown).toContain(
+      `  - credentials.${escaped}.health references undeclared operation "videos.health\\u202e".`,
+    );
+    expect(shown.some((line) => line.startsWith(`  - credentials.${escaped}.actions is empty or missing`))).toBe(true);
+    expect(checked.some((line) => line.startsWith(`  error: credentials.${escaped} provider id must use`))).toBe(true);
+    expect(checked.some((line) => line.startsWith(`  - credentials.${escaped}.actions is empty or missing`))).toBe(
+      true,
+    );
+    expect(
+      listed.some((line) => line.startsWith("- videos ::") && line.endsWith(":: Videos\\u001b]0;owned\\u0007")),
+    ).toBe(true);
   });
 
   it("filters app discovery by app use permission in agent context", () => {
