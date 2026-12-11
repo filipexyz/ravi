@@ -15,7 +15,7 @@ export interface ThreadCardVisibleState {
   waitingOn?: string;
   /** The wait reference (PR, SHA) shown with a wait; ignored for any other status. */
   waitRef?: string;
-  /** Open decisions shown on the card, by id. */
+  /** Open decisions shown on the card, by id and revision (a re-asked question rewrites its buttons). */
   decisionIds: readonly string[];
   /** Whether a person can answer from the card. */
   humanDecision: boolean;

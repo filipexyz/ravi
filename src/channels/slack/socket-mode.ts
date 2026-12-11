@@ -138,7 +138,9 @@ import {
   type CredentialIntakeDependencies,
 } from "./credential-intake.js";
 import {
+  handleSlackDecisionOptionClick,
   isSlackDecisionAnswerOpenEnvelope,
+  isSlackDecisionOptionEnvelope,
   isSlackDecisionAnswerSubmitEnvelope,
   openSlackDecisionAnswerForm,
   SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
@@ -1123,6 +1125,19 @@ export class SlackSocketModeService {
     }
     if (envelope.type === SLACK_COMMAND_ENVELOPE_TYPE) {
       return this.processSlashCommandEnvelope(envelope, ack);
+    }
+    // An option button on a decision card: checked and recorded here (the platform's envelope is here), answered by
+    // the daemon; a risky option opens the form instead, within the trigger's three seconds.
+    if (isSlackDecisionOptionEnvelope(envelope)) {
+      await handleSlackDecisionOptionClick({
+        envelope,
+        client: this.webClient,
+        ack,
+        publish: (event) => this.publishInteraction("ravi.inbound.interaction", event),
+        accountId: this.options.accountId,
+        instanceId: this.options.instanceId ?? this.options.accountId,
+      });
+      return "processed";
     }
     // Responder on a card waiting for a decision: Slack's trigger lasts three seconds, so the form opens here.
     if (isSlackDecisionAnswerOpenEnvelope(envelope)) {

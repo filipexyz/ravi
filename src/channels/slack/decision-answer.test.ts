@@ -98,11 +98,18 @@ function formDeps(
     getThread: (() =>
       "thread" in overrides
         ? overrides.thread
-        : { platformChatId: "C123", providerThreadId: "1713000000.000100", instanceId: "fixture-slack" }) as never,
+        : {
+            source: "action",
+            initialPrompt: "Decide",
+            platformChatId: "C123",
+            providerThreadId: "1713000000.000100",
+            instanceId: "fixture-slack",
+          }) as never,
     resolveSender: (input) => (input.senderId === "UOWNER" ? { ownerType: "contact", ownerId: "contact-owner" } : null),
     recordForm: (_decision, form) => {
       recorded.push(form);
     },
+    listOpenDecisions: () => [DECISION],
     isInstallationOwner: () => overrides.installationOwner ?? true,
   };
   return { deps, recorded };
@@ -165,7 +172,15 @@ describe("opening the form", () => {
       [responderEnvelope(), formDeps({ decision: null })],
       [
         responderEnvelope(),
-        formDeps({ thread: { platformChatId: "C123", providerThreadId: "1713000000.000100", instanceId: "other" } }),
+        formDeps({
+          thread: {
+            source: "action",
+            initialPrompt: "Decide",
+            platformChatId: "C123",
+            providerThreadId: "1713000000.000100",
+            instanceId: "other",
+          },
+        }),
       ],
     ];
     for (const [envelope, { deps, recorded }] of cases) {

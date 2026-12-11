@@ -2763,7 +2763,7 @@ export async function updateSlackThreadCard(
     status,
     ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
     ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
-    decisionIds: pending.map((decision) => decision.id),
+    decisionIds: pending.map((decision) => `${decision.id}:${decision.revision}`),
     humanDecision,
     pendingAnswer: Boolean(pendingAnswer),
     ...(status === "closed" && note?.trim() ? { closeResult: note.trim() } : {}),
