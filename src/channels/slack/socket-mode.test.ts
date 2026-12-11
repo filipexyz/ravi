@@ -92,10 +92,13 @@ import {
   pruneProcessedSlackInboundEnvelopes,
 } from "./inbound-inbox.js";
 import {
+  claimSlackThreadCreation,
+  completeSlackThreadCreation,
   createSlackThreadLifecycle,
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
+import { SlackGatewayModeService } from "./gateway-mode.js";
 import type { SlackNormalizedMessage, SlackRoutingPolicy, SlackSocketEnvelope } from "./types.js";
 
 class FakeSlackWebSocket extends EventEmitter {
@@ -7704,7 +7707,7 @@ describe("Slack App Home", () => {
     expect(published.length).toBeLessThanOrEqual(2);
   });
 
-  it("lists the owner's open threads of this app only, with their title", async () => {
+  it("lists the owner's open threads of this app only, by session name and never by prompt", async () => {
     seedHomeOwner({ tagOwner: true });
     const config = homeRouterConfig({
       agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } },
@@ -7718,13 +7721,22 @@ describe("Slack App Home", () => {
       peerKind: "dm",
     })!.sessionKey;
     const session = getOrCreateSession(sessionKey, "hana", "/tmp/hana");
-    createSlackThreadLifecycle({
+    const local = createSlackThreadLifecycle({
       parentSessionKey: session.sessionKey,
       parentSessionName: session.name ?? session.sessionKey,
       accountId: "slack-main",
       instanceId: "slack-main",
       platformChatId: "D123",
       initialPrompt: "Corrigir o indicador do Slack",
+    });
+    markSlackThreadRootDelivered({ requestId: local.requestId, providerThreadId: "1713000000.000200" });
+    const claim = claimSlackThreadCreation({ requestId: local.requestId })!;
+    completeSlackThreadCreation({
+      requestId: local.requestId,
+      claimId: claim.creationClaimId!,
+      childSessionKey: "agent:hana:slack:thread:panel-1",
+      childSessionName: "hana-t-panel-1",
+      threadCanonicalChatId: "slack:thread:panel-1",
     });
     createSlackThreadLifecycle({
       parentSessionKey: session.sessionKey,
@@ -7743,7 +7755,8 @@ describe("Slack App Home", () => {
     await service.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-ops-threads" }), async () => {});
 
     const rendered = JSON.stringify(published[0]!.view.blocks);
-    expect(rendered).toContain("Corrigir o indicador do Slack");
+    expect(rendered).toContain("hana-t-panel-1");
+    expect(rendered).not.toContain("Corrigir o indicador");
     expect(rendered).not.toContain("Texto de outra conversa");
     expect(rendered).toContain("Threads abertas* (1");
   });
@@ -7764,6 +7777,50 @@ describe("Slack App Home", () => {
     const rendered = JSON.stringify(published[0]!.view.blocks);
     expect(rendered).toContain("a sessão da sua DM ainda não existe");
     expect(rendered).not.toContain("Nenhuma thread aberta");
+  });
+
+  it("arms the owner Home refresh on the Hub gateway transport, without any Slack event, and disarms it on stop", async () => {
+    const originalFetch = globalThis.fetch;
+    const claims: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      if (String(url).endsWith("/events/claim")) claims.push(String(url));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return Response.json(String(url).endsWith("/events/claim") ? { event: null } : { ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      const runtimes = await createSlackNativeRuntimesFromEnv(
+        {
+          RAVI_SLACK_GATEWAY_URL: "https://hub.test",
+          RAVI_RUNTIME_ID: "11111111-1111-4111-8111-111111111111",
+          RAVI_RUNTIME_CREDENTIAL: "a".repeat(48),
+        } as NodeJS.ProcessEnv,
+        {
+          channels: {
+            "slack-main": slackChannel({ name: "slack-main", defaults: { transport: "hub_gateway_v1" } }),
+          },
+        },
+      );
+      const transport = runtimes[0]!.socketMode;
+      expect(transport).toBeInstanceOf(SlackGatewayModeService);
+      const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
+      let ticks = 0;
+      processor.refreshOwnerOpsHomes = async () => {
+        ticks += 1;
+        return 0;
+      };
+      expect(processor.opsHomeRefreshActive).toBe(false);
+
+      transport.start();
+
+      // The first tick runs at start, before any event is claimed: no `app_home_opened` is needed.
+      expect(processor.opsHomeRefreshActive).toBe(true);
+      expect(ticks).toBe(1);
+      await transport.stop();
+      expect(processor.opsHomeRefreshActive).toBe(false);
+      expect(claims.length).toBeLessThanOrEqual(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("stops the refresh timer when the runner drains", async () => {

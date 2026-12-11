@@ -109,7 +109,7 @@ describe("owner operations Home", () => {
     expect(slackOpsHomeRefreshFromEnvelope(tap("home", "other"))).toBeNull();
   });
 
-  it("leaves human bridge threads out and shows what a waiting thread waits for", () => {
+  it("leaves human bridge threads out, names threads by session (never by prompt) and shows what a waiting thread waits for", () => {
     const uuid = "0b4f6c1e-1d2a-4c3b-9e8f-7a6b5c4d3e2f";
     const base = { requestId: "r", updatedAt: 5, link: null, turnHealth: null };
     const rows = opsHomeThreadsFromSummaries([
@@ -124,7 +124,7 @@ describe("owner operations Home", () => {
       },
     ]);
     expect(rows).toEqual([
-      { title: "correção", state: "waiting", waitKind: "ci filipexyz/ravi#1390", since: 9, link: null },
+      { title: "main-t-1", state: "waiting", waitKind: "ci filipexyz/ravi#1390", since: 9, link: null },
     ]);
   });
 });

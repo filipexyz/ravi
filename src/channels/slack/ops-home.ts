@@ -304,7 +304,8 @@ export interface OpsHomeThreadSummary {
 }
 
 /**
- * The panel's thread rows: a waiting thread shows what it waits for (with its PR or ref), any other its turn state.
+ * The panel's thread rows, named by the thread session (or the request id), never by the prompt: a waiting thread
+ * shows what it waits for (with its PR or ref), any other its turn state.
  * The reserved human bridge namespace (`console-<uuid>`) never appears in a generic listing, not even to the owner
  * (spec bridge/human-bridge), so those threads are left out.
  */
@@ -314,7 +315,8 @@ export function opsHomeThreadsFromSummaries(summaries: readonly OpsHomeThreadSum
     .map((thread) => {
       const waiting = Boolean(thread.wait) && thread.turnHealth?.state !== "running";
       return {
-        title: thread.title ?? thread.childSessionName ?? thread.requestId,
+        // Never `thread.title`: it is the first line of the thread's initial prompt, and the panel carries no prompt.
+        title: thread.childSessionName ?? thread.requestId,
         state: waiting ? "waiting" : (thread.turnHealth?.state ?? "idle"),
         waitKind: waiting
           ? [thread.wait?.kind, thread.wait?.ref].filter((part): part is string => Boolean(part)).join(" ") || null

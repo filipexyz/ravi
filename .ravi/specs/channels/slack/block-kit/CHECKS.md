@@ -60,7 +60,13 @@
   render as empty or zero.
 - The runner MUST republish the operations panel on a timer (default 60 s)
   for every Slack user of the instance that is the installation owner, and
-  for nobody else, without needing `app_home_opened`.
+  for nobody else, without needing `app_home_opened`, on both transports: the
+  Hub gateway (`hub_gateway_v1`) arms the timer when it starts and disarms it
+  when it stops, with no Slack event ("arms the owner Home refresh on the Hub
+  gateway transport").
+- A thread MUST appear in the panel by its thread session name (or request id),
+  never by its initial prompt, not even a one-line prompt ("lists the owner's
+  open threads of this app only, by session name and never by prompt").
 - A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
   tapping user (owner check again) and MUST NOT start a turn.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/ src/channels/slack/ops-home.test.ts src/channels/slack/ops-home-refresher.test.ts`

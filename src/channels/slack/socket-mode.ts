@@ -1710,6 +1710,21 @@ export class SlackSocketModeService {
   }
 
   /**
+   * Arms the owner Home refresh for a transport that drives this processor without calling `start()` (the Hub
+   * gateway). Both transports own the same timer: Socket Mode arms it in `start()`, the gateway through this hook.
+   * Refused once a drain began, like `start()`.
+   */
+  startOpsHomeRefresh(): boolean {
+    if (this.workDrain.status().phase !== "accepting") return false;
+    return this.opsHomeRefresher.start();
+  }
+
+  /** Disarms the owner Home refresh; idempotent. The gateway calls it when it stops. */
+  stopOpsHomeRefresh(): void {
+    this.opsHomeRefresher.stop();
+  }
+
+  /**
    * One tick of the owner Home refresh (spec "App Home do Dono"): republishes the operations Home of every Slack user
    * of this instance that is the installation owner now, and reconciles revocation: a user who got the panel before
    * and is no longer the owner gets the public default Home. The owner set is read once per tick. `views.publish`

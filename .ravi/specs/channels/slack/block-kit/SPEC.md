@@ -228,8 +228,9 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   crua); disco nao medido MUST virar alerta;
 - uma secao que nao pode ser medida MUST dizer isso ("nao consegui medir"),
   nunca aparecer vazia ou zerada; o painel nunca fica em branco;
-- o painel MUST NOT carregar segredo, argv de processo nem prompt;
-  titulos de thread MUST ser escapados;
+- o painel MUST NOT carregar segredo, argv de processo nem prompt; a thread
+  MUST aparecer pelo nome da sessao da thread (ou o id do pedido), nunca pela
+  primeira linha do prompt inicial; titulos de thread MUST ser escapados;
 - o painel MUST ser medido e publicado de novo a cada abertura da aba e a cada
   toque no botao *Atualizar* (`action_id` `ravi_home_refresh`, so em view
   `type: "home"`); esse toque MUST NOT iniciar turno nem chegar a agent, e o
