@@ -433,7 +433,9 @@ export function guardChannelOutboundJob(
 interface GuardableThreadCard {
   note?: unknown;
   decisions?: Array<{
+    key?: unknown;
     question?: unknown;
+    questionWithheld?: unknown;
     options?: Array<{ label?: unknown; fullText?: unknown; contentWithheld?: unknown }>;
   }>;
 }
@@ -448,27 +450,36 @@ function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (val
     return next;
   };
   const note = one(card.note);
-  const decisions = card.decisions?.map((decision) => ({
-    ...decision,
-    ...(decision.question !== undefined ? { question: one(decision.question) } : {}),
-    ...(decision.options
-      ? {
-          options: decision.options.map((option) => {
-            const label = one(option.label);
-            const fullText = option.fullText !== undefined ? one(option.fullText) : undefined;
-            // The guard changed what the option says here: a click would record text the person never saw, so the
-            // option keeps no direct button (the renderer leaves it to the form).
-            const withheld = label !== option.label || fullText !== option.fullText;
-            return {
-              ...option,
-              label,
-              ...(option.fullText !== undefined ? { fullText } : {}),
-              ...(withheld ? { contentWithheld: true } : {}),
-            };
-          }),
-        }
-      : {}),
-  }));
+  const decisions = card.decisions?.map((decision) => {
+    const key = decision.key !== undefined ? one(decision.key) : undefined;
+    const question = decision.question !== undefined ? one(decision.question) : undefined;
+    // The guard changed what the question (or its key) says here: the options may point at what it hid, so none of
+    // them keeps a direct button (the renderer leaves the decision to the form).
+    const questionWithheld = key !== decision.key || question !== decision.question;
+    return {
+      ...decision,
+      ...(decision.key !== undefined ? { key } : {}),
+      ...(decision.question !== undefined ? { question } : {}),
+      ...(questionWithheld ? { questionWithheld: true } : {}),
+      ...(decision.options
+        ? {
+            options: decision.options.map((option) => {
+              const label = one(option.label);
+              const fullText = option.fullText !== undefined ? one(option.fullText) : undefined;
+              // The guard changed what the option says here: a click would record text the person never saw, so the
+              // option keeps no direct button (the renderer leaves it to the form).
+              const withheld = label !== option.label || fullText !== option.fullText;
+              return {
+                ...option,
+                label,
+                ...(option.fullText !== undefined ? { fullText } : {}),
+                ...(withheld ? { contentWithheld: true } : {}),
+              };
+            }),
+          }
+        : {}),
+    };
+  });
   if (!changed) return card;
   return {
     ...card,

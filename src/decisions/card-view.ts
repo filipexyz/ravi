@@ -43,6 +43,12 @@ export interface DecisionCardDecisionView {
   readonly question?: string;
   /** The structured choice; absent for a free-text question. */
   readonly options?: readonly DecisionCardOptionView[];
+  /**
+   * Set by a channel's outbound guard when it had to change the question (or the key shown with it) for the
+   * destination: an option may only make sense with the text the guard hid, so no option of this decision gets a
+   * direct button there; it is answered only through the form.
+   */
+  readonly questionWithheld?: boolean;
 }
 
 /**

@@ -16,7 +16,8 @@
  * the brief (`text`), the card note (`threadCard.note`) and each decision's
  * question, option labels and full texts, plus the name of the person who
  * asked (`requestedBy`), resolved from the turn's contact. An option whose text
- * the guard changed gets no direct button (`contentWithheld`).
+ * the guard changed gets no direct button (`contentWithheld`), and neither does
+ * any option of a decision whose question or key it changed (`questionWithheld`).
  */
 
 import type { SlackBlockKitBlock } from "./block-kit.js";
@@ -289,7 +290,7 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         // did not see. It stays answerable through the form ("Outra resposta…"). The action id keeps the option's
         // position among all options, so the other buttons still name theirs.
         ...options.flatMap((option, optionIndex) =>
-          option.contentWithheld
+          decision.questionWithheld || option.contentWithheld
             ? []
             : [
                 {
@@ -315,8 +316,13 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
       ],
     });
     const notes = [
+      ...(decision.questionWithheld
+        ? ["O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”"]
+        : []),
       ...options
-        .map((option, at) => (option.contentWithheld ? shownLabel(option.label, at) : null))
+        .map((option, at) =>
+          option.contentWithheld && !decision.questionWithheld ? shownLabel(option.label, at) : null,
+        )
         .filter((label): label is string => label !== null)
         .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
       ...options

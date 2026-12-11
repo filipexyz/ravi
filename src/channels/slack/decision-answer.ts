@@ -1006,12 +1006,14 @@ export async function handleSlackDecisionOptionAnswer(
   const click = parseSlackDecisionOptionClick(data);
   if (!click) return null;
   const recorded = matchingRecordedClick(click, dependencies);
-  // The same click delivered again after it answered (a republished event, a restarted consumer): the decision already
-  // records this click's reference. Nothing is recorded or said again, so the first receipt is never contradicted.
-  if (recorded) {
-    const current = dependencies.getDecision(click.decisionId);
-    if (current?.status === "answered" && current.sourceMessageId === recorded.ref) return null;
-  }
+  // The same click delivered again (a republished event, a restarted consumer, two consumers at once): when the
+  // decision already records this click's reference, nothing is recorded or said again, so the first receipt is never
+  // contradicted. Checked before answering, and again after a refusal, for a delivery that lost the race to itself.
+  const answeredByThisClick = () => {
+    const current = recorded ? dependencies.getDecision(click.decisionId) : null;
+    return current?.status === "answered" && current.sourceMessageId === recorded?.ref;
+  };
+  if (answeredByThisClick()) return null;
   const outcome: SlackDecisionAnswerOutcome = !recorded
     ? { kind: "refused", reason: "not_this_form" }
     : await dependencies.answer({
@@ -1025,6 +1027,9 @@ export async function handleSlackDecisionOptionAnswer(
         // The click's opaque local reference: the decision never carries the click's conversation, card or person.
         interactionRef: recorded.ref,
       });
+  // Another delivery of this same click won meanwhile: its receipt is the one that counts. A different click that won
+  // (or a changed question) still hears that the question changed.
+  if (outcome.kind === "refused" && outcome.reason === "stale" && answeredByThisClick()) return null;
   // Fixed texts: the receipt never repeats text the decision supplied (a label, a question).
   const notice =
     outcome.kind === "answered"

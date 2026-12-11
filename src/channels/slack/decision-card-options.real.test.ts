@@ -564,6 +564,100 @@ describe("an option click, end to end with the real store and resolver", () => {
     expect(result).toBe("recorded");
   });
 
+  it("two consumers delivering the same click at once: one answer, one delivery, one receipt", async () => {
+    sent.length = 0;
+    const decision = await ask(await thread(), "model");
+    const { published } = await runnerClick(
+      envelope({ user: "UOWNERA1", value: `${decision.id}:${decision.revision}:sonnet` }),
+    );
+    const base = await daemonDeps();
+    // Both consumers have read the open decision before either answers: the second loses the race to the first.
+    let arrived = 0;
+    let release: () => void = () => {};
+    const bothRead = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const deps = {
+      ...base,
+      answer: (async (input) => {
+        arrived += 1;
+        if (arrived === 2) release();
+        await bothRead;
+        return base.answer(input);
+      }) as typeof base.answer,
+    };
+    const outcomes = await Promise.all([
+      handleSlackDecisionOptionAnswer(published[0], deps),
+      handleSlackDecisionOptionAnswer({ ...published[0] }, deps),
+    ]);
+    expect(arrived).toBe(2);
+    expect(outcomes.filter((outcome) => outcome?.kind === "answered")).toHaveLength(1);
+    expect(outcomes.filter((outcome) => outcome === null)).toHaveLength(1);
+    expect(getDecision(decision.id)!.status).toBe("answered");
+    expect(decisionDeliveries(decision.id).filter((delivery) => delivery.kind === "answer")).toHaveLength(1);
+    expect(sent.map((message) => message.text)).toEqual(["Resposta registrada."]);
+  });
+
+  it("a decision whose question the guard changes gets no option button: the card, its fallback and no direct record", async () => {
+    const origin = await thread();
+    const choice: DecisionChoice = {
+      kind: "single",
+      question: "Consultar o relatório https://example.invalid/relatorio-azul?",
+      options: [
+        { id: "sim", label: "Sim", fullText: "Sim", risk: "none" },
+        { id: "depois", label: "Depois", fullText: "Depois", risk: "none" },
+      ],
+      recommendation: null,
+    };
+    const decision = await ask(origin, "relatorio", choice);
+    const job = {
+      jobId: "card-1",
+      request: {
+        target: { channel: "slack", accountId: INSTANCE, chatId: "C123" },
+        content: {
+          type: "chat_action",
+          actionId: "message.edit",
+          providerMessageId: ROOT_TS,
+          text: "Decide",
+          threadCard: {
+            status: "waiting",
+            decisions: slackThreadCardDecisions(listDecisions({ type: "thread", id: REQUEST }, true)),
+          },
+        },
+      },
+    } as unknown as ChannelOutboundJob;
+    const guarded = guardChannelOutboundJob(job, {
+      knowledgeGuard: () =>
+        ({
+          sessionName: "s",
+          agentId: "main",
+          instanceId: INSTANCE,
+          channel: "slack",
+          chatId: "C123",
+          normalizedChatId: "C123",
+          contactId: OWNER,
+          guardedUntil: Date.now() + 60_000,
+        }) as never,
+      guardKnowledgeText: (text) => text.replace(/https:\/\/\S+/g, "[link removido]"),
+    });
+    const content = guarded.request.content as { text: string; threadCard: Parameters<typeof buildSlackThreadCard>[1] };
+    const card = buildSlackThreadCard(content.text, content.threadCard);
+    for (const blocks of [card.blocks, card.fallbackBlocks]) {
+      const shown = JSON.stringify(blocks);
+      expect(shown).toContain("Consultar o relatório [link removido]");
+      expect(shown).not.toContain("example.invalid");
+      // "Sim" alone would record an answer to a target the card hides: no direct button for any option.
+      expect(shown).not.toContain(`${decision.id}:${decision.revision}:sim`);
+      expect(shown).not.toContain(`${decision.id}:${decision.revision}:depois`);
+      expect(shown).not.toContain("ravi_decision_option_");
+      expect(shown).toContain("Outra resposta…");
+      expect(shown).toContain("O texto da pergunta foi alterado pelo filtro de saída neste canal");
+    }
+    expect(getDecision(decision.id)!.ask).toContain("https://example.invalid/relatorio-azul");
+    expect(clickRows(decision.id)).toBe(0);
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
   it("finds a recorded click only by its decision and its own id", async () => {
     const origin = await thread();
     const decision = await ask(origin, "model");

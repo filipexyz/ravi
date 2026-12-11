@@ -552,6 +552,69 @@ describe("every option's full text before the click", () => {
   });
 });
 
+describe("options the outbound guard changed", () => {
+  const view = (option: Record<string, unknown>) => ({ risk: "none", needsConfirmation: false, ...option });
+  const buttons = (blocks: readonly Record<string, unknown>[]) =>
+    elements(blocks)
+      .filter((element) => element.type === "button")
+      .map((element) => ({ action: element.action_id, text: element.text.text }));
+
+  it("a withheld option keeps the others at their own positions and numbers", () => {
+    const card = buildSlackThreadCard("Decide\nBrief", {
+      status: "waiting",
+      decisions: [
+        {
+          id: "dec_abc123",
+          revision: 2,
+          question: "Qual?",
+          options: [
+            view({ id: "a", label: "Primeira", fullText: "Primeira" }),
+            view({ id: "b", label: "Segunda", fullText: "Segunda [link removido]", contentWithheld: true }),
+            view({ id: "c", label: "Igual", fullText: "Igual, a terceira" }),
+            view({ id: "d", label: "Igual", fullText: "Igual, a quarta" }),
+          ],
+        },
+      ] as never,
+    });
+    for (const blocks of [card.blocks, card.fallbackBlocks]) {
+      expect(buttons(blocks)).toEqual([
+        { action: "ravi_decision_option_1_1", text: "Primeira" },
+        { action: "ravi_decision_option_1_3", text: "3. Igual" },
+        { action: "ravi_decision_option_1_4", text: "4. Igual" },
+        { action: "ravi_decision_answer", text: "Outra resposta…" },
+      ]);
+      const shown = JSON.stringify(blocks);
+      expect(shown).toContain("3. Igual: Igual, a terceira");
+      expect(shown).toContain("4. Igual: Igual, a quarta");
+      expect(shown).toContain("Segunda: conteúdo omitido neste canal; responda em “Outra resposta…”");
+    }
+  });
+
+  it("a decision whose question the guard changed has no option button, only the form, and says why", () => {
+    const card = buildSlackThreadCard("Decide\nBrief", {
+      status: "waiting",
+      decisions: [
+        {
+          id: "dec_abc123",
+          revision: 2,
+          question: "Consultar o relatório [link removido]",
+          questionWithheld: true,
+          options: [
+            view({ id: "sim", label: "Sim", fullText: "Sim" }),
+            view({ id: "depois", label: "Depois", fullText: "Depois" }),
+          ],
+        },
+      ] as never,
+    });
+    for (const blocks of [card.blocks, card.fallbackBlocks]) {
+      expect(buttons(blocks)).toEqual([{ action: "ravi_decision_answer", text: "Outra resposta…" }]);
+      expect(JSON.stringify(blocks)).toContain(
+        "O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”",
+      );
+    }
+  });
+});
+
 describe("a click that is not a new answer", () => {
   it("a click on a decision already answered records nothing and says it is not available", async () => {
     const answered = { ...DECISION, status: "answered", revision: 3 } as unknown as Decision;

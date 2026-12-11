@@ -2379,6 +2379,77 @@ describe("channel outbound consumer knowledge egress", () => {
     });
   });
 
+  it("marks an option whose label alone the guard changed, a decision whose question or key it changed, and nothing else", () => {
+    const guardCard = (decisions: unknown[]) => {
+      const job = makeJob();
+      job.request.content = {
+        type: "chat_action",
+        actionId: "message.edit",
+        providerMessageId: "1713000000.000100",
+        text: "Brief",
+        threadCard: { status: "waiting", updatedAt: 1, decisions },
+      } as never;
+      const guarded = guardChannelOutboundJob(job, {
+        knowledgeGuard: () => ({
+          sessionName: "s",
+          agentId: "a",
+          instanceId: "T1",
+          channel: "slack",
+          chatId: "C123",
+          normalizedChatId: "C123",
+          contactId: "c",
+          guardedUntil: Date.now() + 60_000,
+        }),
+        guardKnowledgeText: (text) => text.replace(/https:\/\/\S+/g, "[link removido]"),
+      });
+      return (guarded.request.content as { threadCard: Record<string, any> }).threadCard;
+    };
+    const option = (label: string, fullText: string) => ({
+      id: "a",
+      label,
+      fullText,
+      risk: "none",
+      needsConfirmation: false,
+    });
+    // Only the label carries the link; the full text says something else.
+    const labelOnly = guardCard([
+      {
+        id: "dec_a",
+        revision: 1,
+        question: "Qual?",
+        options: [option("Ver https://acme.ravi.page/o", "Ver o relatório")],
+      },
+    ]);
+    expect(labelOnly.decisions[0].options[0]).toMatchObject({ label: "Ver [link removido]", contentWithheld: true });
+    expect(labelOnly.decisions[0].questionWithheld).toBeUndefined();
+    // Only the question carries the target; the options are intact.
+    const questionOnly = guardCard([
+      {
+        id: "dec_a",
+        revision: 1,
+        question: "Consultar o relatório https://example.invalid/relatorio-azul?",
+        options: [option("Sim", "Sim"), { ...option("Depois", "Depois"), id: "b" }],
+      },
+    ]);
+    expect(questionOnly.decisions[0]).toMatchObject({
+      question: "Consultar o relatório [link removido]",
+      questionWithheld: true,
+    });
+    expect(questionOnly.decisions[0].options.map((entry: Record<string, unknown>) => entry.contentWithheld)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    // The key shown with the question passes the guard too.
+    const keyOnly = guardCard([
+      { id: "dec_a", revision: 1, key: "https://acme.ravi.page/k", question: "Qual?", options: [option("Sim", "Sim")] },
+    ]);
+    expect(keyOnly.decisions[0]).toMatchObject({ key: "[link removido]", questionWithheld: true });
+    // Nothing changed: the same card, no marks.
+    const clean = [{ id: "dec_a", revision: 1, question: "Qual?", options: [option("Sim", "Sim")] }];
+    const untouched = guardCard(clean);
+    expect(untouched.decisions).toEqual(clean);
+  });
+
   it("delivers unchanged and never creates knowledge.db when the file does not exist (ravi-channels)", async () => {
     const job = makeJob();
     job.request.content = { type: "text", text: "veja https://acme.ravi.page/x" };
