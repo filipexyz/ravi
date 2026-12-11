@@ -28,7 +28,6 @@ import {
   one,
   type Rec,
   type Renderer,
-  sessionLabel,
   str,
   tok,
   utcDateTime,
@@ -41,12 +40,25 @@ function minutesSince(ms: unknown, now: number): string | null {
   return minutes >= 0 ? `há ${minutes} min` : null;
 }
 
+/**
+ * A non-blank string as the producer wrote it, line breaks included: `tok()`/`q()` redact it while its lines are still
+ * lines and only then flatten it. `str()` flattens first, so an empty `Authorization:` header would take the next,
+ * public line as its value (Codex review of 1e47f20, R2).
+ */
+function raw(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
 function runtimeOf(runtime: unknown): string | null {
   if (!isRec(runtime)) return null;
-  // Each value bare only while it is a token: a model name with `]` or a space is quoted (B4 sweep, e0ddb10).
-  const model = [str(runtime.provider), str(runtime.model)].filter(Boolean).join("/");
+  // Each value redacted on its own, as written, and only then joined into the label; bare only while it is a token
+  // (B4 sweep, e0ddb10; Codex review of 1e47f20, R2).
+  const model = [raw(runtime.provider), raw(runtime.model)]
+    .filter((value): value is string => value !== null)
+    .map((value) => tok(value, 80))
+    .join("/");
   const parts = [
-    model ? tok(model, 80) : "",
+    model,
     str(runtime.effort) ? `effort ${tok(runtime.effort, 20)}` : "",
     str(runtime.thinking) ? `thinking ${tok(runtime.thinking, 20)}` : "",
   ].filter(Boolean);
@@ -73,7 +85,7 @@ const renderThreads: Renderer = (p, input) => {
   const threads = p.threads as Rec[];
   if (!threads.every((thread) => (str(thread.childSessionName) || str(thread.requestId)) && str(thread.status)))
     return null;
-  const parent = sessionLabel(p.parentSession);
+  const parent = isRec(p.parentSession) ? (raw(p.parentSession.sessionName) ?? raw(p.parentSession.sessionKey)) : null;
   const of = parent ? ` de ${tok(parent, 120)}` : "";
   const scope =
     p.state === "closed"
@@ -119,11 +131,24 @@ function emptyScope(scope: string): string {
  * host's reason, a wait kind and ref) through `tok()`/`q()`. The wait the line already shows (`espera ...`) is not
  * repeated. A record without the structured fields (an older producer) keeps its text, quoted once.
  */
+const QUEUE_TEXT_MAX = 200;
+
+function isQueueActivity(value: unknown): value is "running" | "idle" | "unknown" {
+  return value === "running" || value === "idle" || value === "unknown";
+}
+
+/** The text of a queue record that has no structured fields (an older producer), printed whole and quoted once. */
+function legacyQueueText(queue: unknown): string | null {
+  return isRec(queue) && !isQueueActivity(queue.activity) ? raw(queue.text) : null;
+}
+
 function queueOf(queue: unknown, waitShown: boolean, now: number): string | null {
   if (!isRec(queue)) return null;
   const activity = queue.activity;
-  if (activity !== "running" && activity !== "idle" && activity !== "unknown")
-    return str(queue.text) ? `[fila ${q(queue.text, 200)}]` : null;
+  if (!isQueueActivity(activity)) {
+    const text = legacyQueueText(queue);
+    return text ? `[fila ${q(text, QUEUE_TEXT_MAX)}]` : null;
+  }
   const parts: string[] = [];
   if (activity === "running") {
     const detail =
@@ -182,7 +207,7 @@ function threadLines(threads: Rec[]): string[] {
   const now = Date.now();
   const lines: string[] = [];
   for (const thread of threads) {
-    const name = tok(str(thread.childSessionName) ?? str(thread.requestId)!, 120);
+    const name = tok(raw(thread.childSessionName) ?? raw(thread.requestId)!, 120);
     const parts = [name, tok(thread.status, 20)];
     if (str(thread.title)) parts.push(q(thread.title, 100));
     const runtime = runtimeOf(thread.runtime);
@@ -196,11 +221,18 @@ function threadLines(threads: Rec[]): string[] {
       );
     }
     const waitShown = isRec(thread.wait) && Boolean(str(thread.wait.kind));
+    // One source for the wait ref on the line: an older queue record (text only) already carries it inside its quoted
+    // text, so the wait drops it there instead of printing it twice (Codex review of 1e47f20, R1).
+    // Compared as printed (redacted, one line, the text cut where the record is cut): a ref cut out of the text stays.
+    const legacy = legacyQueueText(thread.queue);
+    const waitRef = isRec(thread.wait) ? raw(thread.wait.ref) : null;
+    const refInQueueText =
+      legacy !== null && waitRef !== null && free(legacy, QUEUE_TEXT_MAX).includes(free(waitRef, 1_000_000));
     if (isRec(thread.wait) && str(thread.wait.kind)) {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${tok(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+        `espera ${tok(wait.kind, 30)}${str(wait.ref) && !refInQueueText ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
       );
     }
     const decisions = count(thread.openDecisionCount);

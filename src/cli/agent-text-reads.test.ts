@@ -899,12 +899,69 @@ describe("fatia 2: what the Codex review asked", () => {
     }
     const l13 = line("main-t-13");
     expect(l13).toContain('"open] · retorno ao …"');
-    expect(l13).toContain('"claude/opus] [x" effort high');
+    expect(l13).toContain('claude/"opus] [x" effort high');
     expect(l13).toContain('turno running ("no_signal) · ok (")');
     expect(l13).toContain('espera "review] · x" "r"');
     expect(l13).toContain('[fila: rodando (ferramenta "Bash] · fila: ociosa")]');
     expect(l13).toContain('pedido "thr] · y"');
     expect(l13).not.toContain("retorno ao pai pendente ·");
+  });
+
+  it("Codex (1e47f20, R1): a queue record with only its text carries the wait ref once, never beside the wait too", () => {
+    const ref = "revisao editorial 27";
+    const legacy = {
+      ...threads.threads[0],
+      wait: { kind: "review", ref, since: null },
+      queue: { sessionName: "main-t-11", text: `idle; waiting (review ${ref})` },
+    };
+    // Control: the text does not carry the ref, so the wait keeps it.
+    const other = {
+      ...threads.threads[0],
+      childSessionName: "main-t-12",
+      wait: { kind: "review", ref, since: null },
+      queue: { sessionName: "main-t-12", text: "idle" },
+    };
+    const out = render("sessions threads", { ...threads, threads: [legacy, other] });
+    const line = (name: string) => out.split("\n").find((l) => l.startsWith(`- ${name} `)) ?? "";
+    expect(line("main-t-11").split(ref)).toHaveLength(2);
+    expect(line("main-t-11")).toContain(`[fila ${JSON.stringify(`idle; waiting (review ${ref})`)}]`);
+    expect(line("main-t-11")).toContain("espera review ·");
+    expect(line("main-t-12").split(ref)).toHaveLength(2);
+    expect(line("main-t-12")).toContain(`espera review ${JSON.stringify(ref)}`);
+    expect(line("main-t-12")).toContain('[fila "idle"]');
+  });
+
+  it("Codex (1e47f20, R2): an empty Authorization header in a model, a name or a parent keeps the public line after it", () => {
+    const value = "Authorization:\nversao-publica";
+    const thread = {
+      ...threads.threads[0],
+      childSessionName: value,
+      title: value,
+      runtime: { provider: "codex", model: value, effort: "high", thinking: null, requested: {} },
+    };
+    const out = render("sessions threads", {
+      ...threads,
+      parentSession: { sessionKey: "k", sessionName: value },
+      threads: [thread],
+    });
+    expect(out).not.toContain("[REDACTED]");
+    expect(out.split("\n")[0]).toContain('de "Authorization: versao-publica"');
+    const line = out.split("\n")[1];
+    expect(line).toStartWith('- "Authorization: versao-publica" · ');
+    expect(line).toContain('"Authorization: versao-publica"');
+    expect(line).toContain('codex/"Authorization: versao-publica" effort high');
+    const traced = render("sessions trace", {
+      ...trace,
+      trace: { ...trace.trace, turns: [{ ...trace.trace.turns[0], provider: "codex", model: value }] },
+    });
+    expect(traced).not.toContain("[REDACTED]");
+    expect(traced).toContain('codex/"Authorization: versao-publica" effort high');
+    // A real token after the header is still redacted.
+    const secret = render("sessions threads", {
+      ...threads,
+      threads: [{ ...thread, runtime: { ...thread.runtime, model: `Authorization: Bearer ${"s".repeat(30)}` } }],
+    });
+    expect(secret).not.toContain("s".repeat(30));
   });
 
   it("Codex (acf3435): a wait ref is quoted and redacted like a preview; an ordinary ref stays readable", () => {

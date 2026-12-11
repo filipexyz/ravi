@@ -521,6 +521,62 @@ describe("fatia 2 through the real CLI", () => {
     expect(lines.filter((l) => l.startsWith("- main-t-99"))).toHaveLength(0);
   }, 90_000);
 
+  it("Codex (1e47f20, R2): through the real CLI an empty Authorization header in the title and the model keeps the next line", async () => {
+    const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
+    const now = Date.now();
+    const value = "Authorization:\nversao-publica";
+    const payload = sessionThreadsReturnSchema.parse({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
+      threads: [
+        {
+          requestId: "thr_8",
+          title: value,
+          status: "open",
+          source: "action",
+          childSessionKey: "agent:main:main:thread:8",
+          childSessionName: "main-t-8",
+          childSessionMissing: false,
+          openDecisionCount: 0,
+          pendingAnswerCount: 0,
+          uncertainAnswerCount: 0,
+          slackThreadTs: "8.0",
+          link: null,
+          runtime: {
+            provider: "codex",
+            providerSource: "thread",
+            model: value,
+            modelSource: "thread",
+            effort: "high",
+            effortSource: "thread",
+            thinking: null,
+            thinkingSource: null,
+            requested: { provider: "codex", model: value, effort: "high", thinking: null },
+          },
+          createdAt: now,
+          updatedAt: now,
+          closedAt: null,
+          parentReturn: { requested: true, pending: false },
+          wait: null,
+          turnHealth: null,
+        },
+      ],
+    });
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const line = text.stdout.split("\n")[1];
+    expect(line).toStartWith("- main-t-8 · open · ");
+    expect(line).toContain('"Authorization: versao-publica"');
+    expect(line).toContain('codex/"Authorization: versao-publica" effort high');
+    expect(text.stdout).not.toContain("[REDACTED]");
+  }, 90_000);
+
   it("B1/N1 (acf3435): sessions threads|handoffs --audit keep the gateway JSON byte for byte through the real CLI", async () => {
     const audit = {
       openTotal: 1,

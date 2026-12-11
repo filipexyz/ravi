@@ -253,9 +253,12 @@ violation, not a softer success.
   fields keeps its text, quoted), and an open thread with no record says so
   instead of reading as idle. A wait ref is printed quoted and redacted like a
   preview, once per line (the queue record leaves out the wait the line already
-  shows). On a thread line every value that is not a token (letters, digits,
+  shows; an older record whose quoted text already holds the ref takes it, and
+  the wait leaves it out). On a thread line every value that is not a token (letters, digits,
   `_ . : / # @ + -`) is quoted: name, status, title, runtime, turn state and
-  reason, wait kind, tool name, host reason, request id.
+  reason, wait kind, tool name, host reason, request id. Provider, model,
+  name and parent are each redacted as written, line breaks included, and only
+  then joined or flattened.
 
 Each guard has a test that fails when the guard is removed (mutant check).
 

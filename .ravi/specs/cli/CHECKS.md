@@ -373,3 +373,9 @@ test identity and platform evidence, not only totals.
   test and through the real CLI; the queue record comes from its fields; a status, title, model, turn reason, wait
   kind, tool name and request id holding `]` or `·` are quoted. Mutants killed: wait ref in the queue record
   unquoted, token values always bare, the producer's text printed again, the wait repeated inside the queue record.
+  After the review of `1e47f20` (R1, R2): an older queue record with only its text, holding the wait ref, prints the
+  ref once (inside the record), and a record without it leaves the ref on the wait; an empty `Authorization:` header
+  followed by a public line in the model, the thread name, the parent and the title keeps that line in `sessions
+  threads` and `sessions trace` (unit test; title and model also through the real CLI), and a real token after the
+  header is still redacted. Mutants killed: provider/model flattened before redaction, ref printed on the wait and in
+  the record, ref always dropped from the wait, name flattened before redaction, parent flattened before redaction.
