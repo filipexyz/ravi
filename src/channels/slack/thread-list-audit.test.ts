@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { Database } from "bun:sqlite";
 import { setHandoffEventPublisherForTest } from "../../handoffs/events.js";
 import { declareHandoff } from "../../handoffs/service.js";
 import { listHandoffs } from "../../handoffs/store.js";
 import { reviewThreadKey } from "../../handoffs/review-dispatch.js";
+import { getDb } from "../../router/router-db.js";
 import { closeSessionStore, getOrCreateSession, getSession } from "../../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { auditSlackThreadsForSession, listSlackThreadsForSession } from "./thread-lifecycle.js";
@@ -16,6 +18,7 @@ import {
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
+import * as lifecycleStore from "./thread-lifecycle-store.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
 
 const PARENT = "ravi-parent";
@@ -295,5 +298,38 @@ describe("sessions threads: pages, state and a total; the audit sweeps every ope
     expect([listed.total, listed.openTotal, audit.openTotal, audit.findings.length]).toEqual([2, 2, 2, 2]);
     // Without the listing's snapshot the audit reads the threads now.
     expect(listSlackThreadsForSession(getSession(PARENT)!).auditSnapshot).toBeUndefined();
+  });
+
+  it("a wait closed by another connection mid-listing never shows as gone beside an audit finding by it (round 9, B6)", async () => {
+    const thread = seedThread(70);
+    const wait = await declareHandoff({
+      childSessionKey: thread.child,
+      parentSessionKey: PARENT,
+      kind: "instruction",
+      ref: `filipexyz/ravi#77@${HEAD}`,
+      now: T0,
+    });
+    // Right after the audit's entries are read, another connection closes the wait.
+    const original = lifecycleStore.listAllSlackThreadLifecyclesByParent;
+    const spy = spyOn(lifecycleStore, "listAllSlackThreadLifecyclesByParent").mockImplementation((...args) => {
+      const records = original(...args);
+      const other = new Database(getDb().filename);
+      other.exec("PRAGMA busy_timeout = 2000");
+      other.prepare("UPDATE session_handoffs SET status = 'acknowledged', ack_reason = 'x' WHERE id = ?").run(wait.id);
+      other.close();
+      return records;
+    });
+    try {
+      const listed = listSlackThreadsForSession(getSession(PARENT)!, { withAudit: true });
+      const shown = listed.threads.find((t) => t.requestId === thread.requestId)!;
+      const audited = listed.auditSnapshot!.find((entry) => entry.record.requestId === thread.requestId)!;
+      // Both describe the same moment: the wait the audit ties the thread by is the wait the page shows.
+      expect(audited.via).toBe("wait");
+      expect(shown.wait).not.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+    // The other connection's close did land.
+    expect(listHandoffs({ childSessionKey: thread.child })).toHaveLength(0);
   });
 });

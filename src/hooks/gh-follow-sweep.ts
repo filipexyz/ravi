@@ -24,6 +24,7 @@ import {
   type TriggerInput,
 } from "../triggers/index.js";
 import { validateFilter } from "../triggers/filter.js";
+import { recordFollowedRepository } from "../handoffs/followed-repositories.js";
 import { removeWatch as removeWatchOperation, listWatchRecords } from "../watch/index.js";
 import type { WatchRecord } from "../watch/types.js";
 import { nats } from "../nats.js";
@@ -71,6 +72,8 @@ export interface GhFollowMaintenanceDeps {
   writePending?: (entries: PendingGhFollow[]) => void;
   listTriggers?: () => Trigger[];
   deleteTrigger?: (id: string) => boolean;
+  /** Records a repository as followed for good (`src/handoffs/followed-repositories.ts`). */
+  recordFollowedRepository?: (repo: string) => void;
   updateTrigger?: (id: string, updates: Partial<TriggerInput>) => unknown;
   listWatches?: () => WatchRecord[];
   removeWatch?: (id: string) => Promise<boolean>;
@@ -283,6 +286,7 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
   const writePending = deps.writePending ?? ((entries: PendingGhFollow[]) => writePendingGhFollows(entries));
   const listTriggers = deps.listTriggers ?? dbListTriggers;
   const deleteTrigger = deps.deleteTrigger ?? dbDeleteTrigger;
+  const recordFollowed = deps.recordFollowedRepository ?? recordFollowedRepository;
   const updateTrigger = deps.updateTrigger ?? dbUpdateTrigger;
   const ensureFollow = deps.ensureFollow ?? ensureGhWatchFollow;
   const ensureWatches = deps.ensureWatches ?? ensureFollowWatchProducer;
@@ -382,6 +386,10 @@ export async function runGhFollowMaintenance(deps: GhFollowMaintenanceDeps = {})
     result.triggersKept = triggers.length - stale.length;
     for (const trigger of stale) {
       try {
+        // A follow armed before the durable record existed leaves its repository recorded before its last evidence
+        // goes (review of #1435, round 9, B1).
+        const followed = parseGhFollowTriggerName(trigger.name ?? "");
+        if (followed) recordFollowed(followed.repo);
         if (deleteTrigger(trigger.id)) {
           result.triggersRemoved += 1;
           removedTriggerIds.add(trigger.id);

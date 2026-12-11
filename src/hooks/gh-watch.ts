@@ -962,9 +962,6 @@ export async function ensureGhWatchFollow(
   deps: GhWatchFollowDeps = {},
 ): Promise<GhWatchFollowResult> {
   const context = input.context ?? {};
-  // Recorded first, so the repository stays followed for the audits even when no watch can be created and the
-  // follow is later swept (review of #1435, round 8, B1).
-  (deps.recordFollowedRepository ?? recordFollowedRepository)(input.repo);
   const watch = await ensureRepoWatch(input.repo, deps);
   const result: GhWatchFollowResult = {
     repo: input.repo,
@@ -993,7 +990,12 @@ export async function ensureGhWatchFollow(
   const desired = buildGhFollowTriggerInput(input.repo, input.prNumber, resolved);
   const listTriggers = deps.listTriggers ?? dbListTriggers;
   const existing = findExistingGhFollowTrigger(input.repo, input.prNumber, listTriggers());
+  // The repository is recorded as followed for good once its follow is confirmed (adopted here or created below),
+  // never on a mere attempt, so the audits still read its PRs after the follow is swept, even when no watch could
+  // be created (review of #1435, round 8, B1; round 9, B17).
+  const recordFollowed = () => (deps.recordFollowedRepository ?? recordFollowedRepository)(input.repo);
   if (existing) {
+    recordFollowed();
     result.triggerId = existing.id;
     result.triggerReused = true;
     // A instrução envelhece: quando a declaração de eventos cresce (comentário),
@@ -1040,6 +1042,7 @@ export async function ensureGhWatchFollow(
   }
 
   const trigger = (deps.createTrigger ?? dbCreateTrigger)(desired);
+  recordFollowed();
   result.triggerId = trigger.id;
   result.triggerReused = false;
 

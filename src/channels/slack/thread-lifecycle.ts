@@ -2315,20 +2315,23 @@ export function listSlackThreadsForSession(
   const filter = { includeClosed: options.includeClosed, state: options.state };
   // The page, both counts and the audit's local entries come from one read transaction, so they describe the same
   // moment; the queue and GitHub are read after it (review of #1435, B6).
+  // The summaries (each thread's shown wait included) are built inside it too: a wait closed by another connection
+  // between the audit's entries and the page would otherwise show `wait: null` beside an audit finding by that wait
+  // (round 9, B6).
   const read = getDb().transaction(() => ({
     auditSnapshot: options.withAudit ? snapshotSlackThreadAudit(parentSessionKey) : undefined,
-    records: listSlackThreadLifecyclesByParent(parentSessionKey, {
+    threads: listSlackThreadLifecyclesByParent(parentSessionKey, {
       ...filter,
       limit: options.limit,
       offset: options.offset,
-    }),
+    }).map(summarizeSlackThread),
     total: countSlackThreadLifecyclesByParent(parentSessionKey, filter),
     openTotal: countSlackThreadLifecyclesByParent(parentSessionKey, { state: "open" }),
   }))();
   return {
     parentSessionKey,
     parentSessionName: parent?.name ?? parentSessionKey,
-    threads: read.records.map(summarizeSlackThread),
+    threads: read.threads,
     total: read.total,
     openTotal: read.openTotal,
     ...(read.auditSnapshot ? { auditSnapshot: read.auditSnapshot } : {}),

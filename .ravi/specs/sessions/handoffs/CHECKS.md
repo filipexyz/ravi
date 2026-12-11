@@ -76,3 +76,18 @@
     - no conflict check;
     - the audit not reusing the listing's snapshot;
     - the CLI not asking the listing for the page.
+- (11/12, #1435 round 9)
+  - `handoff-audit.test.ts` › "a follow armed before the durable record is still read after the sweep removes it": a follow with no record and no watch. Before and after the real `runGhFollowMaintenance` removes it, the audit says `pr-ended`.
+  - `gh-follow-sweep.test.ts` › "records the repository of a follow it removes before removing it".
+  - `gh-watch.test.ts`:
+    - "records the repository once its follow is created…": nothing is recorded before the trigger exists;
+    - "records nothing when the follow cannot be created, and records an adopted follow".
+  - `thread-list-audit.test.ts` › "a wait closed by another connection mid-listing…": a second SQLite connection closes the wait right after the audit's entries are read. The row still shows the wait the audit ties it by.
+  - `sessions.test.ts` › "handoffs --audit…": a finding with no reason is printed with its id and verdict.
+  - Mutants, each failing a test:
+    - the record at the entry of `ensureGhWatchFollow`;
+    - no record on an adopted follow;
+    - no record in the sweep (in the audit test and in the sweep test);
+    - the summaries built outside the read transaction;
+    - the text output skipping findings with no reason.
+  - Accepted, documented in the SPEC: N5, a wait listed but not due yet is listed again until its own deadline.

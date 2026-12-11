@@ -3,6 +3,7 @@ import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateTrigger, dbDeleteTrigger, dbUpdateTrigger } from "../triggers/triggers-db.js";
 import { deleteWatch, upsertWatch } from "../watch/watch-db.js";
+import { runGhFollowMaintenance } from "../hooks/gh-follow-sweep.js";
 import { ensureGhWatchFollow } from "../hooks/gh-watch.js";
 import { getDb } from "../router/router-db.js";
 import { listWatchedRepositories } from "../watch/watch-db.js";
@@ -284,6 +285,27 @@ describe("the repositories this install follows: persisted and monotonic, never 
     );
     expect(reads).toEqual(["acme/widgets#77"]);
     expect(audit.findings.find((f) => f.handoffId === merged.id)).toMatchObject({ verdict: "pr-ended" });
+  });
+
+  it("a follow armed before the durable record is still read after the sweep removes it (round 9, B1)", async () => {
+    // The state an update finds: a follow with no recorded repository and no watch (none could be created).
+    dbCreateTrigger({ name: "gh-follow:acme/legacy#5", topic: "ravi.watch.github.>", message: "follow" });
+    const merged = await wait("merge", `acme/legacy#5@${HEAD}`);
+    const audit = () =>
+      auditHandoffPullRequests(listHandoffs(), async () => ({ state: "merged" }), { now: LATER }).then(
+        (result) => result.findings.find((f) => f.handoffId === merged.id)?.verdict,
+      );
+    expect(await audit()).toBe("pr-ended");
+    // The real maintenance sees the PR merged and removes the follow.
+    const result = await runGhFollowMaintenance({
+      readPending: () => [],
+      listPrStates: () => new Map([[5, "MERGED"]]),
+      ensureWatches: async () => undefined,
+      listWatches: () => [],
+      emitTriggersRefresh: async () => {},
+    });
+    expect(result).toMatchObject({ triggersRemoved: 1, errors: 0 });
+    expect(await audit()).toBe("pr-ended");
   });
 
   it("the recorded list is monotonic, ignores a malformed name, and reading it writes no schema", () => {

@@ -9607,9 +9607,9 @@ export class SessionCommands {
           `(${auditResult.prsRead} PR lidas de no máximo 30, ${auditResult.readFailures} falha(s) de leitura).`,
       );
       for (const finding of auditResult.findings)
-        if (finding.verdict !== "live" && finding.reason)
+        if (finding.verdict !== "live")
           console.log(
-            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason}`,
+            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}${finding.reason ? `: ${finding.reason}` : ""}`,
           );
     }
     return output;
@@ -10300,8 +10300,10 @@ export class SessionCommands {
       // Every finding with something to act on is printed: an untied wait with a reason carries the command
       // that ties it (review of #1435, B9).
       for (const finding of auditResult.findings)
-        if (finding.verdict !== "live" && finding.reason)
-          console.log(`- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason}`);
+        if (finding.verdict !== "live")
+          console.log(
+            `- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}${finding.reason ? `: ${finding.reason}` : ""}`,
+          );
     }
     return output;
   }

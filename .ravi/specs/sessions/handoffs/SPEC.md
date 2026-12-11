@@ -104,7 +104,7 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
   - `unread`: the PR is of a repository not followed here (not read at all), its read failed (the cause redacted like any diagnostic, `redactDiagnosticText`), or a limit was reached, naming which: `audit PR limit reached` (`HANDOFF_AUDIT_MAX_PRS`, 30 PRs) or `audit time budget reached` (`HANDOFF_AUDIT_BUDGET_MS`, 20 s, under the gateway's 30 s request time; B7).
 - The audits read a PR with the runtime's GitHub credential only when this install follows its repository (`followedRepositoriesHere`, the #944 rule that a thread cannot point the credential at a repository of its choosing). Four sources, none of them written by a wait's ref:
   - this install's own repository: the `repository` URL of the `package.json` it runs from (`installationRepository`), shipped with the runtime, so an install with no follow and no watch still reads its own repository;
-  - the repositories recorded by the path that confirms a follow (`ensureGhWatchFollow` writes one `settings` row `handoffs.followed-repository:<repo>` before arming any watch, `recordFollowedRepository`). The rows are written once and never removed by the runtime;
+  - the repositories recorded as followed, one `settings` row `handoffs.followed-repository:<repo>` each (`recordFollowedRepository`), written once and never removed by the runtime. Two paths write them: `ensureGhWatchFollow` once the follow is confirmed (created or adopted), never on a mere attempt, so a follow that could not be created records nothing (round 9, B17); and the follow sweep right before it removes a follow, so a follow armed before the record existed keeps its repository (round 9, B1);
   - any enabled `gh-follow:<repo>#<n>`;
   - any repository with a GitHub watch row here, whatever its status, read as the full set (`listWatchedRepositories`), never a page (B16b).
 
@@ -116,7 +116,7 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
 
   Any other value is refused with `USAGE_ERROR` before listing. The page, `total` (the state asked) and `openTotal` come from one read transaction, shown as a `1-50 of N (M open)` header (B6). Threads opened at the same instant are ordered by request id.
 
-  `ravi sessions threads --audit` reads EVERY open thread of the parent in one query, with no page that a close or an open in between could shift. It reads them in the same read transaction as the page and the totals (`listSlackThreadsForSession` with `withAudit`), so `total`, `openTotal` and `audit.openTotal` describe one moment; the queue and GitHub are read after it (round 8, B6). Each thread is tied as follows:
+  `ravi sessions threads --audit` reads EVERY open thread of the parent in one query, with no page that a close or an open in between could shift. It reads them in the same read transaction as the page, its summaries (each thread's shown wait included) and the totals (`listSlackThreadsForSession` with `withAudit`), so `total`, `openTotal`, `audit.openTotal` and the wait each row shows describe one moment; the queue and GitHub are read after it (rounds 8 and 9, B6). Each thread is tied as follows:
   - a review the runtime opened (identity from the record's request id, never the title) by the repository, PR and SHA its brief pins (`reviewBriefTarget`), never by its wait. When its open wait names another PR, the finding is `target-conflict` with both PRs, and neither PR gets a verdict (round 8, B13);
   - any other thread through the PR its own open wait names.
 

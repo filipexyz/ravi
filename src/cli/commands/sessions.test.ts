@@ -4265,6 +4265,14 @@ describe("SessionCommands attach hints", () => {
       ref: head,
       now: tenMinutesAgo,
     });
+    // A ref that only looks like a PR ref is untied with no reason: the text still names it (round 9).
+    const loose = await declareHandoff({
+      childSessionKey: "agent:dev:audit-loose",
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: "o/r#1@next",
+      now: tenMinutesAgo,
+    });
     // A hundred closed waits newer than the open ones: the history cut must not hide the open ones (B5).
     for (let n = 0; n < 100; n++)
       await declareHandoff({
@@ -4291,7 +4299,7 @@ describe("SessionCommands attach hints", () => {
     try {
       const result = (await new SessionCommands().handoffs(undefined, true, false, true)) as Record<string, any>;
       expectReturnShape(sessionHandoffsReturnSchema, result);
-      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 1, unread: 0 });
+      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 2, unread: 0 });
       expect(result.audit.findings).toEqual(
         expect.arrayContaining([
           { handoffId: ended.id, verdict: "pr-ended", pr: "filipexyz/ravi#1500", reason: "PR merged" },
@@ -4305,17 +4313,18 @@ describe("SessionCommands attach hints", () => {
       // The text output prints it too, not only the JSON (review of #1435, B9).
       const human = await captureLogsAsync(() => new SessionCommands().handoffs(undefined, false, false, true));
       expect(human).toContain(`--awaiting instruction --ref <owner/repo#n>@${head}`);
+      expect(human).toContain(`- ${loose.id}  untied`);
       // With --all the history shows the newest 100 rows, and the audit still covers every open wait.
       reads.length = 0;
       const withHistory = (await new SessionCommands().handoffs(undefined, true, true, true)) as Record<string, any>;
       expect(withHistory.handoffs).toHaveLength(100);
-      expect(withHistory.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 1, unread: 0 });
-      // A report, not an action: the reconciler closes them.
+      expect(withHistory.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 2, unread: 0 });
+      // A report, not an action: the audit closes nothing.
       expect(
         listOpenHandoffs(parentKey)
           .map((h) => h.id)
           .sort(),
-      ).toEqual([ended.id, moved.id, plain.id].sort());
+      ).toEqual([ended.id, moved.id, plain.id, loose.id].sort());
       // Without --audit nothing is read and the payload has no audit.
       reads.length = 0;
       const nothing = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
