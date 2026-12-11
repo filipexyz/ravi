@@ -92,6 +92,35 @@ describe("every message that embeds a label prints it on one logical line", () =
   });
 });
 
+describe("label field: the listed Unicode spaces", () => {
+  // The class the formatter collapses: U+0020, U+00A0, U+1680, U+2000–U+200A, U+202F, U+205F, U+3000, U+3164.
+  const SPACES = [
+    0x20,
+    0xa0,
+    0x1680,
+    ...Array.from({ length: 11 }, (_, i) => 0x2000 + i),
+    0x202f,
+    0x205f,
+    0x3000,
+    0x3164,
+  ];
+
+  it("turns a run of two of the same listed space into one ASCII space, and keeps a single one", () => {
+    for (const code of SPACES) {
+      const space = String.fromCodePoint(code);
+      expect([code, displayRuntimeCredentialLabel(`a${space}${space}b`)]).toEqual([code, "a b"]);
+      expect([code, displayRuntimeCredentialLabel(`a${space}b`)]).toEqual([code, `a${space}b`]);
+    }
+  });
+
+  it("turns a mixed run of listed spaces into one ASCII space", () => {
+    for (const code of SPACES) {
+      const space = String.fromCodePoint(code);
+      expect([code, displayRuntimeCredentialLabel(`a \u3000${space}b`)]).toEqual([code, "a b"]);
+    }
+  });
+});
+
 describe("diagnostics keep a legacy label's edge characters, escaped", () => {
   it("the secret-shape message and the provider failure explanation do not trim before escaping", () => {
     const legacy = "\nedge\t";
