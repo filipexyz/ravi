@@ -110,6 +110,7 @@ import {
   readSlackCommandPayload,
   slackAgentCommandArgsTooLong,
   slackAgentCommandText,
+  SLACK_COMMAND_RAW_TOO_LONG_TEXT,
   slackAgentCommandTooLongMessage,
   slackCommandAckPayload,
   slackCommandFailureForPeople,
@@ -1275,7 +1276,11 @@ export class SlackSocketModeService {
       envelopeKey,
       ...(responseUrlId ? { responseUrlId } : {}),
     };
-    if (command.textTooLong || slackAgentCommandArgsTooLong(agentCommand)) {
+    if (command.textTooLong) {
+      await this.answerSlashInvocation(invocation, SLACK_COMMAND_RAW_TOO_LONG_TEXT);
+      return "processed";
+    }
+    if (slackAgentCommandArgsTooLong(agentCommand)) {
       await this.answerSlashInvocation(invocation, slackAgentCommandTooLongMessage(command.command).text);
       return "processed";
     }

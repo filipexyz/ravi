@@ -547,6 +547,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   });
 
   it("uses the entire raw allowance including separators before counting the argument", async () => {
+    // The allowance the spec states, as a literal: a constant changed in the code must not move the test with it.
+    expect(SLACK_COMMAND_RAW_TEXT_CAP).toBe(4000);
     const runner = service();
     // Exactly the allowance of the raw text, with a one-character argument after a long run of separators.
     await slash(runner, "env-raw-exact", `resumo${" ".repeat(SLACK_COMMAND_RAW_TEXT_CAP - 7)}a`);
@@ -556,7 +558,11 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     // One more separator is past the allowance: refused, privately, and nothing more is published.
     await slash(runner, "env-raw-over", `resumo${" ".repeat(SLACK_COMMAND_RAW_TEXT_CAP - 6)}a`);
     expect(published).toHaveLength(1);
-    expect(sentToPerson()).toHaveLength(1);
+    // The WHOLE text is too long (the argument is one letter): its own sentence, said only privately.
+    expect(sentToPerson()).toEqual([
+      "O texto completo do comando ultrapassa o limite aceito. Encurte o texto e tente novamente.",
+    ]);
+    expect(chatPosts).toEqual([]);
   });
 
   it("answers in a DM too, in the session of the person's DM", async () => {
@@ -894,7 +900,11 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       expect(calls[0]?.payload).toBeUndefined();
     }
     expect(published).toEqual([]);
-    expect(sentToPerson()).toHaveLength(2);
+    // The ARGUMENT is past 500 characters: the sentence about the argument, said only privately, both times.
+    const argumentTooLong =
+      "O argumento depois do nome do comando em `/ravi` passa de 500 caracteres e não foi enviado a ninguém. Encurte, ou mande como mensagem normal começando com `#nome`.";
+    expect(sentToPerson()).toEqual([argumentTooLong, argumentTooLong]);
+    expect(chatPosts).toEqual([]);
   });
 
   it("treats a repeated envelope as one command, in memory and after a restart, even if the registry changed", async () => {

@@ -235,8 +235,9 @@ answered at once and privately.
   one), without the name or the separator: up to 500 (`SLACK_COMMAND_MAX_TEXT_LENGTH`)
   it is the command's argument as typed; past that nothing runs and the person is told
   on the response URL, whether or not Slack takes a payload in the ack. The text is
-  read whole up to `SLACK_COMMAND_RAW_TEXT_CAP`; a control is published for the daemon
-  cut to 500.
+  read whole up to `SLACK_COMMAND_RAW_TEXT_CAP` (4000, inclusive); past it nothing runs
+  and the person is told, privately, that the WHOLE text is too long (a sentence of its
+  own: the argument may be one letter); a control is published for the daemon cut to 500.
 - What the person typed MUST reach the renderer, the command's metadata and the trace
   as typed (spaces, line breaks, mentions as `<@U…>`); only text meant for a reader,
   never the command's, has mentions rewritten to names.

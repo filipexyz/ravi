@@ -1,12 +1,8 @@
 /**
- * Slack slash commands (`/ravi`): control for Ravi, not a message to an agent.
- *
- * A command never opens an agent turn and never spends model tokens. The
- * Socket Mode runner acks it first, verifies where it came from
- * and publishes `ravi.inbound.command`; the daemon resolves the person, the
- * session of the chat the command was typed in, checks that person's authority
- * and answers through the stored `response_url`. This module is the part both
- * sides share: the payload and event shapes, the text parser and the help.
+ * Slack slash commands (`/ravi`) support controls and agent commands. The Socket Mode runner acknowledges the
+ * envelope first and verifies its origin. A control is published as `ravi.inbound.command` for the daemon and opens
+ * no agent turn. An admitted agent command follows the typist's message intake and can open a turn. This module
+ * defines the payload and event shapes, parser and help.
  *
  * Spec: channels/slack/commands.
  */
@@ -231,6 +227,13 @@ export function slackAgentCommandTooLongMessage(command: string): SlackCommandMe
     `O argumento depois do nome do comando em \`${name}\` passa de ${SLACK_COMMAND_MAX_TEXT_LENGTH} caracteres e não foi enviado a ninguém. Encurte, ou mande como mensagem normal começando com \`#nome\`.`,
   );
 }
+
+/**
+ * Said only to the person who typed the command, on the response URL, when the WHOLE text of the command (name,
+ * separators and argument) is past what Ravi reads. It does not blame the argument: the argument may be one letter.
+ */
+export const SLACK_COMMAND_RAW_TOO_LONG_TEXT =
+  "O texto completo do comando ultrapassa o limite aceito. Encurte o texto e tente novamente.";
 
 /** The ack payload for a static answer, or nothing when the answer needs the daemon or the agent's route. */
 export function slackCommandAckPayload(payload: SlackCommandPayload): SlackCommandMessage | undefined {
