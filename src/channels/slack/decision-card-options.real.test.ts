@@ -682,9 +682,7 @@ describe("an option click, end to end with the real store and resolver", () => {
       expect(shown).not.toContain("ravi_decision_option_");
       expect(shown).not.toContain(`${lookAlike.id}:${lookAlike.revision}:verde`);
       expect(shown).toContain("Outra resposta…");
-      expect(shown).toContain(
-        "As opções ficariam iguais nos botões abreviados pelo Slack; responda em “Outra resposta…”",
-      );
+      expect(shown).toContain("Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”");
     }
     expect(clickRows(lookAlike.id)).toBe(0);
     // The control: long labels that differ within what the client shows keep their buttons.
@@ -702,7 +700,100 @@ describe("an option click, end to end with the real store and resolver", () => {
       const shown = JSON.stringify(blocks);
       expect(shown).toContain(`${distinct.id}:${distinct.revision}:azul`);
       expect(shown).toContain(`${distinct.id}:${distinct.revision}:verde`);
-      expect(shown).not.toContain("As opções ficariam iguais");
+      expect(shown).not.toContain("Alguns botões ficariam iguais");
+    }
+  });
+
+  it("an option labeled like the form's button, or two that are the same in Unicode, get no button; the form stays unambiguous", async () => {
+    const origin = await thread();
+    const option = (id: string, label: string) => ({ id, label, fullText: label, risk: "none" as const });
+    const cardOf = (decisionKey: string) => {
+      const pending = listDecisions({ type: "thread", id: REQUEST }, true).filter((entry) => entry.key === decisionKey);
+      return buildSlackThreadCard("Decide", { status: "waiting", decisions: slackThreadCardDecisions(pending) });
+    };
+    const buttonsOf = (blocks: readonly Record<string, unknown>[]) =>
+      blocks
+        .flatMap((block) => (Array.isArray(block.elements) ? (block.elements as Record<string, any>[]) : []))
+        .filter((element) => element.type === "button")
+        .map((element) => ({ action: element.action_id, text: element.text.text }));
+    const cases: Array<[string, DecisionChoice]> = [
+      // An option that reads like the form's button, without and with the recommendation.
+      [
+        "imita",
+        {
+          kind: "single",
+          question: "Como seguir?",
+          options: [option("outra", "Outra resposta…"), option("seguir", "Seguir")],
+          recommendation: null,
+        },
+      ],
+      [
+        "imita-recomendada",
+        {
+          kind: "single",
+          question: "Como seguir, de novo?",
+          options: [option("outra", "Outra resposta…"), option("seguir", "Seguir")],
+          recommendation: { text: "Outra resposta…", optionId: "outra" },
+        },
+      ],
+      // "Café" precomposed and decomposed: the same on screen, two effects.
+      [
+        "cafe",
+        {
+          kind: "single",
+          question: "Qual café?",
+          options: [option("um", "Caf\u00e9"), option("dois", "Cafe\u0301")],
+          recommendation: null,
+        },
+      ],
+    ];
+    for (const [key, choice] of cases) {
+      const decision = await ask(origin, key, choice);
+      const card = cardOf(key);
+      for (const blocks of [card.blocks, card.fallbackBlocks]) {
+        expect(buttonsOf(blocks)).toEqual([{ action: "ravi_decision_answer", text: "Outra resposta…" }]);
+        expect(JSON.stringify(blocks)).toContain(
+          "Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”",
+        );
+      }
+      expect(clickRows(decision.id)).toBe(0);
+    }
+    // The control: distinct labels keep their buttons next to the form's.
+    await ask(origin, "controle", {
+      kind: "single",
+      question: "Qual?",
+      options: [option("cha", "Chá"), option("cafe", "Caf\u00e9")],
+      recommendation: null,
+    });
+    const control = cardOf("controle");
+    for (const blocks of [control.blocks, control.fallbackBlocks])
+      expect(buttonsOf(blocks).map((button) => button.text)).toEqual(["Chá", "Caf\u00e9", "Outra resposta…"]);
+  });
+
+  it("a long label is written out whole before the click, and its button stays", async () => {
+    const origin = await thread();
+    const long = "Consultar o relatório mensal consolidado da unidade Azul";
+    const decision = await ask(origin, "longo", {
+      kind: "single",
+      question: "O que fazer?",
+      options: [
+        { id: "consultar", label: long, fullText: long, risk: "none" },
+        { id: "adiar", label: "Adiar", fullText: "Adiar", risk: "none" },
+      ],
+      recommendation: null,
+    });
+    const card = buildSlackThreadCard("Decide", {
+      status: "waiting",
+      decisions: slackThreadCardDecisions(listDecisions({ type: "thread", id: REQUEST }, true)),
+    });
+    for (const blocks of [card.blocks, card.fallbackBlocks]) {
+      const details = blocks.filter((block) => String(block.block_id).startsWith("ravi_decision_details_1")) as Array<
+        Record<string, any>
+      >;
+      expect(details.map((block) => block.text.text).join("\n")).toContain(long);
+      const shown = JSON.stringify(blocks);
+      expect(shown).toContain(`${decision.id}:${decision.revision}:consultar`);
+      expect(shown).toContain(`${decision.id}:${decision.revision}:adiar`);
     }
   });
 

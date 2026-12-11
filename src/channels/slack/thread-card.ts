@@ -268,9 +268,15 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     const labels = options.map((option) => option.label);
     const repeated = new Set(labels.filter((label, at) => labels.indexOf(label) !== at));
     const shownLabel = (label: string, at: number) => (repeated.has(label) ? `${at + 1}. ${label}` : label);
+    // A full text that says more than its label, and a label long enough for the client to abbreviate on its button,
+    // are written out whole here: the person sees every option's effect before the click, whatever the button shows.
     const details = options
       .map((option, at) =>
-        option.fullText.trim() !== option.label.trim() ? `${shownLabel(option.label, at)}: ${option.fullText}` : null,
+        option.fullText.trim() !== option.label.trim()
+          ? `${shownLabel(option.label, at)}: ${option.fullText}`
+          : option.label.length > SLACK_BUTTON_VISIBLE_CHARS
+            ? shownLabel(option.label, at)
+            : null,
       )
       .filter((line): line is string => line !== null);
     // Every option's full text is shown whole before the click: the lines are spread over as many sections as needed,
@@ -284,9 +290,12 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     });
     // Two buttons that would read the same once the client abbreviates them (the target only at the end of long labels)
     // let a click record an option the person could not tell apart: then no option of this decision gets a button.
-    const lookAlike = slackButtonsLookAlike(
-      options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
-    );
+    // The permanent "Outra resposta…" button counts too: an option with that label would close the decision from a
+    // button that reads like the form's.
+    const lookAlike = slackButtonsLookAlike([
+      ...options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
+      SLACK_DECISION_OTHER_ANSWER_LABEL,
+    ]);
     const noDirectButtons = decision.questionWithheld || lookAlike;
     blocks.push({
       type: "actions",
@@ -316,7 +325,7 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         {
           type: "button",
           action_id: slackDecisionAnswerActionId(index),
-          text: { type: "plain_text", text: "Outra resposta…", emoji: false },
+          text: { type: "plain_text", text: SLACK_DECISION_OTHER_ANSWER_LABEL, emoji: false },
           value: encodeSlackDecisionAnswerValue(decision),
         },
       ],
@@ -325,7 +334,7 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
       ...(decision.questionWithheld
         ? ["O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”"]
         : lookAlike
-          ? ["As opções ficariam iguais nos botões abreviados pelo Slack; responda em “Outra resposta…”"]
+          ? ["Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”"]
           : []),
       ...options
         .map((option, at) => (option.contentWithheld && !noDirectButtons ? shownLabel(option.label, at) : null))
@@ -350,17 +359,23 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
   return blocks;
 }
 
+/** The label of the button that opens the form, next to a decision's option buttons. */
+export const SLACK_DECISION_OTHER_ANSWER_LABEL = "Outra resposta…";
+
 /**
- * How much of a button's text a Slack client is sure to show: the field takes 75 characters, but the client may
- * abbreviate the label from about 30 (Block Kit button element reference).
+ * Where a Slack client may start abbreviating a button's text: the field takes 75 characters, and the Block Kit button
+ * reference says the client may abbreviate the label from about 30. No visible width is guaranteed.
  */
 export const SLACK_BUTTON_VISIBLE_CHARS = 30;
 
-/** Whether two of these button texts read the same once abbreviated to what the client is sure to show. */
+/**
+ * Whether two of these button texts may read the same: compared in canonical Unicode form (NFC), whitespace collapsed,
+ * cut where the client may abbreviate. Only the comparison is normalized; the text shown stays the original.
+ */
 export function slackButtonsLookAlike(texts: readonly string[]): boolean {
   const seen = new Set<string>();
   for (const text of texts) {
-    const visible = text.replace(/\s+/g, " ").trim().slice(0, SLACK_BUTTON_VISIBLE_CHARS);
+    const visible = text.normalize("NFC").replace(/\s+/g, " ").trim().slice(0, SLACK_BUTTON_VISIBLE_CHARS);
     if (seen.has(visible)) return true;
     seen.add(visible);
   }
