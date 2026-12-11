@@ -185,6 +185,7 @@ describe("cloudErrorToContractError", () => {
     expect(contract.details.status).toBe(402);
     expect(String(contract.details.suggestedAction)).not.toContain("correct the command input");
     expect(String(contract.details.suggestedAction)).toContain("operator");
+    expect(String(contract.details.suggestedAction)).toContain("Console");
     expect(contract.message).not.toContain("PRIVATE_PROVIDER_BODY_402");
   });
 

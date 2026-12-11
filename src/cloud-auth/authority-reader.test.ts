@@ -44,6 +44,8 @@ class FakeConsole {
   expireToken: string | null = null;
   /** Runs while the document request is in flight (time passing, a slow Console). */
   onDocument: (() => void | Promise<void>) | null = null;
+  /** Answers the document request with this response instead of the served document. */
+  documentOverride: (() => Response) | null = null;
 
   async serve(jws: string, etag: string) {
     this.document = { status: 200, body: { document: jws, version: 1, epoch: 1 }, etag };
@@ -72,6 +74,7 @@ class FakeConsole {
         return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
       }
       await this.onDocument?.();
+      if (this.documentOverride) return this.documentOverride();
       const served = this.document;
       if (served.etag && headers.get("if-none-match") === served.etag) return new Response(null, { status: 304 });
       return Response.json(served.body, { status: served.status, headers: served.etag ? { ETag: served.etag } : {} });
@@ -189,6 +192,23 @@ describe("AuthorityDocumentReader", () => {
     expect(failure?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
     expect(failure?.message).toBe("The Console refused the request with HTTP 402 (a plan, payment or project limit).");
     expect(JSON.stringify(subject.status())).not.toContain(marker);
+  });
+
+  test("a 402 whose body is cut after the headers is still the payment refusal, not an unexpected failure", async () => {
+    const subject = reader();
+    fakeConsole.documentOverride = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("CUT_BODY_MARKER"));
+          },
+        }),
+        { status: 402 },
+      );
+    await subject.tick();
+    const failure = subject.status().lastError;
+    expect(failure?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(JSON.stringify(subject.status())).not.toContain("CUT_BODY_MARKER");
   });
 
   test("after a restart, the copy on disk keeps the version floor even once it has expired", async () => {

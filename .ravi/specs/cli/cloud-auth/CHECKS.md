@@ -148,13 +148,17 @@ Expected:
 - `src/signals/watch/cloud-login-owner-alert.test.ts`: after a restart the sweep
   waits on the sent link, sends no second link, and tells the owner the outcome.
 - `src/cloud-auth/client.test.ts`: a Console HTTP 402 is `CONSOLE_PAYMENT_REQUIRED` for six bodies (plain text, empty,
-  a message, issues and a description, `PAYLOAD_INVALID` and `RATE_LIMITED` in the body); the local message is the only
-  text, `issues` is absent and `toJSON()` holds no marker from the body. A body naming the code on 429/503/400/403 is
-  ignored (the status decides, and the retry of 429/503 is unchanged). The OAuth device endpoint types a 402 the same
-  way, and a refresh that meets a 402 deletes nothing. Mutants that drop the early 402 branch of either mapper or the
-  code normalization guard fail.
+  a message with a `requestId` and a `Retry-After`, issues and a description, `PAYLOAD_INVALID` and `RATE_LIMITED` in
+  the body); the local message is the only text, and `issues`, `requestId`, `retryAfterMs` and `consoleCode` are absent
+  and `toJSON()` holds no marker. A 402 with `cloud_credits_insufficient` (CLI envelope and operations form) keeps
+  `consoleCode` `CLOUD_CREDITS_INSUFFICIENT` and `ravi cloud` answers `CLOUD_CREDITS_INSUFFICIENT` with exit 3; any
+  other code value is ignored. A 402 whose body is cut after the headers is the same error on the JSON, byte and OAuth
+  paths. A body naming the code on 429/503/400/403 is ignored (the status decides, and the retry is unchanged). A
+  refresh that meets a 402 deletes nothing and reports no lost login. Mutants that drop the 402 check of any path, that
+  pass the token through unchecked or that drop it fail.
 - `src/cloud-auth/authority-reader.test.ts`: a 402 fails the read with the local message and no body marker in the
-  status (the same string the log line prints).
+  status (the same string the log line prints); a 402 whose body is cut is still `CONSOLE_PAYMENT_REQUIRED`, not
+  `UNEXPECTED`.
 - `src/cli/commands/pages.test.ts`: a 402 whose text says "site not found" stays `CONSOLE_PAYMENT_REQUIRED`, not
   `SITE_NOT_FOUND`; a mutant that drops the guard fails.
 - `src/cloud-auth/errors.test.ts`: the public message is stable, not retryable, the suggested action points the operator
