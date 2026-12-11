@@ -517,9 +517,9 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       release = resolve;
     });
     // What was acked at the very moment Slack is asked (synchronously, not after a continuation).
-    let acksAtEntry: Array<[string, unknown, number, number]> | null = null;
+    const atEntry: { acks: Array<[string, unknown, number, number]> | null } = { acks: null };
     conversationInfo = async () => {
-      acksAtEntry = [...acks];
+      atEntry.acks = [...acks];
       entered();
       await releaseMembership;
       return { ok: true, channel: { is_member: true } };
@@ -533,7 +533,7 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       await enteredMembership;
       // Slack is still being asked: the ack is already out, empty, with nothing prepared and nothing published.
       expect(acks).toEqual([["env-ack-order", undefined, 0, 0]]);
-      expect(acksAtEntry).toEqual([["env-ack-order", undefined, 0, 0]]);
+      expect(atEntry.acks).toEqual([["env-ack-order", undefined, 0, 0]]);
     } finally {
       release();
     }
