@@ -7881,6 +7881,64 @@ describe("Slack App Home", () => {
     }
   });
 
+  it("ignores a views.publish refusal that arrives after its gateway run ended", async () => {
+    const originalFetch = globalThis.fetch;
+    let publishes = 0;
+    let answerFirst!: (response: Response) => void;
+    const firstAnswer = new Promise<Response>((resolve) => {
+      answerFirst = resolve;
+    });
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith("/views.publish")) {
+        publishes += 1;
+        if (publishes === 1) return firstAnswer;
+        return Response.json({ ok: true });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return Response.json(target.endsWith("/events/claim") ? { event: null } : { ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      addOpsHomeRecipient("slack-main", "U123");
+      const runtimes = await createSlackNativeRuntimesFromEnv(
+        {
+          RAVI_SLACK_GATEWAY_URL: "https://hub.test",
+          RAVI_RUNTIME_ID: "11111111-1111-4111-8111-111111111111",
+          RAVI_RUNTIME_CREDENTIAL: "a".repeat(48),
+        } as NodeJS.ProcessEnv,
+        {
+          channels: {
+            "slack-main": slackChannel({ name: "slack-main", defaults: { transport: "hub_gateway_v1" } }),
+          },
+        },
+      );
+      const transport = runtimes[0]!.socketMode as SlackGatewayModeService;
+      const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
+
+      // Run 1: its publish stays in flight across stop and the next start.
+      transport.start();
+      for (let wait = 0; wait < 200 && publishes < 1; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(publishes).toBe(1);
+      await transport.stop();
+      transport.start();
+      expect(processor.opsHomeRefreshActive).toBe(true);
+
+      // The late refusal of run 1 lands while run 2 is live.
+      answerFirst(Response.json({ error: "Unsupported Slack method" }, { status: 404 }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(processor.opsHomeRefreshActive).toBe(true);
+
+      // Run 2 still publishes.
+      await processor.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-late-refusal" }), async () => {});
+      expect(publishes).toBeGreaterThanOrEqual(2);
+      await transport.stop();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("stops the refresh timer when the runner drains", async () => {
     const service = homeService(
       homeRouterConfig({ agents: { hana: { id: "hana", name: "Hana", cwd: "/tmp/hana" } }, instanceAgent: "hana" }),

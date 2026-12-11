@@ -962,6 +962,11 @@ export class SlackSocketModeService {
    * method: the Home is then not published again for the rest of this gateway run (one warning, no retry per tick).
    */
   private homePublishUnsupported = false;
+  /**
+   * The current run of the Home refresh (bumped by every start): a `views.publish` answer that arrives after its run
+   * ended belongs to that run and must not switch off the next one.
+   */
+  private homePublishRun = 0;
   private opsSnapshotCache: { at: number; snapshot: OpsHealthSnapshot } | null = null;
   private reconcilingInbound = false;
   private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
@@ -1032,6 +1037,8 @@ export class SlackSocketModeService {
     this.setLifecycle("connecting", "opening_socket");
     this.warmLocalBotIdentity();
     this.startInboundReconciler();
+    this.homePublishRun += 1;
+    this.homePublishUnsupported = false;
     if (this.running) this.opsHomeRefresher.start();
     this.loopPromise = this.runLoop();
   }
@@ -1725,6 +1732,7 @@ export class SlackSocketModeService {
    */
   startOpsHomeRefresh(): boolean {
     if (this.workDrain.status().phase !== "accepting") return false;
+    this.homePublishRun += 1;
     this.homePublishUnsupported = false;
     return this.opsHomeRefresher.start();
   }
@@ -2178,6 +2186,7 @@ export class SlackSocketModeService {
       });
       return;
     }
+    const run = this.homePublishRun;
     const agent = this.resolveAppHomeAgent(opened.userId);
     // The description is what the org directory shows, and the directory shows
     // only listed agents: an unlisted agent's Home shows its name alone.
@@ -2228,6 +2237,11 @@ export class SlackSocketModeService {
     } catch (error) {
       const slackError = error instanceof SlackApiError ? error.slackError : undefined;
       if (slackError === SLACK_GATEWAY_UNSUPPORTED_METHOD) {
+        // The answer of a run that already ended neither switches off the current run nor warns again.
+        if (run !== this.homePublishRun) {
+          log.debug("Slack App Home refusal from an ended gateway run ignored", { accountId: this.options.accountId });
+          return;
+        }
         // A gateway without `views.publish` (spec "App Home do Dono", not part of the contract): stop trying for this
         // run, say so once, and keep the event polling going.
         if (!this.homePublishUnsupported) {
