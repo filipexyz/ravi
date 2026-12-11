@@ -14,7 +14,9 @@ printf '%s' "$TOKEN" | ravi runtime providers claude configure --stdin --json
 **Quem faz:** só o dono da instalação, no próprio terminal da máquina onde o Ravi
 roda. Nunca por um agente, um chat ou um contato. Estes comandos não pedem
 autenticação nova: a proteção é você rodá-los no seu terminal. O código vai do
-clipboard para o comando por stdin (`pbpaste`, no macOS). Nunca passe o código
+clipboard para o comando por stdin (`pbpaste`, no macOS), e `pbcopy < /dev/null`
+limpa o clipboard logo depois (gerenciadores de histórico do clipboard guardam
+cópias). Nunca passe o código
 como argumento e nunca o cole num chat; se ele foi colado num chat, revogue-o na
 Anthropic e use um novo. Antes de começar, leia "Limites conhecidos desta
 versão" no fim desta seção.
@@ -27,6 +29,7 @@ mantendo as aspas.
 
 ```bash
 pbpaste | ravi runtime providers claude configure --stdin
+pbcopy < /dev/null
 ```
 
 Grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo 0600) e cria o cadastro
@@ -35,6 +38,7 @@ agentes, troque `suporte` pelo id do agente:
 
 ```bash
 pbpaste | ravi runtime providers claude configure --stdin --agents 'main,suporte'
+pbcopy < /dev/null
 ```
 
 `--agents` só vale quando o cadastro é criado. Se `claude-oauth` já existe (a
@@ -46,6 +50,7 @@ outro cadastro sobre a mesma variável; veja "Variável compartilhada".
 
 ```bash
 pbpaste | ravi runtime env set ANTHROPIC_API_KEY --stdin
+pbcopy < /dev/null
 ravi runtime credentials add --provider claude --label claude-api --upstream anthropic --auth-method api-key --secret-env ANTHROPIC_API_KEY --target-env ANTHROPIC_API_KEY --priority -10
 ```
 
@@ -105,6 +110,13 @@ ID='rcred_...'
 ravi runtime credentials usage "$ID"
 ```
 
+Para um código do `setup-token`, a resposta esperada é `unsupported` (o código
+foi aceito, mas só serve para inferência). `provider_auth_rejected` quer dizer
+código recusado, e `secret_unavailable` quer dizer que a variável não está neste
+terminal. O `usage` e o `select` leem primeiro um valor exportado no seu shell e
+só depois o `.env`. Rode-os num terminal em que
+`env | grep -c -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)='` imprima `0`.
+
 Uma chave com -10 fica atrás de uma assinatura e não é testada enquanto a
 assinatura atender. Para forçar o teste da chave, desative a assinatura por
 alguns minutos. Nesse intervalo, toda conversa do Claude usa a chave, com
@@ -143,6 +155,7 @@ parecidos também contam.
 ```bash
 ID='rcred_...'
 ravi runtime credentials disable "$ID"
+ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
 ravi runtime credentials list --all --limit 500 --json | grep -c 'env:CLAUDE_CODE_'
 ```
 
@@ -159,6 +172,7 @@ ravi runtime credentials select --provider claude --upstream anthropic --agent m
 ```bash
 ID='rcred_...'
 ravi runtime credentials disable "$ID"
+ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
 ravi runtime credentials list --all --limit 500 --json | grep -c 'env:ANTHROPIC_API_'
 ```
 
@@ -171,8 +185,10 @@ ravi runtime credentials select --provider claude --upstream anthropic --agent m
 ```
 
 O `disable` vale na hora. O segredo só sai da memória do daemon depois do
-restart. Se o último `select` disser `No eligible runtime credential selected.`,
-as conversas do Claude daquele agente não começam até você restaurar.
+restart. Se qualquer `select` destes blocos disser `No eligible runtime credential
+selected.`, as conversas do Claude daquele agente não começam até você restaurar.
+Um código que sobre no `.env` não entra no lugar: o pool continua configurado,
+mesmo só com cadastros desativados.
 
 ### Restaurar
 
@@ -185,6 +201,7 @@ Assinatura:
 ```bash
 ID='rcred_...'
 pbpaste | ravi runtime providers claude configure --stdin
+pbcopy < /dev/null
 ravi runtime credentials enable "$ID"
 ravi daemon restart -m "restore Claude credential"
 ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
@@ -198,6 +215,7 @@ Chave de API:
 ```bash
 ID='rcred_...'
 pbpaste | ravi runtime env set ANTHROPIC_API_KEY --stdin
+pbcopy < /dev/null
 ravi runtime credentials enable "$ID"
 ravi daemon restart -m "restore Claude credential"
 ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
