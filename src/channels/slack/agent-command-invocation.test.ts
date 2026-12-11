@@ -614,6 +614,18 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       // One more unit (the emoji is two): the whole text is past the allowance.
       await expectWholeTextRefused(`resumo${" ".repeat(3993)}😀`, true);
     });
+
+    it("measures the original Slack text before Unicode or newline normalization", async () => {
+      // 4,001 units as typed ("e" plus a combining accent), 4,000 once composed: the typed text decides.
+      const spaces = " ".repeat(3993);
+      await expectWholeTextRefused(`resumo${spaces}é`, true);
+      await expectRuns(`resumo${spaces}é`, "é");
+
+      // 4,001 units with CRLF (two), 4,000 with a lone LF: the typed line break decides.
+      const separators = " ".repeat(3991);
+      await expectWholeTextRefused(`resumo${separators}\r\naX`, true);
+      await expectRuns(`resumo${separators}\naX`, "aX");
+    });
   });
 
   it("answers in a DM too, in the session of the person's DM", async () => {

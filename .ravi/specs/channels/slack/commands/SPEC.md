@@ -158,7 +158,7 @@ answered at once and privately.
 ### Invocation of a command of the agent
 
 - The first word after the command name decides the class, using the grammar of the
-  controls (`src/chat-commands/parse.ts`). A slash text is classified from its first 4,000 UTF-16 code units: an oversize text whose first word begins after that cut is classified from what was kept and is handled as a control. A control word, with any case or accent
+  controls (`src/chat-commands/parse.ts`). A slash text is classified from its first 4,000 UTF-16 code units: an oversize text whose first word begins after that cut, or is cut by it, is classified from what was kept (so a word cut by the limit may be read as a shorter word, including a control). A control word, with any case or accent
   the grammar folds, is a control and never an invocation. Any other word that is a
   valid BARE command name (spec `commands`: no `#`, no namespace) is a candidate; one
   that is not (`#status`, `##resumo`, `/resumo`, `ns:resumo`) is no candidate and is
@@ -239,8 +239,9 @@ answered at once and privately.
   runs and the person is told, privately, that the WHOLE text is too long (a sentence of
   its own: the argument may be one letter), even when the argument is also past 500; a
   control is published for the daemon cut to 500. A slash text is classified from its first
-  4,000 UTF-16 code units. An oversize text whose first word begins after that cut is
-  classified from what was kept and is handled as a control.
+  4,000 UTF-16 code units. An oversize text whose first word begins after that cut, or is
+  cut by it, is classified from what was kept (so a word cut by the limit may be read as a
+  shorter word, including a control).
 - What the person typed MUST reach the renderer, the command's metadata and the trace
   as typed (spaces, line breaks, mentions as `<@U…>`); only text meant for a reader,
   never the command's, has mentions rewritten to names.
