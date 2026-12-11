@@ -87,7 +87,7 @@
     "test:cli-commands-1": "for f in src/cli/commands/a*.test.ts src/cli/commands/b*.test.ts src/cli/commands/c*.test.ts src/cli/commands/d*.test.ts src/cli/commands/e*.test.ts src/cli/commands/f*.test.ts src/cli/commands/g*.test.ts src/cli/commands/h*.test.ts src/cli/commands/i*.test.ts src/cli/commands/j*.test.ts src/cli/commands/k*.test.ts src/cli/commands/m*.test.ts; do bun test --timeout 20000 \"$f\" || exit 1; done",
     "test:cli-commands-2": "for f in src/cli/commands/o*.test.ts src/cli/commands/p*.test.ts src/cli/commands/r*.test.ts src/cli/commands/s*.test.ts src/cli/commands/t*.test.ts src/cli/commands/u*.test.ts src/cli/commands/v*.test.ts src/cli/commands/w*.test.ts src/cli/commands/y*.test.ts; do bun test --timeout 20000 \"$f\" || exit 1; done && bun test --timeout 20000 src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/omni-executable.test.ts src/omni-config.test.ts",
     "test:shard-5": "bun test src/channels/",
-    "test:shard-6": "bun test src/permissions/ src/chat-commands/ src/triggers/ src/omni/ src/plugins/ src/adapters/ src/approval/ && bun run test:cli-commands-2"
+    "test:shard-6": "bun test src/permissions/ src/ops/ src/chat-commands/ src/triggers/ src/omni/ src/plugins/ src/adapters/ src/approval/ && bun run test:cli-commands-2"
   },
   "keywords": [
     "ai",
