@@ -10,6 +10,15 @@ from the Anthropic console) at the hidden prompt and press Enter. No restart.
 - No interactive terminal (script, CI): `ravi connect claude --stdin < file`.
 - No network: `ravi connect claude --skip-verify` (the first real turn tests it).
 
+## API key next to a subscription
+
+An API key is billed per token, so it stays behind the subscriptions in the pool.
+If your Ravi already runs on a subscription in `CLAUDE_CODE_OAUTH_TOKEN` and the
+pool is empty, connecting an API key also puts that subscription in the pool
+(`claude-assinatura-herdada`, by reference) in front of the key; the output says
+so. A Claude Code login without that variable is not detected: connect a
+`sk-ant-oat` code (`claude setup-token`) to keep a subscription in front.
+
 ## When it fails
 
 - `SECRET_NOT_CLAUDE`: the code is from another provider or was cut. Copy it again.

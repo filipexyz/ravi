@@ -18,7 +18,14 @@
 - Reconnecting a disabled credential's code MUST report `usable: false` and the
   enable command, never "vale a partir da próxima conversa".
 - An API key MUST join below a subscription (priority -10 vs 0).
+- B1: with an empty pool and an inherited `CLAUDE_CODE_OAUTH_TOKEN`, the next
+  session after connecting an API key MUST still use the inherited subscription,
+  and MUST use the key once that subscription is exhausted
+  (`provider-connect.test.ts`, "B1: the first API key is a fallback ...").
+- With no subscription in the pool and none inherited, an API key's output MUST
+  say it serves every Claude conversation.
 - Mutants that MUST fail a test: removing the resolver slot fallback; widening it
   to every allowlisted name; writing the slot before verification; returning the
   fetch error message; dropping the slot from the secret-key set; removing
-  `@CliOnly`; reading the file before the process value.
+  `@CliOnly`; reading the file before the process value; not adopting the
+  inherited subscription; adopting it below the key (priority -20).

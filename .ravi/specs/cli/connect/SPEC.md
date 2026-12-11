@@ -73,6 +73,17 @@ device-code login under `runtime providers <p> login`).
 9. Priority is explicit: a subscription token (`oauth`) joins at priority 0; an
    API key (billed per token) joins at -10, behind every default-priority
    credential, and the output says so. `ravi runtime credentials` changes it.
+   While the Claude pool is empty a session authenticates with the process
+   environment, and the first pool credential replaces it. So an API key MUST
+   NOT become the first credential in front of a subscription Ravi already uses:
+   when the pool is empty and `CLAUDE_CODE_OAUTH_TOKEN` holds a subscription
+   (process or managed `.env`), connect first adopts it into the pool by
+   reference (`env:CLAUDE_CODE_OAUTH_TOKEN`, label `claude-assinatura-herdada`,
+   priority -5, value never copied), and the key is picked only when that
+   subscription cannot serve (exhausted, cooldown, invalid, disabled). The JSON
+   carries it as `adoptedInherited`. A Claude Code login without that variable
+   (or an inherited `ANTHROPIC_API_KEY`) is not detected: with no subscription
+   in the pool, the output says the key serves every Claude conversation.
 10. Reconnecting the code of an existing credential MUST report its real state:
     disabled → says so and prints `ravi runtime credentials enable <id>`;
     `invalid`/`needs_reauth`/`disabled` status → says the Ravi does not use it

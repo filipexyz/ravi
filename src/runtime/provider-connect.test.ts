@@ -2,8 +2,14 @@ import { chmodSync, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { createRuntimeCredential, listRuntimeCredentials, setRuntimeCredentialEnabled } from "./credential-store.js";
-import { getRaviEnvKey, setRaviEnvKey } from "./ravi-env-file.js";
+import {
+  createRuntimeCredential,
+  listRuntimeCredentials,
+  recordRuntimeCredentialFailure,
+  setRuntimeCredentialEnabled,
+} from "./credential-store.js";
+import { getRaviEnvKey, setRaviEnvKey, unsetRaviEnvKey } from "./ravi-env-file.js";
+import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
 import { previewRuntimeCredentialResolution, resolveRuntimeCredentialAttemptBinding } from "./credential-resolver.js";
 import {
   ANTHROPIC_VERIFY_URL,
@@ -331,5 +337,94 @@ describe("connectClaude", () => {
     });
     expect(preview.selected).toBeNull();
     expect(preview.rejected.map((item) => item.reason).join(" ")).toContain("missing_secret");
+  });
+});
+
+/**
+ * What the next session's Claude process authenticates with, by the rule the
+ * session start applies (`runtime-request-builder`): a pool binding wins; a pool
+ * that is configured but yields nothing refuses the start; an unconfigured pool
+ * leaves the process environment the daemon booted with.
+ */
+async function nextSessionClaudeAuth(daemonEnv: NodeJS.ProcessEnv, runId: string): Promise<string> {
+  const resolution = await resolveRuntimeCredentialAttemptBinding({
+    runtimeProvider: "claude",
+    upstreamProvider: "anthropic",
+    runId,
+    env: daemonEnv,
+  });
+  if (resolution.attemptBinding) {
+    const env = resolution.attemptBinding.resolvedEnv;
+    return env.CLAUDE_CODE_OAUTH_TOKEN ?? env.ANTHROPIC_API_KEY ?? "binding-without-claude-auth";
+  }
+  if (resolution.managedPoolConfigured) return "unavailable";
+  return daemonEnv.CLAUDE_CODE_OAUTH_TOKEN ?? daemonEnv.ANTHROPIC_API_KEY ?? "none";
+}
+
+describe("connectClaude next to a subscription Ravi already uses", () => {
+  const INHERITED = "sk-ant-oat01-subscription-the-daemon-booted-with";
+  let saved: Record<string, string | undefined>;
+  let daemonEnv: NodeJS.ProcessEnv;
+
+  beforeEach(async () => {
+    saved = {
+      CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    };
+    delete process.env.ANTHROPIC_API_KEY;
+    await createIsolatedRaviState("ravi-connect-inherited-");
+    // The operator's Ravi runs on a subscription from ~/.ravi/.env, with an empty pool.
+    setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", INHERITED, process.env);
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = INHERITED;
+    daemonEnv = {
+      RAVI_STATE_DIR: process.env.RAVI_STATE_DIR,
+      HOME: process.env.HOME,
+      CLAUDE_CODE_OAUTH_TOKEN: INHERITED,
+    };
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    for (const key of Object.keys(process.env)) if (/^RAVI_CLAUDE_[0-9A-F]{12}$/.test(key)) delete process.env[key];
+    await cleanupIsolatedRaviState(process.env.RAVI_STATE_DIR);
+  });
+
+  it("B1: an API key into a pool with no subscription and none inherited says it serves every conversation", async () => {
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    unsetRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", process.env);
+    const result = await connectClaude({ secret: API_KEY }, { fetch: fakeFetch(200) });
+    expect(result.adoptedInherited).toBeNull();
+    expect(claudeCredentials()).toHaveLength(1);
+    expect(result.message).toContain("Não há assinatura no pool do Claude");
+    expect(result.message).not.toContain("fica atrás das assinaturas");
+  });
+
+  it("B1: the first API key is a fallback; the inherited subscription stays first until it is exhausted", async () => {
+    expect(await nextSessionClaudeAuth(daemonEnv, "b1-before")).toBe(INHERITED);
+
+    const result = await connectClaude({ secret: API_KEY }, { fetch: fakeFetch(200) });
+    expect(result.outcome).toBe("connected");
+    expect(result.adoptedInherited?.label).toBe("claude-assinatura-herdada");
+    expect(result.message).toContain("na frente da chave");
+    expect(await nextSessionClaudeAuth(daemonEnv, "b1-after-connect")).toBe(INHERITED);
+
+    const subscription = claudeCredentials().find((c) => c.authMethod === "claude-oauth");
+    expect(subscription).toBeDefined();
+    const signal = classifyRuntimeCredentialFailure({
+      runtimeProvider: "claude",
+      providerCode: "rate_limit",
+      message: "You've hit your weekly limit · resets 10am (America/Sao_Paulo)",
+    });
+    // The limit frees in one hour, so the pre-selection refresh keeps it out of the pool.
+    recordRuntimeCredentialFailure(subscription!.id, { ...signal, resetAt: Date.now() + 3_600_000 });
+    expect(await nextSessionClaudeAuth(daemonEnv, "b1-exhausted")).toBe(API_KEY);
+
+    // The inherited subscription is referenced, never copied: no new file line, nothing in the output.
+    expect(envFileText().split(INHERITED)).toHaveLength(2);
+    expect(JSON.stringify(result)).not.toContain(INHERITED);
+    expect(JSON.stringify(subscription)).not.toContain(INHERITED);
   });
 });

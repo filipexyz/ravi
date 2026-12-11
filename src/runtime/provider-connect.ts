@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { createRuntimeCredential, listRuntimeCredentials, serializeRuntimeCredential } from "./credential-store.js";
 import type { RuntimeCredentialRecord } from "./credential-types.js";
 import { classifyAnthropicSecretShape } from "./credential-secret-shape.js";
-import { RAVI_CLAUDE_SECRET_KEY_RE, setRaviEnvKey } from "./ravi-env-file.js";
+import { RAVI_CLAUDE_SECRET_KEY_RE, readRaviEnvMap, setRaviEnvKey } from "./ravi-env-file.js";
 
 export const ANTHROPIC_VERIFY_URL = "https://api.anthropic.com/v1/models?limit=1";
 const VERIFY_TIMEOUT_MS = 15_000;
@@ -46,6 +46,8 @@ export interface ConnectClaudeResult {
   slot: string;
   verification: ConnectVerification;
   credential: ReturnType<typeof serializeRuntimeCredential> | null;
+  /** The subscription Ravi already used, adopted into the pool by reference ahead of a first API key; null otherwise. */
+  adoptedInherited: ReturnType<typeof serializeRuntimeCredential> | null;
   /** Whether the pool can pick this credential now (enabled and not invalid). False when rejected. */
   usable: boolean;
   /** Plain Portuguese summary for the person at the terminal. Never contains the secret. */
@@ -58,6 +60,13 @@ export interface ConnectClaudeResult {
  * when no subscription can serve; `ravi runtime credentials` changes that.
  */
 export const CONNECT_PRIORITY: Record<ClaudeSecretKind, number> = { oauth: 0, "api-key": -10 };
+
+/**
+ * An inherited subscription (the `CLAUDE_CODE_OAUTH_TOKEN` Ravi used before the
+ * pool had a Claude credential) joins below a subscription connected now and
+ * above every API key.
+ */
+export const INHERITED_SUBSCRIPTION_PRIORITY = -5;
 
 export class ConnectClaudeError extends Error {
   readonly code: "SECRET_NOT_CLAUDE" | "SECRET_EMPTY";
@@ -142,6 +151,59 @@ function findConnectedCredential(slot: string): RuntimeCredentialRecord | null {
   return page.items.find((credential) => credential.bindings.some((binding) => binding.secretRef === ref)) ?? null;
 }
 
+/**
+ * Whether the operator's Ravi already authenticates Claude with a subscription
+ * outside the pool: the process value or the managed `.env` line of
+ * `CLAUDE_CODE_OAUTH_TOKEN`, with the subscription shape. Only the presence
+ * leaves this function, never the value.
+ */
+function hasInheritedSubscription(env: NodeJS.ProcessEnv): boolean {
+  const processValue = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  let value = processValue;
+  if (!value) {
+    try {
+      value = readRaviEnvMap(env).get("CLAUDE_CODE_OAUTH_TOKEN")?.trim();
+    } catch {
+      // no-cause: An unreadable env file means no inherited subscription can be proven; connect goes on without adopting one.
+      value = undefined;
+    }
+  }
+  return Boolean(value) && classifyAnthropicSecretShape(value!) === "oauth";
+}
+
+/**
+ * While the Claude pool is empty, a session authenticates with the process
+ * environment; the first pool credential replaces it. Before an API key becomes
+ * that first credential, the subscription Ravi already uses enters the pool by
+ * reference (`env:CLAUDE_CODE_OAUTH_TOKEN`, the value is not copied), ahead of
+ * the key, so the key stays a fallback.
+ */
+function adoptInheritedSubscription(plan: ClaudeSecretPlan, env: NodeJS.ProcessEnv): RuntimeCredentialRecord | null {
+  if (plan.kind !== "api-key") return null;
+  const pool = listRuntimeCredentials({ runtimeProvider: "claude", includeDisabled: true, limit: 1 });
+  if (pool.items.length > 0 || !hasInheritedSubscription(env)) return null;
+  return createRuntimeCredential({
+    label: "claude-assinatura-herdada",
+    runtimeProvider: "claude",
+    upstreamProvider: "anthropic",
+    authMethod: "claude-oauth",
+    sourceKind: "env",
+    priority: INHERITED_SUBSCRIPTION_PRIORITY,
+    notes: "subscription Ravi used before the pool; adopted by ravi connect claude",
+    bindings: [
+      {
+        sourceKind: "env",
+        targetKind: "env",
+        targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+        secretRef: "env:CLAUDE_CODE_OAUTH_TOKEN",
+        sourceHint: "CLAUDE_CODE_OAUTH_TOKEN",
+        sensitive: true,
+        remoteForward: false,
+      },
+    ],
+  });
+}
+
 export async function connectClaude(
   input: { secret: string; verify?: boolean },
   deps: ConnectClaudeDeps = {},
@@ -157,15 +219,18 @@ export async function connectClaude(
       slot: plan.slot,
       verification,
       credential: null,
+      adoptedInherited: null,
       usable: false,
       message: `A Anthropic recusou esse código (HTTP ${verification.httpStatus}). Nada foi gravado. Confira se copiou o código inteiro e se ele não foi revogado.`,
     };
   }
 
+  const env = deps.env ?? process.env;
   const existing = findConnectedCredential(plan.slot);
+  const adopted = existing ? null : adoptInheritedSubscription(plan, env);
   // Write (or rewrite) the slot even when the credential exists: a lost .env
   // line must not leave a pool entry that points at nothing.
-  setRaviEnvKey(plan.slot, input.secret.trim(), deps.env ?? process.env);
+  setRaviEnvKey(plan.slot, input.secret.trim(), env);
   const credential =
     existing ??
     createRuntimeCredential({
@@ -189,6 +254,17 @@ export async function connectClaude(
       ],
     });
 
+  const subscriptionInPool = listRuntimeCredentials({ runtimeProvider: "claude", limit: 500 }).items.some(
+    (item) => item.enabled && item.authMethod === "claude-oauth",
+  );
+  const apiKeyText =
+    plan.kind !== "api-key"
+      ? ""
+      : adopted
+        ? ` A assinatura que o Ravi já usava (CLAUDE_CODE_OAUTH_TOKEN) entrou no pool como ${adopted.label} (${adopted.id}), na frente da chave: por ser cobrada por uso, a chave só é usada quando nenhuma assinatura do pool puder atender.`
+        : subscriptionInPool
+          ? " Por ser cobrada por uso, a chave de API fica atrás das assinaturas do pool: o Ravi só a usa quando nenhuma delas puder atender."
+          : " Não há assinatura no pool do Claude: esta chave passa a atender todas as conversas do Claude, cobrando por uso. Para ter uma assinatura na frente, conecte um código sk-ant-oat.";
   const kindText = plan.kind === "oauth" ? "assinatura do Claude" : "chave da API da Anthropic";
   const verifiedText =
     verification.status === "accepted"
@@ -208,7 +284,7 @@ export async function connectClaude(
       ? `Atenção: essa credencial está marcada como ${credential.status} e o Ravi não a usa. Veja o motivo em: ravi runtime credentials status ${credential.id}`
       : credential.status === "exhausted" || credential.status === "cooldown"
         ? `Ela está no pool do Claude, mas agora em ${credential.status === "exhausted" ? "limite de uso esgotado" : "pausa"}; volta a ser usada quando o limite liberar.`
-        : `Ela já está no pool do Claude e vale a partir da próxima conversa, sem reiniciar o Ravi; uma conversa já aberta passa a poder usá-la quando for reaberta.${plan.kind === "api-key" ? " Por ser cobrada por uso, a chave de API fica atrás das assinaturas: o Ravi só a usa quando nenhuma assinatura puder atender." : ""}`;
+        : `Ela já está no pool do Claude e vale a partir da próxima conversa, sem reiniciar o Ravi; uma conversa já aberta passa a poder usá-la quando for reaberta.${apiKeyText}`;
   const undo = `Guardado em ${plan.slot}. Para desfazer: ravi runtime credentials disable ${credential.id} e ravi runtime env unset ${plan.slot}; o Ravi só esquece o código depois de ravi daemon restart.`;
   return {
     outcome: existing ? "already_connected" : "connected",
@@ -216,6 +292,7 @@ export async function connectClaude(
     slot: plan.slot,
     verification,
     credential: serializeRuntimeCredential(credential, { includeBindings: true }),
+    adoptedInherited: adopted ? serializeRuntimeCredential(adopted, { includeBindings: true }) : null,
     usable,
     message: `${head} ${verifiedText} ${state}\n${undo}`,
   };
