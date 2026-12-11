@@ -278,15 +278,18 @@ answered at once and privately.
   definition was enabled in between and is not announced twice. A NEW message (another id) reads
   the registry as it is.
   NOT part of this contract: if an operator changes the route or the admission policy between two
-  deliveries of the same event, the second delivery is decided by the route and the admission in
-  force, exactly as a new message would be (access review and pending notifications included). A
-  conversation that is no longer admitted is not processed, not even to conclude a duplicate.
+  deliveries of the same event, the second delivery is decided by the admission in force (a
+  sender it now holds for review opens the review and its pending notifications, as a new
+  message would), and, once admitted, by the receipts that already exist: a command accepted under
+  one route is concluded by its receipt even if the route now chosen is another, while a refusal
+  said under one route may run under another. A conversation that is no longer admitted is not
+  processed, not even to conclude a duplicate.
 - The turn carries the command's metadata (`commands`) and the trace event
   `command.invoked`, as the message would. It has no `sourceMessageId`: no Slack
   message exists to react to or anchor a status on.
 - A message typed with `#<name>` is expanded by the same shared step
   (`src/commands/inbound.ts`) after the route and the sender are resolved and before
-  the channel adds its header, from the text the person wrote. A message of a bot or
+  the channel adds its header, from the text the person wrote; when the message starts with a delivery prefix Slack recognises (`>>`), the command is read at the start of the body that follows the prefix (quoted text stays excluded). A message of a bot or
   of an agent is never an invocation. A command that fails to render (disabled,
   ambiguous) is said in the chat, as on WhatsApp. In Slack a `#word` that cannot be
   a command name (`#urgente!`, `#é-isso`) is ordinary text, as it was before: only
