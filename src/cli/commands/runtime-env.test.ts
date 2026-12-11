@@ -7,6 +7,7 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ra
 import { buildRegistry } from "../registry-snapshot.js";
 import { buildRouteTable } from "../../sdk/gateway/route-table.js";
 import { ContractError } from "../agent-contract.js";
+import { ENV_FILE_BUSY_MESSAGE } from "../../runtime/ravi-env-file.js";
 
 afterAll(() => mock.restore());
 
@@ -126,10 +127,9 @@ describe("RuntimeEnvCommands", () => {
     expect(envelope).not.toMatch(/\brm\b/);
   });
 
-  it("keeps every caveat in the envelope when the state directory name gets redacted", async () => {
-    // A state directory whose name the contract redacts from that point to the end of the line.
-    const stateDir = join(process.env.RAVI_STATE_DIR!, "token=sample");
-    mkdirSync(stateDir, { mode: 0o700 });
+  /** `error.message` of the envelope for a held lock under `stateDir` (created), restoring `RAVI_STATE_DIR` after. */
+  async function busyMessageUnder(stateDir: string): Promise<string> {
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const previous = process.env.RAVI_STATE_DIR;
     process.env.RAVI_STATE_DIR = stateDir;
     try {
@@ -145,22 +145,58 @@ describe("RuntimeEnvCommands", () => {
       expect(failure).toBeInstanceOf(ContractError);
       const contract = failure as ContractError;
       expect(contract.code).toBe("ENV_FILE_BUSY");
-      const envelope = JSON.stringify(contract.envelope());
-      for (const caveat of [
-        "O arquivo .env.lock no diretório de estado do Ravi está ocupado.",
-        "espere ele terminar e tente de novo",
-        "confirme antes, com os escritores parados",
-        "inspecione antes de qualquer remoção",
-        "manutenção manual do operador",
-        ".env.<id>.tmp (modo 0600, pode conter segredo)",
-        "O Ravi não apaga nada.",
-      ]) {
-        expect(envelope).toContain(caveat);
-      }
+      expect(contract.exitCode).toBe(1);
+      return contract.envelope().error.message;
     } finally {
       process.env.RAVI_STATE_DIR = previous;
     }
+  }
+
+  /** A directory under `root` whose path is `length` characters long, built from components of at most 200. */
+  function pathOfLength(root: string, length: number): string {
+    let path = root;
+    while (path.length < length) path = join(path, "d".repeat(Math.min(200, length - path.length - 1)));
+    return path;
+  }
+
+  it("gives the same fixed guidance in the envelope's message whatever the state directory is called", async () => {
+    const root = process.env.RAVI_STATE_DIR!;
+    // Names the contract redacts, with spaces and punctuation, and a 200-character path.
+    const dirs = [
+      join(root, "short"),
+      join(root, "token=sample"),
+      join(root, "credentials", "unit"),
+      join(root, "credentials", "sample fixture-tail"),
+      join(root, "O'Brien qa $unit"),
+      pathOfLength(join(root, "long"), 200),
+    ];
+    for (const dir of dirs) {
+      const message = await busyMessageUnder(dir);
+      // `error.message` itself, not the whole JSON: a `cause` must not stand in for the main message.
+      expect(message).toBe(ENV_FILE_BUSY_MESSAGE);
+    }
+    for (const caveat of [
+      "O arquivo .env.lock na pasta de estado do Ravi",
+      "espere ele terminar e tente de novo",
+      "confirme antes, com os escritores parados",
+      "inspecione antes de qualquer remoção",
+      "manutenção manual do operador",
+      ".env.<id>.tmp (modo 0600, pode conter segredo)",
+      "O Ravi não apaga nada.",
+    ]) {
+      expect(ENV_FILE_BUSY_MESSAGE).toContain(caveat);
+    }
+    expect(ENV_FILE_BUSY_MESSAGE).not.toMatch(/\brm\b/);
   });
+
+  // macOS caps an absolute path at 1024 bytes; CI runs on Linux, where this path is legal.
+  it.skipIf(process.platform !== "linux")(
+    "gives the same guidance under a 1500-character state directory",
+    async () => {
+      const message = await busyMessageUnder(pathOfLength(join(process.env.RAVI_STATE_DIR!, "long"), 1500));
+      expect(message).toBe(ENV_FILE_BUSY_MESSAGE);
+    },
+  );
 
   it("unsets keys and registers gateway routes", async () => {
     const commands = new RuntimeEnvCommands(noManagedProcesses);

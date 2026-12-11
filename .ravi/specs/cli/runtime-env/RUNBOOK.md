@@ -26,9 +26,10 @@ exists in that folder. There are three possibilities:
   the reserved name also causes the collision.
 
 By spec Ravi removes nothing and prints no command: a live writer and a dead
-one look the same from outside. The message names the target as "o arquivo
-`.env.lock` no diretório de estado do Ravi" and gives the path only as its last
-sentence. The CLI contract may redact that sentence.
+one look the same from outside. The message is a fixed text that names the
+target as "o arquivo .env.lock na pasta de estado do Ravi (~/.ravi/ por padrão,
+ou a indicada por RAVI_STATE_DIR)" and carries no path: find the effective
+folder from `RAVI_STATE_DIR` in the environment the command ran with.
 
 Recovery is manual maintenance, in a maintenance window:
 

@@ -28,14 +28,18 @@
   temporary/lock and directory replacement probes must leave outside files and
   modes unchanged. No real secrets or operator state may be used.
 - `bun test src/runtime/ravi-env-file.test.ts` MUST prove the busy-lock message:
-  Portuguese text naming the target generically with the path only last, the
+  the fixed Portuguese text (`ENV_FILE_BUSY_MESSAGE`, no path), naming the
+  target generically, the
   "confirme antes, com os escritores parados" caveat, the unknown-origin entry,
   manual maintenance and the 0600 temporary warning; no `rm`,
   no temporary named, no secret, nothing removed, `ENV_FILE_BUSY` even for a
   symlinked lock. `src/cli/commands/runtime-env.test.ts` and
   `src/credentials/intake.test.ts` MUST prove the CLI envelope (code, exit,
   suggested action) and the intake mapping (`INTAKE_TARGET_BUSY`) unchanged, and
-  every caveat survives in the envelope under a state directory named
-  `token=sample` (contract redaction).
+  that the envelope's `error.message` itself (not the whole JSON, where
+  `cause` could stand in) is exactly that fixed text under state directories
+  named `token=sample`, `credentials/unit`, with spaces and punctuation, 200
+  characters long and, on Linux, 1500 characters long. Putting the path or the
+  folder name back into the message MUST fail it.
 - On macOS run fixtures under a canonical temporary root (`TMPDIR=/private/tmp`),
   since the writer deliberately rejects `/var` and `/tmp` symlink aliases.

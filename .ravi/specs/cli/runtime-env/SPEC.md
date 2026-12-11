@@ -130,9 +130,11 @@ invalid UTF-8 and malformed assignments) MUST fail without modifying the file.
   it, or it may be an entry of unknown origin (even a directory or link) to
   inspect before any removal; that removing it is manual operator maintenance;
   and that a `.env.<id>.tmp` (0600, may hold a secret) may sit in the same
-  folder for manual inspection. The path MAY appear only as the last sentence,
-  so contract redaction cannot hide the guidance. It MUST NOT print a command,
-  enumerate files or contain file contents. A process crash after rename may require reconciliation;
+  folder for manual inspection. The message is a fixed text: it MUST NOT carry
+  the path or any other value from the environment, so no state directory name
+  (a long one, or one the contract redaction catches) can change or hide the
+  guidance. It MUST NOT print a command, enumerate files or contain file
+  contents. A process crash after rename may require reconciliation;
   the intake keeps pending requests blocked rather than authorizing blind retry.
 
 ### Legacy writer register

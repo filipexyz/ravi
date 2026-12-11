@@ -11,6 +11,7 @@ import {
   getRaviEnvKey,
   setRaviEnvKey,
   unsetRaviEnvKey,
+  ENV_FILE_BUSY_MESSAGE,
 } from "./ravi-env-file.js";
 import { markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
 
@@ -200,10 +201,10 @@ describe("ravi-env-file", () => {
       const error = busy();
 
       expect(error.code).toBe("ENV_FILE_BUSY");
-      expect(error.message.startsWith("O arquivo .env.lock no diretório de estado do Ravi está ocupado.")).toBe(true);
-      // The path comes only last, so a redacted path cannot swallow the guidance before it.
-      expect(error.message.endsWith(`Caminho do lock: ${lockPath()}`)).toBe(true);
-      expect(error.message.indexOf(lockPath())).toBe(error.message.length - lockPath().length);
+      // A fixed text: no path, no value from the environment.
+      expect(error.message).toBe(ENV_FILE_BUSY_MESSAGE);
+      expect(error.message).not.toContain(dirname(getRaviEnvFilePath()));
+      expect(error.message.startsWith("O arquivo .env.lock na pasta de estado do Ravi")).toBe(true);
       expect(error.message).toContain("espere ele terminar e tente de novo");
       expect(error.message).toContain("Se nenhum `ravi` estiver rodando (confirme antes, com os escritores parados)");
       expect(error.message).toContain("manutenção manual do operador");
@@ -228,7 +229,7 @@ describe("ravi-env-file", () => {
       const error = busy();
 
       expect(error.code).toBe("ENV_FILE_BUSY");
-      expect(error.message).toContain(lockPath());
+      expect(error.message).toBe(ENV_FILE_BUSY_MESSAGE);
       expect(lstatSync(lockPath()).isSymbolicLink()).toBe(true);
       expect(readFileSync(other, "utf8")).toBe("keep");
     });
