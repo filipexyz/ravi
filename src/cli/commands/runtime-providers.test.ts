@@ -87,7 +87,7 @@ describe("RuntimeProvidersCommands", () => {
     let thrown: unknown;
     await captureConsoleAsync(async () => {
       try {
-        await commands.configure(token, false, undefined, "evil\n  status=healthy", false, true);
+        await commands.configure(token, false, undefined, "claude-oauth\t", false, true);
       } catch (error) {
         thrown = error;
       }
@@ -98,6 +98,19 @@ describe("RuntimeProvidersCommands", () => {
     expect(contractError.envelope().error.code).toBe("USAGE_ERROR");
     expect(JSON.stringify(contractError.envelope())).not.toContain(token);
     const envPath = getRaviEnvFilePath();
+    expect(existsSync(envPath) ? readFileSync(envPath, "utf8") : "").not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+
+    // A value made only of controls must not fall back to the default label either.
+    let controlOnly: unknown;
+    await captureConsoleAsync(async () => {
+      try {
+        await commands.configure(token, false, undefined, "\n\t", false, true);
+      } catch (error) {
+        controlOnly = error;
+      }
+    });
+    expect((controlOnly as InstanceType<typeof ContractError>).code).toBe("USAGE_ERROR");
     expect(existsSync(envPath) ? readFileSync(envPath, "utf8") : "").not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
   });
@@ -143,6 +156,15 @@ describe("RuntimeProvidersCommands", () => {
     expect(startPayload.login.verificationUrl).toBe("https://auth.openai.com/codex/device");
     expect(startPayload.login.userCode).toBe("ABCD-EFGH");
     expect(startPayload.login.home).toBe(join(process.env.RAVI_STATE_DIR!, "codex-test-profile"));
+
+    // A bad --label is refused before the login is read: USAGE_ERROR, not LOGIN_NOT_READY.
+    try {
+      commands.complete(startPayload.login.id, "main", "codex-home\n", false, true);
+      throw new Error("expected a bad label to fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ContractError);
+      expect((err as ContractError).code).toBe("USAGE_ERROR");
+    }
 
     try {
       commands.complete(startPayload.login.id, "main", "codex-home", false, true);

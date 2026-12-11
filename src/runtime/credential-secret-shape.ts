@@ -1,3 +1,4 @@
+import { displayRuntimeCredentialLabel } from "./credential-label.js";
 /**
  * Claude auth secrets are easy to cross-wire: an Anthropic API key (`sk-ant-api…`
  * or other `sk-ant-` key) in `CLAUDE_CODE_OAUTH_TOKEN` still authenticates, then
@@ -74,7 +75,7 @@ export function describeResolvedSecretShapeMismatch(input: {
   const authMethod = input.authMethod?.trim() || `target ${input.targetName}`;
   const detectedLabel = detected === "api-key" ? "an Anthropic API key" : "an OAuth token";
   const expectedLabel = expected === "oauth" ? "an OAuth token (sk-ant-oat)" : "an API key (sk-ant-api)";
-  const message = `Credential "${input.label.trim()}" (${authMethod}) is invalid: ${input.targetName} holds ${detectedLabel}, expected ${expectedLabel}.`;
+  const message = `Credential "${displayRuntimeCredentialLabel(input.label.trim())}" (${authMethod}) is invalid: ${input.targetName} holds ${detectedLabel}, expected ${expectedLabel}.`;
   return {
     label: input.label.trim(),
     authMethod,
@@ -144,7 +145,7 @@ export function explainRuntimeCredentialProviderFailure(
   if (!auth) return error;
 
   const method = credential?.authMethod?.trim() || "unspecified";
-  const identity = `Credential "${label}" (${method})`;
+  const identity = `Credential "${displayRuntimeCredentialLabel(label)}" (${method})`;
   if (method.includes("oauth") && billing) {
     return `${identity}: provider billing error (${compactProviderError(error)}). OAuth is selected; this usually means an API key is in use. Check this credential's secret shape and inherited process auth env.`;
   }

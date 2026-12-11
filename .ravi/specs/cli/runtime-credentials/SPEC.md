@@ -99,12 +99,23 @@ line/paragraph separator or bidi override/isolate characters, and MUST be unique
 credentials of the same runtime provider. That uniqueness and the length are preconditions of
 `rename` only: `add`, `import` and provider setup do not enforce them. The character rule
 applies everywhere a credential is created: `add`, `import` and provider setup refuse a
-label with a control, C1, line/paragraph separator, bidi or zero-width character with
-`USAGE_ERROR` (exit 2) and write nothing; provider setup refuses it before the Claude token
-reaches the env file and before a device login is read. Human output (`status`, `list`,
-`add`, `import`, `rename`, `select`, `usage`) prints every such character of a stored label
-as `\uXXXX`, so a label always fills one line and can never print a forged second line;
-a credential stored before this rule keeps its label and is shown escaped, never refused
+label with a C0/C1 control, soft hyphen, line/paragraph separator, bidi mark, override or
+isolate, zero-width or invisible operator, BOM, Unicode tag character or lone surrogate with
+`USAGE_ERROR` (exit 2) and write nothing. The rule reads the value as given, before any
+trim or default: a control at the start or end is refused, not trimmed away, and a value made
+only of controls never falls back to the default label; ordinary spaces are still trimmed.
+`rename` applies the same raw check (repeating the stored label exactly stays a no-op).
+Provider setup refuses it before the Claude token reaches the env file and before a device
+login is read. One function
+(`src/runtime/credential-label.ts`) formats a label, or a line that embeds one, for human
+output: each such character is printed as `\uXXXX` (`\u{XXXXX}` above U+FFFF), and a label
+has its runs of spaces collapsed to one. It is used by every human line of
+`runtime credentials` (`status`, `list`, `add`, `import`, `rename`, `select`, `usage`,
+including the `warning=` and `error=` lines and the refusal reasons of `select`), by
+`doctor`'s `runtime.credential_pools` details, by the Slack owner Home, by the turn's no-credential failure and by the secret-shape and provider-failure
+messages. The promise is per logical line: a label never adds a line break to that output
+and never pads itself with spaces; how a terminal wraps a long line is outside it. A
+credential stored before this rule keeps its label and is shown escaped, never refused
 (rename it to clean it). JSON output keeps the stored value. Labels are public text: do
 not put secrets in them.
 

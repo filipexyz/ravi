@@ -1,3 +1,9 @@
+import {
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+  hasUnsafeRuntimeCredentialLabelCharacter,
+  RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE,
+} from "./credential-label.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { getDb } from "../router/router-db.js";
@@ -480,6 +486,8 @@ export interface RuntimeCredentialRename {
  * and bidi characters (it lands in logs and terminals) and short enough to read.
  */
 export function normalizeRuntimeCredentialLabel(raw: string): string {
+  // The raw value first: a control at an edge must not be trimmed away before the rule sees it.
+  assertRuntimeCredentialLabelPrintable(raw);
   const label = raw.trim();
   if (!label) throw new RuntimeCredentialLabelError("invalid", "Credential label is required");
   if (label.length > RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH) {
@@ -492,37 +500,14 @@ export function normalizeRuntimeCredentialLabel(raw: string): string {
   return label;
 }
 
-/**
- * Characters a label must never carry: C0/C1 controls (newline, carriage return, NEL...),
- * line and paragraph separators, bidi overrides/isolates and zero-width marks. A label is
- * printed on its own line by `runtime credentials status|list`; a newline in it would print
- * a forged second line that reads as another credential's status.
- */
-const RUNTIME_CREDENTIAL_LABEL_UNSAFE =
-  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\u061c\ufeff]/;
-const RUNTIME_CREDENTIAL_LABEL_UNSAFE_GLOBAL = new RegExp(RUNTIME_CREDENTIAL_LABEL_UNSAFE.source, "g");
-
-export const RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE =
-  "O rótulo da credencial não pode ter quebra de linha nem caractere de controle ou de direção (bidi)";
-
-/** Refuse a label with a control, separator or bidi character (create, import, provider setup and rename). */
+/** Refuse a label with a control, separator, bidi, invisible character or lone surrogate (create, import, provider setup and rename). */
 export function assertRuntimeCredentialLabelPrintable(label: string): void {
-  if (RUNTIME_CREDENTIAL_LABEL_UNSAFE.test(label)) {
+  if (hasUnsafeRuntimeCredentialLabelCharacter(label)) {
     throw new RuntimeCredentialLabelError("invalid", RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE);
   }
 }
 
-/**
- * A label made safe for one line of human output: every unsafe character is written as `\uXXXX`.
- * Labels stored before creation refused them are shown escaped, never refused, so `status` and
- * `list` keep working on an existing pool.
- */
-export function displayRuntimeCredentialLabel(label: string): string {
-  return label.replace(
-    RUNTIME_CREDENTIAL_LABEL_UNSAFE_GLOBAL,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
+export { displayRuntimeCredentialLabel, displayRuntimeCredentialText };
 
 export function resolveRuntimeCredentialRename(
   db: ReturnType<typeof getDb>,
@@ -536,7 +521,12 @@ export function resolveRuntimeCredentialRename(
   const base = { credentialId: existing.id, runtimeProvider: existing.runtime_provider, previousLabel: existing.label };
   // The requested label is the stored one: a no-op, whatever the label rules or other rows say. Credentials
   // created by add/import may carry a duplicate or an over-long label; repeating it must never be refused.
-  if (rawLabel.trim() === existing.label) return { ...base, label: existing.label, changed: false };
+  if (
+    rawLabel === existing.label ||
+    (rawLabel.trim() === existing.label && !hasUnsafeRuntimeCredentialLabelCharacter(rawLabel))
+  ) {
+    return { ...base, label: existing.label, changed: false };
+  }
   const label = normalizeRuntimeCredentialLabel(rawLabel);
   const clash = db
     .prepare("SELECT 1 AS found FROM runtime_credentials WHERE runtime_provider = ? AND label = ? AND id <> ? LIMIT 1")
@@ -1037,8 +1027,9 @@ export function serializeRuntimeCredential(
 }
 
 function validateRuntimeCredentialInput(input: RuntimeCredentialInput): void {
+  // The raw value, first: a control at an edge must not be trimmed away before the rule sees it.
+  assertRuntimeCredentialLabelPrintable(input.label);
   if (!input.label.trim()) throw new Error("Credential label is required");
-  assertRuntimeCredentialLabelPrintable(input.label.trim());
   if (!input.runtimeProvider.trim()) throw new Error("Runtime provider is required");
   if (input.authMethod === "model-broker") {
     throw new Error("Model-broker routes must be leased by a registered broker, not stored as local credentials");

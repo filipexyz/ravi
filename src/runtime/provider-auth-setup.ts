@@ -51,9 +51,10 @@ export function configureClaudeOAuth(input: {
 }): ClaudeConfigureResult {
   const token = input.token.trim();
   if (!token) throw new Error("Claude OAuth token must not be empty.");
+  // Refuse a bad label (checked raw, before trim or the default) before the token is written to the
+  // env file: a refusal leaves nothing behind.
+  if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
   const label = input.label?.trim() || "claude-oauth";
-  // Refuse a bad label before the token is written to the env file: a refusal leaves nothing behind.
-  assertRuntimeCredentialLabelPrintable(label);
   const env = setRaviEnvKey("CLAUDE_CODE_OAUTH_TOKEN", token, input.env ?? process.env);
   const agentIds = normalizeAgentIds(input.agents);
   const credential = upsertRuntimeCredential({
@@ -94,7 +95,7 @@ export function completeProviderLogin(
   deps: DeviceLoginDeps = {},
 ): ProviderLoginCompleteResult {
   // Refuse a bad label before the login is read or completed: a refusal leaves the login usable.
-  if (input.label?.trim()) assertRuntimeCredentialLabelPrintable(input.label.trim());
+  if (input.label !== undefined) assertRuntimeCredentialLabelPrintable(input.label);
   const login = requireAuthorizedLogin(loginId, deps);
   if (login.provider !== provider) {
     throw new Error(`Login ${loginId} belongs to ${login.provider}, not ${provider}.`);

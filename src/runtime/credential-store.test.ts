@@ -338,7 +338,13 @@ describe("runtime credential store and pool", () => {
         expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(
           RuntimeCredentialLabelError,
         );
-        expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(/quebra de linha/);
+        expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(/control characters/);
+      }
+      // Lone surrogates: SQLite would store an empty or invisible label.
+      for (const bad of ["x\uD800", "claude\uDB40A", "\uDC00", "a\u00adb", "a\u2060b", "claude\u{E0041}"]) {
+        expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(
+          RuntimeCredentialLabelError,
+        );
       }
       expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
       expect(createRuntimeCredential(credentialInput("rcred_ok", "OpenAI café · ok", 1)).label).toBe(
@@ -354,16 +360,37 @@ describe("runtime credential store and pool", () => {
       expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
     });
 
-    it("displays every unsafe character as an escape, keeping the rest of the label", () => {
+    it("displays every unsafe character as the escape of that exact code point", () => {
       for (const bad of UNSAFE) {
-        const shown = displayRuntimeCredentialLabel(bad);
-        expect(shown).toMatch(/^a\\u[0-9a-f]{4}b$/);
-        expect(shown).not.toMatch(
-          /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/,
-        );
+        const code = bad.codePointAt(1) ?? 0;
+        expect(displayRuntimeCredentialLabel(bad)).toBe(`a\\u${code.toString(16).padStart(4, "0")}b`);
+      }
+      for (let code = 0; code <= 0x9f; code++) {
+        if (code > 0x1f && code < 0x7f) continue;
+        const char = String.fromCharCode(code);
+        expect(displayRuntimeCredentialLabel(`a${char}b`)).toBe(`a\\u${code.toString(16).padStart(4, "0")}b`);
       }
       expect(displayRuntimeCredentialLabel("x\ny\nz")).toBe("x\\u000ay\\u000az");
       expect(displayRuntimeCredentialLabel("OpenAI café · ok")).toBe("OpenAI café · ok");
+    });
+
+    it("checks the raw value, so a control at an edge is refused instead of trimmed away", () => {
+      const EDGES = ["\nedge", "edge\n", "\tedge", "edge\t", "\ufeffedge", "edge\u2028", "\t", "\n\n"];
+      for (const bad of EDGES) {
+        expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(
+          RuntimeCredentialLabelError,
+        );
+      }
+      expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
+      for (const bad of EDGES) {
+        expect(() => renameRuntimeCredential("rcred_a", bad)).toThrow(RuntimeCredentialLabelError);
+      }
+      expect(() => renameRuntimeCredential("rcred_a", "OpenAI a\t")).toThrow(RuntimeCredentialLabelError);
+      expect(getRuntimeCredential("rcred_a")?.label).toBe("OpenAI a");
+      // Ordinary spaces are still trimmed, and repeating the stored label is still a no-op.
+      expect(renameRuntimeCredential("rcred_a", "  OpenAI a  ").rename.changed).toBe(false);
+      expect(createRuntimeCredential(credentialInput("rcred_b", "  spaced  ", 1)).label).toBe("spaced");
     });
   });
 
@@ -441,9 +468,9 @@ describe("runtime credential store and pool", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
       expect(() => renameRuntimeCredential("rcred_a", "   ")).toThrow(/label is required/);
       expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(/too long/);
-      expect(() => renameRuntimeCredential("rcred_a", "bad\nlabel")).toThrow(/quebra de linha/);
+      expect(() => renameRuntimeCredential("rcred_a", "bad\nlabel")).toThrow(/control characters/);
       for (const bad of ["bad\u202Elabel", "a\u2066b", "a\u2069b", "a\u2028b", "a\u2029b", "a\u0085b", "a\u007fb"]) {
-        expect(() => renameRuntimeCredential("rcred_a", bad)).toThrow(/quebra de linha/);
+        expect(() => renameRuntimeCredential("rcred_a", bad)).toThrow(/control characters/);
       }
       expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(RuntimeCredentialLabelError);
       expect(() => renameRuntimeCredential("rcred_missing", "ok")).toThrow(/Runtime credential not found/);
@@ -772,7 +799,7 @@ describe("runtime credential store and pool", () => {
 
     it("rejects zero-width and bidi marks in a label", () => {
       createRuntimeCredential(credentialInput("rcred_zw", "plain", 1));
-      for (const mark of ["​", "‎", "‏", "؜", "﻿"]) {
+      for (const mark of ["\u200b", "\u200e", "\u200f", "؜", "\ufeff"]) {
         expect(() => renameRuntimeCredential("rcred_zw", `a${mark}b`)).toThrow(/control|invalid|character/i);
       }
     });
