@@ -166,11 +166,13 @@ Happy path:
   Publishes a route on the project's default host (<orgSlug>-<projectSlug>.ravi.page).
   --title is the page title. It does not create a *.ravi.page host.
   Pass --route for every page: --route /<path> for a new page, --route / for
-  the project home. Without --route, ship reads the published routes before
-  the upload: if they list / on the project host it exits 2
-  (PAGES_HOME_EXISTS); if the read fails or the listing is unreadable it
-  exits 1; either way nothing is uploaded. A home published after that read
-  is not detected. Replacing the home on purpose takes --route /.
+  the project home. Without --route on an existing default host, ship reads
+  the published routes before the upload and uploads nothing when they list
+  / on that host (exit 2, PAGES_HOME_EXISTS), when the listing has the wrong
+  shape (exit 1, PAGES_PUBLISHED_LISTING_INVALID) or when the read fails
+  (the Console error). A legacy positional host, or a host record without
+  an id or slug, needs --route (exit 2, PAGES_ROUTE_REQUIRED). A home
+  published after the read is not detected.
   List routes with pages published before choosing a path.
   A positional slug is a legacy extra host. Prefixes ravi and ravi-* are reserved.
   --title is required. Pass exactly one of --body, --html, or --dir.
@@ -647,7 +649,7 @@ export class PagesCommands {
     @Option({
       flags: "--route <path>",
       description:
-        "Route to publish at. Omitted: / only if the routes read before upload list no home there; --route / replaces the home",
+        "Route to publish at. Omitted: / unless the published routes list a home there; --route / replaces the home",
     })
     route?: string,
     @Option({ flags: "--entrypoint <path>", description: "Package entrypoint path (default: index.html)" })
@@ -705,6 +707,9 @@ export class PagesCommands {
       // accepted so callers that still pass it keep working.
       void execute;
       await validateShipSourceInput({ body, dir, html });
+      // The home guard only knows the project default host's identity. A
+      // legacy positional host is not guarded: it needs an explicit route.
+      if (legacySlug && !explicitRoute) failShipRouteRequired("legacy_host", asJson);
       if (legacySlug) warnLegacyPageHost(legacySlug);
       const resolved = await resolvePagesProject(parsed.project, undefined, consoleUrl, this.deps);
       const host = await resolveShipHost(
@@ -724,7 +729,7 @@ export class PagesCommands {
       // --route /. A host created by this call has no routes to replace.
       if (!explicitRoute && !host.created) {
         await refuseImplicitHomeReplacement(
-          { console: consoleUrl, project: resolved.projectRef, site, slug },
+          { console: consoleUrl, project: resolved.projectRef, site },
           asJson,
           this.deps,
         );
@@ -2708,6 +2713,33 @@ async function resolveShipHost(
   return { created: true, site: created.site, slug: convention };
 }
 
+/** A host id or slug usable for an exact match: a string with content and no surrounding whitespace. */
+function canonicalHostField(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 && value.trim() === value ? value : null;
+}
+
+const SHIP_ROUTE_REQUIRED_HEADLINES = {
+  legacy_host: "pages ship to a positional legacy host needs --route. Nothing was uploaded.",
+  host_identity:
+    "pages ship without --route cannot check the home: the project host record lacks an id or slug. Nothing was uploaded.",
+} as const;
+
+/** Exit 2 before any upload when the home guard cannot run for this target. */
+function failShipRouteRequired(reason: keyof typeof SHIP_ROUTE_REQUIRED_HEADLINES, asJson: boolean | undefined): never {
+  const headline = SHIP_ROUTE_REQUIRED_HEADLINES[reason];
+  contractFail("pages ship", "PAGES_ROUTE_REQUIRED", headline, {
+    asJson,
+    exitCode: CONTRACT_EXIT_USAGE,
+    details: {
+      retryable: false,
+      refusalReason: reason,
+      suggestedAction: "Pass --route explicitly: --route /<path> for a new page, or --route / to replace the home.",
+      issues: [{ path: [], code: "PAGES_ROUTE_REQUIRED", message: headline }],
+    },
+    diagnostic: errorDiagnostic(headline, { operation: "pages ship" }),
+  });
+}
+
 const SHIP_HOME_EXISTS_HEADLINE =
   "The project home (/) is already published. Without --route, pages ship would replace it. Nothing was uploaded.";
 const SHIP_LISTING_INVALID_HEADLINE =
@@ -2722,10 +2754,15 @@ const SHIP_LISTING_INVALID_HEADLINE =
  * text a publisher chose (such as a title).
  */
 async function refuseImplicitHomeReplacement(
-  input: { console?: string; project: string; site: PageSitePayload; slug: string },
+  input: { console?: string; project: string; site: PageSitePayload },
   asJson: boolean | undefined,
   deps: PagesCommandDeps,
 ): Promise<void> {
+  // Match only on the host record's own id and slug, exactly. A host whose
+  // record lacks either is not guarded and needs an explicit route.
+  const siteId = canonicalHostField(input.site.id);
+  const siteSlug = canonicalHostField(input.site.slug);
+  if (!siteId || !siteSlug) failShipRouteRequired("host_identity", asJson);
   const listing = await readPublishedRouteListing({ console: input.console, project: input.project }, deps);
   if (!listing.ok) {
     contractFail("pages ship", "PAGES_PUBLISHED_LISTING_INVALID", SHIP_LISTING_INVALID_HEADLINE, {
@@ -2743,16 +2780,13 @@ async function refuseImplicitHomeReplacement(
       diagnostic: errorDiagnostic(SHIP_LISTING_INVALID_HEADLINE, { operation: "pages ship" }),
     });
   }
-  const siteId = stringValue(input.site.id);
   const home = listing.rows.find(
-    (row) =>
-      ((siteId !== null && row.siteId === siteId) || row.siteSlug === input.slug) &&
-      normalizePageRoutePath(row.path) === "/",
+    (row) => (row.siteId === siteId || row.siteSlug === siteSlug) && normalizePageRoutePath(row.path) === "/",
   );
   if (!home) return;
   const lines = [
     SHIP_HOME_EXISTS_HEADLINE,
-    `Current home: route / on ${input.slug}${home.releaseNumber !== null ? `, release ${home.releaseNumber}` : ""}.`,
+    `Current home: route / on ${siteSlug}${home.releaseNumber !== null ? `, release ${home.releaseNumber}` : ""}.`,
     "To publish a new page, pass its own route: --route /<path>.",
     "To replace the home on purpose, pass --route / explicitly.",
     `List the routes first: ravi pages published --project ${input.project} --json`,

@@ -9,16 +9,24 @@
   alone MUST NOT become a new host slug. A positional slug remains a legacy
   extra host: it MAY create or reuse that slug and MUST warn. Slugs `ravi`
   and `ravi-*` MUST NOT be created.
-- `pages ship` without `--route` MUST exit 2 with `PAGES_HOME_EXISTS` and
-  call neither the page kit nor the upload when the published routes list `/`
-  on the target host, matched by site id alone or slug alone, and its output
-  MUST NOT carry the listed title; a listing without a pages/items list, or
-  with a row lacking path or host, MUST exit 1 with
-  `PAGES_PUBLISHED_LISTING_INVALID` and no kit or upload; a failed listing
-  request MUST surface its error with no kit or upload; `/` on another host
-  of the project MUST NOT refuse; `--route /` and a host created by the same
-  ship MUST publish without listing routes (`pages ship without --route does
-  not replace a published home` in `src/cli/commands/pages.test.ts`).
+- `pages ship` without `--route` (block `pages ship without --route does
+  not replace a published home` in `src/cli/commands/pages.test.ts`), with
+  no kit call and no upload in every refusal:
+  - a positional legacy host MUST exit 2 `PAGES_ROUTE_REQUIRED` before any
+    Console call;
+  - a default host record without a usable id or slug MUST exit 2
+    `PAGES_ROUTE_REQUIRED` without listing;
+  - `/` listed on the default host, by site id alone or slug alone, MUST exit
+    2 `PAGES_HOME_EXISTS`, and neither the JSON nor the text output carries
+    the listed title;
+  - a listing without a pages/items list, or a row that is not an object,
+    lacks a path, names no host or has a blank or padded host field, MUST
+    exit 1 `PAGES_PUBLISHED_LISTING_INVALID` with the fixed reason;
+  - a listing request that fails (`SERVER_UNAVAILABLE`) or whose body cannot
+    be decoded (`PAYLOAD_INVALID`) MUST surface that code;
+  - a valid empty listing, `/` on another host, an explicit `--route /` and
+    a default host created by the same ship MUST publish (the last two
+    without listing).
 - `pages ship` without `--execute` MUST ensure the host (the project default
   host, or the explicit legacy slug) then publish+activate. It MUST NOT exit 3 with
   `WRITE_REQUIRES_EXECUTE` and MUST talk to Console when args are valid.

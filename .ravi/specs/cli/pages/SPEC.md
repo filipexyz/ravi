@@ -91,17 +91,22 @@ contract errors rethrow first, recognizable Console not-found failures map to
     project's default Pages host: a listed site with `isDefault`, otherwise
     the project-owned slug `<orgSlug>-<projectSlug>` (created once, with
     `isDefault`, when it is missing and the slug is computable). `--title`
-    MUST NOT become a host slug. Without `--route` the ship targets `/` and
-    reads the published routes before the page kit or any upload: when they
-    list `/` on the target host (by site id or slug) it MUST exit 2
-    `PAGES_HOME_EXISTS`, naming only host, route and release number (never a
-    title); when the listing has no pages/items list, or a row without a
-    path or a host, it MUST exit 1 `PAGES_PUBLISHED_LISTING_INVALID`; a failed
-    request MUST fail the ship; in every case nothing is uploaded. An
-    explicit `--route /` replaces the home without that listing, a host
-    created by the same ship is not listed, and `/` on another host of the
-    project does not refuse. A home published after the read is not
-    detected; this guard is not a lock between writers. A positional slug
+    MUST NOT become a host slug. Without `--route`, a positional legacy host
+    MUST exit 2 `PAGES_ROUTE_REQUIRED` before any Console call. On the
+    project default host, a host created by the same ship publishes `/`
+    without a listing; an existing host whose record lacks an id or slug
+    (empty or padded) MUST exit 2 `PAGES_ROUTE_REQUIRED` without a listing;
+    otherwise ship reads the published routes before the page kit or any
+    upload and MUST exit 2 `PAGES_HOME_EXISTS` when a row lists `/` with
+    exactly that host id or slug, naming only host, route and release
+    number (never a title); MUST exit 1 `PAGES_PUBLISHED_LISTING_INVALID`
+    when the listing has no pages/items list or a row lacks a path, names no
+    host or has a blank or padded host field; and MUST fail with the
+    Console error when the read fails or its body cannot be decoded. In
+    every refusal nothing is uploaded. An explicit `--route` publishes
+    without the listing, and `/` on another host does not refuse. A home
+    published after the read is not detected; this guard is not a lock
+    between writers. A positional slug
     is a legacy extra host: it MAY create or reuse that slug and MUST warn.
     Host slugs `ravi` and `ravi-*` MUST NOT be created.
     Every source (`--body`, `--html` and `--dir`) is materialized as a private

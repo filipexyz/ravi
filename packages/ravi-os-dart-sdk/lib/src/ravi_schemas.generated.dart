@@ -103793,7 +103793,7 @@ class RaviSchemas {
       "type": "string"
     },
     "route": {
-      "description": "Route to publish at. Omitted: / only if the routes read before upload list no home there; --route / replaces the home",
+      "description": "Route to publish at. Omitted: / unless the published routes list a home there; --route / replaces the home",
       "type": "string"
     },
     "theme": {

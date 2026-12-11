@@ -426,14 +426,23 @@ export function parsePublishedRouteListing(payload: unknown): PublishedRouteList
     if (!row) return { ok: false, reason: `Listed route ${index + 1} is not an object.` };
     const path = typeof row.path === "string" && row.path.startsWith("/") ? row.path : null;
     if (!path) return { ok: false, reason: `Listed route ${index + 1} has no path.` };
-    const siteId = typeof row.siteId === "string" && row.siteId.length > 0 ? row.siteId : null;
-    const siteSlug = typeof row.siteSlug === "string" && row.siteSlug.length > 0 ? row.siteSlug : null;
+    const siteId = listedHostField(row.siteId);
+    const siteSlug = listedHostField(row.siteSlug);
+    if (siteId === false || siteSlug === false) {
+      return { ok: false, reason: `Listed route ${index + 1} has a blank or padded host field.` };
+    }
     if (!siteId && !siteSlug) return { ok: false, reason: `Listed route ${index + 1} names no host.` };
     const releaseNumber =
       typeof row.releaseNumber === "number" && Number.isSafeInteger(row.releaseNumber) ? row.releaseNumber : null;
     rows.push({ path, siteId, siteSlug, releaseNumber });
   }
   return { ok: true, rows };
+}
+
+/** Absent or null = not stated; a non-empty unpadded string = the value; anything else = invalid (`false`). */
+function listedHostField(value: unknown): string | null | false {
+  if (value === undefined || value === null) return null;
+  return typeof value === "string" && value.length > 0 && value.trim() === value ? value : false;
 }
 
 export async function readPublishedRouteListing(
