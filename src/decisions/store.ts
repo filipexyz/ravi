@@ -269,7 +269,7 @@ export function answerDecisionRecord(
 
 function appendHistory(
   decision: Decision,
-  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened",
+  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened" | "card-click",
   actor?: string,
   snapshot: unknown = decision,
 ): void {
@@ -494,4 +494,72 @@ export function findDecisionCardForm(decisionId: string, formId: string): Decisi
     if (form.formId === formId) return form as DecisionCardForm;
   }
   return null;
+}
+
+/**
+ * A click on one of the card's option buttons, recorded by the channel adapter that received it from the platform
+ * (after checking the clicked message is the decision's real card, the revision is current and the person is its
+ * owner). The process that records the answer accepts a click only when it matches one of these
+ * (`findDecisionCardClick`), so a click event published on the local bus by anyone else never answers.
+ */
+export interface DecisionCardClick {
+  /** The platform's identity of this click (Slack: channel, message ts, action ts and user). Never leaves the record. */
+  clickId: string;
+  /**
+   * The local, opaque reference of this click (`card-click:<uuid>`): the only one the answer carries, so reading the
+   * decision never shows the conversation, the card, the moment or the person of the click.
+   */
+  ref: string;
+  revision: number;
+  optionId: string;
+  /** The platform sender who clicked. */
+  senderId: string;
+  channel: string;
+  /** The account and instance of the channel the click came through: part of the click's destination. */
+  accountId: string;
+  instanceId: string;
+  chatId: string;
+  threadId: string;
+}
+
+/**
+ * Records a click once per click id, in one statement (a redelivered click, or the same click handled twice at the
+ * same time, never adds a second row), and returns the stored click: the new one, or the one already recorded with
+ * its original reference.
+ */
+export function recordDecisionCardClick(decision: Decision, click: Omit<DecisionCardClick, "ref">): DecisionCardClick {
+  const stored: DecisionCardClick = { ...click, ref: `card-click:${randomUUID()}` };
+  runThreadMutation(
+    getDb(),
+    `INSERT INTO decision_history(decision_id,type,actor,snapshot_json,created_at)
+     SELECT ?,'card-click',?,?,? WHERE NOT EXISTS (
+       SELECT 1 FROM decision_history WHERE decision_id=? AND type='card-click' AND json_extract(snapshot_json,'$.clickId')=?
+     )`,
+    decision.id,
+    `${click.channel}:${click.senderId}`,
+    JSON.stringify(stored),
+    Date.now(),
+    decision.id,
+    click.clickId,
+  );
+  const found = findDecisionCardClick(decision.id, click.clickId);
+  if (!found) throw new Error("The card click was not recorded.");
+  return found;
+}
+
+/** The click recorded for this decision under this click id, however many other clicks the decision has. */
+export function findDecisionCardClick(decisionId: string, clickId: string): DecisionCardClick | null {
+  const row = getDb()
+    .query(
+      "SELECT snapshot_json AS snapshot FROM decision_history WHERE decision_id=? AND type='card-click' AND json_extract(snapshot_json,'$.clickId')=? ORDER BY id LIMIT 1",
+    )
+    .get(decisionId, clickId) as { snapshot: string } | null;
+  if (!row) return null;
+  try {
+    const click = JSON.parse(row.snapshot) as Partial<DecisionCardClick>;
+    return typeof click.ref === "string" ? (click as DecisionCardClick) : null;
+  } catch {
+    // no-cause: A history row that is not a card click never binds an answer.
+    return null;
+  }
 }

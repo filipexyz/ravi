@@ -8586,6 +8586,44 @@ describe("Responder on a decision card", () => {
     expect(view.submit).toBeUndefined();
   });
 
+  it("handles an option button in the runner: a card that is not a real decision opens no form and publishes nothing raw", async () => {
+    const opened: unknown[] = [];
+    const published: unknown[] = [];
+    const acks: string[] = [];
+    const result = await decisionService(opened, published).handleEnvelope(
+      {
+        type: "interactive",
+        envelope_id: "env-decision-option",
+        payload: {
+          type: "block_actions",
+          trigger_id: "trigger-option",
+          user: { id: "UOWNER" },
+          channel: { id: "C123" },
+          container: { type: "message", channel_id: "C123", message_ts: "1713000000.000100" },
+          message: { ts: "1713000000.000100" },
+          actions: [
+            {
+              type: "button",
+              action_id: "ravi_decision_option_1_1",
+              value: "dec_abc123:2:sonnet",
+              action_ts: "1713000100.123456",
+            },
+          ],
+        },
+      },
+      (id) => {
+        acks.push(id);
+      },
+    );
+    expect(result).toBe("processed");
+    expect(acks).toEqual(["env-decision-option"]);
+    // Not routed as a generic interaction, and no click recorded or published for a decision that does not exist.
+    expect(published).toEqual([]);
+    const view = (opened[0] as { triggerId: string; view: Record<string, unknown> }).view;
+    expect((opened[0] as { triggerId: string }).triggerId).toBe("trigger-option");
+    expect(view.callback_id).toBeUndefined();
+  });
+
   it("keeps an empty answer's form open with an error and publishes nothing", async () => {
     const published: unknown[] = [];
     const acks: Array<{ id: string; payload?: Record<string, unknown> }> = [];
