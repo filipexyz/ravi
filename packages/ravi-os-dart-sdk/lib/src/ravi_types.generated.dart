@@ -24494,13 +24494,12 @@ class RuntimeCredentialsRenameOptions {
 }
 
 class RuntimeCredentialsRenameReturn {
-  const RuntimeCredentialsRenameReturn({required this.credential, required this.executed, required this.notices, required this.rename, required this.selection});
+  const RuntimeCredentialsRenameReturn({required this.credential, required this.executed, required this.notices, required this.rename});
 
   final RaviJson credential;
   final bool executed;
   final List<String> notices;
   final RaviJson rename;
-  final RaviJson selection;
 
   factory RuntimeCredentialsRenameReturn.fromJson(Map<String, Object?> json) {
     return RuntimeCredentialsRenameReturn(
@@ -24508,7 +24507,6 @@ class RuntimeCredentialsRenameReturn {
       executed: raviJsonAsBool(json["executed"]),
       notices: raviJsonAsList(json["notices"], raviJsonAsString),
       rename: RaviJson.from(json["rename"]),
-      selection: RaviJson.from(json["selection"]),
     );
   }
 

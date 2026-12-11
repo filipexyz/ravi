@@ -19,9 +19,10 @@ import {
 import {
   previewRuntimeCredentialRename,
   renameRuntimeCredential,
-  RuntimeCredentialSelectionChangedError,
+  RuntimeCredentialRenameBlockedError,
   shellQuoteLabel,
 } from "./credential-rename.js";
+import { runtimeCredentialSelectionKey } from "./credential-pool.js";
 import type { RuntimeCredentialInput } from "./credential-types.js";
 
 let stateDir: string | null = null;
@@ -358,7 +359,7 @@ describe("runtime credential store and pool", () => {
     it("previews without writing", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
       const preview = previewRuntimeCredentialRename("rcred_a", "OpenAI novo");
-      expect(preview.rename).toMatchObject({ previousLabel: "OpenAI a", label: "OpenAI novo", changed: true });
+      expect(preview).toMatchObject({ previousLabel: "OpenAI a", label: "OpenAI novo", changed: true });
       expect(getRuntimeCredential("rcred_a")?.label).toBe("OpenAI a");
     });
 
@@ -432,39 +433,75 @@ describe("runtime credential store and pool", () => {
       expect(upsertRuntimeCredential(input).created).toBe(true);
     });
 
-    it("keeps the pool selection when an entry sits at the edge of the 500-entry page, and refuses the legacy updated_at bump", () => {
+    it("renames inside a 501-entry same-priority group without moving it in the pool order, and leaves updated_at alone", () => {
       createRuntimeCredential({ ...credentialInput("tpl-template", "template", 5), runtimeProvider: "claude" });
       cloneCredentialRows("tpl-template", { prefix: "demo", count: 501, priority: 5, updatedAtBase: 1_000 });
       getDb().prepare("DELETE FROM runtime_credentials WHERE id = ?").run("tpl-template");
-      // demo000 is the oldest, so it falls outside the pool's first page of 500.
-      const select = () =>
-        selectRuntimeCredential({ runtimeProvider: "claude", upstreamProvider: "openai" }).credential?.id;
-      expect(select()).toBe("demo001");
+      const order = () =>
+        selectRuntimeCredential({ runtimeProvider: "claude", upstreamProvider: "openai" }).candidates.map(
+          (candidate) => candidate.id,
+        );
+      const before = order();
+      expect(before[0]).toBe("demo001");
 
-      // The fixed rename leaves updated_at alone: selection is verified and unchanged.
-      const { selection } = renameRuntimeCredential("demo000", "pool renamed");
-      expect(selection).toMatchObject({ checked: true, unchanged: true });
-      expect(select()).toBe("demo001");
+      // demo000 is outside the pool's first page; a new label must not pull it in or reorder anything.
+      expect(renameRuntimeCredential("demo000", "pool renamed").credential.label).toBe("pool renamed");
+      expect(previewRuntimeCredentialRename("demo001", "zzz first now").changed).toBe(true);
       expect(getRuntimeCredential("demo000")?.updatedAt).toBe(1_000);
-
-      // The legacy behavior (bump updated_at) would pull demo000 into the page: the guard refuses it.
-      expect(() => renameRuntimeCredential("demo000", "pool legacy", { touchUpdatedAt: true })).toThrow(
-        RuntimeCredentialSelectionChangedError,
-      );
-      expect(getRuntimeCredential("demo000")?.label).toBe("pool renamed");
-      expect(() => previewRuntimeCredentialRename("demo000", "pool legacy", { touchUpdatedAt: true })).toThrow(
-        RuntimeCredentialSelectionChangedError,
-      );
-      expect(select()).toBe("demo001");
+      expect(order()).toEqual(before);
     }, 120_000);
 
-    it("the preview verifies the selection and writes nothing", () => {
-      createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
-      createRuntimeCredential(credentialInput("rcred_b", "OpenAI b", 2));
-      const preview = previewRuntimeCredentialRename("rcred_a", "OpenAI renamed");
-      expect(preview.selection).toMatchObject({ checked: true, unchanged: true });
-      expect(preview.selection.requests).toBeGreaterThan(0);
-      expect(getRuntimeCredential("rcred_a")?.label).toBe("OpenAI a");
+    it("refuses a rename that would change the position among same-priority credentials (tripwire for a label-sensitive order)", () => {
+      createRuntimeCredential(credentialInput("rcred_1", "alpha", 3));
+      createRuntimeCredential(credentialInput("rcred_2", "bravo", 3));
+      createRuntimeCredential(credentialInput("rcred_3", "charlie", 3));
+      // The real comparator orders by id, never by label, so no real rename can move anything. Inject an
+      // order that reads the label to prove the rule fires the way it would if the comparator ever did.
+      const labelOrder = {
+        keyFor: (credential: { id: string; label: string }) => ({
+          ...runtimeCredentialSelectionKey(credential as never),
+          id: credential.label,
+        }),
+      };
+      // Stays before "bravo": position unchanged, accepted.
+      expect(renameRuntimeCredential("rcred_1", "alpine", labelOrder as never).credential.label).toBe("alpine");
+      // Would pass over "bravo": refused, nothing written.
+      expect(() => renameRuntimeCredential("rcred_1", "zulu", labelOrder as never)).toThrow(
+        RuntimeCredentialRenameBlockedError,
+      );
+      expect(() => previewRuntimeCredentialRename("rcred_1", "zulu", labelOrder as never)).toThrow(
+        RuntimeCredentialRenameBlockedError,
+      );
+      expect(getRuntimeCredential("rcred_1")?.label).toBe("alpine");
+      const message = (() => {
+        try {
+          renameRuntimeCredential("rcred_1", "zulu", labelOrder as never);
+          return "";
+        } catch (error) {
+          return (error as Error).message;
+        }
+      })();
+      expect(message).toContain("posição");
+      expect(message).not.toMatch(/bravo|charlie|rcred_/);
+      // The real comparator accepts the same rename: the label is not part of the order.
+      expect(renameRuntimeCredential("rcred_1", "zulu").credential.label).toBe("zulu");
+    });
+
+    it("renames a credential in a priority group and keeps the candidate order", () => {
+      createRuntimeCredential({ ...credentialInput("rcred_a", "OpenAI a", 1), runtimeProvider: "claude" });
+      createRuntimeCredential({ ...credentialInput("rcred_b", "OpenAI b", 2), runtimeProvider: "claude" });
+      createRuntimeCredential({ ...credentialInput("rcred_same", "OpenAI same", 2), runtimeProvider: "claude" });
+      const order = () =>
+        selectRuntimeCredential({ runtimeProvider: "claude", upstreamProvider: "openai" }).candidates.map(
+          (candidate) => candidate.id,
+        );
+      const before = order();
+      const updatedBefore = getRuntimeCredential("rcred_b")?.updatedAt;
+      expect(renameRuntimeCredential("rcred_b", "OpenAI b2").credential.label).toBe("OpenAI b2");
+      expect(getRuntimeCredential("rcred_b")?.updatedAt).toBe(updatedBefore);
+      expect(order()).toEqual(before);
+      // A no-op is never refused.
+      expect(renameRuntimeCredential("rcred_b", "OpenAI b2").rename.changed).toBe(false);
     });
 
     it("provider setup finds a credential below the first page of a large pool by its new label", async () => {
@@ -514,5 +551,50 @@ describe("runtime credential store and pool", () => {
         expect(run.stdout).toBe(label);
       }
     });
+
+    it("provider setup applies the whole key before the page limit: 500 higher-priority homonyms with another profile", async () => {
+      const { upsertRuntimeCredential } = await import("./provider-auth-setup.js");
+      const db = getDb();
+      const profileInput = {
+        label: "codex-home",
+        runtimeProvider: "codex" as const,
+        upstreamProvider: "openai",
+        authMethod: "codex-profile",
+        sourceKind: "provider-profile" as const,
+        authProfileRef: "/tmp/ravi-test-codex-home",
+        bindings: [
+          {
+            sourceKind: "provider-profile" as const,
+            targetKind: "auth-profile" as const,
+            targetName: "profile",
+            secretRef: "file:/tmp/ravi-test-codex-home",
+            sensitive: false,
+            remoteForward: false,
+          },
+        ],
+      };
+      const target = upsertRuntimeCredential(profileInput);
+      db.prepare("UPDATE runtime_credentials SET priority = -10 WHERE id = ?").run(target.record.id);
+      renameRuntimeCredential(target.record.id, "codex-renamed");
+      // add/import may later create homonyms (the label is unique only as a rename precondition):
+      // 501 of them, higher priority, same label and auth method but another profile.
+      createRuntimeCredential({ ...credentialInput("tpl-template", "template", 5), runtimeProvider: "codex" });
+      cloneCredentialRows("tpl-template", { prefix: "homonym", count: 501, priority: 5, updatedAtBase: 5_000 });
+      db.prepare(
+        "UPDATE runtime_credentials SET label = 'codex-renamed', auth_method = 'codex-profile', auth_profile_ref = '/tmp/other-home' WHERE id LIKE 'homonym%'",
+      ).run();
+      db.prepare("DELETE FROM runtime_credentials WHERE id = ?").run("tpl-template");
+
+      const again = upsertRuntimeCredential({ ...profileInput, label: "codex-renamed" });
+      expect(again.created).toBe(false);
+      expect(again.record.id).toBe(target.record.id);
+      expect(
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM runtime_credentials WHERE label = 'codex-renamed' AND auth_profile_ref = '/tmp/ravi-test-codex-home'",
+          )
+          .get(),
+      ).toEqual({ n: 1 });
+    }, 120_000);
   });
 });

@@ -20749,11 +20749,6 @@ export type RuntimeCredentialsRenameReturn = {
     previousLabel: string;
     runtimeProvider: string;
   };
-  selection: {
-    checked: true;
-    requests: number;
-    unchanged: true;
-  };
 };
 
 /** Input shape for `runtime.credentials.reset-health`. */

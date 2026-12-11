@@ -2114,7 +2114,6 @@ export const runtimeCredentialRenameReturnSchema = z
         changed: z.boolean(),
       })
       .strict(),
-    selection: z.object({ checked: z.literal(true), unchanged: z.literal(true), requests: z.number() }).strict(),
     notices: z.array(z.string()),
     credential: runtimeCredentialRenamedCredentialSchema,
   })

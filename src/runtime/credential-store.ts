@@ -90,6 +90,10 @@ export interface ListRuntimeCredentialsOptions {
   upstreamProvider?: string;
   /** Exact label match (used by provider setup, which looks credentials up by label across ALL pages). */
   label?: string;
+  /** Exact auth method / auth profile / source kind matches, applied in SQL before the page limit. */
+  authMethod?: string;
+  authProfileRef?: string;
+  sourceKind?: string;
   status?: RuntimeCredentialStatus;
   includeDisabled?: boolean;
   limit?: number | string | null;
@@ -345,6 +349,18 @@ export function listRuntimeCredentials(options: ListRuntimeCredentialsOptions = 
   if (options.label !== undefined) {
     where.push("label = ?");
     params.push(options.label);
+  }
+  if (options.authMethod !== undefined) {
+    where.push("auth_method = ?");
+    params.push(options.authMethod);
+  }
+  if (options.authProfileRef !== undefined) {
+    where.push("auth_profile_ref = ?");
+    params.push(options.authProfileRef);
+  }
+  if (options.sourceKind !== undefined) {
+    where.push("source_kind = ?");
+    params.push(options.sourceKind);
   }
   if (options.status) {
     where.push("status = ?");

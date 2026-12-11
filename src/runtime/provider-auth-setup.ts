@@ -145,20 +145,16 @@ export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
   record: RuntimeCredentialRecord;
   created: boolean;
 } {
-  // Filtered in SQL by label so a credential sitting beyond the first page of a large pool is still found.
+  // The whole key (provider + label + auth method + profile or source) is applied in SQL before the
+  // page limit, so a credential is found however many homonyms or higher-priority entries precede it.
   const existing = listRuntimeCredentials({
     runtimeProvider: input.runtimeProvider,
     label: input.label,
+    ...(input.authMethod !== undefined ? { authMethod: input.authMethod } : {}),
+    ...(input.authProfileRef ? { authProfileRef: input.authProfileRef } : { sourceKind: input.sourceKind }),
     includeDisabled: true,
-    limit: 500,
-  }).items.find(
-    (credential) =>
-      credential.label === input.label &&
-      credential.authMethod === input.authMethod &&
-      (input.authProfileRef
-        ? credential.authProfileRef === input.authProfileRef
-        : credential.sourceKind === input.sourceKind),
-  );
+    limit: 1,
+  }).items[0];
   if (existing) return { record: existing, created: false };
   return { record: createRuntimeCredential(input), created: true };
 }

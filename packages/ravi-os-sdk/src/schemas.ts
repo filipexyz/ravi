@@ -108428,34 +108428,11 @@ export const RuntimeCredentialsRenameReturnSchema = {
         "changed"
       ],
       "type": "object"
-    },
-    "selection": {
-      "additionalProperties": false,
-      "properties": {
-        "checked": {
-          "const": true,
-          "type": "boolean"
-        },
-        "requests": {
-          "type": "number"
-        },
-        "unchanged": {
-          "const": true,
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "checked",
-        "unchanged",
-        "requests"
-      ],
-      "type": "object"
     }
   },
   "required": [
     "executed",
     "rename",
-    "selection",
     "notices",
     "credential"
   ],

@@ -28844,14 +28844,12 @@ public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
   public var executed: Bool
   public var notices: [String]
   public var rename: RaviJSON
-  public var selection: RaviJSON
 
-  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON, selection: RaviJSON) {
+  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON) {
     self.credential = credential
     self.executed = executed
     self.notices = notices
     self.rename = rename
-    self.selection = selection
   }
 
   enum CodingKeys: String, CodingKey {
@@ -28859,7 +28857,6 @@ public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
     case executed = "executed"
     case notices = "notices"
     case rename = "rename"
-    case selection = "selection"
   }
 }
 

@@ -79,15 +79,19 @@ label). Leaving `updated_at` alone matters: the pool reads the first 500 entries
 ordered by priority and `updated_at`, so bumping it could move a credential in or out
 of that page and change which credential is selected.
 
-**Pool selection.** Inside the same transaction, `rename` computes the pool selection
-(with the pool's own `selectRuntimeCredential`, for the unscoped request and for each
-upstream provider of the credential's runtime provider) before and after the write. If
-the ordered candidates differ, the rename is rolled back and refused with
-`RENAME_WOULD_CHANGE_POOL_SELECTION` (exit 1). Otherwise the result carries
-`selection {checked, unchanged, requests}` and the human output says "Pool selection:
-unchanged (verified)". The preview runs the same check inside a transaction that is
-always rolled back, so it writes nothing (on a database that has never held a
-credential it may initialize the empty credentials schema).
+**Order rule (fail closed, no simulation).** The pool orders candidates by priority, active
+attempts, request count, last success and then credential `id` (`compareRuntimeCredentialSelectionKeys`
+in `credential-pool.ts`, the same function the selector sorts with); the label is not part of it. A
+rename that changes the label is nevertheless REFUSED, with `RENAME_BLOCKED_ORDER` (exit 1) and a
+message in Portuguese, if it would change the position of the credential among the credentials of the
+same runtime provider and the same priority (enabled or disabled), computed with that real comparator
+before and after the new label. The refusal names no other credential, id or signature and writes
+nothing. Because the position is a total order, no selection, under any agent/model/profile filter or at
+any instant, can change when the rule holds. Today the comparator reads no label, so the rule never fires:
+it is a tripwire that keeps the invariant if the comparator ever starts reading one. There is no clock, no
+scope and no snapshot of the pool. A rename to the current label is a no-op and is never refused. The
+preview applies the same rule and writes nothing (on a database that has never held a credential it may
+initialize the empty credentials schema).
 
 **Label rules.** The label is trimmed, 1 to 80 UTF-16 code units, with no control, C1,
 line/paragraph separator or bidi override/isolate characters, and MUST be unique among
@@ -97,19 +101,23 @@ do not put secrets in them.
 
 **Provider setup.** The setup commands (`runtime providers claude configure`,
 `runtime providers codex login complete`, `runtime providers grok login complete`)
-look a credential up by label (plus auth method and profile or source), in SQL across
-all pages. After a rename, reconfiguring with the old label creates a second
-credential, so a rename of a `claude`, `codex` or `grok` credential MUST return a
-`notices` entry with the exact setup command and the new label quoted for a POSIX shell
-(single quotes, a single quote written as `'\''`), byte for byte.
+look a credential up by the whole key (runtime provider + label + auth method + auth
+profile or source), applied in SQL before the page limit, so a credential is found
+however many homonyms or higher-priority entries precede it. After a rename,
+reconfiguring with the old label creates a second credential, so a rename of a
+`claude`, `codex` or `grok` credential MUST return a `notices` entry with the exact
+setup command and the new label quoted for a POSIX shell (single quotes, a single quote
+written as `'\''`), byte for byte: `claude configure --stdin --label '<label>'`, and
+`codex|grok login complete <login-id> --label '<label>'`. Only those three provider ids
+have an entry (own keys; an id such as `constructor` never does).
 
 Without `--execute` it prints the before and after and writes nothing; the result
 always carries `executed`, `rename {credentialId, runtimeProvider, previousLabel,
-label, changed}`, `selection`, `notices` and the redacted credential. Renaming to the
-current label is a no-op (`changed: false`). A clash fails with
+label, changed}`, `notices` and the redacted credential. A clash fails with
 `CREDENTIAL_LABEL_CONFLICT` (exit 1) and an invalid label with `USAGE_ERROR` (exit 2);
 neither writes. It uses the existing `mutate:runtime.credentials` access class (new
-action name, no new capability group).
+action name, no new capability group). Unknown credential ids still use the common
+`CREDENTIAL_NOT_FOUND` envelope with its id/label suggestions (see the invariants).
 
 ## Official error cases
 
@@ -119,7 +127,7 @@ action name, no new capability group).
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
 | rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
 | rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
-| rename: the new label would change the pool selection | `RENAME_WOULD_CHANGE_POOL_SELECTION` | 1 |
+| rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 
 ## Internal consumers
 

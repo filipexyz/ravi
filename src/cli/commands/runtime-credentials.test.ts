@@ -118,8 +118,18 @@ describe("RuntimeCredentialsCommands", () => {
       sensitive: true,
       remoteForward: false,
     };
-    const first = createRuntimeCredential({ runtimeProvider: "claude", label: "claude-a", bindings: [binding] });
-    const second = createRuntimeCredential({ runtimeProvider: "claude", label: "claude-b", bindings: [binding] });
+    const first = createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "claude-a",
+      priority: 1,
+      bindings: [binding],
+    });
+    const second = createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "claude-b",
+      priority: 2,
+      bindings: [binding],
+    });
     const commands = new RuntimeCredentialsCommands();
 
     const dry = captureConsole(() => commands.rename(first.id, "claude-principal", true, false));
@@ -148,7 +158,7 @@ describe("RuntimeCredentialsCommands", () => {
     const noted = captureConsole(() => commands.rename(first.id, "claude-final", true, true)).result as {
       notices: string[];
     };
-    expect(noted.notices.join(" ")).toContain("ravi runtime providers claude configure --label 'claude-final'");
+    expect(noted.notices.join(" ")).toContain("ravi runtime providers claude configure --stdin --label 'claude-final'");
     expect(renameSchema.safeParse(noted).success).toBe(true);
 
     // Label errors use the typed envelope: usage error (exit 2) and conflict (exit 1).
@@ -171,7 +181,12 @@ describe("RuntimeCredentialsCommands", () => {
     })();
     expect(clash).toMatchObject({ code: "CREDENTIAL_LABEL_CONFLICT", exitCode: 1 });
     // A label that spells the not-found phrase is still a label error, never "not found".
-    createRuntimeCredential({ runtimeProvider: "claude", label: "Runtime credential not found", bindings: [binding] });
+    createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "Runtime credential not found",
+      priority: 3,
+      bindings: [binding],
+    });
     const phrase = (() => {
       try {
         captureConsole(() => commands.rename(second.id, "Runtime credential not found", true, true));
@@ -181,6 +196,18 @@ describe("RuntimeCredentialsCommands", () => {
       }
     })();
     expect(phrase?.code).toBe("CREDENTIAL_LABEL_CONFLICT");
+
+    // A provider id that is also an inherited object key never yields a setup notice.
+    const odd = createRuntimeCredential({
+      runtimeProvider: "constructor" as never,
+      label: "odd-one",
+      priority: 1,
+      bindings: [binding],
+    });
+    const oddResult = captureConsole(() => commands.rename(odd.id, "odd-two", true, true)).result as {
+      notices: string[];
+    };
+    expect(oddResult.notices).toEqual([]);
   });
 
   it("reads account usage through its own command and leaves status as a pool read", async () => {
