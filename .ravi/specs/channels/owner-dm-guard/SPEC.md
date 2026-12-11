@@ -106,14 +106,21 @@ wherever it runs, shared session or not, a group included (spec
 - When Slack does not answer (no method, an error, a timeout) or the answer does not say what the conversation is,
   the message is held: it is never delivered by itself, not routed, not stored as a chat of either kind, no agent
   answers it, whoever sends it (the owner included), and the sender is not opened as a contact review: the sender did
-  nothing to be reviewed. Nothing is redelivered on its own: the receipt is settled as `ignored`, not `processed`.
+  nothing to be reviewed. Nothing is redelivered on its own. A live envelope that is held is settled in the inbox
+  (state `processed`, disposition `ignored`: `handleEnvelope` returns `ignored`) so it is not retried every tick; its
+  recovery is the replay, which has an envelope id of its own. A replay (`replay:` envelope) that is held again is not
+  spent: its claim is released, the reconcile loop leaves it alone, and the same replay tries again and delivers once
+  Slack answers; once delivered, the same replay is a duplicate.
 - The operator is told by the log (`code: slack_conversation_type_unknown`, `delivered: false`) and by the event
   `ravi.inbound.held`, which carries the code, the conversation, the message `ts`, the sender and `recovery`: the one
   command that classifies and delivers the message again once Slack answers, `ravi slack messages-replay <conversation>
   <ts> --force --execute`. The replay does not name a type either, so it asks Slack and the guard applies.
 - An event that names a recognized type is never checked against Slack.
-- Not part of this contract: automatic redelivery of a held message, a per-conversation pending list, and a lookup
-  that survives a restart.
+- Not part of this contract: automatic redelivery of a held message, a per-conversation pending list, a lookup that
+  survives a restart, a test of the 5 s lookup timeout, and whether `--force` replay of a message that a typed
+  event of the same message already delivered (an `app_mention` held while its `message.channels` event arrived typed)
+  delivers it twice: not verified. An `app_mention` event may carry no type at all (Slack's documentation; not
+  captured live), so each one makes one lookup, reused afterwards.
 
 ## The owner's turn
 

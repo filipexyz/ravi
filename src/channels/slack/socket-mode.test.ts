@@ -7208,6 +7208,88 @@ describe("Slack owner DM guard", () => {
       }
     });
 
+    it("keeps a held replay retryable: held twice, then delivered once, then a duplicate", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const replay = (): SlackSocketEnvelope => ({
+        envelope_id: `replay:${accountId}:D0OWNER:1713000000.000800`,
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: "replay:D0OWNER:1713000000.000800",
+          event_time: 1_713_000_000,
+          event: { type: "message", channel: "D0OWNER", user: ownerUser, text: "oi", ts: "1713000000.000800" },
+        },
+      });
+      let slackAnswers = false;
+      const conversationsInfo = mock(async () => {
+        if (!slackAnswers) throw new Error("ratelimited");
+        return { ok: true, channel: { id: "D0OWNER", is_im: true, user: ownerUser } };
+      });
+      const adapter = service(routerConfig(), published, { conversationsInfo });
+
+      expect(await adapter.handleEnvelope(replay())).toBe("ignored");
+      const asked = conversationsInfo.mock.calls.length;
+      // The reconcile loop leaves a held replay alone: it would only ask Slack again, and again.
+      await adapter.resumePendingInboundEnvelopes();
+      expect(conversationsInfo.mock.calls.length).toBe(asked);
+      // The operator runs the recovery again while Slack still does not answer: held again, not spent.
+      expect(await adapter.handleEnvelope(replay())).toBe("ignored");
+      expect(published).toHaveLength(0);
+
+      slackAnswers = true;
+      expect(await adapter.handleEnvelope(replay())).toBe("processed");
+      expect(published).toHaveLength(1);
+      expect(getSessionByName(published[0]!.sessionName)?.sessionKey).toBe("agent:main:main");
+
+      // Delivered: the same replay is a duplicate and delivers nothing more.
+      expect(await adapter.handleEnvelope(replay())).toBe("duplicate");
+      expect(published).toHaveLength(1);
+    });
+
+    it("control: a replay with Slack answering delivers once and a second one is a duplicate", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const envelope = (): SlackSocketEnvelope => ({
+        envelope_id: `replay:${accountId}:D0OWNER:1713000000.000810`,
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: "replay:D0OWNER:1713000000.000810",
+          event_time: 1_713_000_000,
+          event: { type: "message", channel: "D0OWNER", user: ownerUser, text: "oi", ts: "1713000000.000810" },
+        },
+      });
+      const adapter = service(routerConfig(), published, {
+        conversationsInfo: mock(imInfo("D0OWNER", ownerUser)),
+      });
+
+      expect(await adapter.handleEnvelope(envelope())).toBe("processed");
+      expect(await adapter.handleEnvelope(envelope())).toBe("duplicate");
+      expect(published).toHaveLength(1);
+    });
+
+    it("a live envelope that was held is settled, not retried by itself, and its replay has its own id", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const events: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+      const adapter = service(routerConfig(), published, {
+        events,
+        conversationsInfo: async () => Promise.reject(new Error("down")),
+      });
+      const live = untyped("Ev-live-held", "D0OWNER", ownerUser, "1713000000.000820");
+
+      expect(await adapter.handleEnvelope(live)).toBe("ignored");
+      // The same live envelope again is not asked about again: it was settled, and the event named the replay.
+      expect(await adapter.handleEnvelope(live)).toBe("duplicate");
+      expect(events).toHaveLength(1);
+      expect(events[0]!.payload.recovery).toBe(
+        "ravi slack messages-replay D0OWNER 1713000000.000820 --force --execute",
+      );
+    });
+
     it("holds the message when the client has no conversations.info method", async () => {
       seedContacts({ tagOwner: true });
       const published: Array<{ sessionName: string }> = [];
@@ -7223,14 +7305,20 @@ describe("Slack owner DM guard", () => {
     it("delivers a message from a channel Slack confirms, on the group path, in the channel's own session", async () => {
       seedContacts({ tagOwner: true });
       const published: Array<{ sessionName: string }> = [];
-      const conversationsInfo = mock(async () => ({ ok: true, channel: { id: "C0ROOM", is_channel: true } }));
+      const kinds: Array<Record<string, unknown>> = [
+        { is_channel: true },
+        { is_group: true },
+        { is_mpim: true, is_group: true },
+      ];
+      for (const [index, kind] of kinds.entries()) {
+        const before = published.length;
+        await service(routerConfig(), published, {
+          conversationsInfo: mock(async () => ({ ok: true, channel: { id: "C0ROOM", ...kind } })),
+        }).handleEnvelope(untyped(`Ev-untyped-channel-${index}`, "C0ROOM", peerUser, `1713000000.00035${index}`));
 
-      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
-        untyped("Ev-untyped-channel", "C0ROOM", peerUser, "1713000000.000350"),
-      );
-
-      expect(published).toHaveLength(1);
-      expect(getSessionByName(published[0]!.sessionName)?.sessionKey).toContain("C0ROOM");
+        expect(published, JSON.stringify(kind)).toHaveLength(before + 1);
+        expect(getSessionByName(published[before]!.sessionName)?.sessionKey).toContain("C0ROOM");
+      }
       expect(listAccountPendingContacts(accountId)).toHaveLength(0);
     });
 

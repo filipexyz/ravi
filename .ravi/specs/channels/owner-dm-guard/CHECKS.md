@@ -25,8 +25,10 @@
   through the guard (a colleague held, the owner delivered) and a channel MUST take the group path. When Slack does not
   answer, or answers without naming the kind, for another conversation or with contradicting flags, the message MUST
   be held for every sender, the owner included, MUST NOT be routed, stored as a chat or opened as a contact review,
-  and MUST emit `ravi.inbound.held` with the code, the conversation, the message `ts` and the replay command; its
-  receipt MUST be settled as `ignored`. An event that names a recognized type MUST NOT cause a lookup. A history
+  and MUST emit `ravi.inbound.held` with the code, the conversation, the message `ts` and the replay command; a live
+  envelope's receipt MUST be settled (state `processed`, `handleEnvelope` returns `ignored`), and a replay that is
+  held again MUST stay retryable (never recorded as `processed`) until it is delivered, after which it MUST be a
+  duplicate. An event that names a recognized type MUST NOT cause a lookup. A history
   replay MUST NOT invent a type.
 - An unreadable owner set MUST hold the DM.
 - The owner's verified DM in `agent:<id>:main` MUST count as the operator's
