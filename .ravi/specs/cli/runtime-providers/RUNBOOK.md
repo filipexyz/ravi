@@ -16,24 +16,46 @@ roda. Nunca por um agente, um chat ou um contato. Estes comandos não pedem
 autenticação nova: a proteção é você rodá-los no seu terminal. Nesta receita, o
 código não passa por argumento de comando, pelo histórico do shell nem pela
 saída do Ravi. Nunca o cole num chat; se ele foi colado num chat, revogue-o na
-Anthropic e use um novo. Antes de começar, leia "Limites conhecidos
-desta versão" no fim desta seção.
+Anthropic e use um novo. Antes de começar, leia "Não coberto aqui" e "Limites
+conhecidos desta versão" no fim desta seção.
+
+Esta receita cobre um caso só: conectar uma credencial **nova**, com um rótulo
+**novo**, numa variável que ainda não tem valor, e conferir o cadastro criado.
 
 Cada bloco tem um comando por linha. Depois de cada um, o texto diz o que deve
 aparecer. Se aparecer outra coisa (por exemplo uma linha `code: ...`), **pare** e
 não rode o passo seguinte.
 
-### 0. Terminal
+### 0. Terminal e ponto de partida
 
-Abra um terminal novo. Os dois comandos abaixo devem mostrar `=[REDACTED]` ou
-`is not set`, **sem** `(also set on this process)`. Se essa frase aparecer, a
-variável está exportada no seu shell (por exemplo no `~/.zshrc`): tire-a de lá e
-abra outro terminal.
+Abra um terminal novo. Rode o comando da opção que você vai usar no passo 2
+(A para assinatura, B para chave de API):
 
 ```bash
 ravi runtime env get CLAUDE_CODE_OAUTH_TOKEN
 ravi runtime env get ANTHROPIC_API_KEY
 ```
+
+O da sua opção deve mostrar exatamente `CLAUDE_CODE_OAUTH_TOKEN is not set` (A)
+ou `ANTHROPIC_API_KEY is not set` (B). Se mostrar outra coisa, pare:
+
+- `...=[REDACTED]`: a variável já tem um valor no `~/.ravi/.env`, e trocá-lo não
+  é coberto aqui;
+- `... but it is set on this process` ou `(also set on this process)`: seu shell
+  exporta a variável (por exemplo no `~/.zshrc`). Tire-a de lá, abra outro
+  terminal e comece de novo.
+
+Escolha um rótulo que ainda não existe. A lista abaixo mostra os cadastros do
+Claude, um por bloco, com o id e o rótulo na primeira linha:
+
+```bash
+ravi runtime credentials list --provider claude --all --limit 500
+```
+
+Ela deve mostrar `Runtime credentials (0 returned of 0):`, ou cadastros com
+rótulos diferentes do que você vai usar. Os exemplos abaixo usam
+`claude-assinatura` (opção A) e `claude-api` (opção B). Se o rótulo já aparece,
+escolha outro.
 
 ### 1. Arquivo do código
 
@@ -54,9 +76,8 @@ Crie-o vazio, com acesso só seu (`umask 077`), sem sobrescrever nada (`set -C`)
 
 Abra-o num editor de **texto puro** do terminal, como o `nano`, cole o código,
 salve e saia. Não use TextEdit, Word ou Pages: eles podem gravar RTF ou outro
-formato, e esse conteúdo quebra o código (e pode substituir um código bom já
-gravado). O editor mostra o código na sua tela enquanto está aberto; fechá-lo
-limpa a tela, e o Ravi não grava essa tela.
+formato, e esse conteúdo quebra o código. O editor mostra o código na sua tela
+enquanto está aberto; fechá-lo limpa a tela, e o Ravi não grava essa tela.
 
 ```bash
 nano ~/codigo-claude.txt
@@ -78,42 +99,24 @@ comando da opção que você escolher, tenha dado certo ou não.
 para o agente `main`:
 
 ```bash
-ravi runtime providers claude configure --stdin < ~/codigo-claude.txt
+ravi runtime providers claude configure --stdin --label 'claude-assinatura' < ~/codigo-claude.txt
 rm ~/codigo-claude.txt
 ```
 
 **Opção A com outros agentes:** troque `suporte` pelo id do agente:
 
 ```bash
-ravi runtime providers claude configure --stdin --agents 'main,suporte' < ~/codigo-claude.txt
+ravi runtime providers claude configure --stdin --agents 'main,suporte' --label 'claude-assinatura' < ~/codigo-claude.txt
 rm ~/codigo-claude.txt
 ```
 
-Na opção A, o `configure` deve ter mostrado
-`Claude OAuth configured. credential=rcred_...` com `created=true` ou
-`created=false`; os dois são sucesso. Se mostrou outra coisa (uma linha
-`code: ...`), pare. Ele grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo
-0600). Com `created=true`, cria o cadastro `claude-oauth`, com prioridade 0. Com
-`created=false`, o cadastro já existia:
-- o restart do passo 3 recarrega `CLAUDE_CODE_OAUTH_TOKEN`, mas o `configure`
-  não muda de onde o cadastro existente lê o segredo: ele continua com a origem
-  que já tinha. Se ele foi criado por um `configure` anterior, já lê essa
-  variável e passa a entregar o código novo. Se foi criado de outro jeito (por
-  exemplo, com `ravi runtime credentials add`), pode continuar entregando o
-  segredo antigo, e a saída do terminal não mostra qual. Na dúvida, refaça os
-  passos 1 e 2 com um rótulo que ainda não existe (`--label 'claude-oauth-2'`):
-  isso cria um cadastro novo que lê `CLAUDE_CODE_OAUTH_TOKEN`. O antigo continua
-  no pool; se a prévia do passo 4 escolher o id dele, desconecte-o (veja
-  "Desconectar");
-- a lista de agentes dele não muda (`--agents` só vale na criação);
-- se ele estava desativado, continua desativado: reative-o com
-  `ravi runtime credentials enable` e o id dele (veja "Restaurar").
-
-Para usar outra lista de agentes, passe outro rótulo, por exemplo
-`--label 'claude-oauth-equipe'`. Se esse rótulo ainda não existe, isso cria
-outro cadastro que lê `CLAUDE_CODE_OAUTH_TOKEN`, a mesma variável do
-`claude-oauth` criado por esta receita. Se o rótulo já existe, vale o que está
-acima para `created=false`.
+O `configure` deve mostrar
+`Claude OAuth configured. credential=rcred_... created=true`. Anote o id
+`rcred_...`. Ele gravou `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` e criou o
+cadastro com esse rótulo, prioridade 0, para os agentes de `--agents` (só `main`
+sem a opção). Se mostrou `created=false`, pare: o rótulo já existia, e esse caso
+não é coberto aqui. Se mostrou uma linha `code: ...` (por exemplo
+`PAYLOAD_INVALID` com o arquivo vazio), pare.
 
 **Opção B, chave de API** (`sk-ant-api...`, cobrada por uso):
 
@@ -129,9 +132,11 @@ mostrou, pare: não rode o `add`. Se mostrou:
 ravi runtime credentials add --provider claude --label claude-api --upstream anthropic --auth-method api-key --secret-env ANTHROPIC_API_KEY --target-env ANTHROPIC_API_KEY --priority -10
 ```
 
-O `add` deve mostrar `Added runtime credential rcred_... (claude-api)`. Rode-o uma
-vez só: rodá-lo de novo cria outro id sobre a mesma variável. Sem `--agents`, o
-cadastro vale para todos os agentes, e tudo que ele atender é cobrado por uso.
+O `add` deve mostrar
+`Added runtime credential rcred_... (claude-api) status=healthy auth=api-key`.
+Anote o id. Rode-o uma vez só: rodá-lo de novo cria outro id com o mesmo
+rótulo. Sem `--agents`, o cadastro vale para todos os agentes, e tudo que ele
+atender é cobrado por uso.
 
 ### 3. Aplicar
 
@@ -141,110 +146,45 @@ O daemon só lê `~/.ravi/.env` ao iniciar:
 ravi daemon restart -m "connect Claude credential"
 ```
 
-Deve terminar sem linha `code: ...`. Se aparecer um aviso que cite
-`ravi channels restart`, rode esse comando também.
+Deve terminar sem linha `code: ...`.
 
-### 4. Prévia da escolha
+### 4. Conferir o cadastro
 
-O pool escolhe pela prioridade (a maior primeiro): uma assinatura com 0 vem antes
-de uma chave com -10. Quando o pool do Claude tem qualquer cadastro, um código
-que está só no `.env` e não aparece na lista não é usado.
-
-```bash
-ravi runtime credentials list --provider claude --all --limit 500
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-```
-
-A primeira linha do `select` é `Selected <id> (<rótulo>)` quando ele escolhe
-alguém, ou `No eligible runtime credential selected.` quando a prévia ficou
-vazia. Outra saída (uma linha `code: ...`) quer dizer que a prévia falhou e não
-mostra nada. O `select` sai com código 0 mesmo quando não escolhe ninguém.
-
-É uma **prévia local**, e vale só para o agente `main`, o modelo `sonnet` e o
-upstream `anthropic` desta linha. Outro agente, modelo, perfil de tarefa ou
-upstream pode dar outro resultado; para ver outro, troque `--agent`/`--model`
-(ou acrescente `--task-profile`). A prévia também não vê:
-
-- o segredo do daemon: ela confere o segredo no seu terminal, e um valor novo no
-  `.env` só chega ao daemon depois do restart;
-- os cadastros além dos 500 primeiros do Claude, contando os desativados: o
-  seletor lê só esses 500.
-
-### 5. Validação
-
-Este RUNBOOK **não valida o código**. A primeira conversa em que essa credencial
-for escolhida é que mostra se a Anthropic o aceita. O `ravi runtime credentials
-usage` não prova o aceite: ele responde `unsupported` também para um valor que
-nem é código de assinatura, sem perguntar à Anthropic. Uma chave de API com -10
-fica atrás de uma assinatura, e esta receita não a testa.
-
-### Desconectar
-
-Desconectar aqui é só desativar um id. O `disable` vale para as próximas sessões.
-Uma sessão já aberta segue com a credencial que pegou ao começar, até terminar.
-Se o código pode ter vazado, revogue-o na Anthropic. O segredo continua no
-`.env`. Remover o valor do `.env` é manutenção, e este RUNBOOK ainda não tem
-receita para isso.
-
-O `read` espera você digitar o id (de
-`ravi runtime credentials list --provider claude --all --limit 500`) e Enter.
-Depois, o `status` mostra o registro:
+O `read` espera você digitar o id anotado no passo 2 e Enter. Depois, o `status`
+mostra o registro:
 
 ```bash
 read -r ID
 ravi runtime credentials status "$ID"
 ```
 
-A primeira linha da saída deve começar com o id completo que você digitou,
-seguido de espaço e do rótulo entre parênteses (`<id> (<rótulo>)`), e a segunda,
-recuada, `status=<estado> provider=claude auth=claude-oauth` para uma assinatura, ou
-`... provider=claude auth=api-key` para uma chave. Com **qualquer** outra saída
-(`Runtime credential not found`, outro provider, outro `auth=`, ou uma lista de
-cadastros, que é o que aparece quando o id ficou vazio), **pule o `disable` e vá
-direto à prévia** abaixo. Se o registro confere:
+A primeira linha deve ser o id seguido do rótulo entre parênteses
+(`rcred_... (claude-assinatura)`), e a segunda, recuada,
+`status=healthy provider=claude auth=claude-oauth` na opção A ou
+`status=healthy provider=claude auth=api-key` na opção B. Se aparecer outra
+coisa, pare e peça ajuda a quem mantém o Ravi.
 
-```bash
-ravi runtime credentials disable "$ID"
-```
+Se já havia outros cadastros do Claude para os mesmos agentes, o novo entra no
+pool ao lado deles. Qual deles atende cada sessão é decisão do pool, e esta
+receita não a controla nem a prevê.
 
-Deve aparecer `Disabled runtime credential <id>`. Rode a prévia em todos os
-casos, mesmo se o `disable` falhou:
+### 5. Validação
 
-```bash
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-```
+Este RUNBOOK **não valida o código**. A primeira conversa em que essa credencial
+for escolhida é que mostra se a Anthropic o aceita.
 
-Leia a primeira linha como no passo 4:
+### Não coberto aqui
 
-- `No eligible runtime credential selected.`: a prévia para `main`/`sonnet`/`anthropic`
-  ficou sem credencial. Se o `status` confirmou um cadastro do Claude, um código
-  que sobre no `.env` não entra no lugar, porque o pool continua configurado
-  mesmo só com cadastros desativados. Se o pool do Claude está vazio, a prévia
-  não diz se um código que está só no `.env` vai atender;
-- `Selected ... (claude-api)` depois de desativar uma assinatura: as novas
-  sessões de `main`/`sonnet` que usarem essa chave são cobradas por uso. Uma
-  sessão já aberta pode seguir na assinatura, e outro agente ou modelo pode
-  escolher outra credencial;
-- uma linha `code: ...`: a prévia falhou e não diz nada. Confira com
-  `ravi runtime credentials status "$ID"` se o id ficou desativado.
+Estas operações são do operador e não têm receita neste documento:
 
-Para voltar a usar o id, veja "Restaurar".
-
-### Restaurar
-
-O segredo não saiu do `.env`, então basta reativar o mesmo id (o `read` espera o
-id e Enter):
-
-```bash
-read -r ID
-ravi runtime credentials enable "$ID"
-ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet
-```
-
-O `enable` deve mostrar `Enabled runtime credential <id>`, e o `select`,
-`Selected <id> (...)`. Se a prévia continuar vazia, pare e peça ajuda a quem
-mantém o Ravi. Pode haver 500 ou mais cadastros do Claude à frente desse id (o
-seletor só lê 500), e nesse caso reativar o mesmo id não basta.
+- trocar, desativar, reativar ou remover uma credencial já em uso, incluindo
+  gravar um valor novo numa variável que já tem valor;
+- usar no `configure` um rótulo que já existe: com o mesmo método, ele mostra
+  `created=false` e mantém o cadastro antigo como estava; com outro método (uma
+  chave de API, por exemplo), mostra `created=true` e ficam dois cadastros com o
+  mesmo rótulo;
+- escolher entre cadastros pela prévia (`ravi runtime credentials select`);
+- remover um valor do `~/.ravi/.env`.
 
 ### Limites conhecidos desta versão
 
