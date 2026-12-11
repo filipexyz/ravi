@@ -109,6 +109,11 @@ function installRelease(options: ReturnType<typeof fixture>) {
   mkdirSync(join(fixtureDist, "threads"));
   copyFileSync(resolve(import.meta.dir, "../threads/schema-fence.ts"), join(fixtureDist, "threads", "schema-fence.ts"));
   copyFileSync(resolve(import.meta.dir, "../db/schema-lock.ts"), join(fixtureDist, "db", "schema-lock.ts"));
+  mkdirSync(join(fixtureDist, "runtime"));
+  copyFileSync(
+    resolve(import.meta.dir, "../runtime/ravi-env-file-origin.ts"),
+    join(fixtureDist, "runtime", "ravi-env-file-origin.ts"),
+  );
   mkdirSync(join(options.homeDir, "release", "dist", "utils"));
   copyFileSync(
     resolve(import.meta.dir, "../utils/account-home.ts"),

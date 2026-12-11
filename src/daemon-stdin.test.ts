@@ -401,6 +401,11 @@ it.skipIf(!isolatedPm2Executable)(
         join(packageRoot, "dist", "threads", "schema-fence.ts"),
       );
       copyFileSync(new URL("./db/schema-lock.ts", import.meta.url), join(packageRoot, "dist", "db", "schema-lock.ts"));
+      mkdirSync(join(packageRoot, "dist", "runtime"), { recursive: true });
+      copyFileSync(
+        new URL("./runtime/ravi-env-file-origin.ts", import.meta.url),
+        join(packageRoot, "dist", "runtime", "ravi-env-file-origin.ts"),
+      );
       copyFileSync(
         new URL("./db/state-boundary.ts", import.meta.url),
         join(packageRoot, "dist", "db", "state-boundary.ts"),
@@ -606,6 +611,11 @@ it.skipIf(!isolatedPm2Executable)(
       join(packageRoot, "dist", "threads", "schema-fence.ts"),
     );
     copyFileSync(new URL("./db/schema-lock.ts", import.meta.url), join(packageRoot, "dist", "db", "schema-lock.ts"));
+    mkdirSync(join(packageRoot, "dist", "runtime"), { recursive: true });
+    copyFileSync(
+      new URL("./runtime/ravi-env-file-origin.ts", import.meta.url),
+      join(packageRoot, "dist", "runtime", "ravi-env-file-origin.ts"),
+    );
     copyFileSync(
       new URL("./db/state-boundary.ts", import.meta.url),
       join(packageRoot, "dist", "db", "state-boundary.ts"),

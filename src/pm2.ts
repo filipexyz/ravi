@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute } from "node:path";
 import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
-import { raviEnvFileSourcedKeys } from "./runtime/ravi-env-file-origin.js";
+import { blankedEnvFileValues, pm2ReadEnv } from "./runtime/ravi-env-file-origin.js";
 
 export const PM2_PROCESS_NAME = "ravi";
 export const CHANNELS_PM2_PROCESS_NAME = "ravi-channels";
@@ -122,39 +122,8 @@ export interface Pm2EnvOptions {
   knownDirs?: readonly string[];
 }
 
-/**
- * Keys PM2 and the runner need before the runner reads the managed `.env` itself. Every other value that came from
- * that file stays out of what PM2 receives: the daemon and the channel runner reload the file over what they inherit
- * (`src/cli/env.ts`), so PM2 never needs those values, and PM2 would otherwise keep them in its process table and
- * write them to `~/.pm2/dump.pm2` on `pm2 save`.
- */
-const PM2_KEPT_FILE_KEYS = new Set(["PATH", "HOME", "RAVI_STATE_DIR", "PM2_HOME"]);
-
-/**
- * The managed `.env` values present in `env`, blanked. A blank (not a missing key) is what clears them: PM2 merges a
- * restarted process's environment with the stored one, and an omitted key keeps its old value.
- */
-export function blankedEnvFileValues(env: Record<string, string | undefined> = process.env): Record<string, string> {
-  return Object.fromEntries(
-    raviEnvFileSourcedKeys(env)
-      .filter((key) => !PM2_KEPT_FILE_KEYS.has(key))
-      .map((key) => [key, ""]),
-  );
-}
-
-/**
- * The environment for a `pm2` call that only reads or saves (`jlist`, `info`, `save`): the caller's environment
- * without the managed `.env` values, so a PM2 read never carries a credential the file put in this process.
- */
-export function pm2ReadEnv(env: Record<string, string | undefined> = process.env): Record<string, string> {
-  const fileKeys = new Set(Object.keys(blankedEnvFileValues(env)));
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || fileKeys.has(key)) continue;
-    out[key] = value;
-  }
-  return out;
-}
+// The managed `.env` filter lives beside its origin registry so the state boundary can use it without this module.
+export { blankedEnvFileValues, pm2ReadEnv } from "./runtime/ravi-env-file-origin.js";
 
 export function buildPm2Env(
   envOverrides?: Record<string, string>,
