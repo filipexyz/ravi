@@ -95,14 +95,22 @@ Na opção A, o `configure` deve ter mostrado
 `code: ...`), pare. Ele grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo
 0600). Com `created=true`, cria o cadastro `claude-oauth`, com prioridade 0. Com
 `created=false`, o cadastro já existia:
-- o código novo vale depois do restart do passo 3;
+- o restart do passo 3 recarrega `CLAUDE_CODE_OAUTH_TOKEN`, mas o `configure`
+  não muda de onde o cadastro existente lê o segredo: ele continua com a origem
+  que já tinha. Se o cadastro foi criado por este `configure`, ele já lê essa
+  variável e passa a usar o código novo. Se foi criado de outro jeito (por
+  exemplo, com `ravi runtime credentials add`), não conte com isso: rode de
+  novo com um rótulo que ainda não existe (`--label 'claude-oauth-2'`), que cria
+  um cadastro novo lendo `CLAUDE_CODE_OAUTH_TOKEN`;
 - a lista de agentes dele não muda (`--agents` só vale na criação);
 - se ele estava desativado, continua desativado: reative-o com
   `ravi runtime credentials enable` e o id dele (veja "Restaurar").
 
 Para usar outra lista de agentes, passe outro rótulo, por exemplo
-`--label 'claude-oauth-equipe'`. Isso cria outro cadastro sobre a mesma
-variável, e os dois usam o mesmo segredo.
+`--label 'claude-oauth-equipe'`. Se esse rótulo ainda não existe, isso cria
+outro cadastro que lê `CLAUDE_CODE_OAUTH_TOKEN`, a mesma variável do
+`claude-oauth` criado por esta receita. Se o rótulo já existe, vale o que está
+acima para `created=false`.
 
 **Opção B, chave de API** (`sk-ant-api...`, cobrada por uso):
 
@@ -184,7 +192,8 @@ read -r ID
 ravi runtime credentials status "$ID"
 ```
 
-A primeira linha da saída deve ser o id que você digitou, e a segunda,
+A primeira linha da saída deve começar com o id completo que você digitou,
+seguido de espaço e do rótulo entre parênteses (`<id> (<rótulo>)`), e a segunda,
 `status=<estado> provider=claude auth=claude-oauth` para uma assinatura, ou
 `... provider=claude auth=api-key` para uma chave. Com **qualquer** outra saída
 (`Runtime credential not found`, outro provider, outro `auth=`, ou uma lista de
