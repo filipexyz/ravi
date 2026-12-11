@@ -8,7 +8,7 @@ import {
   hkdfSync,
 } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { ConsoleApiClient, getMeWithAutoRefresh } from "../cloud-auth/client.js";
@@ -222,20 +222,28 @@ export function linkIntakeRecipient(contactId: string, deps: LinkIntakeDeps = {}
  * own key before it claims the request, so a claimed row never needs one and
  * a process that dies after the claim leaves only the row. Best effort per
  * file: a key that cannot be removed is logged (request id and error code,
- * never the path's contents) and left for the next sweep; the sweep never
- * throws, so one stuck file never hides another request's outcome.
+ * never the path's contents) and left for the next sweep. A directory that
+ * cannot be listed is logged too (error code only), except a missing one,
+ * which is the first operation. Neither failure throws, so a stuck file or
+ * directory never hides another request's outcome; a failure to read a
+ * request row still does.
  */
 export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
   const keyPath = deps.keyPath ?? linkIntakeKeyPath;
   const get = deps.get ?? getIntakeRequest;
   const now = (deps.now ?? Date.now)();
-  let dir: string;
+  const dir = dirname(keyPath("00000000-0000-0000-0000-000000000000"));
   let names: string[];
   try {
-    dir = dirname(keyPath("00000000-0000-0000-0000-000000000000"));
-    names = existsSync(dir) ? readdirSync(dir) : [];
-  } catch {
-    // no-cause: an unreadable key directory holds nothing this sweep can remove; each request still removes its own key.
+    names = readdirSync(dir);
+  } catch (error) {
+    // no-cause: maintenance only; a missing directory is the first operation, anything else is logged and retried by the next sweep.
+    const code = (error as NodeJS.ErrnoException | null)?.code ?? "UNKNOWN";
+    if (code !== "ENOENT") {
+      log.error("Link intake key directory could not be listed; the next sweep retries it", {
+        cause: `${code} on readdir`,
+      });
+    }
     return;
   }
   for (const name of names) {

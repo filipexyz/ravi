@@ -31,3 +31,7 @@
 - Mutant for the per-file sweep: one failed removal aborting the sweep (a
   stuck key file must not hide a `stored` outcome nor stop an open, the other
   eligible keys are still collected, and the next sweep removes it).
+- Mutant for the directory listing: a listing failure returning silently (a
+  directory that cannot be listed must log its code once per sweep, keep the
+  key until it can be listed again, and not stop a `stored` read nor an
+  open; a missing directory logs nothing).

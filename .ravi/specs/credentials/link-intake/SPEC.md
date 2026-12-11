@@ -100,8 +100,11 @@ contact, and MUST NOT carry a chat coordinate or a remote destination.
   their deadline are swept on every link operation, so no key outlives its
   request by more than the next one. The sweep is best effort per file: a key
   that cannot be removed is logged with its request id and error code and
-  left for the next sweep; the sweep never throws, so one stuck file never
-  stops a status read or an open of another request.
+  left for the next sweep. A key directory that cannot be listed is logged
+  with its error code and retried by the next sweep; a missing directory is
+  the first operation and is not logged. Neither failure throws, so a stuck
+  file or directory never stops a status read or an open of another request
+  (a failure to read a request row still does).
 - The page and the agent's reply MUST show the same key fingerprint (first 16
   hex of SHA-256 of the raw public key, in groups of 4). The installation
   computes it itself and fails closed with `INTAKE_LINK_UNAVAILABLE` if the

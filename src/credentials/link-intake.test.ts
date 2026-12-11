@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseSlackSecretPayload } from "../channels/slack/credentials.js";
@@ -805,6 +805,54 @@ describe("link credential intake", () => {
     writeFileSync(stuck, "leftover");
     sweepLinkIntakeKeys({ keyPath: keyPathFor });
     expect(existsSync(stuck)).toBe(false);
+  });
+
+  it("a key directory that cannot be listed is logged with its code, keeps the key and hides no outcome", async () => {
+    const stored = await opened({ completes: [] });
+    getDb().prepare("UPDATE credential_intake_requests SET status = 'stored' WHERE id = ?").run(stored.id);
+    const dir = dirname(keyPathFor(stored.id));
+    const lines: string[] = [];
+    const spy = spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    const listingErrors = () => lines.filter((line) => line.includes("could not be listed"));
+    try {
+      chmodSync(dir, 0o300);
+      await expect(
+        reconcileLinkIntake(stored.id, { ...live, console: fakeConsole({ completes: [] }), keyPath: keyPathFor }),
+      ).resolves.toEqual({ status: "stored" });
+      expect(listingErrors()).toHaveLength(1);
+      expect(listingErrors()[0]).toContain("EACCES on readdir");
+      expect(listingErrors()[0]).not.toContain(dir);
+      // The key stays while the directory cannot be listed.
+      expect(existsSync(keyPathFor(stored.id))).toBe(true);
+      // Opening another request goes through the same sweep and still works.
+      chmodSync(dir, 0o300);
+      const next = await opened({ completes: [] });
+      expect(listingErrors()).toHaveLength(2);
+      expect(existsSync(keyPathFor(next.id))).toBe(true);
+    } finally {
+      chmodSync(dir, 0o700);
+      spy.mockRestore();
+    }
+    // Once the directory can be listed again, the next sweep collects the key.
+    sweepLinkIntakeKeys({ keyPath: keyPathFor });
+    expect(existsSync(keyPathFor(stored.id))).toBe(false);
+  });
+
+  it("a key directory that does not exist yet is the first operation and logs nothing", () => {
+    const lines: string[] = [];
+    const spy = spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    try {
+      sweepLinkIntakeKeys({ keyPath: (id) => join(stateDir, "no-such-dir", `${id}.key`) });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines.filter((line) => line.includes("could not be listed"))).toEqual([]);
   });
 
   it("a key that cannot be removed stops the read before anything is claimed", async () => {
