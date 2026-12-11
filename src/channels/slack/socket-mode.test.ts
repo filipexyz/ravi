@@ -7231,7 +7231,7 @@ describe("Slack owner DM guard", () => {
 
       expect(await adapter.handleEnvelope(replay())).toBe("ignored");
       const asked = conversationsInfo.mock.calls.length;
-      // The reconcile loop leaves a held replay alone: it would only ask Slack again, and again.
+      // The reconcile loop never offers a replay: only the operator's next replay moves it.
       await adapter.resumePendingInboundEnvelopes();
       expect(conversationsInfo.mock.calls.length).toBe(asked);
       // The operator runs the recovery again while Slack still does not answer: held again, not spent.
@@ -7246,6 +7246,75 @@ describe("Slack owner DM guard", () => {
       // Delivered: the same replay is a duplicate and delivers nothing more.
       expect(await adapter.handleEnvelope(replay())).toBe("duplicate");
       expect(published).toHaveLength(1);
+    });
+
+    it("a held replay is never delivered by another service on the same store, before or after Slack answers", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const replay = (): SlackSocketEnvelope => ({
+        envelope_id: `replay:${accountId}:D0OWNER:1713000000.000840`,
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: "replay:D0OWNER:1713000000.000840",
+          event_time: 1_713_000_000,
+          event: { type: "message", channel: "D0OWNER", user: ownerUser, text: "oi", ts: "1713000000.000840" },
+        },
+      });
+      let slackAnswers = false;
+      const conversationsInfo = mock(async () => {
+        if (!slackAnswers) throw new Error("down");
+        return { ok: true, channel: { id: "D0OWNER", is_im: true, user: ownerUser } };
+      });
+      // The CLI's service holds the replay; the daemon is another service on the same store, with Slack answering.
+      const cli = service(routerConfig(), published, { conversationsInfo });
+      expect(await cli.handleEnvelope(replay())).toBe("ignored");
+      slackAnswers = true;
+      const daemon = service(routerConfig(), published, { conversationsInfo });
+      await daemon.resumePendingInboundEnvelopes();
+      await cli.resumePendingInboundEnvelopes();
+      expect(published).toHaveLength(0);
+      // Only the operator's next replay delivers it.
+      expect(await cli.handleEnvelope(replay())).toBe("processed");
+      expect(published).toHaveLength(1);
+    });
+
+    it("declared limit: a replay of a message that changed since the first attempt is a duplicate and delivers nothing", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const replay = (reactions: number): SlackSocketEnvelope => ({
+        envelope_id: `replay:${accountId}:D0OWNER:1713000000.000830`,
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: "replay:D0OWNER:1713000000.000830",
+          event_time: 1_713_000_000,
+          event: {
+            type: "message",
+            channel: "D0OWNER",
+            user: ownerUser,
+            text: "oi",
+            ts: "1713000000.000830",
+            reactions: Array.from({ length: reactions }, (_unused, index) => ({ name: `r${index}`, count: 1 })),
+          },
+        },
+      });
+      let slackAnswers = false;
+      const adapter = service(routerConfig(), published, {
+        conversationsInfo: mock(async () => {
+          if (!slackAnswers) throw new Error("down");
+          return { ok: true, channel: { id: "D0OWNER", is_im: true, user: ownerUser } };
+        }),
+      });
+
+      expect(await adapter.handleEnvelope(replay(0))).toBe("ignored");
+      slackAnswers = true;
+      // Someone reacted in the meantime: the stored message differs, so this replay is not the first one retried.
+      // The contract says so (SPEC "A conversation of unknown type"): the recovery is a new message from the sender.
+      expect(await adapter.handleEnvelope(replay(1))).toBe("duplicate");
+      expect(published).toHaveLength(0);
     });
 
     it("control: a replay with Slack answering delivers once and a second one is a duplicate", async () => {

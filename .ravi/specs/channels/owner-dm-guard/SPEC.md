@@ -106,15 +106,26 @@ wherever it runs, shared session or not, a group included (spec
 - When Slack does not answer (no method, an error, a timeout) or the answer does not say what the conversation is,
   the message is held: it is never delivered by itself, not routed, not stored as a chat of either kind, no agent
   answers it, whoever sends it (the owner included), and the sender is not opened as a contact review: the sender did
-  nothing to be reviewed. Nothing is redelivered on its own. A live envelope that is held is settled in the inbox
-  (state `processed`, disposition `ignored`: `handleEnvelope` returns `ignored`) so it is not retried every tick; its
-  recovery is the replay, which has an envelope id of its own. A replay (`replay:` envelope) that is held again is not
-  spent: its claim is released, the reconcile loop leaves it alone, and the same replay tries again and delivers once
-  Slack answers; once delivered, the same replay is a duplicate.
+  nothing to be reviewed. A held message is held, never delivered by itself. A live envelope that is held is settled
+  in the inbox (state `processed`, disposition `ignored`: `handleEnvelope` returns `ignored`), so it is not retried
+  every tick; its recovery is the replay, whose envelope id is its own.
+- The recovery is the replay, used once, when Slack answers again: it classifies the message again and delivers it.
+  What the contract says about it, and no more:
+  - A replay that is held again (Slack still not answering) is not spent while the stored message is unchanged: its
+    claim is released and the same replay delivers once Slack answers; after it delivers, the same replay is a
+    `duplicate`.
+  - If the message changed in the history since the replay was first tried (a reaction, an edit, a reply in the
+    thread), the replay is a different envelope and answers `duplicate` without delivering: that is declared
+    behaviour, not a fault. The same happens when the replay was already used. The recovery then is to ask the sender
+    to send the message again: the new message is classified anew.
+  - No process delivers a held replay by itself: the pending list of the inbox never offers a replay envelope (its id
+    starts with `replay:`), so the daemon's reconcile loop, in any instance, leaves it alone. Only the operator's next
+    replay moves it. A replay that was cut short by a crash is likewise run again by the operator.
 - The operator is told by the log (`code: slack_conversation_type_unknown`, `delivered: false`) and by the event
   `ravi.inbound.held`, which carries the code, the conversation, the message `ts`, the sender and `recovery`: the one
   command that classifies and delivers the message again once Slack answers, `ravi slack messages-replay <conversation>
-  <ts> --force --execute`. The replay does not name a type either, so it asks Slack and the guard applies.
+  <ts> --force --execute`, used once (see above). The replay does not name a type either, so it asks Slack and the
+  guard applies.
 - An event that names a recognized type is never checked against Slack.
 - Not part of this contract: automatic redelivery of a held message, a per-conversation pending list, a lookup that
   survives a restart, a test of the 5 s lookup timeout, and whether `--force` replay of a message that a typed

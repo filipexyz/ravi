@@ -146,6 +146,7 @@ import {
   pruneProcessedSlackInboundEnvelopes,
   releaseSlackInboundEnvelopeClaim,
   SLACK_INBOUND_ENVELOPE_RETENTION_MS,
+  SLACK_REPLAY_ENVELOPE_PREFIX,
   type SlackInboundEnvelopeRecord,
 } from "./inbound-inbox.js";
 import { registerSlackThreadInboundLifecycle } from "./thread-lifecycle.js";
@@ -186,8 +187,6 @@ const DEFAULT_SLACK_USER_LOOKUP_TIMEOUT_MS = 5_000;
 const SLACK_CONVERSATION_KIND_TTL_MS = 5 * 60_000;
 /** Log and event code of a message held because Slack did not say what kind of conversation it came from. */
 export const SLACK_CONVERSATION_TYPE_UNKNOWN_CODE = "slack_conversation_type_unknown";
-/** Envelope ids made by `ravi slack messages-replay` start with this (see `buildSlackReplayEnvelope`). */
-const SLACK_REPLAY_ENVELOPE_PREFIX = "replay:";
 /** How long a command envelope id is remembered: longer than Slack retries it and than the daemon runs it. */
 const SLACK_COMMAND_DEDUPE_MS = 10 * 60_000;
 
@@ -871,7 +870,6 @@ export class SlackSocketModeService {
   private readonly seenCommandEnvelopeIds = new Map<string, number>();
   private readonly userProfiles = new Map<string, SlackUserProfile | null>();
   private readonly channelNames = new Map<string, string>();
-  private readonly heldReplayEnvelopes = new Set<string>();
   private readonly conversationKinds = new Map<string, { kind: "dm" | "group"; at: number }>();
   private readonly conversationKindLookups = new Map<string, Promise<"dm" | "group" | "unknown">>();
   /** Conversations the app was seen in for a person's slash command, for a short while: channel and person, and when. */
@@ -1511,8 +1509,6 @@ export class SlackSocketModeService {
       failed: 0,
     };
     for (const record of pending) {
-      // A replay held again waits for the operator to run it again: reconciling it every tick would only ask Slack again.
-      if (this.heldReplayEnvelopes.has(record.envelopeId)) continue;
       try {
         const disposition = await this.processDurableInboundEnvelope(record);
         if (disposition === "duplicate") {
@@ -1566,8 +1562,7 @@ export class SlackSocketModeService {
         });
         if (record.envelopeId.startsWith(SLACK_REPLAY_ENVELOPE_PREFIX)) {
           // A replay the operator ran while Slack still did not answer is not spent: the claim is released, the same
-          // replay tries again and delivers once Slack answers. The reconcile loop leaves it alone until then.
-          this.heldReplayEnvelopes.add(record.envelopeId);
+          // replay tries again and delivers once Slack answers. The pending list never offers a replay, so only the operator's next replay moves it.
           releaseSlackInboundEnvelopeClaim({
             scopeId: record.scopeId,
             envelopeId: record.envelopeId,
@@ -1585,7 +1580,6 @@ export class SlackSocketModeService {
         }
         return "ignored";
       }
-      this.heldReplayEnvelopes.delete(record.envelopeId);
       markSlackInboundEnvelopeProcessed({
         scopeId: record.scopeId,
         envelopeId: record.envelopeId,

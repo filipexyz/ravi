@@ -29,5 +29,8 @@
   not say whether the conversation is a DM or a group, and nothing was delivered. This is not a contact to approve and
   not a tag or identity problem. Restore the app's read access to the conversation (`conversations.info`: the
   `im:read`, `mpim:read`, `channels:read` and `groups:read` scopes) or wait out a rate limit, then run the `recovery`
-  command from the event: `ravi slack messages-replay <conversation> <ts> --force --execute`. The replay asks Slack
+  command from the event once, `ravi slack messages-replay <conversation> <ts> --force --execute`. The replay asks Slack
   again and the guard applies to the result. If you run more than one Slack channel config, add `--channel <name>`.
+  If it answers `duplicate` and the message was not delivered, the message changed since (a reaction, an edit, a reply
+  in the thread) or the replay was already used: ask the sender to send the message again; the new message is
+  classified anew.
