@@ -717,6 +717,29 @@ describe("runtime credentials agent-first contract", () => {
     expect((JSON.parse(listed.output) as { total: number }).total).toBe(0);
   });
 
+  it("refuses an import --provider with a control or blank at an edge as given, before the trim", () => {
+    const commands = new RuntimeCredentialsCommands();
+    for (const bad of ["\ncodex", "codex\n", " codex", "codex "]) {
+      let thrown: unknown;
+      captureConsole(() => {
+        try {
+          commands.importCredential(bad, `edge ${JSON.stringify(bad)}`, "/nonexistent/codex-home", false, false, true);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(ContractError);
+      const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
+      expect(envelope.error.code).toBe("USAGE_ERROR");
+      expect(
+        (envelope.error as { details?: { field?: string } }).details?.field ??
+          (envelope.error as { field?: string }).field,
+      ).toBe("runtimeProvider");
+    }
+    const listed = captureConsole(() => commands.list(undefined, undefined, undefined, true, true, "10", "0"));
+    expect((JSON.parse(listed.output) as { total: number }).total).toBe(0);
+  });
+
   it("refuses a forged identifier at the store, so no caller can insert it", async () => {
     const { createRuntimeCredential, RuntimeCredentialIdentifierError } = await import(
       "../../runtime/credential-store.js"

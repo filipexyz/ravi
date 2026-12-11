@@ -246,6 +246,37 @@ describe("credential identifier fields (provider, upstream, auth method)", () =>
     expect(displayRuntimeCredentialIdentifier("claude-oauth")).toBe("claude-oauth");
   });
 
+  it("doctor runtime.credential_pools summary of healthy pools prints a legacy forged provider as one token", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [{ runtimeProvider: FORGED_IDENTIFIER, total: 1, usable: 1, rejected: [] }],
+      Date.UTC(2026, 11, 1),
+    );
+    expect(check.status).toBe("ok");
+    assertOneLogicalLine(check.summary);
+    expect(check.summary).toContain("codex\\u000a");
+    expect(check.summary).not.toContain("status=healthy");
+  });
+
+  it("doctor runtime.credential_pools summary of ended usage windows prints a legacy forged provider as one token", () => {
+    const now = Date.UTC(2026, 11, 1);
+    const check = buildRuntimeCredentialPoolsCheck(
+      [
+        {
+          runtimeProvider: FORGED_IDENTIFIER,
+          total: 1,
+          usable: 0,
+          rejected: [{ label: "ok", reason: "status:exhausted", readyAt: now - 60_000 }],
+        },
+      ],
+      now,
+    );
+    expect(check.status).toBe("warn");
+    expect(check.summary).toContain("usage windows ended");
+    assertOneLogicalLine(check.summary);
+    expect(check.summary).toContain("codex\\u000a");
+    expect(check.summary).not.toContain("status=healthy");
+  });
+
   it("doctor runtime.credential_pools prints a legacy forged provider as one token", () => {
     const check = buildRuntimeCredentialPoolsCheck(
       [{ runtimeProvider: FORGED_IDENTIFIER, total: 1, usable: 0, rejected: [] }],

@@ -462,7 +462,6 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
 
 export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
 
-/** A rename was refused for the label itself: `invalid` (usage error) or `conflict` (already used). */
 /** A runtime provider, upstream provider or auth method that does not follow the identifier grammar. */
 export class RuntimeCredentialIdentifierError extends Error {
   constructor(readonly field: RuntimeCredentialIdentifierField) {
@@ -485,6 +484,7 @@ export function assertRuntimeCredentialIdentifiers(input: {
   }
 }
 
+/** A rename was refused for the label itself: `invalid` (usage error) or `conflict` (already used). */
 export class RuntimeCredentialLabelError extends Error {
   constructor(
     readonly kind: "invalid" | "conflict",
