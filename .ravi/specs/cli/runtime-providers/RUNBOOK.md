@@ -97,11 +97,14 @@ Na opção A, o `configure` deve ter mostrado
 `created=false`, o cadastro já existia:
 - o restart do passo 3 recarrega `CLAUDE_CODE_OAUTH_TOKEN`, mas o `configure`
   não muda de onde o cadastro existente lê o segredo: ele continua com a origem
-  que já tinha. Se o cadastro foi criado por este `configure`, ele já lê essa
-  variável e passa a usar o código novo. Se foi criado de outro jeito (por
-  exemplo, com `ravi runtime credentials add`), não conte com isso: rode de
-  novo com um rótulo que ainda não existe (`--label 'claude-oauth-2'`), que cria
-  um cadastro novo lendo `CLAUDE_CODE_OAUTH_TOKEN`;
+  que já tinha. Se ele foi criado por um `configure` anterior, já lê essa
+  variável e passa a entregar o código novo. Se foi criado de outro jeito (por
+  exemplo, com `ravi runtime credentials add`), pode continuar entregando o
+  segredo antigo, e a saída do terminal não mostra qual. Na dúvida, refaça os
+  passos 1 e 2 com um rótulo que ainda não existe (`--label 'claude-oauth-2'`):
+  isso cria um cadastro novo que lê `CLAUDE_CODE_OAUTH_TOKEN`. O antigo continua
+  no pool; se a prévia do passo 4 escolher o id dele, desconecte-o (veja
+  "Desconectar");
 - a lista de agentes dele não muda (`--agents` só vale na criação);
 - se ele estava desativado, continua desativado: reative-o com
   `ravi runtime credentials enable` e o id dele (veja "Restaurar").
@@ -194,7 +197,7 @@ ravi runtime credentials status "$ID"
 
 A primeira linha da saída deve começar com o id completo que você digitou,
 seguido de espaço e do rótulo entre parênteses (`<id> (<rótulo>)`), e a segunda,
-`status=<estado> provider=claude auth=claude-oauth` para uma assinatura, ou
+recuada, `status=<estado> provider=claude auth=claude-oauth` para uma assinatura, ou
 `... provider=claude auth=api-key` para uma chave. Com **qualquer** outra saída
 (`Runtime credential not found`, outro provider, outro `auth=`, ou uma lista de
 cadastros, que é o que aparece quando o id ficou vazio), **pule o `disable` e vá
