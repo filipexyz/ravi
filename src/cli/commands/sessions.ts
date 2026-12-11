@@ -343,7 +343,7 @@ import {
   type ReviewTarget,
 } from "../../handoffs/review-dispatch.js";
 import { describeHandoff } from "../../handoffs/reconcile.js";
-import { isRuntimeReviewRecord, reviewFallbackKey } from "../../handoffs/review-liveness.js";
+import { isRuntimeReviewRecord, reviewBriefTarget, reviewFallbackKey } from "../../handoffs/review-liveness.js";
 import {
   pickConfiguredReviewerRuntime,
   readReviewHealth,
@@ -9642,7 +9642,7 @@ export class SessionCommands {
     @Option({
       flags: "--pr <owner/repo#number>",
       description:
-        "With --awaiting review and --ref <full SHA>: the PR to review. When that SHA is the PR head and its quality gate passed, the runtime opens the independent review itself (reviewer on another model)",
+        "With --awaiting review|merge|instruction and --ref <full SHA>: the PR the wait is about, so it closes when the PR ends or moves to another head. With review, when that SHA is the PR head and its quality gate passed, the runtime opens the independent review itself (reviewer on another model)",
     })
     pr?: string,
     @Option({
@@ -9718,13 +9718,13 @@ export class SessionCommands {
     if (pr?.trim()) {
       const parsed = parsePullRequestRef(pr);
       if (
-        (awaitingKind !== "review" && awaitingKind !== "merge") ||
+        (awaitingKind !== "review" && awaitingKind !== "merge" && awaitingKind !== "instruction") ||
         !parsed ||
         !ref?.trim() ||
         !isFullSha(ref.trim().toLowerCase())
       ) {
         throw new CliExpectedError(
-          "--pr <owner/repo#number> needs --awaiting review|merge and --ref <full 40-character SHA>",
+          "--pr <owner/repo#number> needs --awaiting review|merge|instruction and --ref <full 40-character SHA>",
           "USAGE_ERROR",
           2,
         );
@@ -9775,6 +9775,19 @@ export class SessionCommands {
       if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
         const problem = reviewMergeReportProblem(reviewRecord.initialPrompt ?? "", reportText, ref ?? null);
         if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
+      }
+    }
+    // A verdict of a review the runtime itself opened is tied to the PR that review is of, by the thread's own
+    // identity (its request id derives from the brief's PR, SHA and lens), never by what other waits recorded: the
+    // wait then closes when that PR ends or moves to another head. Only when the verdict is about the SHA the brief
+    // pins; a review a person titled by hand is not tied.
+    if (!reviewTarget && (awaitingKind === "merge" || awaitingKind === "instruction") && ref?.trim()) {
+      const verdictSha = ref.trim().toLowerCase();
+      const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
+      if (isFullSha(verdictSha) && reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
+        const brief = reviewBriefTarget(reviewRecord.initialPrompt ?? "");
+        const pull = brief && brief.sha === verdictSha ? parsePullRequestRef(`${brief.repo}#${brief.pr}`) : null;
+        if (pull) reviewTarget = { ...pull, sha: verdictSha };
       }
     }
     // The wait is written only after the report reached the parent: a report that fails to
@@ -10251,8 +10264,9 @@ export class SessionCommands {
       const { auditHandoffPullRequests } = await import("../../handoffs/reconcile.js");
       const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
       const read = reviewGithubRead();
+      // Every open wait the caller can see, before the 100-row cut of the history listing (review of #1435, B5).
       const result = await auditHandoffPullRequests(
-        handoffs.filter((handoff) => handoff.status === "open"),
+        visible.filter((handoff) => handoff.status === "open"),
         (target) => readPullLifecycle(target, read),
       );
       const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;

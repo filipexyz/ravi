@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { retireDecisionForWait } from "../decisions/store.js";
-import { parsePullRequestHandoffRef } from "./review-dispatch.js";
 
 /**
  * Handoffs: the structured "this child session waits for its parent to act".
@@ -334,52 +333,6 @@ export function acknowledgeHandoffsForDecision(
   );
   for (const h of open) stmt.run(now, reason, now, h.id);
   return open.map((h) => ({ ...h, status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason }));
-}
-
-/**
- * For each full SHA, the PRs (`owner/repo#n`, lower-cased) that a recorded wait (open or closed) of THIS parent
- * session named together with that SHA (`owner/repo#n@<sha>`). A wait that cites only a SHA is tied to its PR
- * through this history: the author's `review --pr` wait (or the review the runtime dispatched) under the same
- * parent recorded the pair. Only pairs written under the same parent count: a thread of another parent cannot pair
- * a SHA to a PR of its choosing and make the reconciler close a wait it has no authority over (it could not
- * `handoff-ack` it either). The PR must be a valid GitHub name (no `..` segment, the #944 guard). Local records
- * only, no GitHub read. A SHA two PRs named (stacked PRs) maps to both, and the caller must not pick.
- */
-export function pullRequestsNamingShas(parentSessionKey: string, shas: readonly string[]): Map<string, Set<string>> {
-  return pullRequestsNamingShasWhere(shas, parentSessionKey);
-}
-
-/** The same pairing across every parent: only to say, in an audit, that another session named the SHA. */
-export function pullRequestsNamingShasAnyParent(shas: readonly string[]): Map<string, Set<string>> {
-  return pullRequestsNamingShasWhere(shas, null);
-}
-
-function pullRequestsNamingShasWhere(
-  shas: readonly string[],
-  parentSessionKey: string | null,
-): Map<string, Set<string>> {
-  const wanted = [...new Set(shas.map((sha) => sha.trim().toLowerCase()).filter((sha) => /^[0-9a-f]{40}$/.test(sha)))];
-  const found = new Map<string, Set<string>>();
-  for (let start = 0; start < wanted.length; start += 200) {
-    const chunk = wanted.slice(start, start + 200);
-    const rows = getDb()
-      .prepare(
-        `SELECT DISTINCT lower(ref) AS ref FROM session_handoffs
-         WHERE instr(ref, '#') > 0 AND substr(lower(ref), -41) IN (${chunk.map(() => "?").join(", ")})
-           ${parentSessionKey === null ? "" : "AND parent_session_key = ?"}`,
-      )
-      .all(...chunk.map((sha) => `@${sha}`), ...(parentSessionKey === null ? [] : [parentSessionKey])) as Array<{
-      ref: string;
-    }>;
-    for (const { ref } of rows) {
-      const target = parsePullRequestHandoffRef(ref);
-      if (!target) continue;
-      const prs = found.get(target.sha) ?? new Set<string>();
-      prs.add(`${target.repo}#${target.pr}`);
-      found.set(target.sha, prs);
-    }
-  }
-  return found;
 }
 
 /**

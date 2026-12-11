@@ -1,4 +1,4 @@
-import { parsePullRequestHandoffRef, parsePullRequestRef } from "./review-dispatch.js";
+import { parsePullRequestHandoffRef } from "./review-dispatch.js";
 import type { Handoff } from "./store.js";
 
 /**
@@ -8,6 +8,12 @@ import type { Handoff } from "./store.js";
  * SHA (`--awaiting instruction <sha>`, `--awaiting merge <sha>`) and every wait about an old head of a PR still
  * open stayed open until the 7-day expiry, and the parent was reminded of all of them (11/12: 134 open waits on
  * `main`, most of them on PRs already merged or on heads replaced by a newer push).
+ *
+ * A wait is tied ONLY by its own ref: the PR a thread named for its own wait (`--pr`, the canonical
+ * `owner/repo#n@<sha>`, validated by `parsePullRequestRef`). A plain SHA is never resolved to a PR through any
+ * history: every way of doing it (a global SHA index, then one scoped to the parent) let one session's records
+ * decide which PR another session's wait belongs to (review of #1435: B1 security, B1/B2/B8 Codex). A wait with a
+ * plain SHA stays open and the audit names it, with the command that ties it.
  *
  * Pure and channel-free: the reconciler reads the PRs and closes the waits; `sessions handoffs --audit` uses the
  * same verdict to report what is left.
@@ -20,37 +26,34 @@ export interface HandoffPullTarget {
   /** `owner/repo` lower-cased, as review refs store it. */
   repo: string;
   pr: number;
-  /** The head the wait is about, when it names one. */
-  sha: string | null;
-  /** How the PR was found: the wait's own ref, or a SHA some recorded wait paired with exactly one PR. */
-  via: "ref" | "sha";
+  /** The head the wait is about. */
+  sha: string;
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
+/** The key of a PR: repository AND number, so two repositories with the same PR number never share a read. */
 export function prKey(target: { repo: string; pr: number }): string {
   return `${target.repo.toLowerCase()}#${target.pr}`;
 }
 
 /**
- * The PR a wait is about, or null. A decision wait is never tied: its question is the owner's, answered or
- * retired only through its own paths. A plain SHA is tied only when the recorded history pairs it with exactly
- * one PR; a SHA two PRs share (stacked PRs) or none named stays untied, so no wait is closed on a guess.
+ * The PR a wait is about, from its own ref only, or null. A decision wait is never tied: its question is the
+ * owner's, answered or retired only through its own paths.
  */
 export function handoffPullTarget(
   handoff: Pick<Handoff, "kind" | "ref" | "decisionId" | "status">,
-  prsBySha: ReadonlyMap<string, ReadonlySet<string>>,
 ): HandoffPullTarget | null {
   if (handoff.status !== "open" || handoff.kind === "decision" || handoff.decisionId) return null;
   const named = parsePullRequestHandoffRef(handoff.ref);
-  if (named) return { repo: named.repo, pr: named.pr, sha: named.sha, via: "ref" };
-  const sha = handoff.ref?.trim().toLowerCase() ?? "";
-  if (!FULL_SHA.test(sha)) return null;
-  const prs = prsBySha.get(sha);
-  if (!prs || prs.size !== 1) return null;
-  // The pair is checked again here: only a valid GitHub name (no `..`, the #944 guard) reaches the reader.
-  const pull = parsePullRequestRef([...prs][0]!);
-  return pull ? { repo: pull.repo, pr: pull.pr, sha, via: "sha" } : null;
+  return named ? { repo: named.repo, pr: named.pr, sha: named.sha } : null;
+}
+
+/** A wait whose ref is a plain full SHA: it names a head but no PR, so nothing closes it but the parent. */
+export function isPlainShaWait(handoff: Pick<Handoff, "kind" | "ref" | "status">): boolean {
+  return (
+    handoff.status === "open" && handoff.kind !== "decision" && FULL_SHA.test(handoff.ref?.trim().toLowerCase() ?? "")
+  );
 }
 
 export type PullRequestWaitVerdict =
@@ -84,7 +87,7 @@ export function pullRequestWaitVerdict(
       reason: snapshot.state === "merged" ? "PR merged" : "PR closed",
     };
   const head = snapshot.headSha?.trim().toLowerCase() ?? "";
-  if (!target.sha || !FULL_SHA.test(head) || head === target.sha) return { verdict: "live" };
+  if (!FULL_SHA.test(head) || head === target.sha) return { verdict: "live" };
   if (age !== undefined && age < HANDOFF_HEAD_MOVED_MIN_AGE_MS) return { verdict: "live" };
   return { verdict: "head-moved", status: "superseded", reason: `PR head moved: ${head.slice(0, 7)}` };
 }

@@ -4206,24 +4206,20 @@ describe("SessionCommands attach hints", () => {
   it("handoffs --audit reads the PR of each open wait and reports the waits that outlived it, closing nothing", async () => {
     const { listOpenHandoffs, acknowledgeHandoffById, declareHandoff } = await import("../../handoffs/service.js");
     const { setReviewGithubReadForTest } = await import("../../handoffs/review-dispatch.js");
+    const { setHandoffEventPublisherForTest } = await import("../../handoffs/events.js");
+    setHandoffEventPublisherForTest(async () => {});
     for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
     const parentKey = "agent:dev:slack:ravi-slack:C123";
     const merged = "1".repeat(40);
     const old = "2".repeat(40);
     const head = "3".repeat(40);
-    // The author's review request paired the SHA with its PR; the reviewer's verdict names only the SHA.
-    await declareHandoff({
-      childSessionKey: "agent:dev:audit-author",
-      parentSessionKey: parentKey,
-      kind: "review",
-      ref: `filipexyz/ravi#1500@${merged}`,
-      closedReason: "review dispatched",
-    });
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
     const ended = await declareHandoff({
       childSessionKey: "agent:dev:audit-reviewer",
       parentSessionKey: parentKey,
       kind: "instruction",
-      ref: merged,
+      ref: `filipexyz/ravi#1500@${merged}`,
+      now: tenMinutesAgo,
     });
     const moved = await declareHandoff({
       childSessionKey: "agent:dev:audit-codex",
@@ -4231,16 +4227,25 @@ describe("SessionCommands attach hints", () => {
       kind: "merge",
       ref: `filipexyz/ravi#1501@${old}`,
       // Older than the few minutes a fresh wait is shielded from a head read that may lag its push.
-      now: Date.now() - 10 * 60_000,
+      now: tenMinutesAgo,
     });
-    // A plain SHA ties only to a repository this install follows (any PR of it).
-    const { dbCreateTrigger, dbDeleteTrigger } = await import("../../triggers/triggers-db.js");
-    const follow = dbCreateTrigger({
-      name: "gh-follow:filipexyz/ravi#1435",
-      topic: "ravi.watch.github.>",
-      message: "follow",
-      replySession: "dev-slack-t-1713000000000100",
+    // A verdict that names only its SHA is tied to no PR: the audit says so and how to tie it.
+    const plain = await declareHandoff({
+      childSessionKey: "agent:dev:audit-plain",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      ref: head,
+      now: tenMinutesAgo,
     });
+    // A hundred closed waits newer than the open ones: the history cut must not hide the open ones (B5).
+    for (let n = 0; n < 100; n++)
+      await declareHandoff({
+        childSessionKey: `agent:dev:audit-history-${n}`,
+        parentSessionKey: parentKey,
+        kind: "merge",
+        ref: null,
+        closedReason: "done",
+      });
     const reads: string[] = [];
     setReviewGithubReadForTest(async (endpoint) => {
       reads.push(endpoint);
@@ -4250,28 +4255,36 @@ describe("SessionCommands attach hints", () => {
     try {
       const result = (await new SessionCommands().handoffs(undefined, true, false, true)) as Record<string, any>;
       expectReturnShape(sessionHandoffsReturnSchema, result);
-      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 0, unread: 0 });
+      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 1, unread: 0 });
       expect(result.audit.findings).toEqual(
         expect.arrayContaining([
           { handoffId: ended.id, verdict: "pr-ended", pr: "filipexyz/ravi#1500", reason: "PR merged" },
           { handoffId: moved.id, verdict: "head-moved", pr: "filipexyz/ravi#1501", reason: "PR head moved: 3333333" },
         ]),
       );
+      expect(result.audit.findings.find((f: any) => f.handoffId === plain.id)?.reason).toContain(
+        `--awaiting instruction --ref ${head} --pr <owner/repo#n>`,
+      );
       expect(reads.sort()).toEqual(["repos/filipexyz/ravi/pulls/1500", "repos/filipexyz/ravi/pulls/1501"]);
+      // With --all the history shows the newest 100 rows, and the audit still covers every open wait.
+      reads.length = 0;
+      const withHistory = (await new SessionCommands().handoffs(undefined, true, true, true)) as Record<string, any>;
+      expect(withHistory.handoffs).toHaveLength(100);
+      expect(withHistory.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 1, unread: 0 });
       // A report, not an action: the reconciler closes them.
       expect(
         listOpenHandoffs(parentKey)
           .map((h) => h.id)
           .sort(),
-      ).toEqual([ended.id, moved.id].sort());
+      ).toEqual([ended.id, moved.id, plain.id].sort());
       // Without --audit nothing is read and the payload has no audit.
       reads.length = 0;
-      const plain = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
-      expect(plain).not.toHaveProperty("audit");
+      const nothing = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
+      expect(nothing).not.toHaveProperty("audit");
       expect(reads).toEqual([]);
     } finally {
       setReviewGithubReadForTest(null);
-      dbDeleteTrigger(follow.id);
+      setHandoffEventPublisherForTest(null);
       for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
     }
   });
@@ -4852,6 +4865,43 @@ describe("SessionCommands attach hints", () => {
       sha,
     )) as Record<string, any>;
     expect(notMergeable.handoff).toMatchObject({ kind: "instruction", status: "open" });
+    // The verdict of the runtime's own review is tied to the PR that review is of, by the thread's identity, so it
+    // closes when that PR ends; nothing else (no other wait, no history) chooses the PR.
+    const { getHandoff } = await import("../../handoffs/store.js");
+    expect(getHandoff(notMergeable.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
+    await acknowledgeHandoffById(notMergeable.handoff.id, "test reset");
+    // A verdict about another SHA than the brief pins, or from a review a person titled by hand, stays a plain SHA.
+    const otherSha = (await new SessionCommands().report(
+      "NÃO MERGEÁVEL: outro head",
+      undefined,
+      true,
+      "instruction",
+      "b".repeat(40),
+    )) as Record<string, any>;
+    expect(getHandoff(otherSha.handoff.id)?.ref).toBe("b".repeat(40));
+    await acknowledgeHandoffById(otherSha.handoff.id, "test reset");
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief(), requestId: "slack-thread:uuid-2" };
+    const byHand = (await new SessionCommands().report(
+      "NÃO MERGEÁVEL (manual)",
+      undefined,
+      true,
+      "instruction",
+      sha,
+    )) as Record<string, any>;
+    expect(getHandoff(byHand.handoff.id)?.ref).toBe(sha);
+    await acknowledgeHandoffById(byHand.handoff.id, "test reset");
+    // `--pr` now goes with an instruction wait too, so any thread can tie its own verdict to its PR.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    const tiedByHand = (await new SessionCommands().report(
+      "aguardo instrução",
+      undefined,
+      true,
+      "instruction",
+      sha,
+      "filipexyz/ravi#938",
+    )) as Record<string, any>;
+    expect(getHandoff(tiedByHand.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
+    await acknowledgeHandoffById(tiedByHand.handoff.id, "test reset");
   });
 
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {

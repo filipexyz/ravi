@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { HANDOFF_HEAD_MOVED_MIN_AGE_MS, handoffPullTarget, pullRequestWaitVerdict } from "./pr-lifecycle.js";
+import { setHandoffEventPublisherForTest } from "./events.js";
+import {
+  HANDOFF_HEAD_MOVED_MIN_AGE_MS,
+  handoffPullTarget,
+  isPlainShaWait,
+  pullRequestWaitVerdict,
+} from "./pr-lifecycle.js";
 import {
   auditHandoffPullRequests,
   HANDOFF_PARENT_NUDGE_MS,
   HANDOFF_PR_CHECK_MS,
+  HANDOFF_PR_READS_PER_TICK,
   type HandoffDeliveryPorts,
   reconcileHandoffs,
   resetHandoffDeliveryPortsForTest,
@@ -13,274 +20,208 @@ import {
 } from "./reconcile.js";
 import { readPullLifecycle } from "./review-dispatch.js";
 import { declareHandoff } from "./service.js";
-import { closeOpenHandoffs, getHandoff, listHandoffs, pullRequestsNamingShas } from "./store.js";
+import { acknowledgeHandoffsForPullRequest, closeOpenHandoffs, getHandoff, listHandoffs } from "./store.js";
 
 const T0 = 1_800_000_000_000;
 const PARENT = "agent:main:main";
-const AUTHOR = "agent:main:author";
-const REVIEWER = "agent:main:reviewer";
-const CODEX = "agent:main:codex";
+const OTHER_PARENT = "agent:other:boss";
 const OLD = "a".repeat(40);
 const HEAD = "b".repeat(40);
 const OTHER = "c".repeat(40);
-const FOURTH = "d".repeat(40);
-const FIFTH = "e".repeat(40);
-/** The repositories the install follows in these tests (a plain SHA ties only to one of them). */
-const FOLLOWED = () => new Set(["filipexyz/ravi"]);
+/** Past the few minutes a fresh wait is shielded from a head read that may lag its push. */
+const LATER = T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS;
 
-function session(key: string) {
-  getOrCreateSession(key, "main", "/tmp/ravi", { name: key.split(":").pop()! });
+let sessionCount = 0;
+/** A fresh child session (each child waits on one thing at a time, so every wait gets its own). */
+function child(prefix = "agent:main"): string {
+  const key = `${prefix}:t${++sessionCount}`;
+  getOrCreateSession(key, "main", "/tmp/ravi", { name: `t${sessionCount}-${prefix.split(":")[1]}` });
+  return key;
 }
 
-/** The author asked for the review of a PR head: the pair `repo#n@sha` is now in the history. */
-async function authorAskedReview(pr: number, sha: string, child = AUTHOR, now = T0) {
+async function wait(
+  kind: "review" | "merge" | "instruction" | "dispatch" | "decision",
+  ref: string | null,
+  options: { parent?: string; now?: number; closedReason?: string } = {},
+) {
   return declareHandoff({
-    childSessionKey: child,
-    parentSessionKey: PARENT,
-    kind: "review",
-    ref: `filipexyz/ravi#${pr}@${sha}`,
-    closedReason: "review dispatched",
-    now,
+    childSessionKey: child(options.parent === OTHER_PARENT ? "agent:other" : "agent:main"),
+    parentSessionKey: options.parent ?? PARENT,
+    kind,
+    ref,
+    now: options.now ?? T0,
+    ...(options.closedReason ? { closedReason: options.closedReason } : {}),
   });
 }
 
-describe("a wait follows the life of its PR", () => {
+function setup(prefix: string) {
   let stateDir: string | null = null;
-
+  const published: string[] = [];
   beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-handoffs-pr-lifecycle-");
-    for (const key of [PARENT, AUTHOR, REVIEWER, CODEX, "agent:main:t4", "agent:main:t5", "agent:main:t6"])
-      session(key);
+    stateDir = await createIsolatedRaviState(prefix);
+    getOrCreateSession(PARENT, "main", "/tmp/ravi", { name: "main" });
+    getOrCreateSession(OTHER_PARENT, "main", "/tmp/ravi", { name: "boss" });
     resetHandoffDeliveryPortsForTest();
     resetUncertainParentRemindersForTest();
+    // No test sends events to the host's NATS.
+    setHandoffEventPublisherForTest(async (subject) => {
+      published.push(subject);
+    });
   });
-
   afterEach(async () => {
+    setHandoffEventPublisherForTest(null);
     resetHandoffDeliveryPortsForTest();
     closeSessionStore();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
+  return published;
+}
 
-  it("closes a reviewer's verdict reported with a plain SHA when its PR merges (11/12: 64 such waits on main)", async () => {
-    await authorAskedReview(1418, HEAD);
-    // The reviewer's "NÃO MERGEÁVEL" and the manually dispatched Codex verdict name only the SHA.
-    const instruction = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: HEAD,
-      now: T0,
-    });
-    const merge = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: HEAD,
-      now: T0,
-    });
+describe("a wait that names its PR follows the PR's life", () => {
+  const published = setup("ravi-handoffs-pr-lifecycle-");
+
+  it("closes every kind but decision when the PR it names ends", async () => {
+    const ref = `filipexyz/ravi#1418@${HEAD}`;
+    const instruction = await wait("instruction", ref);
+    const merge = await wait("merge", ref);
+    const dispatch = await wait("dispatch", ref);
+    const decision = await wait("decision", ref);
     const reads: string[] = [];
     const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
       readPullRequestState: async ({ repo, pr }) => {
         reads.push(`${repo}#${pr}`);
         return { state: "merged" };
       },
     };
-    expect(await reconcileHandoffs({ now: T0 + 1, ports })).toMatchObject({ prClosed: 2 });
+    expect(await reconcileHandoffs({ now: T0 + 1, ports })).toMatchObject({ prClosed: 3 });
     expect(reads).toEqual(["filipexyz/ravi#1418"]);
-    expect(getHandoff(instruction.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
-    expect(getHandoff(merge.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
-  });
-
-  it("an instruction or dispatch wait that names its PR closes when the PR is closed, not only review and merge", async () => {
-    const instruction = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: `filipexyz/ravi#1431@${HEAD}`,
-      now: T0,
-    });
-    const dispatch = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "dispatch",
-      ref: `filipexyz/ravi#1431@${HEAD}`,
-      now: T0,
-    });
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
-      readPullRequestState: async () => ({ state: "closed" }),
-    };
-    await reconcileHandoffs({ now: T0 + 1, ports });
-    expect(getHandoff(instruction.id)).toMatchObject({ status: "acknowledged", ackReason: "PR closed" });
-    expect(getHandoff(dispatch.id)).toMatchObject({ status: "acknowledged", ackReason: "PR closed" });
-  });
-
-  it("supersedes the waits about an old head of a PR still open, and keeps the ones about the head", async () => {
-    await authorAskedReview(1434, OLD, "agent:main:t4");
-    await authorAskedReview(1434, HEAD, "agent:main:t5");
-    const stale = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
-    const staleByRef = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: `filipexyz/ravi#1434@${OLD}`,
-      now: T0,
-    });
-    const current = await declareHandoff({
-      childSessionKey: "agent:main:t6",
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: `filipexyz/ravi#1434@${HEAD}`,
-      now: T0,
-    });
-    const decision = await declareHandoff({
-      childSessionKey: AUTHOR,
-      parentSessionKey: PARENT,
-      kind: "decision",
-      ref: `filipexyz/ravi#1434@${OLD}`,
-      now: T0,
-    });
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
-      readPullRequestState: async () => ({ state: "open", headSha: HEAD }),
-    };
-    const result = await reconcileHandoffs({ now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS, ports });
-    expect(result).toMatchObject({ prSuperseded: 2 });
-    expect(result).not.toHaveProperty("prClosed");
-    expect(getHandoff(stale.id)).toMatchObject({ status: "superseded", ackReason: "PR head moved: bbbbbbb" });
-    expect(getHandoff(staleByRef.id)).toMatchObject({ status: "superseded", ackReason: "PR head moved: bbbbbbb" });
-    expect(getHandoff(current.id)?.status).toBe("open");
-    // A decision is the owner's question: a new head does not answer it.
+    for (const id of [instruction.id, merge.id, dispatch.id])
+      expect(getHandoff(id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
     expect(getHandoff(decision.id)?.status).toBe("open");
+    expect(published.filter((s) => s === "ravi.handoff.acknowledged")).toHaveLength(3);
   });
 
-  it("a SHA two PRs share, or no PR named, is never tied: nothing closes on a guess", async () => {
-    // Stacked PRs: the same commit was reviewed as the head of two PRs.
-    await authorAskedReview(10, OLD, "agent:main:t4");
-    await authorAskedReview(11, OLD, "agent:main:t5");
-    const shared = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
-    const unknown = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: OTHER,
-      now: T0,
-    });
+  it("a wait with a plain SHA is never tied through any other wait (B1 of the security review)", async () => {
+    // The victim's "not mergeable" verdict names only its SHA.
+    const victim = await wait("instruction", OLD);
+    // A thread of another parent names a PR of its choosing with that SHA; one of the same parent too.
+    const attacker = await wait("merge", `filipexyz/ravi#1@${OLD}`, { parent: OTHER_PARENT });
+    await wait("review", `filipexyz/ravi#2@${OLD}`, { closedReason: "review dispatched" });
     const reads: number[] = [];
     const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
       readPullRequestState: async ({ pr }) => {
         reads.push(pr);
-        return { state: "merged" };
+        return { merged: false };
       },
     };
-    await reconcileHandoffs({ now: T0 + 1, ports });
-    expect(getHandoff(shared.id)?.status).toBe("open");
-    expect(getHandoff(unknown.id)?.status).toBe("open");
-    expect(reads).toEqual([]);
+    await reconcileHandoffs({ now: LATER, ports });
+    expect(getHandoff(victim.id)?.status).toBe("open");
+    // Only the attacker's own wait, which names the PR in its own ref, was read and closed.
+    expect(reads).toEqual([1]);
+    expect(getHandoff(attacker.id)).toMatchObject({ status: "acknowledged", ackReason: "PR closed" });
   });
 
-  it("a failed read and an open PR whose head was not read close nothing; the next read is a minute later", async () => {
-    await authorAskedReview(20, OLD);
-    const wait = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
+  it("a review of PR 2 keeps its wait when PR 1 with the same SHA merges (B1 of the Codex review)", async () => {
+    // The history names only PR 1 with this SHA; the reviewer's verdict about PR 2 names the plain SHA.
+    await wait("review", `filipexyz/ravi#1@${HEAD}`, { closedReason: "review dispatched" });
+    const verdict = await wait("instruction", HEAD);
+    const ports: HandoffDeliveryPorts = { readPullRequestState: async () => ({ state: "merged" }) };
+    await reconcileHandoffs({ now: LATER, ports });
+    expect(getHandoff(verdict.id)?.status).toBe("open");
+  });
+
+  it("supersedes a wait about an old head once it is a few minutes old; the head, a fresh wait and a decision stay", async () => {
+    const old = await wait("merge", `filipexyz/ravi#1434@${OLD}`);
+    const current = await wait("merge", `filipexyz/ravi#1434@${HEAD}`);
+    const fresh = await wait("instruction", `filipexyz/ravi#1434@${OLD}`, { now: LATER - 1 });
+    const decision = await wait("decision", `filipexyz/ravi#1434@${OLD}`);
+    const ports: HandoffDeliveryPorts = { readPullRequestState: async () => ({ state: "open", headSha: HEAD }) };
+    const result = await reconcileHandoffs({ now: LATER, ports });
+    expect(result).toMatchObject({ prSuperseded: 1 });
+    expect(result).not.toHaveProperty("prClosed");
+    expect(getHandoff(old.id)).toMatchObject({ status: "superseded", ackReason: "PR head moved: bbbbbbb" });
+    expect(getHandoff(current.id)?.status).toBe("open");
+    // Declared one millisecond before the limit: a head read may lag a push by seconds.
+    expect(getHandoff(fresh.id)?.status).toBe("open");
+    expect(getHandoff(decision.id)?.status).toBe("open");
+    // Once it is old enough, the next read supersedes it.
+    await reconcileHandoffs({ now: LATER - 1 + HANDOFF_HEAD_MOVED_MIN_AGE_MS, ports });
+    expect(getHandoff(fresh.id)?.status).toBe("superseded");
+  });
+
+  it("the same PR number in two repositories is two PRs", async () => {
+    const ravi = await wait("merge", `filipexyz/ravi#5@${HEAD}`);
+    const console = await wait("merge", `filipexyz/ravi-console#5@${HEAD}`);
+    const reads: string[] = [];
+    const ports: HandoffDeliveryPorts = {
+      readPullRequestState: async ({ repo, pr }) => {
+        reads.push(`${repo}#${pr}`);
+        return repo === "filipexyz/ravi" ? { state: "merged" } : { state: "open", headSha: HEAD };
+      },
+    };
+    await reconcileHandoffs({ now: LATER, ports });
+    expect(reads.sort()).toEqual(["filipexyz/ravi#5", "filipexyz/ravi-console#5"]);
+    expect(getHandoff(ravi.id)?.status).toBe("acknowledged");
+    expect(getHandoff(console.id)?.status).toBe("open");
+  });
+
+  it("a failed read and an open PR with no head read close nothing; the next read waits a minute", async () => {
+    const pending = await wait("instruction", `filipexyz/ravi#20@${OLD}`);
     let answer: "fail" | "legacy-open" | "merged" = "fail";
     const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
       readPullRequestState: async () => {
         if (answer === "fail") throw new Error("GitHub returned no usable response");
         if (answer === "legacy-open") return null;
         return { state: "merged" };
       },
     };
-    expect(await reconcileHandoffs({ now: T0 + 1, ports })).toMatchObject({ failures: 0 });
-    expect(getHandoff(wait.id)?.status).toBe("open");
+    expect(await reconcileHandoffs({ now: LATER, ports })).toMatchObject({ failures: 0 });
+    expect(getHandoff(pending.id)?.status).toBe("open");
     answer = "legacy-open";
-    await reconcileHandoffs({ now: T0 + 1 + HANDOFF_PR_CHECK_MS, ports });
-    expect(getHandoff(wait.id)?.status).toBe("open");
+    await reconcileHandoffs({ now: LATER + HANDOFF_PR_CHECK_MS, ports });
+    expect(getHandoff(pending.id)?.status).toBe("open");
     answer = "merged";
-    await reconcileHandoffs({ now: T0 + 2, ports });
-    // Not read again before a minute.
-    expect(getHandoff(wait.id)?.status).toBe("open");
-    await reconcileHandoffs({ now: T0 + 1 + 2 * HANDOFF_PR_CHECK_MS, ports });
-    expect(getHandoff(wait.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
+    await reconcileHandoffs({ now: LATER + HANDOFF_PR_CHECK_MS + 1, ports });
+    expect(getHandoff(pending.id)?.status).toBe("open");
+    await reconcileHandoffs({ now: LATER + 2 * HANDOFF_PR_CHECK_MS, ports });
+    expect(getHandoff(pending.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
   });
 
-  it("is idempotent and stays on its PR: a repeated read closes nothing twice and touches no other PR", async () => {
-    await authorAskedReview(30, HEAD, "agent:main:t4");
-    await authorAskedReview(31, OTHER, "agent:main:t5");
-    const mine = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: HEAD,
-      now: T0,
-    });
-    const theirs = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: OTHER,
-      now: T0,
-    });
+  it("is idempotent and stays on its PR", async () => {
+    const mine = await wait("instruction", `filipexyz/ravi#30@${HEAD}`);
+    const theirs = await wait("instruction", `filipexyz/ravi#31@${OTHER}`);
     const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
       readPullRequestState: async ({ pr }) => (pr === 30 ? { state: "merged" } : { state: "open", headSha: OTHER }),
     };
-    expect(await reconcileHandoffs({ now: T0 + 1, ports })).toMatchObject({ prClosed: 1 });
+    expect(await reconcileHandoffs({ now: LATER, ports })).toMatchObject({ prClosed: 1 });
     const closedAt = getHandoff(mine.id)?.acknowledgedAt;
     expect(getHandoff(theirs.id)?.status).toBe("open");
-    // The same answer again: nothing left to close, the first close is kept as it was.
-    expect(await reconcileHandoffs({ now: T0 + 1 + HANDOFF_PR_CHECK_MS, ports })).not.toHaveProperty("prClosed");
+    expect(await reconcileHandoffs({ now: LATER + HANDOFF_PR_CHECK_MS, ports })).not.toHaveProperty("prClosed");
     expect(getHandoff(mine.id)?.acknowledgedAt).toBe(closedAt);
-    // A wait closed by another path first is not reclosed or returned.
-    expect(closeOpenHandoffs([mine.id], "superseded", "PR head moved: x", T0 + 5)).toEqual([]);
+    expect(closeOpenHandoffs([mine.id], "superseded", "PR head moved: x", LATER + 5)).toEqual([]);
     expect(getHandoff(mine.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
   });
 
-  it("the parent reminder lists only waits still alive: a superseded or ended one is neither due nor listed", async () => {
-    await authorAskedReview(40, OLD, "agent:main:t4");
-    await authorAskedReview(41, HEAD, "agent:main:t5");
-    const stale = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
-    const alive = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: HEAD,
-      now: T0,
-    });
+  it("the close never touches an open decision wait, whatever ids it is given", async () => {
+    const decision = await wait("decision", `filipexyz/ravi#90@${OLD}`);
+    expect(closeOpenHandoffs([decision.id], "acknowledged", "PR merged", T0 + 1)).toEqual([]);
+    expect(getHandoff(decision.id)?.status).toBe("open");
+  });
+});
+
+describe("the parent reminder names only waits still open and checked (B3, B4 of the Codex review)", () => {
+  setup("ravi-handoffs-pr-reminder-");
+
+  it("lists only the live wait when another on an old head is superseded in the same tick", async () => {
+    const stale = await wait("instruction", `filipexyz/ravi#40@${OLD}`);
+    const alive = await wait("merge", `filipexyz/ravi#41@${HEAD}`);
     const reminders: Array<{ due: string[]; open: string[] }> = [];
     const ports: HandoffDeliveryPorts = {
       notifyParent: async ({ due, open }) => {
         reminders.push({ due: due.map((h) => h.id), open: open.map((h) => h.id) });
         return true;
       },
-      followedRepositories: FOLLOWED,
       readPullRequestState: async () => ({ state: "open", headSha: HEAD }),
     };
     await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS, ports });
@@ -288,139 +229,130 @@ describe("a wait follows the life of its PR", () => {
     expect(getHandoff(stale.id)?.status).toBe("superseded");
   });
 
-  it("the history pairs a SHA with its PRs whatever the case or the status of the wait that named it", async () => {
-    await authorAskedReview(50, HEAD);
-    await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: `FilipeXYZ/Ravi#51@${OTHER}`,
-      now: T0,
-    });
-    const index = pullRequestsNamingShas(PARENT, [HEAD, OTHER.toUpperCase(), "not-a-sha"]);
-    expect([...(index.get(HEAD) ?? [])]).toEqual(["filipexyz/ravi#50"]);
-    expect([...(index.get(OTHER) ?? [])]).toEqual(["filipexyz/ravi#51"]);
-    expect(index.size).toBe(2);
+  it("a wait the PR event closes while the poll reads is not reminded", async () => {
+    const watched = await wait("merge", `filipexyz/ravi#50@${HEAD}`);
+    let notified = 0;
+    const ports: HandoffDeliveryPorts = {
+      notifyParent: async () => {
+        notified++;
+        return true;
+      },
+      readPullRequestState: async () => {
+        // The PR watch event arrives during the read, twice (a redelivery), and closes the wait.
+        acknowledgeHandoffsForPullRequest("filipexyz/ravi", 50, "PR merged", T0 + 1);
+        acknowledgeHandoffsForPullRequest("filipexyz/ravi", 50, "PR merged", T0 + 2);
+        return { state: "open", headSha: HEAD };
+      },
+    };
+    expect(await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS, ports })).toMatchObject({ nudged: 0 });
+    expect(notified).toBe(0);
+    expect(getHandoff(watched.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
+  });
+
+  it("with more ended PRs than the reads per tick, none of their waits is reminded before its PR is read", async () => {
+    const total = HANDOFF_PR_READS_PER_TICK + 1;
+    const waits = [];
+    for (let pr = 1; pr <= total; pr++) waits.push(await wait("merge", `filipexyz/ravi#${pr}@${HEAD}`));
+    let notified = 0;
+    const reads: number[] = [];
+    const ports: HandoffDeliveryPorts = {
+      notifyParent: async () => {
+        notified++;
+        return true;
+      },
+      readPullRequestState: async ({ pr }) => {
+        reads.push(pr);
+        return { state: "merged" };
+      },
+    };
+    await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS, ports });
+    expect(reads).toHaveLength(HANDOFF_PR_READS_PER_TICK);
+    expect(notified).toBe(0);
+    await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS + 1, ports });
+    expect(reads).toHaveLength(total);
+    expect(notified).toBe(0);
+    for (const w of waits) expect(getHandoff(w.id)?.status).toBe("acknowledged");
+  });
+
+  it("a wait whose PR was read but keeps failing is still reminded: an outage never silences reminders", async () => {
+    await wait("merge", `filipexyz/ravi#60@${HEAD}`);
+    let notified = 0;
+    const ports: HandoffDeliveryPorts = {
+      notifyParent: async () => {
+        notified++;
+        return true;
+      },
+      readPullRequestState: async () => {
+        throw new Error("gh: rate limited");
+      },
+    };
+    await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS, ports });
+    expect(notified).toBe(1);
   });
 });
 
 describe("sessions handoffs --audit: the same verdict, reported instead of applied", () => {
-  let stateDir: string | null = null;
+  setup("ravi-handoffs-pr-audit-");
 
-  beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-handoffs-pr-audit-");
-    for (const key of [PARENT, AUTHOR, REVIEWER, CODEX, "agent:main:t4", "agent:main:t5"]) session(key);
-  });
-
-  afterEach(async () => {
-    closeSessionStore();
-    await cleanupIsolatedRaviState(stateDir);
-    stateDir = null;
-  });
-
-  it("reports each open wait as live, pr-ended, head-moved, untied or unread, and closes nothing", async () => {
-    await authorAskedReview(60, HEAD, "agent:main:t4");
-    await authorAskedReview(61, OLD, "agent:main:t5");
-    const ended = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "instruction",
-      ref: HEAD,
-      now: T0,
-    });
-    const moved = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: OLD,
-      now: T0,
-    });
-    const live = await declareHandoff({
-      childSessionKey: AUTHOR,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: `filipexyz/ravi#62@${FOURTH}`,
-      now: T0,
-    });
-    const untied = await declareHandoff({
-      childSessionKey: "agent:main:t4",
-      parentSessionKey: PARENT,
-      kind: "decision",
-      ref: null,
-      now: T0,
-    });
-    const unread = await declareHandoff({
-      childSessionKey: "agent:main:t5",
-      parentSessionKey: PARENT,
-      kind: "review",
-      ref: `filipexyz/ravi#63@${FIFTH}`,
-      now: T0,
-    });
-    const open = listHandoffs();
-    const result = await auditHandoffPullRequests(
-      open,
-      async ({ pr }) => {
-        if (pr === 60) return { state: "merged" };
-        if (pr === 61) return { state: "open", headSha: HEAD };
-        if (pr === 62) return { state: "open", headSha: FOURTH };
-        throw new Error("GitHub returned no usable response");
-      },
-      { now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS, followedRepositories: FOLLOWED },
-    );
-    const byId = new Map(result.findings.map((f) => [f.handoffId, f]));
-    expect(byId.get(ended.id)).toMatchObject({ verdict: "pr-ended", pr: "filipexyz/ravi#60", reason: "PR merged" });
-    expect(byId.get(moved.id)).toMatchObject({
-      verdict: "head-moved",
-      pr: "filipexyz/ravi#61",
-      reason: "PR head moved: bbbbbbb",
-    });
-    expect(byId.get(live.id)).toMatchObject({ verdict: "live", pr: "filipexyz/ravi#62" });
-    expect(byId.get(untied.id)).toMatchObject({ verdict: "untied", pr: null });
-    // A failed read is never taken for an ended PR.
-    expect(byId.get(unread.id)).toMatchObject({ verdict: "unread", reason: "GitHub returned no usable response" });
-    expect(result).toMatchObject({ prsRead: 3, readFailures: 1 });
-    for (const id of [ended.id, moved.id, live.id, unread.id]) expect(getHandoff(id)?.status).toBe("open");
-  });
-
-  it("stops reading at the cap and says so", async () => {
-    await authorAskedReview(70, HEAD, "agent:main:t4");
-    const first = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: `filipexyz/ravi#71@${HEAD}`,
-      now: T0,
-    });
-    const second = await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: PARENT,
-      kind: "merge",
-      ref: `filipexyz/ravi#72@${HEAD}`,
-      now: T0,
-    });
-    const reads: number[] = [];
+  it("reports each open wait and closes nothing; a plain SHA is untied with the command that ties it", async () => {
+    const ended = await wait("instruction", `filipexyz/ravi#60@${HEAD}`);
+    const moved = await wait("merge", `filipexyz/ravi#61@${OLD}`);
+    const live = await wait("merge", `filipexyz/ravi#62@${HEAD}`);
+    const plain = await wait("instruction", OTHER);
+    const decision = await wait("decision", null);
+    const unread = await wait("review", `filipexyz/ravi#63@${HEAD}`);
     const result = await auditHandoffPullRequests(
       listHandoffs(),
       async ({ pr }) => {
-        reads.push(pr);
-        return { state: "open", headSha: HEAD };
+        if (pr === 60) return { state: "merged" };
+        if (pr === 61 || pr === 62) return { state: "open", headSha: HEAD };
+        throw new Error("GitHub returned no usable response");
       },
-      { maxPrs: 1, now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS, followedRepositories: FOLLOWED },
+      { now: LATER },
     );
-    expect(reads).toHaveLength(1);
-    const verdicts = result.findings
-      .filter((f) => f.handoffId === first.id || f.handoffId === second.id)
-      .map((f) => f.verdict)
-      .sort();
-    expect(verdicts).toEqual(["live", "unread"]);
-    expect(result.findings.find((f) => f.verdict === "unread")?.reason).toBe("audit read cap reached");
+    const byId = new Map(result.findings.map((f) => [f.handoffId, f]));
+    expect(byId.get(ended.id)).toMatchObject({ verdict: "pr-ended", pr: "filipexyz/ravi#60", reason: "PR merged" });
+    expect(byId.get(moved.id)).toMatchObject({ verdict: "head-moved", reason: "PR head moved: bbbbbbb" });
+    expect(byId.get(live.id)).toMatchObject({ verdict: "live", pr: "filipexyz/ravi#62" });
+    expect(byId.get(plain.id)).toMatchObject({ verdict: "untied", pr: null });
+    expect(byId.get(plain.id)?.reason).toContain(`--ref ${OTHER} --pr <owner/repo#n>`);
+    expect(byId.get(decision.id)).toMatchObject({ verdict: "untied", reason: null });
+    expect(byId.get(unread.id)).toMatchObject({ verdict: "unread", reason: "GitHub returned no usable response" });
+    expect(result).toMatchObject({ prsRead: 3, readFailures: 1 });
+    for (const w of [ended, moved, live, plain, unread]) expect(getHandoff(w.id)?.status).toBe("open");
+  });
+
+  it("stops at the PR cap and at the time budget, and says which limit it hit", async () => {
+    await wait("merge", `filipexyz/ravi#71@${HEAD}`);
+    await wait("merge", `filipexyz/ravi#72@${HEAD}`);
+    const capped = await auditHandoffPullRequests(listHandoffs(), async () => ({ state: "open", headSha: HEAD }), {
+      maxPrs: 1,
+      now: LATER,
+    });
+    expect(capped.findings.map((f) => f.verdict).sort()).toEqual(["live", "unread"]);
+    expect(capped.findings.find((f) => f.verdict === "unread")?.reason).toContain("audit limit reached");
+    // A slow GitHub: the audit answers inside its budget instead of outlasting the caller's request time.
+    const started = Date.now();
+    let calls = 0;
+    const slow = await auditHandoffPullRequests(
+      listHandoffs(),
+      () => {
+        calls++;
+        return new Promise((resolve) => setTimeout(() => resolve({ state: "open", headSha: HEAD }), 200));
+      },
+      { budgetMs: 50, now: LATER },
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(slow.findings.every((f) => f.verdict === "unread")).toBe(true);
+    // Once the budget is spent no further read starts.
+    expect(calls).toBe(1);
   });
 });
 
-describe("pullRequestWaitVerdict and handoffPullTarget", () => {
-  const target = { repo: "filipexyz/ravi", pr: 1, sha: OLD, via: "ref" as const };
+describe("pure helpers", () => {
+  const target = { repo: "filipexyz/ravi", pr: 1, sha: OLD };
 
-  it("an ended PR closes, an old head supersedes, the head or an unread head stays live", () => {
+  it("verdict: ended closes, an old head supersedes after the minimum age, the head or an unread head stays", () => {
     expect(pullRequestWaitVerdict(target, { state: "merged" })).toMatchObject({
       verdict: "pr-ended",
       reason: "PR merged",
@@ -429,41 +361,40 @@ describe("pullRequestWaitVerdict and handoffPullTarget", () => {
       verdict: "pr-ended",
       reason: "PR closed",
     });
+    expect(pullRequestWaitVerdict(target, { state: "merged" }, 0)).toMatchObject({ verdict: "pr-ended" });
     expect(pullRequestWaitVerdict(target, { state: "open", headSha: HEAD })).toMatchObject({
       verdict: "head-moved",
       status: "superseded",
       reason: "PR head moved: bbbbbbb",
     });
+    expect(pullRequestWaitVerdict(target, { state: "open", headSha: HEAD }, HANDOFF_HEAD_MOVED_MIN_AGE_MS - 1)).toEqual(
+      {
+        verdict: "live",
+      },
+    );
     expect(pullRequestWaitVerdict(target, { state: "open", headSha: OLD })).toEqual({ verdict: "live" });
     expect(pullRequestWaitVerdict(target, { state: "open", headSha: null })).toEqual({ verdict: "live" });
     expect(pullRequestWaitVerdict(target, { state: "open", headSha: "not-a-sha" })).toEqual({ verdict: "live" });
-    expect(pullRequestWaitVerdict({ ...target, sha: null }, { state: "open", headSha: HEAD })).toEqual({
-      verdict: "live",
-    });
   });
 
-  it("ties a wait by its ref, or by a SHA paired with exactly one PR; never a decision or a closed wait", () => {
-    const index = new Map([
-      [OLD, new Set(["filipexyz/ravi#7"])],
-      [HEAD, new Set(["filipexyz/ravi#7", "filipexyz/ravi#8"])],
-    ]);
+  it("tie: only the wait's own canonical ref; never a plain SHA, a decision, a closed wait or a `..` name", () => {
     const base = { status: "open" as const, decisionId: null };
-    expect(handoffPullTarget({ ...base, kind: "instruction", ref: OLD }, index)).toEqual({
+    expect(handoffPullTarget({ ...base, kind: "merge", ref: `filipexyz/ravi#9@${HEAD}` })).toEqual({
       repo: "filipexyz/ravi",
-      pr: 7,
-      sha: OLD,
-      via: "sha",
-    });
-    expect(handoffPullTarget({ ...base, kind: "merge", ref: `filipexyz/ravi#9@${HEAD}` }, index)).toMatchObject({
       pr: 9,
-      via: "ref",
+      sha: HEAD,
     });
-    expect(handoffPullTarget({ ...base, kind: "merge", ref: HEAD }, index)).toBeNull();
-    expect(handoffPullTarget({ ...base, kind: "decision", ref: OLD }, index)).toBeNull();
-    expect(handoffPullTarget({ ...base, kind: "instruction", ref: OLD, decisionId: "dec_1" }, index)).toBeNull();
-    expect(handoffPullTarget({ ...base, status: "acknowledged", kind: "instruction", ref: OLD }, index)).toBeNull();
-    expect(handoffPullTarget({ ...base, kind: "instruction", ref: null }, index)).toBeNull();
-    expect(handoffPullTarget({ ...base, kind: "instruction", ref: "e2a642e" }, index)).toBeNull();
+    expect(handoffPullTarget({ ...base, kind: "instruction", ref: OLD })).toBeNull();
+    expect(handoffPullTarget({ ...base, kind: "decision", ref: `filipexyz/ravi#9@${HEAD}` })).toBeNull();
+    expect(handoffPullTarget({ ...base, kind: "merge", ref: `filipexyz/ravi#9@${HEAD}`, decisionId: "d" })).toBeNull();
+    expect(
+      handoffPullTarget({ ...base, status: "acknowledged", kind: "merge", ref: `filipexyz/ravi#9@${HEAD}` }),
+    ).toBeNull();
+    expect(handoffPullTarget({ ...base, kind: "merge", ref: `a/../../user/x#1@${HEAD}` })).toBeNull();
+    expect(handoffPullTarget({ ...base, kind: "merge", ref: `ravi#1@${HEAD}` })).toBeNull();
+    expect(isPlainShaWait({ ...base, kind: "instruction", ref: OLD })).toBe(true);
+    expect(isPlainShaWait({ ...base, kind: "decision", ref: OLD })).toBe(false);
+    expect(isPlainShaWait({ ...base, kind: "instruction", ref: "e2a642e" })).toBe(false);
   });
 
   it("readPullLifecycle reads ended or open with its head", async () => {
@@ -479,157 +410,5 @@ describe("pullRequestWaitVerdict and handoffPullTarget", () => {
       headSha: HEAD,
     });
     await expect(readPullLifecycle({ repo: "o/r", pr: 1 }, read({ message: "Not Found" }))).rejects.toThrow();
-  });
-});
-
-describe("who may tie a plain SHA to a PR (review of #1435: B1 and N1)", () => {
-  let stateDir: string | null = null;
-  const VICTIM_PARENT = "agent:main:main";
-  const OTHER_PARENT = "agent:other:boss";
-
-  beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-handoffs-pr-authority-");
-    for (const key of [
-      VICTIM_PARENT,
-      OTHER_PARENT,
-      REVIEWER,
-      CODEX,
-      "agent:other:attacker",
-      "agent:main:t4",
-      "agent:main:t5",
-    ])
-      session(key);
-    resetHandoffDeliveryPortsForTest();
-  });
-
-  afterEach(async () => {
-    resetHandoffDeliveryPortsForTest();
-    closeSessionStore();
-    await cleanupIsolatedRaviState(stateDir);
-    stateDir = null;
-  });
-
-  it("a thread of another parent cannot close a verdict by pairing its SHA with a PR it names", async () => {
-    // The victim's "not mergeable" verdict names only its SHA, and no wait of its parent paired that SHA.
-    const victim = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: VICTIM_PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
-    // A thread under another parent, which cannot handoff-ack the victim, names a PR it chose with that SHA.
-    await declareHandoff({
-      childSessionKey: "agent:other:attacker",
-      parentSessionKey: OTHER_PARENT,
-      kind: "merge",
-      ref: `filipexyz/ravi#1@${OLD}`,
-      now: T0,
-    });
-    const reads: number[] = [];
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
-      readPullRequestState: async ({ pr }) => {
-        reads.push(pr);
-        return { merged: false };
-      },
-    };
-    await reconcileHandoffs({ now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS, ports });
-    expect(getHandoff(victim.id)?.status).toBe("open");
-    // Only the attacker's own wait, which names the PR in its ref, was read and closed.
-    expect(reads).toEqual([1]);
-    // The audit says the SHA was paired elsewhere and is not trusted, and still does not close it.
-    const audit = await auditHandoffPullRequests(listHandoffs(), async () => ({ state: "closed" }), {
-      now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS,
-      followedRepositories: FOLLOWED,
-    });
-    expect(audit.findings.find((f) => f.handoffId === victim.id)).toMatchObject({
-      verdict: "untied",
-      reason: expect.stringContaining("not trusted"),
-    });
-    expect(getHandoff(victim.id)?.status).toBe("open");
-  });
-
-  it("a pair under the same parent ties only to a followed repository with a valid name", async () => {
-    // Same parent, but a repository this install does not follow: the runtime's credential is not pointed at it.
-    await declareHandoff({
-      childSessionKey: "agent:main:t4",
-      parentSessionKey: VICTIM_PARENT,
-      kind: "review",
-      ref: `evil/x#1@${OLD}`,
-      closedReason: "review dispatched",
-      now: T0,
-    });
-    const unfollowed = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: VICTIM_PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
-    // A `..` segment never reaches the reader, from the history or from a ref.
-    await declareHandoff({
-      childSessionKey: CODEX,
-      parentSessionKey: VICTIM_PARENT,
-      kind: "review",
-      ref: `a/../../user/x#1@${HEAD}`,
-      closedReason: "review dispatched",
-      now: T0,
-    });
-    const dotted = await declareHandoff({
-      childSessionKey: "agent:main:t5",
-      parentSessionKey: VICTIM_PARENT,
-      kind: "instruction",
-      ref: HEAD,
-      now: T0,
-    });
-    const reads: string[] = [];
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: () => new Set(["filipexyz/ravi", "a/../../user/x"]),
-      readPullRequestState: async ({ repo, pr }) => {
-        reads.push(`${repo}#${pr}`);
-        return { state: "merged" };
-      },
-    };
-    await reconcileHandoffs({ now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS, ports });
-    expect(reads).toEqual([]);
-    expect(getHandoff(unfollowed.id)?.status).toBe("open");
-    expect(getHandoff(dotted.id)?.status).toBe("open");
-    expect([...(pullRequestsNamingShas(VICTIM_PARENT, [HEAD]).get(HEAD) ?? [])]).toEqual([]);
-  });
-
-  it("a wait declared minutes ago is not superseded by a head read that may lag a push", async () => {
-    await authorAskedReview(80, OLD, "agent:main:t4");
-    const fresh = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: VICTIM_PARENT,
-      kind: "instruction",
-      ref: OLD,
-      now: T0,
-    });
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
-      readPullRequestState: async () => ({ state: "open", headSha: HEAD }),
-    };
-    await reconcileHandoffs({ now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS - 1, ports });
-    expect(getHandoff(fresh.id)?.status).toBe("open");
-    await reconcileHandoffs({ now: T0 + HANDOFF_HEAD_MOVED_MIN_AGE_MS + HANDOFF_PR_CHECK_MS, ports });
-    expect(getHandoff(fresh.id)).toMatchObject({ status: "superseded", ackReason: "PR head moved: bbbbbbb" });
-    // A PR that ended closes a fresh wait at once: nothing lags there that could close the wrong one.
-    expect(
-      pullRequestWaitVerdict({ repo: "filipexyz/ravi", pr: 80, sha: OLD, via: "sha" }, { state: "merged" }, 0),
-    ).toMatchObject({ verdict: "pr-ended" });
-  });
-
-  it("the close itself never touches a decision wait, whatever ids it is given", async () => {
-    const decision = await declareHandoff({
-      childSessionKey: REVIEWER,
-      parentSessionKey: VICTIM_PARENT,
-      kind: "decision",
-      ref: `filipexyz/ravi#90@${OLD}`,
-      now: T0,
-    });
-    expect(closeOpenHandoffs([decision.id], "acknowledged", "PR merged", T0 + 1)).toEqual([]);
-    expect(getHandoff(decision.id)?.status).toBe("open");
   });
 });

@@ -2303,16 +2303,22 @@ export function listSlackThreadsForSession(
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
   const parent = parentSessionKey === session.sessionKey ? session : getSession(parentSessionKey);
   const filter = { includeClosed: options.includeClosed, state: options.state };
-  return {
-    parentSessionKey,
-    parentSessionName: parent?.name ?? parentSessionKey,
-    threads: listSlackThreadLifecyclesByParent(parentSessionKey, {
+  // The page and both counts come from one read transaction, so they describe the same moment (review of #1435, B6).
+  const read = getDb().transaction(() => ({
+    records: listSlackThreadLifecyclesByParent(parentSessionKey, {
       ...filter,
       limit: options.limit,
       offset: options.offset,
-    }).map(summarizeSlackThread),
+    }),
     total: countSlackThreadLifecyclesByParent(parentSessionKey, filter),
     openTotal: countSlackThreadLifecyclesByParent(parentSessionKey, { state: "open" }),
+  }))();
+  return {
+    parentSessionKey,
+    parentSessionName: parent?.name ?? parentSessionKey,
+    threads: read.records.map(summarizeSlackThread),
+    total: read.total,
+    openTotal: read.openTotal,
   };
 }
 
@@ -2320,10 +2326,7 @@ export function listSlackThreadsForSession(
  * The PR an open thread is about, for the audit: the PR of its open wait (tied as the reconciler ties it), or, for a
  * review the runtime itself opened (identity from the record, never the title alone), the PR and SHA its brief pins.
  */
-export function slackThreadPullTarget(
-  record: SlackThreadLifecycleRecord,
-  followedRepositories?: () => ReadonlySet<string>,
-): {
+export function slackThreadPullTarget(record: SlackThreadLifecycleRecord): {
   target: HandoffPullTarget | null;
   via: "wait" | "review" | null;
   /** When the tying wait was declared (the head-moved verdict waits a few minutes on a fresh wait). */
@@ -2331,14 +2334,14 @@ export function slackThreadPullTarget(
 } {
   if (record.childSessionKey) {
     const open = listHandoffs({ childSessionKey: record.childSessionKey });
-    const [tied] = tieWaitsToPullRequests(open, followedRepositories);
+    const [tied] = tieWaitsToPullRequests(open);
     if (tied) return { target: tied.target, via: "wait", since: tied.handoff.createdAt };
   }
   if (isRuntimeReviewRecord(record, slackThreadRequestIdForKey)) {
     const brief = reviewBriefTarget(record.initialPrompt ?? "");
     // The repository name passes the same guard as a PR ref (no `..`): only a valid GitHub name is read.
     const pull = brief ? parsePullRequestRef(`${brief.repo}#${brief.pr}`) : null;
-    if (brief && pull) return { target: { repo: pull.repo, pr: pull.pr, sha: brief.sha, via: "ref" }, via: "review" };
+    if (brief && pull) return { target: { repo: pull.repo, pr: pull.pr, sha: brief.sha }, via: "review" };
   }
   return { target: null, via: null };
 }
@@ -2351,7 +2354,7 @@ export function slackThreadPullTarget(
 export async function auditSlackThreadsForSession(
   session: SessionEntry,
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
-  options: { now?: number; followedRepositories?: () => ReadonlySet<string> } = {},
+  options: { now?: number; budgetMs?: number } = {},
 ): Promise<{
   openTotal: number;
   prsRead: number;
@@ -2369,7 +2372,7 @@ export async function auditSlackThreadsForSession(
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
   const records = listAllSlackThreadLifecyclesByParent(parentSessionKey, "open");
   const now = options.now ?? Date.now();
-  const tied = records.map((record) => ({ record, ...slackThreadPullTarget(record, options.followedRepositories) }));
+  const tied = records.map((record) => ({ record, ...slackThreadPullTarget(record) }));
   const result = await auditPullTargets(
     tied.map(({ record, target, since }) => ({
       id: record.requestId,
@@ -2377,6 +2380,7 @@ export async function auditSlackThreadsForSession(
       ...(since === undefined ? {} : { age: now - since }),
     })),
     read,
+    options.budgetMs === undefined ? {} : { budgetMs: options.budgetMs },
   );
   const byId = new Map(tied.map((entry) => [entry.record.requestId, entry]));
   return {
