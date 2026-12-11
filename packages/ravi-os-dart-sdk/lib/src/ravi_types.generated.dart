@@ -14590,10 +14590,13 @@ typedef DbPruneReturn = RaviJson;
 DbPruneReturn dbPruneReturnFromJson(Object? json) => RaviJson.from(json);
 
 class DecisionsAnswerOptions {
-  const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
+  const DecisionsAnswerOptions({this.by, this.chosen, this.confirmRisk, this.execute, this.revision, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 
   final String? by;
+  final String? chosen;
+  final bool? confirmRisk;
   final bool? execute;
+  final String? revision;
   final String? scope;
   final String? sourceMessage;
   final String? sourceQuote;
@@ -14604,8 +14607,17 @@ class DecisionsAnswerOptions {
     if (by != null) {
       into["by"] = RaviJson.from(by);
     }
+    if (chosen != null) {
+      into["chosen"] = RaviJson.from(chosen);
+    }
+    if (confirmRisk != null) {
+      into["confirmRisk"] = RaviJson.from(confirmRisk);
+    }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
+    }
+    if (revision != null) {
+      into["revision"] = RaviJson.from(revision);
     }
     if (scope != null) {
       into["scope"] = RaviJson.from(scope);
@@ -14648,10 +14660,11 @@ class DecisionsAnswerReturn {
 DecisionsAnswerReturn decisionsAnswerReturnFromJson(Object? json) => DecisionsAnswerReturn.fromJsonValue(json);
 
 class DecisionsAskOptions {
-  const DecisionsAskOptions({this.ask, this.blocks, this.execute, this.key, this.owner, this.scope, this.task, this.thread});
+  const DecisionsAskOptions({this.ask, this.blocks, this.choiceJson, this.execute, this.key, this.owner, this.scope, this.task, this.thread});
 
   final String? ask;
   final bool? blocks;
+  final String? choiceJson;
   final bool? execute;
   final String? key;
   final String? owner;
@@ -14665,6 +14678,9 @@ class DecisionsAskOptions {
     }
     if (blocks != null) {
       into["blocks"] = RaviJson.from(blocks);
+    }
+    if (choiceJson != null) {
+      into["choiceJson"] = RaviJson.from(choiceJson);
     }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
@@ -27180,10 +27196,11 @@ typedef SessionsRenameReturn = Map<String, RaviJson>;
 SessionsRenameReturn sessionsRenameReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
 class SessionsReportOptions {
-  const SessionsReportOptions({this.ask, this.awaiting, this.options, this.pr, this.recommend, this.ref, this.session});
+  const SessionsReportOptions({this.ask, this.awaiting, this.choiceJson, this.options, this.pr, this.recommend, this.ref, this.session});
 
   final String? ask;
   final String? awaiting;
+  final String? choiceJson;
   final String? options;
   final String? pr;
   final String? recommend;
@@ -27196,6 +27213,9 @@ class SessionsReportOptions {
     }
     if (awaiting != null) {
       into["awaiting"] = RaviJson.from(awaiting);
+    }
+    if (choiceJson != null) {
+      into["choiceJson"] = RaviJson.from(choiceJson);
     }
     if (options != null) {
       into["options"] = RaviJson.from(options);

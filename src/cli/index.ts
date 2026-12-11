@@ -35,7 +35,7 @@ import {
   stateNotReadyToContractError,
   unexpectedErrorToContractError,
 } from "./agent-contract.js";
-import { maybeRunManagedRuntimeRebindFromEnv } from "../managed-runtime-rebind.js";
+import { runUpdateSupervisorEntry } from "../managed-runtime-rebind.js";
 import type { RaviUpdateOptions } from "./commands/update.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
 import { configureCliLogging } from "./logging.js";
@@ -176,7 +176,7 @@ program
   .option("--execute", "Apply --rollback")
   .option(
     "--running-release <release>",
-    "The release the running daemon was started with, when it wrote no boot record (lets the update take a waypoint)",
+    "Accepted for older scripts and has no effect: the update no longer takes the waypoint by itself",
   )
   .option("--json", "Print a machine-readable result")
   .action(async (options: RaviUpdateOptions) => {
@@ -428,7 +428,8 @@ async function bootstrapCli(): Promise<void> {
       require("../threads/fence-adoption-live.js") as typeof import("../threads/fence-adoption-live.js");
     await adoptThreadFenceAtDaemonEntry();
   }
-  if (await maybeRunManagedRuntimeRebindFromEnv()) return;
+  // The update supervisor starts in the package directory the update replaces: the entry leaves it first.
+  if (await runUpdateSupervisorEntry()) return;
 
   // A runtime context never runs an app alias in-process: it goes through
   // `apps run`, which the gateway authorizes (command access, write-after-read).

@@ -17,6 +17,7 @@ import { buildRouteTable, buildMetaPayload, type RouteTable, API_PREFIX } from "
 import { resolveAuth, type AuthFailureReason, type GatewayAuthConfig } from "./auth.js";
 import { currentConsoleInvocation } from "./console-context.js";
 import { CALLER_CWD_HEADER, parseCallerCwd } from "../../cli/caller-cwd.js";
+import { parseCallerDeclaredProcessCost, type CliProcessCost } from "../../cli/audit.js";
 import { dispatch } from "./dispatcher.js";
 import { errorResponse, internalError, json, methodNotAllowed, notFound, unauthorized } from "./errors.js";
 import { preflightHeaders, withCorsHeaders } from "./cors.js";
@@ -269,6 +270,9 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
     allowSuperadmin: ctx.allowSuperadmin,
     contextRecord: resolved.contextRecord,
     cwd: headerCwd.cwd,
+    // Only a caller the gateway knows may leave its declaration in the audit event. A value it refuses is dropped
+    // without an error: the request runs the same with or without these headers.
+    ...(resolved.authenticated ? callerDeclaredProcessCostOption(request.headers) : {}),
     // The command's longer wait only for an authenticated caller the command accepts: before that the
     // socket keeps the listener's default idle cut (reviews of #1237, B1 and N1).
     ...(resolved.authenticated
@@ -276,6 +280,11 @@ async function processGatewayRequest(request: Request, url: URL, ctx: GatewayHan
       : {}),
   });
   return result.response;
+}
+
+function callerDeclaredProcessCostOption(headers: Headers): { callerDeclaredProcessCost?: CliProcessCost } {
+  const declared = parseCallerDeclaredProcessCost(headers);
+  return declared ? { callerDeclaredProcessCost: declared } : {};
 }
 
 function authFailureMessage(reason: AuthFailureReason): string {

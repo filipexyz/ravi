@@ -81,39 +81,85 @@ export class UpdateWaypointRequiredError extends Error {
      * `--running-release` can settle it (`resolveUnreceiptedRollbackPlan`).
      */
     readonly runningReleaseUnknown: { reason: string; askOperator: boolean } | null = null,
+    /**
+     * The update no longer takes the waypoint by itself (PR #1418): a target that failed after it rolled back to the
+     * waypoint, not to the release running now. The refusal then says so, in Portuguese, with the steps by hand.
+     */
+    manualOnly = false,
   ) {
-    const checkout = sourceCheckout ? shellQuote(sourceCheckout) : "";
-    const steps = sourceCheckout
-      ? `From a terminal, run \`git -C ${checkout} fetch --tags\` and ` +
-        `\`git -C ${checkout} switch --detach v${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, ` +
-        "`bun install` and `bun run build` in that checkout, then " +
-        '`ravi daemon restart -m "waypoint"` and `ravi channels restart`; ' +
-        "confirm both processes are online on it with `ravi daemon status`, then run `ravi update --next`."
-      : `From a terminal, run \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\` now, confirm both ` +
-        "processes are online on it with `ravi daemon status`, then run `ravi update --next`. If that last " +
-        "command says the runtime did not converge, run `ravi daemon status` and wait for the daemon to be ready " +
-        "before you restart anything: the daemon adopts the state when it starts.";
     super(
-      `${UPDATE_WAYPOINT_REQUIRED}: this state was last prepared by ` +
-        `${preparedRelease ? `Ravi ${preparedRelease}` : `a Ravi release older than ${FENCE_ADOPTION_MINIMUM_RELEASE}`}, ` +
-        `and Ravi ${targetVersion} adopts a state written before the thread fence only once Ravi ` +
-        `${FENCE_ADOPTION_MINIMUM_RELEASE} or later prepared it; this state goes through Ravi ` +
-        `${FENCE_ADOPTION_WAYPOINT_RELEASE}. Nothing was stopped: the running daemon keeps serving, but the ` +
-        `${sourceCheckout ? "checkout" : "installed package"} is already Ravi ${targetVersion}, and a restart ` +
-        `before the waypoint would start it on this state. ` +
-        (runningReleaseUnknown
-          ? "The update takes the waypoint by itself only when it knows the release the running daemon was started " +
-            "with, to roll back to it if the waypoint fails. That daemon wrote no boot record (releases before " +
-            `3.261104.2), and ${runningReleaseUnknown.reason}. ` +
-            (runningReleaseUnknown.askOperator
-              ? "If you know that release, run the same `ravi update` from a terminal with " +
-                "`--running-release <release>`, and the update takes the waypoint with a rollback to it. Otherwise: "
-              : "") +
-            steps
-          : steps),
+      manualOnly
+        ? waypointByHandMessage(preparedRelease, targetVersion, sourceCheckout)
+        : waypointRequiredMessage(preparedRelease, targetVersion, sourceCheckout, runningReleaseUnknown),
     );
     this.name = "UpdateWaypointRequiredError";
   }
+}
+
+/** The refusal while the update still took the waypoint by itself (kept for the message shape). */
+function waypointRequiredMessage(
+  preparedRelease: string | null,
+  targetVersion: string,
+  sourceCheckout: string | null,
+  runningReleaseUnknown: { reason: string; askOperator: boolean } | null,
+): string {
+  const checkout = sourceCheckout ? shellQuote(sourceCheckout) : "";
+  const steps = sourceCheckout
+    ? `From a terminal, run \`git -C ${checkout} fetch --tags\` and ` +
+      `\`git -C ${checkout} switch --detach v${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, ` +
+      "`bun install` and `bun run build` in that checkout, then " +
+      '`ravi daemon restart -m "waypoint"` and `ravi channels restart`; ' +
+      "confirm both processes are online on it with `ravi daemon status`, then run `ravi update --next`."
+    : `From a terminal, run \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\` now, confirm both ` +
+      "processes are online on it with `ravi daemon status`, then run `ravi update --next`. If that last " +
+      "command says the runtime did not converge, run `ravi daemon status` and wait for the daemon to be ready " +
+      "before you restart anything: the daemon adopts the state when it starts.";
+  return (
+    `${UPDATE_WAYPOINT_REQUIRED}: this state was last prepared by ` +
+    `${preparedRelease ? `Ravi ${preparedRelease}` : `a Ravi release older than ${FENCE_ADOPTION_MINIMUM_RELEASE}`}, ` +
+    `and Ravi ${targetVersion} adopts a state written before the thread fence only once Ravi ` +
+    `${FENCE_ADOPTION_MINIMUM_RELEASE} or later prepared it; this state goes through Ravi ` +
+    `${FENCE_ADOPTION_WAYPOINT_RELEASE}. Nothing was stopped: the running daemon keeps serving, but the ` +
+    `${sourceCheckout ? "checkout" : "installed package"} is already Ravi ${targetVersion}, and a restart ` +
+    `before the waypoint would start it on this state. ` +
+    (runningReleaseUnknown
+      ? "The update takes the waypoint by itself only when it knows the release the running daemon was started " +
+        "with, to roll back to it if the waypoint fails. That daemon wrote no boot record (releases before " +
+        `3.261104.2), and ${runningReleaseUnknown.reason}. ` +
+        (runningReleaseUnknown.askOperator
+          ? "If you know that release, run the same `ravi update` from a terminal with " +
+            "`--running-release <release>`, and the update takes the waypoint with a rollback to it. Otherwise: "
+          : "") +
+        steps
+      : steps)
+  );
+}
+
+/** The refusal of an update that would have to go through the waypoint: in Portuguese, with the reason and the steps. */
+function waypointByHandMessage(
+  preparedRelease: string | null,
+  targetVersion: string,
+  sourceCheckout: string | null,
+): string {
+  const prepared = preparedRelease
+    ? `o Ravi ${preparedRelease}`
+    : `uma release anterior à ${FENCE_ADOPTION_MINIMUM_RELEASE}`;
+  const checkout = sourceCheckout ? shellQuote(sourceCheckout) : "";
+  const steps = sourceCheckout
+    ? `De um terminal: \`git -C ${checkout} fetch --tags\`, \`git -C ${checkout} switch --detach ` +
+      `v${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, \`bun install\` e \`bun run build\` nesse checkout, depois ` +
+      '`ravi daemon restart -m "waypoint"` e `ravi channels restart`; confira com `ravi daemon status` que os dois ' +
+      "processos rodam nela e só então rode `ravi update --next`."
+    : `De um terminal: \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, confira com ` +
+      "`ravi daemon status` que os dois processos rodam nela e só então rode `ravi update --next`.";
+  return (
+    `${UPDATE_WAYPOINT_REQUIRED}: este estado foi preparado por ${prepared}, e o Ravi ${targetVersion} só adota um ` +
+    `estado anterior à cerca de threads depois que o Ravi ${FENCE_ADOPTION_WAYPOINT_RELEASE} o preparar. O update não ` +
+    "passa mais por essa versão intermediária sozinho: se o alvo falhasse depois dela, o rollback automático voltaria " +
+    `para a ${FENCE_ADOPTION_WAYPOINT_RELEASE}, e não para a release que roda agora. Nada foi parado: o daemon atual ` +
+    `segue servindo, mas o ${sourceCheckout ? "checkout" : "pacote instalado"} já é o Ravi ${targetVersion}; não ` +
+    `reinicie nada antes dos passos abaixo. ${steps} O RUNBOOK do update (seção "Waypoint") descreve cada passo.`
+  );
 }
 
 /**

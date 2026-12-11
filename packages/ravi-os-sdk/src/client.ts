@@ -5508,7 +5508,10 @@ export class RaviClient {
     /** Record an immutable answer; thread answers resume the waiting work */
     answer: async (id: string, options?: {
       by?: string;
+      chosen?: string;
+      confirmRisk?: boolean;
       execute?: boolean;
+      revision?: string;
       scope?: string;
       sourceMessage?: string;
       sourceQuote?: string;
@@ -5525,6 +5528,7 @@ export class RaviClient {
     ask: async (options?: {
       ask?: string;
       blocks?: boolean;
+      choiceJson?: string;
       execute?: boolean;
       key?: string;
       owner?: string;
@@ -9158,7 +9162,7 @@ export class RaviClient {
         body: { nameOrKey, ...(options ?? {}) },
       });
     },
-    /** Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute */
+    /** Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute */
     clone: async (name: string, options?: {
       execute?: boolean;
       invite?: string;
@@ -9634,6 +9638,7 @@ export class RaviClient {
     report: async (message: string, options?: {
       ask?: string;
       awaiting?: string;
+      choiceJson?: string;
       options?: string;
       pr?: string;
       recommend?: string;

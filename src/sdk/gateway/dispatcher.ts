@@ -28,7 +28,12 @@ import { ZodError, type ZodTypeAny, type ZodIssue } from "zod";
 import type { CommandRegistryEntry } from "../../cli/registry-snapshot.js";
 import { runWithContext, type ToolContext } from "../../cli/context.js";
 import { enforceCliCommandAuthorization, redactCommandAccessInput } from "../../cli/command-access.js";
-import { emitCliAuditEvent, sanitizeCliAuditValue, type CliAuditOutcome } from "../../cli/audit.js";
+import {
+  emitCliAuditEvent,
+  sanitizeCliAuditValue,
+  type CliAuditOutcome,
+  type CliProcessCost,
+} from "../../cli/audit.js";
 import { isTriggerOwnSessionKey } from "../../triggers/authority.js";
 import type { ScopeContext } from "../../permissions/scope.js";
 import type { ContextRecord } from "../../router/router-db.js";
@@ -63,6 +68,11 @@ export interface DispatchOptions {
   /** Caller working directory for relative file arguments (from `x-ravi-cwd`). */
   cwd?: string;
   /**
+   * What the caller declared about its own CLI process, already read and bounded by the gateway. It is copied to the
+   * audit event under its own name and read by nothing else: not by authorization, not by `durationMs`.
+   */
+  callerDeclaredProcessCost?: CliProcessCost;
+  /**
    * Called once the caller may run this command (scope, command access and the write gate all
    * passed), right before the handler runs. The gateway uses it to give the request the command's
    * declared wait only when the command will actually run.
@@ -80,6 +90,8 @@ export interface AuditEvent {
   exitCode?: number;
   errorCode?: string;
   durationMs: number;
+  /** Declared by the caller about its own process; never part of `durationMs`. */
+  callerDeclaredProcessCost?: CliProcessCost;
   contextId: string | null;
   parentContextId: string | null;
   agentId: string | null;
@@ -143,7 +155,10 @@ async function dispatchCommand(
 ): Promise<DispatchResult> {
   const tool = `${cmd.groupSegments.join("_")}_${cmd.command}`;
   const group = cmd.groupSegments.join("_");
-  const lineage = extractLineage(opts.contextRecord);
+  const lineage: AuditLineage = {
+    ...extractLineage(opts.contextRecord),
+    ...(opts.callerDeclaredProcessCost ? { callerDeclaredProcessCost: opts.callerDeclaredProcessCost } : {}),
+  };
   const startedAt = Date.now();
 
   if (cmd.scope === "superadmin" && !opts.allowSuperadmin) {
@@ -355,6 +370,8 @@ interface AuditLineage {
   agentId: string | null;
   /** The context belongs to a trigger's own session. */
   fromTriggerOwnSession: boolean;
+  /** Carried with the lineage so that every event of the request has it; it says nothing about the context. */
+  callerDeclaredProcessCost?: CliProcessCost;
 }
 
 function extractLineage(record: ContextRecord | null | undefined): AuditLineage {
@@ -388,6 +405,7 @@ function buildAuditEvent(
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(errorCode !== undefined ? { errorCode } : {}),
     durationMs: Date.now() - startedAt,
+    ...(lineage.callerDeclaredProcessCost ? { callerDeclaredProcessCost: lineage.callerDeclaredProcessCost } : {}),
     contextId: lineage.contextId,
     parentContextId: lineage.parentContextId,
     agentId: lineage.agentId,
@@ -653,6 +671,7 @@ async function emitDispatchAudit(event: AuditEvent, override: DispatchOptions["e
     errorCode: event.errorCode,
     status: "completed",
     durationMs: event.durationMs,
+    callerDeclaredProcessCost: event.callerDeclaredProcessCost,
     contextId: event.contextId,
     parentContextId: event.parentContextId,
     agentId: event.agentId,

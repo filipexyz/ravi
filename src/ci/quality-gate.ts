@@ -66,6 +66,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
+    // Decision answers on the card: the Slack form (options, confirmation, free text) and its hand-off to the core.
+    "src/channels/slack/decision-answer.test.ts",
     // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
     "src/channels/whatsapp/protocol/transport.v1.test.ts",
     "src/channels/whatsapp/protocol/sidecar-binary.test.ts",

@@ -4171,6 +4171,34 @@ describe("SessionCommands attach hints", () => {
     expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
       "Qual modo é o padrão?",
     );
+    // --choice-json goes only with a decision wait and never with the text flags.
+    const choiceJson = JSON.stringify({
+      kind: "yes_no",
+      question: "Mergeio a #1?",
+      options: [
+        { id: "sim", label: "Sim", fullText: "Sim, mergear agora", risk: "irreversible" },
+        { id: "nao", label: "Não", risk: "none" },
+      ],
+      recommendation: { text: "Sim", optionId: "sim" },
+    });
+    const reportFlags = (kind: string, askText?: string) =>
+      new SessionCommands().report(
+        "pronta",
+        undefined,
+        true,
+        kind,
+        "pr-1",
+        undefined,
+        askText,
+        undefined,
+        undefined,
+        choiceJson,
+      );
+    await expect(reportFlags("merge")).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    await expect(reportFlags("decision", "Mergeio?")).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    // The wait's note is the question the choice generates.
+    const structuredWait = (await reportFlags("decision")) as Record<string, any>;
+    expect(listOpenHandoffs(parentKey).find((h) => h.id === structuredWait.handoff.id)?.note).toBe("Mergeio a #1?");
   });
 
   it("report --awaiting review --pr opens the review only for the PR head with a green gate", async () => {

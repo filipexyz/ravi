@@ -58,6 +58,7 @@ import {
 } from "./operational-return-schemas.js";
 import { buildSessionRecap, formatSessionRecap, parseSessionRecapTailCount } from "../../sessions/recap.js";
 import {
+  CLONE_SEED_UNCONFIRMED_TEXT,
   parseSessionCloneMessages,
   runSessionClone,
   SESSION_CLONE_DEFAULT_MESSAGES,
@@ -139,9 +140,9 @@ import { enforceCliCommandAccess, listCliCommandAccessCandidates } from "../comm
 import { askSnapshotSource } from "../../permissions/source/snapshot-ask.js";
 import {
   decisionHeadline,
-  formatDecisionQuestion,
-  resolveDecisionQuestion,
+  decisionWaitQuestion,
   splitDecisionOptions,
+  type DecisionChoice,
 } from "../../decisions/question.js";
 import { askDecisionForWait } from "../../decisions/service.js";
 import { retireDecisionIfWaitFails } from "../../decisions/store.js";
@@ -604,6 +605,15 @@ const sessionReadMessageReturnSchema = z
   })
   .passthrough();
 const sessionReadReturnSchema = z.union([sessionReadHistoryReturnSchema, sessionReadMessageReturnSchema]);
+/** What `ravi sessions clone --execute` prints without `--json`. */
+export function sessionCloneSummaryLines(plan: SessionClonePlan): string[] {
+  const lines = [`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`];
+  if (plan.clone && !plan.clone.seedDelivered) lines.push(`  context: ${CLONE_SEED_UNCONFIRMED_TEXT}`);
+  else lines.push(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
+  if (plan.clone?.inviteFailed) lines.push("  invite: failed (add the people to the chat by hand)");
+  return lines;
+}
+
 /** `sessions clone`: the plan (dry-run) or what was created. */
 export const sessionCloneReturnSchema = z
   .object({
@@ -619,6 +629,7 @@ export const sessionCloneReturnSchema = z
         sessionName: z.string(),
         invited: z.number(),
         inviteFailed: z.boolean(),
+        seedDelivered: z.boolean(),
       })
       .strict()
       .nullable(),
@@ -7351,7 +7362,7 @@ export class SessionCommands {
   @Command({
     name: "clone",
     description:
-      "Clone a session into a new chat with the chosen name: same agent, new session seeded with the recap; dry-run unless --execute",
+      "Clone a session into a new chat with the chosen name: same agent, new session, then an attempt to publish the recap to it (clone.seedDelivered says whether it was confirmed); dry-run unless --execute",
   })
   @CommandAccess({
     kind: "mutate",
@@ -7431,9 +7442,7 @@ export class SessionCommands {
     }
     if (asJson) printJson(plan);
     else {
-      console.log(`Cloned ${plan.origin.sessionName} → ${plan.clone?.sessionName} (chat ${plan.clone?.chatId})`);
-      console.log(`  context: ${plan.seed.messages} messages${plan.seed.redacted ? ", secrets masked" : ""}`);
-      if (plan.clone?.inviteFailed) console.log("  invite: failed (add the people to the chat by hand)");
+      for (const line of sessionCloneSummaryLines(plan)) console.log(line);
     }
     return plan;
   }
@@ -9516,6 +9525,12 @@ export class SessionCommands {
       description: "With --awaiting decision and --ask: what this thread recommends",
     })
     recommend?: string,
+    @Option({
+      flags: "--choice-json <json>",
+      description:
+        'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
+    })
+    choiceJson?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
@@ -9536,18 +9551,28 @@ export class SessionCommands {
         2,
       );
     }
+    if (choiceJson !== undefined && awaitingKind !== "decision")
+      throw new CliExpectedError("--choice-json only applies with --awaiting decision", "USAGE_ERROR", 2);
+    if (choiceJson !== undefined && (ask !== undefined || optionsText !== undefined || recommend !== undefined))
+      throw new CliExpectedError(
+        "--choice-json carries the question, the options and the recommendation; do not pass --ask, --options or --recommend with it",
+        "USAGE_ERROR",
+        2,
+      );
     // The question is settled before anything is published: a refused question sends no report and opens no wait.
-    const decisionQuestion =
-      awaitingKind === "decision"
-        ? formatDecisionQuestion(
-            resolveDecisionQuestion({
-              ask: ask ?? null,
-              options,
-              recommend: recommend ?? null,
-              report: decodeLiteralLineBreaks(message),
-            }),
-          )
-        : null;
+    let decisionQuestion: string | null = null;
+    let decisionChoice: DecisionChoice | null = null;
+    if (awaitingKind === "decision") {
+      const settled = decisionWaitQuestion({
+        ask: ask ?? null,
+        options,
+        recommend: recommend ?? null,
+        report: decodeLiteralLineBreaks(message),
+        ...(choiceJson !== undefined ? { choiceJson } : {}),
+      });
+      decisionQuestion = settled.text;
+      decisionChoice = settled.choice;
+    }
     if (ref?.trim() && awaitingKind === undefined) {
       throw new CliExpectedError("--ref only applies with --awaiting", "USAGE_ERROR", 2);
     }
@@ -9706,7 +9731,9 @@ export class SessionCommands {
       try {
         // The question is the short one resolved above, never the report: the report is the parent's context.
         pendingHandoff.decisionId = (
-          await askDecisionForWait(session.sessionKey, pendingHandoff.ref, decisionQuestion!)
+          await askDecisionForWait(session.sessionKey, pendingHandoff.ref, decisionQuestion!, {
+            choice: decisionChoice,
+          })
         ).id;
       } catch (error) {
         logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
