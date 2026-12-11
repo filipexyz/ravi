@@ -74047,7 +74047,7 @@
                     "type": "string"
                   },
                   "user": {
-                    "description": "Slack user who will provide the credential privately",
+                    "description": "Slack user who will provide the credential privately (Slack only)",
                     "type": "string"
                   }
                 },
@@ -74068,16 +74068,25 @@
                   "additionalProperties": false,
                   "properties": {
                     "delivery": {
-                      "const": "ephemeral",
+                      "enum": [
+                        "ephemeral",
+                        "link"
+                      ],
                       "type": "string"
                     },
                     "expiresAt": {
                       "type": "number"
                     },
+                    "keyFingerprint": {
+                      "type": "string"
+                    },
                     "requestId": {
                       "type": "string"
                     },
                     "target": {
+                      "type": "string"
+                    },
+                    "url": {
                       "type": "string"
                     }
                   },
@@ -74101,7 +74110,7 @@
           }
         },
         "security": [],
-        "summary": "Send a private Slack button to add an API credential; accepts metadata only",
+        "summary": "Ask a person to add an API credential privately (Slack modal or one-time Console link); accepts metadata only",
         "tags": [
           "credentials"
         ]
@@ -74121,7 +74130,7 @@
                     "type": "string"
                   },
                   "target": {
-                    "description": "remote:<destination>:<KEY>",
+                    "description": "The request target: remote:<destination>:<KEY>, or any target of a link request",
                     "type": "string"
                   }
                 },
@@ -74179,7 +74188,7 @@
           }
         },
         "security": [],
-        "summary": "Reconcile a remote credential request without reading or resubmitting its secret",
+        "summary": "Read the outcome of a remote or link credential request without reading or resubmitting its secret",
         "tags": [
           "credentials"
         ]
