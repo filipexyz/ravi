@@ -299,6 +299,7 @@ mock.module("../session-trace/channel-trace.js", () => ({
     channelMessageTraceCalls.push(input);
     return {};
   }),
+  recordPromptPublishFailedTrace: mock(() => ({})),
   recordPresenceTrace: mock(() => ({})),
   recordRouteRejectedTrace: mock(() => ({})),
   recordRouteResolvedTrace: mock(() => ({})),

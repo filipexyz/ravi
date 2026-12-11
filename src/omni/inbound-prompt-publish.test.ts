@@ -1,13 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
   abortableDelay,
-  INBOUND_FAILURE_NOTICE_COOLDOWN_MS,
-  INBOUND_FAILURE_NOTICE_ENVELOPE_TTL_MS,
-  INBOUND_FAILURE_NOTICE_MAX_ENTRIES,
   INBOUND_PROMPT_PUBLISH_BUDGET_MS,
   INBOUND_PROMPT_RETRY_DELAYS_MS,
-  InboundFailureNoticeGate,
   InboundPromptPublishError,
+  inboundPromptMessageId,
   publishInboundPromptWithRetry,
 } from "./inbound-prompt-publish.js";
 import {
@@ -55,6 +52,7 @@ function harness(failures: Array<() => Error>) {
   const deadline = manualDeadline();
   const run = () =>
     publishInboundPromptWithRetry({
+      messageId: "omni-inbound:inst:evt-1",
       armDeadline: deadline.armDeadline,
       delay: async (ms) => {
         waits.push(ms);
@@ -84,9 +82,10 @@ describe("publishInboundPromptWithRetry", () => {
     await h.run();
     expect(h.calls).toHaveLength(4);
     expect(h.waits).toEqual([2_000, 8_000, 20_000]);
-    // No message id: nothing in this path repeats a write.
+    // Every attempt carries the same stable id, so the stream keeps one copy of any write repeated below.
     for (const call of h.calls) {
-      expect(call.messageId).toBeUndefined();
+      expect(call.messageId).toBe("omni-inbound:inst:evt-1");
+      expect(call.repeatable).toBe(true);
       expect(call.signal).toBeInstanceOf(AbortSignal);
     }
     expect(h.deadline.armedMs).toBe(INBOUND_PROMPT_PUBLISH_BUDGET_MS);
@@ -119,7 +118,7 @@ describe("publishInboundPromptWithRetry", () => {
   it("reports notQueued after the last refusal before any write", async () => {
     const h = harness(Array.from({ length: 10 }, () => () => timeout("infrastructure")));
     const failure = await failureOf(h.run());
-    expect(failure.outcome).toBe("notQueued");
+    expect(failure.outcome).toBe("not_queued");
     expect(h.calls).toHaveLength(INBOUND_PROMPT_RETRY_DELAYS_MS.length + 1);
   });
 
@@ -132,6 +131,7 @@ describe("publishInboundPromptWithRetry", () => {
     let published = 0;
     const deadline = manualDeadline();
     const result = publishInboundPromptWithRetry({
+      messageId: "omni-inbound:inst:evt-1",
       armDeadline: deadline.armDeadline,
       delay: (ms, signal) => abortableDelay(ms, signal),
       publish: async (options) => {
@@ -142,7 +142,7 @@ describe("publishInboundPromptWithRetry", () => {
     // 45 s pass with the connect still pending: the deadline fires.
     deadline.fire();
     const failure = await failureOf(result);
-    expect(failure.outcome).toBe("notQueued");
+    expect(failure.outcome).toBe("not_queued");
     // The connect answers later: nothing chained to it may publish.
     releaseConnect?.();
     await connectPending;
@@ -154,6 +154,7 @@ describe("publishInboundPromptWithRetry", () => {
     const deadline = manualDeadline();
     const calls: number[] = [];
     const result = publishInboundPromptWithRetry({
+      messageId: "omni-inbound:inst:evt-1",
       armDeadline: deadline.armDeadline,
       delay: (ms, signal) => {
         const waiting = abortableDelay(ms, signal);
@@ -166,7 +167,7 @@ describe("publishInboundPromptWithRetry", () => {
       },
     });
     const failure = await failureOf(result);
-    expect(failure.outcome).toBe("notQueued");
+    expect(failure.outcome).toBe("not_queued");
     expect(calls).toHaveLength(1);
   });
 
@@ -174,6 +175,7 @@ describe("publishInboundPromptWithRetry", () => {
     const deadline = manualDeadline();
     const calls: number[] = [];
     const result = publishInboundPromptWithRetry({
+      messageId: "omni-inbound:inst:evt-1",
       armDeadline: deadline.armDeadline,
       // A wait that ignores the signal and resolves, with the deadline firing during it.
       delay: async () => {
@@ -185,52 +187,15 @@ describe("publishInboundPromptWithRetry", () => {
       },
     });
     const failure = await failureOf(result);
-    expect(failure.outcome).toBe("notQueued");
+    expect(failure.outcome).toBe("not_queued");
     expect(calls).toHaveLength(1);
   });
 });
 
-describe("InboundFailureNoticeGate", () => {
-  it("notices an envelope once, however often or late it is redelivered inside the envelope memory", () => {
-    let clock = 0;
-    const gate = new InboundFailureNoticeGate(() => clock);
-    const input = { envelopeKey: "inst:evt-1", conversationKey: "inst:g@g.us:" };
-    expect(gate.claim(input)).toBe(true);
-    clock += INBOUND_FAILURE_NOTICE_COOLDOWN_MS * 3;
-    expect(gate.claim(input)).toBe(false);
-    clock = INBOUND_FAILURE_NOTICE_ENVELOPE_TTL_MS - 1;
-    expect(gate.claim(input)).toBe(false);
-  });
-
-  it("sends one notice per conversation inside the cooldown, and again after it", () => {
-    let clock = 0;
-    const gate = new InboundFailureNoticeGate(() => clock);
-    expect(gate.claim({ envelopeKey: "e1", conversationKey: "c" })).toBe(true);
-    expect(gate.claim({ envelopeKey: "e2", conversationKey: "c" })).toBe(false);
-    expect(gate.claim({ envelopeKey: "e3", conversationKey: "other" })).toBe(true);
-    clock += INBOUND_FAILURE_NOTICE_COOLDOWN_MS;
-    expect(gate.claim({ envelopeKey: "e4", conversationKey: "c" })).toBe(true);
-  });
-
-  it("expires conversation records after the cooldown without reopening one still inside it", () => {
-    let clock = 0;
-    const gate = new InboundFailureNoticeGate(() => clock);
-    for (let i = 0; i < 50; i++) gate.claim({ envelopeKey: `old-${i}`, conversationKey: `conv-${i}` });
-    clock = INBOUND_FAILURE_NOTICE_COOLDOWN_MS - 1;
-    gate.claim({ envelopeKey: "recent", conversationKey: "recent-conv" });
-    clock = INBOUND_FAILURE_NOTICE_COOLDOWN_MS + 1;
-    expect(gate.claim({ envelopeKey: "probe", conversationKey: "probe-conv" })).toBe(true);
-    // The 50 old conversations expired; the recent one is still inside its cooldown and stays blocked.
-    expect(gate.sizes().conversations).toBe(2);
-    expect(gate.claim({ envelopeKey: "recent-2", conversationKey: "recent-conv" })).toBe(false);
-  });
-
-  it("caps both records", () => {
-    const gate = new InboundFailureNoticeGate(() => 0);
-    for (let i = 0; i < INBOUND_FAILURE_NOTICE_MAX_ENTRIES + 5; i++) {
-      gate.claim({ envelopeKey: `e-${i}`, conversationKey: `c-${i}` });
-    }
-    expect(gate.sizes().envelopes).toBe(INBOUND_FAILURE_NOTICE_MAX_ENTRIES);
-    expect(gate.sizes().conversations).toBe(INBOUND_FAILURE_NOTICE_MAX_ENTRIES);
+describe("inboundPromptMessageId", () => {
+  it("derives the id from the broker event, the same for every redelivery of it", () => {
+    expect(inboundPromptMessageId("inst", "evt-9")).toBe("omni-inbound:inst:evt-9");
+    expect(inboundPromptMessageId("inst", "evt-9")).toBe(inboundPromptMessageId("inst", "evt-9"));
+    expect(inboundPromptMessageId("inst", "evt-9")).not.toBe(inboundPromptMessageId("other", "evt-9"));
   });
 });

@@ -75,6 +75,17 @@ export interface RecordPromptPublishedTraceInput {
   timestamp?: number;
 }
 
+export interface RecordPromptPublishFailedTraceInput {
+  sessionName: string;
+  payload: Record<string, unknown>;
+  /** `not_queued`: proven that nothing was written; `unconfirmed`: a write may have reached the stream. */
+  outcome: "not_queued" | "unconfirmed";
+  /** Typed cause code (e.g. PROMPT_PUBLISH_TIMEOUT) and phase, without the payload. */
+  code: string | null;
+  phase: string | null;
+  timestamp?: number;
+}
+
 export interface RecordResponseEmittedTraceInput {
   sessionName: string;
   response: ResponseMessage;
@@ -479,6 +490,37 @@ export function recordPromptPublishedTrace(input: RecordPromptPublishedTraceInpu
       promptChars: prompt?.length ?? 0,
     },
     preview: previewText(prompt),
+  });
+}
+
+/**
+ * A channel inbound whose prompt could not be queued. Without it the trace ends at `route.resolved` and a lost
+ * message is indistinguishable from one still being handled.
+ */
+export function recordPromptPublishFailedTrace(input: RecordPromptPublishFailedTraceInput): SessionEventRecord | null {
+  const session = getSessionByName(input.sessionName);
+  if (!session) return null;
+  const source = normalizeSessionTraceSource({
+    source: input.payload.source,
+    context: input.payload.context,
+  });
+  const sourceFields = eventSourceFields(session.sessionKey, source);
+  return recordSessionEvent({
+    sessionKey: session.sessionKey,
+    sessionName: input.sessionName,
+    agentId: cleanText(input.payload._agentId) ?? session.agentId,
+    eventType: "prompt.publish_failed",
+    eventGroup: "prompt",
+    status: input.outcome,
+    timestamp: input.timestamp,
+    ...sourceFields,
+    payloadJson: {
+      outcome: input.outcome,
+      code: input.code,
+      phase: input.phase,
+      source: input.payload.source,
+    },
+    error: input.code ?? input.outcome,
   });
 }
 

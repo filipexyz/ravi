@@ -322,6 +322,7 @@ mock.module("../session-trace/channel-trace.js", () => ({
     channelMessageTraceCalls.push(input);
     return {};
   }),
+  recordPromptPublishFailedTrace: mock(() => ({})),
   recordPresenceTrace: mock(() => ({})),
   recordRouteRejectedTrace: mock((input: Record<string, unknown>) => {
     routeRejectedTraceCalls.push(input);
@@ -1100,7 +1101,7 @@ const scenarios: Scenario[] = [
     },
   },
   {
-    name: "a publication failure in a thread sends the notice to that thread",
+    name: "a publication failure in a thread sends nothing to the chat",
     setup: () => {
       routeResult = groupRouteResult();
     },

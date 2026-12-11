@@ -17,10 +17,8 @@ import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
 import {
   abortableDelay,
-  INBOUND_PROMPT_NOT_QUEUED_NOTICE,
-  INBOUND_PROMPT_UNCONFIRMED_NOTICE,
-  InboundFailureNoticeGate,
   InboundPromptPublishError,
+  inboundPromptMessageId,
   publishInboundPromptWithRetry,
 } from "./inbound-prompt-publish.js";
 import { answersOpenPersonQuestion } from "../approval/service.js";
@@ -42,7 +40,7 @@ const unregisteredCooldowns = new Map<string, number>();
 import { configStore } from "../config-store.js";
 import { upsertAgentPlatformIdentity } from "../contacts.js";
 import { dbGetMessageMeta } from "../router/router-db.js";
-import { recordPresenceTrace } from "../session-trace/channel-trace.js";
+import { recordPresenceTrace, recordPromptPublishFailedTrace } from "../session-trace/channel-trace.js";
 import { logger } from "../utils/logger.js";
 import { isBroadcastJid } from "../utils/phone.js";
 import { resolveMentionDisplayName } from "../channels/whatsapp/semantics/group-labels.js";
@@ -238,8 +236,7 @@ export class OmniConsumer {
   private readonly INBOUND_DEDUP_MAX = 2_000;
   /** In-flight inbound keys: claimed before post-ledger dispatch, completed only on success/final no-turn. */
   private readonly inboundMessagesInFlight = new Map<string, number>();
-  /** One failure notice per envelope and per conversation window (see InboundFailureNoticeGate). */
-  private inboundFailureNotices = new InboundFailureNoticeGate();
+
   private readonly INBOUND_IN_FLIGHT_TTL_MS = 600_000;
 
   constructor(
@@ -876,12 +873,15 @@ export class OmniConsumer {
     // message id arriving twice) must not open a second turn. The ledger above
     // is idempotent on `providerMessageId`; edits keep their own event ids and
     // bypass this guard.
-    const dedupKey = inboundDedupKey({
-      instanceId,
-      chatJid,
-      externalId: payload.externalId,
-      isEdit: Boolean(editInfo),
-    });
+    // Without a provider message id, the broker event id still names this delivery, so a redelivery of the same
+    // event is recognized (edits keep bypassing the guard: each edit is its own event).
+    const dedupKey =
+      inboundDedupKey({
+        instanceId,
+        chatJid,
+        externalId: payload.externalId,
+        isEdit: Boolean(editInfo),
+      }) ?? (!editInfo && event.id ? `${instanceId}:${chatJid}:event:${event.id}` : undefined);
     if (dedupKey) {
       if (!this.claimInboundMessage(dedupKey)) {
         log.debug("Inbound message already dispatched; skipping duplicate turn", {
@@ -1112,6 +1112,7 @@ export class OmniConsumer {
     try {
       await publishInboundPromptWithRetry({
         publish: (options) => publishSessionPrompt(sessionName, dispatch.payload, options),
+        messageId: inboundPromptMessageId(instanceId, event.id),
         delay: (ms, signal) => this.inboundRetryDelay(ms, signal),
         onRetry: (attempt, error, waitMs) =>
           log.warn("Prompt stream refused an inbound message before writing; retrying", {
@@ -1124,36 +1125,32 @@ export class OmniConsumer {
       });
       this.completeInboundMessage(dedupKey);
     } catch (err) {
-      log.error("Failed to publish prompt", err);
-      const notQueued = err instanceof InboundPromptPublishError && err.outcome === "notQueued";
+      const outcome = err instanceof InboundPromptPublishError ? err.outcome : "unconfirmed";
+      const cause = err instanceof InboundPromptPublishError ? err.cause : err;
+      const code = typeof (cause as { code?: unknown })?.code === "string" ? (cause as { code: string }).code : null;
+      const phase =
+        typeof (cause as { phase?: unknown })?.phase === "string" ? (cause as { phase: string }).phase : null;
+      log.error("Failed to publish prompt", {
+        sessionName,
+        instanceId,
+        eventId: event.id,
+        outcome,
+        code,
+        phase,
+        error: err,
+      });
+      try {
+        recordPromptPublishFailedTrace({ sessionName, payload: dispatch.payload, outcome, code, phase });
+      } catch (traceError) {
+        log.debug("Failed to record prompt.publish_failed trace", { sessionName, error: traceError });
+      }
       if (!skipTurn) {
         await this.clearActiveTarget(sessionName);
       }
       // Proven not queued: a provider redelivery may dispatch it again. Otherwise the prompt may be in the stream,
       // so a redelivery must not open it a second time.
-      if (notQueued) this.releaseInboundMessage(dedupKey);
+      if (outcome === "not_queued") this.releaseInboundMessage(dedupKey);
       else this.completeInboundMessage(dedupKey);
-      // The JetStream event was acked on receipt, so nothing in Ravi redelivers this message: tell the conversation
-      // what is known instead of leaving it silent.
-      if (!skipTurn && dispatch.source) {
-        const threadId = dispatch.source.threadId;
-        const notify = this.inboundFailureNotices.claim({
-          envelopeKey: `${instanceId}:${event.id}`,
-          conversationKey: `${instanceId}:${chatJid}:${threadId ?? ""}`,
-        });
-        if (notify) {
-          const notice = notQueued ? INBOUND_PROMPT_NOT_QUEUED_NOTICE : INBOUND_PROMPT_UNCONFIRMED_NOTICE;
-          try {
-            await this.sender.send(instanceId, chatJid, notice, threadId);
-          } catch (noticeError) {
-            log.warn("Could not tell the chat that its message was not handled", {
-              sessionName,
-              instanceId,
-              error: noticeError,
-            });
-          }
-        }
-      }
     }
   }
 

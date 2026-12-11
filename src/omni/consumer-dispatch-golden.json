@@ -10598,14 +10598,7 @@
     "clearedTargets": ["dm-5511999990001"],
     "slash": [],
     "sender": {
-      "send": [
-        [
-          "instance-1",
-          "5511999990001@s.whatsapp.net",
-          "Não consegui processar sua mensagem agora. Pode reenviar?",
-          null
-        ]
-      ],
+      "send": [],
       "sendTyping": [
         ["instance-1", "5511999990001@s.whatsapp.net", true],
         ["instance-1", "5511999990001@s.whatsapp.net", false],
@@ -10799,14 +10792,7 @@
     "clearedTargets": ["dm-5511999990001"],
     "slash": [],
     "sender": {
-      "send": [
-        [
-          "instance-1",
-          "5511999990001@s.whatsapp.net",
-          "Recebi sua mensagem, mas não consegui confirmar o processamento.",
-          null
-        ]
-      ],
+      "send": [],
       "sendTyping": [
         ["instance-1", "5511999990001@s.whatsapp.net", true],
         ["instance-1", "5511999990001@s.whatsapp.net", false],
@@ -10816,7 +10802,7 @@
     },
     "abort": []
   },
-  "a publication failure in a thread sends the notice to that thread": {
+  "a publication failure in a thread sends nothing to the chat": {
     "prompts": [],
     "commitRoute": [
       {
@@ -10999,14 +10985,7 @@
     "clearedTargets": ["grupo-teste"],
     "slash": [],
     "sender": {
-      "send": [
-        [
-          "instance-1",
-          "120363000000000001@g.us",
-          "Recebi sua mensagem, mas não consegui confirmar o processamento.",
-          "topic-7"
-        ]
-      ],
+      "send": [],
       "sendTyping": [
         ["instance-1", "120363000000000001@g.us", true],
         ["instance-1", "120363000000000001@g.us", false],
