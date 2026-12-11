@@ -108,7 +108,7 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
 
   Nothing is kept. A follow disabled or removed (by `ravi triggers disable/rm` or by the follow sweep after its PR merged) takes its repository out of the set, and a wait on a PR of that repository is then `unread` with "not followed: not read", never judged ended. The audits write nothing.
 - `ravi sessions threads` takes:
-  - `--state open|closed|all` (default `open`; `--all` is `all`);
+  - `--state open|closed|all` (default `open`; `--all` is `all`). `open` is the live lifecycle states only (`queued`, `root_delivered`, `starting`, `open`), and `closed` is the closed ones. A `failed` creation (one the runtime gave up on) is terminal: it is listed only under `all`, and it never counts in `openTotal` nor takes an audit read (round 11, B18). The Slack `/threads` command uses the same definition;
   - `--limit` (1-500, default 50);
   - `--offset`.
 

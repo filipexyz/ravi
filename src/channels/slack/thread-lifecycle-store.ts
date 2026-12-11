@@ -929,8 +929,28 @@ function threadListState(input: { includeClosed?: boolean; state?: SlackThreadLi
   return input.state ?? (input.includeClosed ? "all" : "open");
 }
 
+/**
+ * Whether each lifecycle status is a live thread: the states of a creation in progress or a thread running. `closed`
+ * and `failed` (a creation the runtime gave up on) are terminal. "Open" in a listing, its totals and the thread audit
+ * means exactly the live ones (review of #1435, round 11, B18: thirty failed creations counted as open used up every
+ * PR read of the audit). A `Record` over the status type, so a new status must be classified here.
+ */
+export const SLACK_THREAD_STATUS_IS_LIVE: Record<SlackThreadLifecycleStatus, boolean> = {
+  queued: true,
+  root_delivered: true,
+  starting: true,
+  open: true,
+  closed: false,
+  failed: false,
+};
+
+const LIVE_STATUSES_SQL = (Object.keys(SLACK_THREAD_STATUS_IS_LIVE) as SlackThreadLifecycleStatus[])
+  .filter((status) => SLACK_THREAD_STATUS_IS_LIVE[status])
+  .map((status) => `'${status}'`)
+  .join(", ");
+
 const THREAD_STATE_CLAUSE: Record<SlackThreadListState, string> = {
-  open: "status != 'closed'",
+  open: `status IN (${LIVE_STATUSES_SQL})`,
   closed: "status = 'closed'",
   all: "1 = 1",
 };

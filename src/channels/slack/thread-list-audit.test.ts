@@ -15,8 +15,11 @@ import {
   countSlackThreadLifecyclesByParent,
   createSlackThreadLifecycle,
   listAllSlackThreadLifecyclesByParent,
+  failSlackThreadLifecycle,
   getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
+  SLACK_THREAD_STATUS_IS_LIVE,
+  type SlackThreadLifecycleStatus,
 } from "./thread-lifecycle-store.js";
 import * as lifecycleStore from "./thread-lifecycle-store.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
@@ -331,5 +334,103 @@ describe("sessions threads: pages, state and a total; the audit sweeps every ope
     }
     // The other connection's close did land.
     expect(listHandoffs({ childSessionKey: thread.child })).toHaveLength(0);
+  });
+
+  it("open means the live lifecycle states only: a failed creation is never counted, listed nor audited (B18)", async () => {
+    // One thread in each status, reached by the store's own steps.
+    const at = (n: number) => ({
+      requestId: `slack-thread:req-${n}`,
+      parentSessionKey: PARENT,
+      parentSessionName: PARENT,
+      accountId: "ravi-slack",
+      instanceId: "slack-instance-1",
+      platformChatId: "C123",
+      initialPrompt: `Thread ${n}`,
+      createdAt: T0 + n * 1_000,
+    });
+    const byStatus: Record<SlackThreadLifecycleStatus, string> = {
+      queued: "",
+      root_delivered: "",
+      starting: "",
+      open: seedThread(84).requestId,
+      closed: seedThread(85, { closed: true }).requestId,
+      failed: "",
+    };
+    createSlackThreadLifecycle(at(80));
+    byStatus.queued = at(80).requestId;
+    createSlackThreadLifecycle(at(81));
+    markSlackThreadRootDelivered({
+      requestId: at(81).requestId,
+      providerThreadId: "1713000000.000081",
+      canonicalRootMessageId: "root-81",
+    });
+    byStatus.root_delivered = at(81).requestId;
+    createSlackThreadLifecycle(at(82));
+    markSlackThreadRootDelivered({
+      requestId: at(82).requestId,
+      providerThreadId: "1713000000.000082",
+      canonicalRootMessageId: "root-82",
+    });
+    claimSlackThreadCreation({ requestId: at(82).requestId, claimId: "claim-82", leaseMs: 60_000 });
+    byStatus.starting = at(82).requestId;
+    createSlackThreadLifecycle(at(83));
+    failSlackThreadLifecycle({ requestId: at(83).requestId, reason: "provider never started" });
+    byStatus.failed = at(83).requestId;
+    for (const [status, requestId] of Object.entries(byStatus))
+      expect(getSlackThreadLifecycle(requestId)?.status).toBe(status as SlackThreadLifecycleStatus);
+    const live = Object.entries(byStatus)
+      .filter(([status]) => SLACK_THREAD_STATUS_IS_LIVE[status as SlackThreadLifecycleStatus])
+      .map(([, requestId]) => requestId)
+      .sort();
+    expect(live).toHaveLength(4);
+    const listed = listSlackThreadsForSession(getSession(PARENT)!, { withAudit: true });
+    expect(listed.threads.map((t) => t.requestId).sort()).toEqual(live);
+    expect([listed.total, listed.openTotal, listed.auditSnapshot!.length]).toEqual([4, 4, 4]);
+    expect(
+      listAllSlackThreadLifecyclesByParent(PARENT, "open")
+        .map((t) => t.requestId)
+        .sort(),
+    ).toEqual(live);
+    expect(countSlackThreadLifecyclesByParent(PARENT)).toBe(4);
+    // `all` still lists the failed and the closed ones.
+    expect(listSlackThreadsForSession(getSession(PARENT)!, { state: "all" }).total).toBe(6);
+  });
+
+  it("thirty failed review creations take none of the audit's PR reads from the one thread still open (B18)", async () => {
+    const open = seedThread(90);
+    await declareHandoff({
+      childSessionKey: open.child,
+      parentSessionKey: PARENT,
+      kind: "instruction",
+      ref: `filipexyz/ravi#1900@${HEAD}`,
+      now: T0,
+    });
+    for (let pr = 1; pr <= 30; pr++) {
+      const requestId = slackThreadRequestIdForKey(PARENT, reviewThreadKey({ repo: "filipexyz/ravi", pr, sha: HEAD }));
+      createSlackThreadLifecycle({
+        requestId,
+        parentSessionKey: PARENT,
+        parentSessionName: PARENT,
+        accountId: "ravi-slack",
+        instanceId: "slack-instance-1",
+        platformChatId: "C123",
+        initialPrompt: reviewBrief(pr, HEAD),
+        createdAt: T0 + 100_000 + pr,
+      });
+      failSlackThreadLifecycle({ requestId, reason: "review provider never started" });
+    }
+    const reads: number[] = [];
+    const listed = listSlackThreadsForSession(getSession(PARENT)!, { withAudit: true });
+    const audit = await auditSlackThreadsForSession(
+      getSession(PARENT)!,
+      async ({ pr }) => {
+        reads.push(pr);
+        return { state: "merged" };
+      },
+      { followedRepositories: () => new Set(["filipexyz/ravi"]), snapshot: listed.auditSnapshot! },
+    );
+    expect([listed.total, listed.openTotal, audit.openTotal]).toEqual([1, 1, 1]);
+    expect(reads).toEqual([1900]);
+    expect(audit.findings).toEqual([expect.objectContaining({ requestId: open.requestId, verdict: "pr-ended" })]);
   });
 });

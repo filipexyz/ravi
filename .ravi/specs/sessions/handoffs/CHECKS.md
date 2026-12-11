@@ -48,8 +48,8 @@
     - "threads takes a page and a state…".
   - Mutants, each failing a test:
     - the reconciler closing tied instruction or dispatch waits again;
-    - the followed set built from live follows or active watches only;
-    - a page of watches;
+    - a disabled follow or a watch counted as a followed repository (round 10);
+    - a page of follows (the first 500 only);
     - no follow check in the audit;
     - no time budget;
     - the record line compared with the whole ref;
@@ -77,3 +77,8 @@
     - the CLI not asking the listing for the page;
     - the text output skipping findings with no reason.
   - Accepted, documented in the SPEC: N5, a wait listed but not due yet is listed again until its own deadline.
+- (11/12, #1435 round 11) `thread-list-audit.test.ts`:
+  - "open means the live lifecycle states only…": one thread in each status. Open is exactly `queued`, `root_delivered`, `starting` and `open` (`SLACK_THREAD_STATUS_IS_LIVE`, a `Record` over the status type, so a new status must be classified). This holds for the page, `total`, `openTotal`, the audit entries, the one-query sweep and the plain count. `all` still lists `closed` and `failed`;
+  - "thirty failed review creations take none of the audit's PR reads…": this is the Codex probe. The totals are 1, there is one read, and the open thread is `pr-ended`.
+
+  Mutants: `failed` counted as live, and the old `status != 'closed'` clause. Each fails a test.
