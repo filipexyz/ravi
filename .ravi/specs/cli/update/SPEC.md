@@ -157,16 +157,15 @@ CLI that run installed.
   refusal and the command reports that code. Each such message, in Portuguese,
   says nothing was stopped and to remove that service first. An automatic
   rollback that finds the service as it begins removes and starts nothing and
-  records `rollback-failed` (step `stop`), whose message says the update had
-  already removed the previous processes registered in PM2, naming only those
-  whose delete PM2 confirmed (the daemon, and the runner when one was
-  registered), or that PM2 confirmed no removal by the update when it
-  confirmed none, that the new
-  release's processes may be online, and to check `ravi daemon status` and
-  `pm2 jlist` and escalate; it never says that Ravi is down nor that nothing
-  was stopped. Known limit: these checks are best effort; the PM2 reads (up to
-  about 2 min with retry) run after the last check, and a service created in
-  that window is not seen. (`update-rollback.test.ts`: "finds a service file,
+  records `rollback-failed` (step `stop`). Its message names the previous
+  processes whose delete PM2 confirmed (the daemon, and the runner when one was
+  registered), or says PM2 confirmed none; whatever that number, zero
+  included, it says the new release's processes may be online and to check
+  `ravi daemon status` and `pm2 jlist` and escalate; it never says that Ravi
+  is down nor that nothing was stopped. The RUNBOOK ties running the command
+  again to a refusal before any stop only. Known limit: these checks are best
+  effort; the PM2 reads (up to about 2 min with retry) run after the last
+  check, and a service created in that window is not seen. (`update-rollback.test.ts`: "finds a service file,
   says absent only when the filesystem says so, and fails closed otherwise";
   "refuses an update that can roll back, before any stop, while a pre-PM2
   service is present"; "checks the pre-PM2 service again after the registry

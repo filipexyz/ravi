@@ -199,15 +199,16 @@
   begins, after every earlier check", "refuses with the typed refusal,
   removing nothing, when `ravi update --rollback` finds the service as its
   rollback begins"); an automatic rollback stopped by the service, which
-  removes nothing and says the update had removed the previous processes and
-  the new release's may be online, never that Ravi is down, naming only the
-  removals PM2 confirmed, or that it confirmed none ("says what the update removed, and that the new
-  release may be online, when the service stops its automatic rollback",
-  "tells its automatic rollback that the update already stopped the
-  processes", "names only the daemon when no runner was registered, as the
-  update removed only the daemon", "says PM2 confirmed no removal by the update
-  when the predecessors left PM2 on their own after its last check"); these checks are best effort: the PM2 reads
-  (up to about 2 min with retry) run after the last check;
+  removes nothing, names only the removals PM2 confirmed or says it confirmed
+  none, and, for any number of them, says the new release's processes may be
+  online and to check status and escalate, never that Ravi is down ("says what
+  the update removed, and that the new release may be online, when the service
+  stops its automatic rollback", "tells its automatic rollback that the update
+  already stopped the processes", "names only the daemon when no runner was
+  registered, as the update removed only the daemon", "says PM2 confirmed no
+  removal by the update when the predecessors left PM2 on their own after its
+  last check"); these checks are best effort: the PM2 reads (up to about 2 min
+  with retry) run after the last check;
   the supervisor's entry leaving the package directory before it runs, only
   for a supervisor request, the CLI entry running the supervisor only through
   it ("update supervisor working directory"); and the state directory kept:

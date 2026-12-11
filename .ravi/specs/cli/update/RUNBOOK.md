@@ -100,14 +100,20 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `UPDATE_LEGACY_SERVICE`: a pre-PM2 service is present (the launchd agent or
   the systemd unit the message names). The previous release's `ravi daemon
   start`, which a rollback runs, stops and deletes it, so an update that can
-  roll back and `ravi update --rollback` refuse before anything stops. Remove
-  that service yourself (or confirm it is unused and delete the file), then run
-  the command again. The check is best effort: the PM2 reads (up to about 2 min
-  with retry) run after the last check, so a service created in that window is
-  not seen. If the message says the update had already removed the previous
-  processes, the new release's processes may be online: see what runs with
-  `ravi daemon status` and `pm2 jlist`, remove the service yourself, and
-  escalate to the operator before starting or stopping anything.
+  roll back and `ravi update --rollback` refuse before anything stops.
+  - When the command refused before any stop (its message says nothing was
+    stopped): remove that service yourself (or confirm it is unused and delete
+    the file), then run the command again. This is the only case where running
+    it again is right.
+  - When the update's result is `rollback-failed` at step `stop` because of
+    this service, the update had already gone past its removals and its
+    automatic rollback did not continue, whatever number of removals the
+    message says PM2 confirmed (zero included); the new release's processes may
+    be online. Do not run the command again: see what runs with `ravi daemon
+    status` and `pm2 jlist`, remove the service yourself, and escalate to the
+    operator before starting or stopping any process.
+  - The check is best effort: the PM2 reads (up to about 2 min with retry) run
+    after the last check, so a service created in that window is not seen.
 - "Unable to read the managed PM2 processes (<reason>)": the supervisor read PM2
   twice, 30 s each, and failed. The reason says whether `pm2 jlist` did not
   answer, printed more than 64 MiB, or exited with an error (its last line). Run
