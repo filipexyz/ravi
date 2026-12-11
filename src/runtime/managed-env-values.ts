@@ -73,6 +73,22 @@ export function recordRaviEnvFileKeys(env: Record<string, string | undefined>, k
 }
 
 /**
+ * Carries the recorded `.env` names into `child`, an environment built from `source` by a list of allowed names (an
+ * agent runtime, a job, a trigger shell): only the recorded names whose key `child` actually holds, so a name the child
+ * never received is not disclosed. Without it the child holds the loaded value but not its origin, and once the file
+ * drops the key the value reaches PM2 from that child. Returns `child`.
+ */
+export function projectRaviEnvFileKeys(
+  source: Record<string, string | undefined>,
+  child: Record<string, string>,
+): Record<string, string> {
+  delete child[RAVI_ENV_FILE_KEYS_ENV];
+  const held = recordedKeyNames(source).filter((name) => Object.hasOwn(child, name));
+  if (held.length > 0) child[RAVI_ENV_FILE_KEYS_ENV] = JSON.stringify(held.sort());
+  return child;
+}
+
+/**
  * `env` without its `RAVI_*` runtime context, for a child that must start clean (the restart handoff, `/restart`, the
  * detached update): only the keys in `keep` and the recorded names (`RAVI_ENV_FILE_KEYS`) survive. The names must
  * survive with the values: the child still inherits every value loaded from the managed file, and without the names a

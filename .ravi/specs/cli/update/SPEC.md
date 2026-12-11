@@ -117,13 +117,16 @@ normative: true
   hook) and `ravi runtime env set` record the names, never the values, in
   `RAVI_ENV_FILE_KEYS` (a JSON array), which children inherit and PM2
   receives. A name is whatever the file has before `=`, recorded exactly as
-  loaded and also without a leading `export ` and spaces; no pattern is
+  loaded and also without a leading `export` keyword and spaces; no pattern is
   required (`MY-TOKEN`, `my.token`, a name with a space all count), and the
   file can never replace the recorded list. A child started without the
   `RAVI_*` runtime context (the restart handoff, `/restart`, the detached
   `ravi update`) still inherits the loaded values, so it MUST keep
   `RAVI_ENV_FILE_KEYS`: `withoutRaviRuntimeContext` is the one way to strip
-  `RAVI_*` for a child, and it keeps the list. The filter
+  `RAVI_*` for a child, and it keeps the list. A child built from a list of
+  allowed names (an agent runtime, a job, a trigger shell, through
+  `filterAgentRuntimeBaseEnv`) gets the recorded names of the keys it
+  actually received, and no other (`projectRaviEnvFileKeys`). The filter
   works by name, never by value, so a value rotated or removed from the file
   after the process loaded it, a repeated key, and a process that only
   inherited the environment are covered. Every `pm2` spawn takes its

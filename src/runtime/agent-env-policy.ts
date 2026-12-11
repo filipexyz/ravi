@@ -17,6 +17,7 @@
  * provider's own login variables).
  */
 
+import { projectRaviEnvFileKeys } from "./managed-env-values.js";
 import { RAVI_APP_GATEWAY_ENV_KEYS } from "../apps/command.js";
 import { CLAUDE_INHERITED_AUTH_ENV_KEYS } from "./credential-secret-shape.js";
 
@@ -324,7 +325,8 @@ export function filterAgentRuntimeBaseEnv(
       filtered[name] = value;
     }
   }
-  return filtered;
+  // The child keeps the origin of every managed .env value it received (names only, never the private ones).
+  return projectRaviEnvFileKeys(baseEnv, filtered);
 }
 
 /**

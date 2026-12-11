@@ -317,6 +317,14 @@
   `RAVI_*`, except the listed ones that build no environment. Dropping the
   list at any of the three, or going back to a local `RAVI_*` loop, MUST fail
   it.
+- `bun test src/jobs/jobs.test.ts` ("a real job keeps the .env names of what
+  it received") MUST run a real job and prove the child holds the loaded value
+  and exactly the names of what it received, and that a pm2 call composed
+  from that environment blanks the key after the file drops it;
+  `bun test src/runtime/host-env.test.ts` MUST prove the same for the
+  provider's environment (`buildRuntimeEnv`), and that a name private to the
+  daemon is not disclosed. Dropping the names in the job, in the provider or
+  in `filterAgentRuntimeBaseEnv` MUST fail them.
 - The source scan cannot see an environment prepared in a variable or for a
   `pm2` the code resolves itself, so those spawns are checked by behavior:
   `bun test src/pm2.test.ts` ("the spawns that resolve pm2 themselves hand it

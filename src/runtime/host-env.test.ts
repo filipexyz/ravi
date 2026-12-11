@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildRuntimeEnv } from "./host-env.js";
+import { pm2LaunchEnv, pm2ReadEnv } from "./managed-env-values.js";
 import type { RuntimeCapabilities } from "./types.js";
 
 const capabilities: RuntimeCapabilities = {
@@ -26,6 +30,28 @@ const capabilities: RuntimeCapabilities = {
 };
 
 describe("runtime host env", () => {
+  it("carries the .env names the provider received, so a key the file drops later never reaches PM2", () => {
+    const daemonEnv = {
+      PATH: "/usr/bin",
+      EDITOR: "vi-synthetic",
+      RAVI_TEST_PRIVATE_DAEMON_KEY: "kept-in-the-daemon",
+      RAVI_ENV_FILE_KEYS: JSON.stringify(["EDITOR", "RAVI_TEST_PRIVATE_DAEMON_KEY"]),
+    };
+    const env = buildRuntimeEnv(daemonEnv, {}, undefined, capabilities, false, { runtimeProviderId: "claude" });
+    expect(env.EDITOR).toBe("vi-synthetic");
+    // Only what the provider holds: a name kept private to the daemon is not disclosed.
+    expect(JSON.parse(env.RAVI_ENV_FILE_KEYS ?? "[]")).toEqual(["EDITOR"]);
+    // The file has dropped EDITOR since: a pm2 call from the provider's process still blanks it.
+    const stateDir = mkdtempSync(join(tmpdir(), "ravi-host-env-names-"));
+    try {
+      writeFileSync(join(stateDir, ".env"), "OTHER=x\n", { mode: 0o600 });
+      expect(pm2LaunchEnv({ ...env, RAVI_STATE_DIR: stateDir }).EDITOR).toBe("");
+      expect(pm2ReadEnv({ ...env, RAVI_STATE_DIR: stateDir })).not.toHaveProperty("EDITOR");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps Ravi-owned env authoritative over base and provider bootstrap env", () => {
     const env = buildRuntimeEnv(
       {

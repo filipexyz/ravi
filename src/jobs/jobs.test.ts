@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getDb } from "../router/router-db.js";
@@ -24,6 +24,7 @@ import {
   dbMarkJobRunning,
 } from "./store.js";
 import { isJobTerminal, type JobRecord } from "./types.js";
+import { pm2LaunchEnv, pm2ReadEnv } from "../runtime/managed-env-values.js";
 
 const createdIds: string[] = [];
 
@@ -207,6 +208,38 @@ describe("job runner", () => {
     expect(runner.startJob(job.id)).toBe(true);
     expect(envs).toHaveLength(1);
     expect(envs[0]?.RAVI_AUTOMATION_PRINCIPAL).toBe(`automation:job:${job.id}`);
+  });
+
+  it("a real job keeps the .env names of what it received, so a key the file drops later never reaches PM2", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-job-names-"));
+    const record = join(dir, "record");
+    const previous = { EDITOR: process.env.EDITOR, RAVI_ENV_FILE_KEYS: process.env.RAVI_ENV_FILE_KEYS };
+    process.env.EDITOR = "vi-synthetic";
+    process.env.RAVI_ENV_FILE_KEYS = JSON.stringify(["EDITOR", "RAVI_TEST_PRIVATE_DAEMON_KEY"]);
+    try {
+      // The child writes only whether it holds EDITOR and the names it got, never a value.
+      const job = makeJob({
+        command: `printf '%s\\n%s' "\${EDITOR:+held}" "$RAVI_ENV_FILE_KEYS" > ${JSON.stringify(record)}`,
+      });
+      const runner = new JobsRunner({ notifySession: async () => {} });
+      (runner as unknown as { running: boolean }).running = true;
+      expect(runner.startJob(job.id)).toBe(true);
+      for (let i = 0; i < 200 && !existsSync(record); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      const [held, names] = readFileSync(record, "utf8").split("\n");
+      expect(held).toBe("held");
+      expect(JSON.parse(names ?? "[]")).toEqual(["EDITOR"]);
+      // The file has dropped EDITOR since: a pm2 call from the job still blanks it.
+      writeFileSync(join(dir, ".env"), "OTHER=x\n", { mode: 0o600 });
+      const jobEnv = { EDITOR: "vi-synthetic", RAVI_ENV_FILE_KEYS: names ?? "", RAVI_STATE_DIR: dir };
+      expect(pm2LaunchEnv(jobEnv).EDITOR).toBe("");
+      expect(pm2ReadEnv(jobEnv)).not.toHaveProperty("EDITOR");
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("starts every job with the allowlisted env, whoever created it", () => {
