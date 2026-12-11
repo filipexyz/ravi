@@ -1,12 +1,8 @@
 /**
- * Slack slash commands (`/ravi`): control for Ravi, not a message to an agent.
- *
- * A command never opens an agent turn and never spends model tokens. The
- * Socket Mode runner acks it within Slack's 3 s, verifies where it came from
- * and publishes `ravi.inbound.command`; the daemon resolves the person, the
- * session of the chat the command was typed in, checks that person's authority
- * and answers through the stored `response_url`. This module is the part both
- * sides share: the payload and event shapes, the text parser and the help.
+ * Slack slash commands (`/ravi`) support controls and agent commands. The Socket Mode runner acknowledges the
+ * envelope first and verifies its origin. A control is published as `ravi.inbound.command` for the daemon and opens
+ * no agent turn. An admitted agent command follows the typist's message intake and can open a turn. This module
+ * defines the payload and event shapes, parser and help.
  *
  * Spec: channels/slack/commands.
  */
@@ -18,14 +14,22 @@ import {
   isChatCommandStatic,
   parseChatCommandText,
 } from "../../chat-commands/parse.js";
+import { RAVI_COMMAND_NAME_PATTERN, RaviCommandError } from "../../commands/index.js";
 import { cleanSlackId } from "./routing.js";
 
 export const SLACK_COMMAND_TOPIC = "ravi.inbound.command";
 export const SLACK_COMMAND_ENVELOPE_TYPE = "slash_commands";
 export const SLACK_COMMAND_SOURCE = "slack.socket_mode";
 
-/** Longer text is cut: no subcommand needs more, and it is never an agent prompt. */
+/**
+ * What follows the command word of a control, at most; a control needs far less and is cut to it.
+ * It is also the most a command of the agent may take as its argument, counted in Unicode characters
+ * (code points: an emoji is one), and that text is never cut: past the limit nothing runs and the
+ * person is told.
+ */
 export const SLACK_COMMAND_MAX_TEXT_LENGTH = 500;
+/** Slack's own ceiling is lower; this only bounds what is held in memory. Past it the text is refused, never cut. */
+export const SLACK_COMMAND_RAW_TEXT_CAP = 4000;
 export const SLACK_COMMAND_DEFAULT_IDLE_HOURS = CHAT_COMMAND_DEFAULT_IDLE_HOURS;
 export const SLACK_COMMAND_MAX_IDLE_HOURS = CHAT_COMMAND_MAX_IDLE_HOURS;
 
@@ -42,6 +46,8 @@ export interface SlackCommandPayload {
   /** The command as typed, with its slash: `/ravi`. The name is configurable per instance. */
   readonly command: string;
   readonly text: string;
+  /** The text was longer than `SLACK_COMMAND_RAW_TEXT_CAP` and `text` is only its start. */
+  readonly textTooLong?: true;
   readonly triggerId?: string;
   /** Held only by the runner, which stores it and publishes its id. */
   readonly responseUrl?: string;
@@ -126,8 +132,9 @@ export function slackCommandHelpMessage(
     `• \`${name} close <thread>\`: close a thread (the name \`${name} threads\` shows)`,
     `• \`${name} close idle [12h]\`: close threads with no activity for more than N hours, no turn running and no open question`,
     `• \`${name} stop [thread]\`: interrupt the turn running in this session, or in that thread's own (the queue goes on)`,
-    `• \`${name} clone <name>\`: copy this session into a new private channel with that name: same agent, new session that starts from the recent messages`,
-    `Only you see the replies. Slack does not accept commands inside a thread: use the channel or the DM, and name the thread (\`${name} close <thread>\`, \`${name} stop <thread>\`).`,
+    `• \`${name} clone <name>\`: copy this session into a new private channel with that name: same agent, new session; I try to send it the recent messages as a recap`,
+    `• \`${name} <command> [text]\`: run a command of the agent that answers here (the same as sending \`#<command> [text]\` as a message), as you and with your own access`,
+    `Only you see the replies to a control. A command acts on the session of the channel or the DM it is typed in: name the thread when you mean one (\`${name} close <thread>\`, \`${name} stop <thread>\`).`,
   );
   return slackCommandMessage(lines.join("\n"));
 }
@@ -136,9 +143,104 @@ function escapeBackticks(value: string): string {
   return value.replaceAll("`", "'");
 }
 
-/** The ack payload for a static answer, or nothing when the answer needs the daemon. */
+/**
+ * `/<command> <name> [args]` where `<name>` is not a control word: a candidate for a Ravi Command of the
+ * agent that answers in the chat. Whether it is one only the route's agent can say, so the runner asks
+ * after it has acked and resolved the route; a word that cannot be a command name is not a candidate and
+ * gets the help instead. The name is the bare name: no `#`, no namespace.
+ */
+export interface SlackAgentCommandInvocation {
+  /** The name as typed. Matched case-insensitively against the agent's commands. */
+  readonly name: string;
+  /** What follows the name and the whitespace after it, exactly as typed. */
+  readonly args: string;
+  /** The text after the command word, exactly as typed except for the whitespace before it. */
+  readonly text: string;
+}
+
+/** A control word always wins over a command of the agent with the same name: it never reaches this. */
+export function parseSlackAgentCommandInvocation(text: string): SlackAgentCommandInvocation | null {
+  const typed = text.trimStart();
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(typed);
+  if (!match) return null;
+  const name = match[1];
+  // The control grammar decides on the name itself: `Status` and `STÁTUS` are the control, `#status` is no name at all.
+  if (parseSlackCommandText(name).kind !== "unknown") return null;
+  if (!RAVI_COMMAND_NAME_PATTERN.test(name)) return null;
+  return { name, args: match[2] ?? "", text: typed };
+}
+
+/** Unicode characters of the argument: what the limit counts. */
+export function slackAgentCommandArgsLength(invocation: SlackAgentCommandInvocation): number {
+  let length = 0;
+  for (const _ of invocation.args) length += 1;
+  return length;
+}
+
+export function slackAgentCommandArgsTooLong(invocation: SlackAgentCommandInvocation): boolean {
+  return slackAgentCommandArgsLength(invocation) > SLACK_COMMAND_MAX_TEXT_LENGTH;
+}
+
+/**
+ * What the runner types into the pipeline for a candidate: `#` and what the person typed, character for
+ * character, so the command parser sees the same text the message `#name args` would have given it.
+ */
+export function slackAgentCommandText(invocation: SlackAgentCommandInvocation): string {
+  return `#${invocation.text}`;
+}
+
+/**
+ * A failure of a command as people in Slack may read it. The core's message is for logs and agents: it can
+ * carry the path of a file in the agent's workspace, and a channel is read by more than the person who typed.
+ * Only a bad name, which repeats what that person wrote, keeps its own words.
+ */
+export function slackCommandFailureForPeople(error: RaviCommandError): RaviCommandError {
+  const id = error.commandId;
+  switch (error.code) {
+    case "invalid_command_name":
+      return error;
+    case "disabled_command":
+      return new RaviCommandError(
+        `O comando \`#${id}\` está desativado neste agente. Nenhum turno foi aberto.`,
+        error.code,
+        id,
+      );
+    case "duplicate_command":
+      return new RaviCommandError(
+        `O comando \`#${id}\` existe em mais de um lugar neste agente e não deu para escolher um. Nenhum turno foi aberto. Peça ao dono do agente para deixar uma só.`,
+        error.code,
+        id,
+      );
+    default:
+      return new RaviCommandError(
+        `Não consegui preparar o comando${id ? ` \`#${id}\`` : ""} (${error.code}). Nenhum turno foi aberto. Avise o dono do agente.`,
+        error.code,
+        id,
+      );
+  }
+}
+
+/** Said only to the person who typed the command, on the response URL. */
+export function slackAgentCommandTooLongMessage(command: string): SlackCommandMessage {
+  const name = SLACK_COMMAND_NAME_PATTERN.test(command) ? command : "/ravi";
+  return slackCommandMessage(
+    `O argumento depois do nome do comando em \`${name}\` passa de ${SLACK_COMMAND_MAX_TEXT_LENGTH} caracteres e não foi enviado a ninguém. Encurte, ou mande como mensagem normal começando com \`#nome\`.`,
+  );
+}
+
+/**
+ * Said only to the person who typed the command, on the response URL, when the WHOLE text of the command (name,
+ * separators and argument) is past what Ravi reads. It does not blame the argument: the argument may be one letter.
+ */
+export const SLACK_COMMAND_RAW_TOO_LONG_TEXT =
+  "O texto completo do comando ultrapassa o limite aceito. Encurte o texto e tente novamente.";
+
+/** The ack payload for a static answer, or nothing when the answer needs the daemon or the agent's route. */
 export function slackCommandAckPayload(payload: SlackCommandPayload): SlackCommandMessage | undefined {
   const parse = parseSlackCommandText(payload.text);
+  // A candidate gets an empty ack, whatever follows its name: the answer, a refusal for a long argument included,
+  // goes to the person on the response URL once the agent that answers here has been asked.
+  if (parseSlackAgentCommandInvocation(payload.text)) return undefined;
   if (!isSlackCommandAnsweredInAck(parse)) return undefined;
   return slackCommandHelpMessage(payload.command, {
     ...(parse.kind === "unknown" ? { unknown: parse.word } : {}),
@@ -175,7 +277,8 @@ export function readSlackCommandPayload(payload: unknown): SlackCommandPayload |
     channelId,
     userId,
     command,
-    text: rawText.trim().slice(0, SLACK_COMMAND_MAX_TEXT_LENGTH),
+    text: rawText.slice(0, SLACK_COMMAND_RAW_TEXT_CAP),
+    ...(rawText.length > SLACK_COMMAND_RAW_TEXT_CAP ? { textTooLong: true as const } : {}),
     ...(enterpriseId ? { enterpriseId } : {}),
     ...(apiAppId ? { apiAppId } : {}),
     ...(triggerId ? { triggerId } : {}),
@@ -231,7 +334,8 @@ export function buildSlackCommandEvent(input: {
     channelId: payload.channelId,
     userId: payload.userId,
     command: payload.command,
-    text: payload.text,
+    // A control needs far less; what is published for the daemon is never an agent's text.
+    text: payload.text.trim().slice(0, SLACK_COMMAND_MAX_TEXT_LENGTH),
     ...(payload.triggerId ? { triggerId: payload.triggerId } : {}),
     ...(input.responseUrlId ? { responseUrlId: input.responseUrlId } : {}),
     ...(input.ackedWithHelp ? { ackedWithHelp: true } : {}),

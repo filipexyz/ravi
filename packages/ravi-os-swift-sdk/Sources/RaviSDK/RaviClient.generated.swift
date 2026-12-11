@@ -5778,6 +5778,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "refresh", body: requestBody, as: RuntimeCredentialsRefreshReturn.self)
   }
 
+  public func rename(_ id: String, _ label: String, _ options: RuntimeCredentialsRenameOptions = .init()) async throws -> RuntimeCredentialsRenameReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    requestBody["label"] = try RaviJSON.fromEncodable(label)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "rename", body: requestBody, as: RuntimeCredentialsRenameReturn.self)
+  }
+
   public func resetHealth(_ id: String) async throws -> RuntimeCredentialsResetHealthReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -5796,6 +5804,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "status", body: requestBody, as: RuntimeCredentialsStatusReturn.self)
+  }
+
+  public func usage(_ id: String? = nil) async throws -> RuntimeCredentialsUsageReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "usage", body: requestBody, as: RuntimeCredentialsUsageReturn.self)
   }
 }
 
@@ -6396,6 +6412,14 @@ public struct SessionsNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sessions"], command: "prune", body: requestBody, as: SessionsPruneReturn.self)
+  }
+
+  public func queue(_ session: String? = nil) async throws -> SessionsQueueReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let session {
+      requestBody["session"] = try RaviJSON.fromEncodable(session)
+    }
+    return try await transport.call(groupSegments: ["sessions"], command: "queue", body: requestBody, as: SessionsQueueReturn.self)
   }
 
   public func read(_ nameOrKey: String? = nil, _ options: SessionsReadOptions = .init()) async throws -> SessionsReadReturn {

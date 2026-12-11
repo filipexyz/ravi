@@ -1,17 +1,19 @@
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
-import { ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import { CONTRACT_EXIT_USAGE, ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
 import { buildCliOffsetPagination } from "../pagination.js";
 import {
   runtimeCredentialClassifyReturnSchema,
   runtimeCredentialEnvelopeReturnSchema,
   runtimeCredentialRefreshReturnSchema,
+  runtimeCredentialRenameReturnSchema,
   runtimeCredentialSelectReturnSchema,
   runtimeCredentialsListReturnSchema,
   runtimeCredentialStatusReturnSchema,
   runtimeCredentialsStatusReturnSchema,
+  runtimeCredentialsUsageReturnSchema,
 } from "./operational-return-schemas.js";
 import {
   createRuntimeCredential,
@@ -23,9 +25,20 @@ import {
   recordRuntimeCredentialFailure,
   resetRuntimeCredentialHealth,
   serializeRuntimeCredential,
+  RuntimeCredentialLabelError,
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
+import {
+  previewRuntimeCredentialRename,
+  renameRuntimeCredential,
+  RuntimeCredentialRenameBlockedError,
+  shellQuoteLabel,
+} from "../../runtime/credential-rename.js";
 import { previewRuntimeCredentialResolution } from "../../runtime/credential-resolver.js";
+import {
+  readRuntimeCredentialLiveStatuses,
+  type RuntimeCredentialLiveStatus,
+} from "../../runtime/credential-live-status.js";
 import { isDaemonRunArgv } from "../../daemon-stdin.js";
 import { findRuntimeCredentialSecretShapeMismatch } from "../../runtime/credential-secret-shape.js";
 import { refreshRuntimeCredential, refreshRuntimeCredentialPool } from "../../runtime/credential-refresh.js";
@@ -39,6 +52,13 @@ import type {
   RuntimeCredentialSecretBinding,
   RuntimeCredentialStatus,
 } from "../../runtime/credential-types.js";
+
+/** `usage` reads at most this many credentials per call (the store's page ceiling). */
+const USAGE_MAX_CREDENTIALS = 500;
+/** Time `usage` spends probing; credentials not reached by then come back as `timeout` without a call. */
+const USAGE_PROBE_BUDGET_MS = 90_000;
+/** The gateway waits for the probe budget plus one in-flight probe (15 s) and the answer. */
+const USAGE_REMOTE_TIMEOUT_MS = 120_000;
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -191,11 +211,60 @@ function failRuntimeCredentialNotFound(op: string, credentialId: string, asJson?
  * errors; map those to the CREDENTIAL_NOT_FOUND envelope and keep every other
  * store error on the legacy `fail()` path.
  */
+/** The provider setup command that looks a credential up by label, per runtime provider. */
+const LABEL_LOOKUP_COMMANDS: Record<string, (label: string) => string> = {
+  claude: (label) => `ravi runtime providers claude configure --stdin --label ${shellQuoteLabel(label)}`,
+  codex: (label) => `ravi runtime providers codex login complete <login-id> --label ${shellQuoteLabel(label)}`,
+  grok: (label) => `ravi runtime providers grok login complete <login-id> --label ${shellQuoteLabel(label)}`,
+};
+
+function renameNotices(rename: { runtimeProvider: string; label: string; changed: boolean }): string[] {
+  // Own keys only: a provider id such as "constructor" must not resolve to an inherited property.
+  if (!rename.changed || !Object.hasOwn(LABEL_LOOKUP_COMMANDS, rename.runtimeProvider)) return [];
+  const command = LABEL_LOOKUP_COMMANDS[rename.runtimeProvider]?.(rename.label);
+  if (!command) return [];
+  return [
+    `If this credential came from provider setup, the setup command finds it by label (plus auth method and profile or source); reconfigure it with: ${command} (<login-id> is the id printed by the matching login start; the Claude token comes from stdin). The old label would create a second credential.`,
+  ];
+}
+
+function failRuntimeCredentialRenameBlocked(
+  op: string,
+  err: RuntimeCredentialRenameBlockedError,
+  asJson?: boolean,
+): never {
+  contractFail(op, "RENAME_BLOCKED_ORDER", err.message, {
+    asJson,
+    exitCode: 1,
+    details: {
+      suggestedAction:
+        "Nada foi gravado. Escolha um rótulo que não passe por cima de outra credencial do mesmo provider e prioridade, ou dê uma prioridade própria à credencial",
+    },
+    diagnostic: errorDiagnostic(err.message, { operation: op }),
+  });
+}
+
+function failRuntimeCredentialLabel(op: string, err: RuntimeCredentialLabelError, asJson?: boolean): never {
+  const conflict = err.kind === "conflict";
+  contractFail(op, conflict ? "CREDENTIAL_LABEL_CONFLICT" : "USAGE_ERROR", err.message, {
+    asJson,
+    exitCode: conflict ? 1 : 2,
+    details: {
+      suggestedAction: conflict
+        ? "Pick a label that no other credential of the same runtime provider uses (list with: ravi runtime credentials list --all --json)"
+        : "Use 1 to 80 characters without control or bidi characters",
+    },
+    diagnostic: errorDiagnostic(err.message, { operation: op }),
+  });
+}
+
 function runCredentialOp<T>(op: string, credentialId: string, asJson: boolean | undefined, action: () => T): T {
   try {
     return action();
   } catch (err) {
     if (err instanceof ContractError) throw err;
+    if (err instanceof RuntimeCredentialLabelError) failRuntimeCredentialLabel(op, err, asJson);
+    if (err instanceof RuntimeCredentialRenameBlockedError) failRuntimeCredentialRenameBlocked(op, err, asJson);
     const message = err instanceof Error ? err.message : String(err);
     if (/runtime credential not found/i.test(message)) {
       failRuntimeCredentialNotFound(op, credentialId, asJson);
@@ -415,7 +484,11 @@ export class RuntimeCredentialsCommands {
     return payload;
   }
 
-  @Command({ name: "status", description: "Show credential health and provider health" })
+  @Command({
+    name: "status",
+    description:
+      "Show credential health and provider health as the pool knows them (account usage from the provider: runtime credentials usage)",
+  })
   @CommandAccess({ kind: "read", resource: "runtime.credentials", action: "status", risk: "low" })
   @Returns(runtimeCredentialsStatusReturnSchema)
   status(
@@ -446,6 +519,51 @@ export class RuntimeCredentialsCommands {
     return this.list(undefined, undefined, undefined, true, asJson, undefined, undefined, undefined);
   }
 
+  @Command({
+    name: "usage",
+    description:
+      "Ask the provider how much of each usage window is spent and when it resets (Claude subscription tokens today; Codex answers unsupported). Uses the stored credential against the provider's account endpoint; never spends model quota",
+    remoteTimeoutMs: USAGE_REMOTE_TIMEOUT_MS,
+  })
+  @CommandAccess({ kind: "mutate", resource: "runtime.credentials", action: "usage", risk: "high" })
+  @Returns(runtimeCredentialsUsageReturnSchema)
+  async usage(
+    @Arg("id", { required: false, description: "Credential id (default: every credential, up to 500)" }) id?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+  ) {
+    let credentials: RuntimeCredentialRecord[];
+    let total: number;
+    if (id !== undefined) {
+      // An empty id is a malformed single read, never a request for the whole pool.
+      if (id.trim() === "") {
+        const message = "The credential id is empty; pass a credential id, or omit it to read every credential.";
+        contractFail("runtime credentials usage", "INVALID_ARGUMENT", message, {
+          asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          diagnostic: errorDiagnostic(message, { operation: "runtime credentials usage" }),
+        });
+      }
+      const credential = getRuntimeCredential(id);
+      if (!credential) failRuntimeCredentialNotFound("runtime credentials usage", id, asJson);
+      credentials = [credential];
+      total = 1;
+    } else {
+      const page = listRuntimeCredentials({ includeDisabled: true, limit: USAGE_MAX_CREDENTIALS });
+      credentials = page.items;
+      total = page.total;
+    }
+    // Disabled credentials come back as `disabled` without a provider call.
+    const usage = await readRuntimeCredentialLiveStatuses(credentials, {
+      deadlineAt: Date.now() + USAGE_PROBE_BUDGET_MS,
+    });
+    const payload = { total, truncated: total > credentials.length, usage };
+    printPayload(payload, asJson, () => {
+      printLiveStatuses(usage);
+      if (payload.truncated) console.log(`\nShowing ${credentials.length} of ${total} credentials.`);
+    });
+    return payload;
+  }
+
   @Command({ name: "disable", description: "Disable a runtime credential immediately" })
   @CommandAccess({ kind: "mutate", resource: "runtime.credentials", action: "disable", risk: "medium" })
   @Returns(runtimeCredentialEnvelopeReturnSchema)
@@ -473,6 +591,68 @@ export class RuntimeCredentialsCommands {
     );
     const payload = { credential: serializeRuntimeCredential(credential, { includeBindings: true }) };
     printPayload(payload, asJson, () => console.log(`Enabled runtime credential ${credential.id}`));
+    return payload;
+  }
+
+  @Command({
+    name: "rename",
+    description: "Change only the display label of a runtime credential (dry run unless --execute)",
+  })
+  @CommandAccess({
+    kind: "mutate",
+    resource: "runtime.credentials",
+    action: "rename",
+    risk: "medium",
+    requiresConfirmation: true,
+  })
+  @Returns(runtimeCredentialRenameReturnSchema)
+  rename(
+    @Arg("id", { description: "Credential id" }) id: string,
+    @Arg("label", { description: "New label (no secrets; unique per runtime provider; max 80 characters)" })
+    label: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+    @Option({ flags: "--execute", description: "Apply the rename; without it only the before/after is shown" })
+    execute = false,
+  ) {
+    const op = "runtime credentials rename";
+    if (execute) {
+      const result = runCredentialOp(op, id, asJson, () => renameRuntimeCredential(id, label));
+      const payload = {
+        executed: true,
+        rename: result.rename,
+        notices: renameNotices(result.rename),
+        credential: serializeRuntimeCredential(result.credential, { includeBindings: true }),
+      };
+      printPayload(payload, asJson, () => {
+        console.log(
+          result.rename.changed
+            ? `Renamed runtime credential ${result.credential.id}: "${result.rename.previousLabel}" -> "${result.rename.label}"`
+            : `Runtime credential ${result.credential.id} already has the label "${result.rename.label}"`,
+        );
+        for (const notice of payload.notices) console.log(`Note: ${notice}`);
+      });
+      return payload;
+    }
+    const rename = runCredentialOp(op, id, asJson, () => previewRuntimeCredentialRename(id, label));
+    const current = runCredentialOp(op, id, asJson, () => {
+      const record = getRuntimeCredential(id);
+      if (!record) throw new Error(`Runtime credential not found: ${id}`);
+      return record;
+    });
+    const payload = {
+      executed: false,
+      rename,
+      notices: renameNotices(rename),
+      credential: serializeRuntimeCredential(current, { includeBindings: true }),
+    };
+    printPayload(payload, asJson, () => {
+      console.log(
+        `Dry run: would rename ${rename.credentialId} "${rename.previousLabel}" -> "${rename.label}"${
+          rename.changed ? "" : " (no change)"
+        }. Re-run with --execute to apply.`,
+      );
+      for (const notice of payload.notices) console.log(`Note: ${notice}`);
+    });
     return payload;
   }
 
@@ -653,4 +833,36 @@ function describeLocalSecretShapeWarning(credential: RuntimeCredentialRecord | u
   if (!credential?.enabled || (credential.status !== "healthy" && credential.status !== "unknown")) return null;
   const mismatch = findRuntimeCredentialSecretShapeMismatch(credential);
   return mismatch ? `${mismatch.message} (seen in this shell's env; not saved)` : null;
+}
+
+/** Never throws: one credential with an unprintable time must not stop the listing of the others. */
+function formatLiveTime(ms: number | null): string {
+  if (ms === null) return "?";
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return "?";
+  // Cut at the "T", not at a fixed width: years past 9999 are written with six digits and a sign.
+  return `${date.toISOString().replace(/T(\d{2}:\d{2}).*$/, " $1")} UTC`;
+}
+
+function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {
+  console.log("\nAccount usage (asked to each provider):\n");
+  for (const item of statuses) {
+    const who = [item.account?.email, item.plan].filter(Boolean).join(" ");
+    console.log(`  ${item.label}  ${item.provider}${who ? `  ${who}` : ""}`);
+    if (item.error) {
+      const retry = item.error.retryAfterMs ? ` (retry in ${Math.ceil(item.error.retryAfterMs / 60_000)} min)` : "";
+      console.log(`    not read: ${item.error.code}: ${item.error.message}${retry}`);
+      continue;
+    }
+    for (const window of item.windows) {
+      const used = window.usedPercent === null ? "?" : `${window.usedPercent}%`;
+      console.log(`    ${window.name}: ${used} used, resets ${formatLiveTime(window.resetAt)}`);
+    }
+    if (item.credits) {
+      const balance = item.credits.unlimited ? "unlimited" : (item.credits.balance ?? "?");
+      console.log(`    credits: ${balance}`);
+    }
+    if (item.usageAllowed === false) console.log(`    usage blocked: ${item.limitReached ?? "limit reached"}`);
+    if (item.usageAllowed === null) console.log("    usage permission: unknown (the provider did not say)");
+  }
 }

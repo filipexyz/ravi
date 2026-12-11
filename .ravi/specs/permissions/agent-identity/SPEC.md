@@ -86,7 +86,16 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   chat is ungoverned, the turn keeps everything of the agent identity, including
   what the `admin:system:*` shortcut grants (images, web, tools), but carries a
   `deny_<permission>` entry for each break-glass power the agent holds and the
-  contact does not: `admin:system:*` and `execute:executable:*`. The snapshot
+  contact does not: `admin:system:*` and `execute:executable:*`, and the shell
+  tool (`use:tool:Bash`, `SHELL_TOOL_CAPABILITY`), whether or not the agent
+  holds it: a shell there runs on the
+  agent's operating-system user and reaches every file that user reaches, so
+  no check of the command can keep it in the workspace. The named entry is
+  dropped from the turn as well (`withholdFromTurn`), since the matcher lets
+  an exact entry outrank its deny. A person keeps the shell only when their own
+  capabilities hold break-glass: a grant of the shell alone does not bring it
+  back. Because of it, a person's turn in an agent without
+  break-glass is held below the agent too. The snapshot
   matcher honors `deny_*` before the admin shortcut and wildcards (an explicit,
   non-wildcard capability for the exact object still allows it), and the Bash
   PreToolUse hook honors it before the live executor ceiling, so the person gets
@@ -174,23 +183,147 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   `execute:executable:*` cannot spawn anything but Ravi itself. Observer rules
   and task automation updates are guarded at the store too; pausing a session
   followup stays allowed, re-enabling it is guarded.
-- File writes for that person are an allowlist: the session workspace and
-  the temp directory, symlinks resolved; the workspace never counts when it is
-  the filesystem root or the home directory. Operator config the daemon turns
-  into code at boot (`~/.ravi/.env`, the installed bundle, shell rc, launch
-  agents) is refused without `execute:executable:*` or `admin:system:*`
-  (`providerConfigWriteDenial` with `restrictToWorkspace`).
+- File writes for that person are an allowlist of one place: the session's
+  scratch directory, symlinks and hardlinks resolved, never the workspace
+  (detailed below). Operator config the daemon turns into code at boot
+  (`~/.ravi/.env`, the installed bundle, shell rc, launch agents) is refused
+  without `execute:executable:*` or `admin:system:*`
+  (`providerConfigWriteDenial` with `confined`).
 - The workspace is configuration an agent can change, so it is not the only
   boundary: the Ravi state dir, `~/.bun`, launch agents, systemd and fish
   config and shell startup files are always refused for the limited person,
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
+- A person held below the agent, or narrowed to chat grants, has no shell
+  (`confinedShellDenial`, `confinedToSessionWorkspace`): every shell command of
+  every provider is refused with one sentence in Portuguese that gives the
+  reason and says to use the file tools. A chat grant of executables does not
+  bring the shell back; break-glass does. The exceptions are the escalations a
+  held turn already had, which never grant shell authority
+  (`isConfinedShellException`): one literal `ravi apps run|show` of an
+  operator-trusted app (`authorizeRestrictedAppCommand`), and one literal call
+  to the host's own Ravi CLI (`restrictedRaviCliArgv`), which the daemon
+  authorizes as that person and whose file reads stay in the session
+  workspace. In Claude's tool hook a held person (the shell withheld) gets
+  only the trusted app call through, as before; a person narrowed to chat
+  grants whose grants include the shell tool reaches the shell decision, where
+  the literal Ravi CLI call passes too. The owner's own turns are not held and
+  keep the shell, unless a chat narrows the owner to its grants. The refusal
+  plans break-glass in that chat as its fix (`deniedCapabilities`). This only
+  removes power: nothing a person could not do before becomes possible.
+- Reads and writes for that person use one predicate
+  (`confinedToSessionWorkspace`) in Claude's tool hook, the runtime host
+  services of the other providers and the CLI. Reads stay in the session
+  workspace and the session's own temp directory, never the shared temp
+  directory, symlinks resolved, the always-refused roots above included
+  (`providerFileReadDenial`). Writes are an allowlist of one place: the
+  session's scratch directory (`sessionTempRoot`, created for a confined turn,
+  private to the user), which no runtime loads as instructions, rules,
+  memory, skills, commands or the heartbeat list. No file of the workspace is
+  the person's to write: later turns of the agent, the operator's included,
+  read files there (instructions, rules, `HEARTBEAT.md`, commands, anything
+  the agent decides to read), so a list of "files that become instructions"
+  would never be complete. This covers the file tools of every provider,
+  recognized by what they do under every name a provider uses
+  (`fileToolKind`: `Read`, `read_file`, `ReadFile`, `ListDir`,
+  `list_directory`, `view_image`, `ls`, `find`, `grep`...). Paths come from
+  the input by its shape: every string at any depth, under a path field
+  (singular or plural: `path`, `paths`, `target_directories`,
+  `locations[].path`) as a path, under a field of written or searched text not
+  at all, and under any other field when it has a path form (absolute, `~`,
+  `file://`, `..`); a Glob reads the fixed prefix of each brace alternative.
+  Writes take their paths the same way; a patch tool's text also names the
+  files it changes (`*** Update File: x`), while a plain writer's `content`
+  (`Write`, `write_file`, `create_file`) is the file's text and names none. A tool whose effect on files is not
+  known (a name no table lists), a tool that runs commands outside the shell
+  tool, a tool that hands work to another session or a later moment
+  (`SendMessage`, `CronCreate`, `ScheduleWakeup`...), and the subagent and
+  background-work tools (`Agent`, `Task` and their output and stop tools),
+  which can outlive the turn and report back into a turn with the agent's
+  power, and Claude's checklist (`TodoWrite`, `TaskCreate`, `TaskUpdate`,
+  `TaskList`, `TaskGet`), which belongs to the provider session the agent's
+  turns share and survives compaction and resume, are refused for a
+  confined person: only tools proven confined stay,
+  and nothing that outlives the turn. In Codex, a confined turn in the
+  agent's own sandbox runs with `approvalPolicy: untrusted`, so every
+  `apply_patch` and every command Codex does not classify as safe asks the
+  host first; Codex's Bash hook refuses the rest. Codex's file-change
+  approval names no path (`FileChangeRequestApprovalParams`), so the
+  provider refuses a confined person's `apply_patch` outright
+  (`confinedCodexFileChangeDenial`): in Codex that person changes no file. `view_image` and every native Codex feature that outlives the turn or acts
+  outside the host's checks are off for that person (`confinedCodexToolConfig`,
+  `CONFINED_CODEX_FEATURES_OFF`: goals, memories, subagents and agent
+  messages, plugins, apps, installed dependencies, local automations,
+  artifacts, browser and computer use, image generation, the guardian
+  reviewer), reviewed against the full feature list of Codex 0.174. Before a
+  confined turn opens its thread, the provider reads the running Codex's
+  features (`experimentalFeature/list`): a feature outside the review, or a
+  list that cannot be read in full (a page without its list, an item without
+  a name, a cursor that is not text or is empty, or pages left after the last one read), refuses the turn with a Portuguese sentence (fail
+  closed), so an upgraded Codex never hands a confined person an unreviewed
+  feature. The check is by feature name: a native tool Codex adds without a
+  feature switch, or a changed behavior of a kept feature, is not caught by
+  it (residual risk; the fresh thread and the confined config still apply). A
+  person narrowed to chat grants that include break-glass
+  (`execute:executable:*`) is not confined anywhere (break-glass lifts every
+  check), so Codex leaves them unmarked too.
+  Codex keeps the native tools of the config a thread was opened with,
+  so a confined turn never reopens a thread: it always starts a fresh one
+  with the confined config, its thread is never kept as the session's thread
+  to resume, and a later turn of other power goes back to the last thread
+  opened without the mark. The session's thread is one identity, the
+  provider's: the last thread Codex named for a turn of other power
+  (`thread.started`, `turn.started`, or a terminal naming the thread that
+  turn ran on), recorded even when that turn is then interrupted, and
+  including the thread a replay or a sub-agent recovery moved the turn to.
+  Every later completed or failed terminal, a confined turn's included,
+  reports that thread to the host, a failure the provider builds itself (an
+  exit or a dropped transport without a terminal) included, and a turn of
+  other power after a confined one resumes it. An interrupted terminal names
+  the thread only in its metadata: the host stores no thread from it, so a
+  stream that ends after interrupted turns alone leaves the host with the
+  last thread a completed or failed terminal reported. A failure names only
+  the thread its own attempt opened: an attempt that fails before Codex names
+  one (`initialize`, a fork, a resume, a recovery) names none, never the
+  thread the transport kept from an earlier turn, and it neither records a
+  thread nor ends a pending fork. A confined turn never
+  forks either: in a session forked from another (a thread of a chat), the
+  fork's origin is kept apart from the session's own thread, the fork waits
+  until a turn of other power has Codex name it (a fork that fails before any
+  thread exists stays pending, and the next turn forks again), and until then
+  no turn reports a thread as the session's and none resumes the parent's,
+  so the host never stores the parent's thread for the child and a later
+  stream never resumes it. The pending fork lasts for its stream: a new
+  stream of a child that already has history but no thread of its own
+  rebuilds the session from durable history and starts a fresh thread
+  instead of forking (`runtime-session-continuity`). Cost: a confined person loses the Codex thread's
+  memory across a daemon restart or a turn of other power, and their turns
+  are not in the agent's thread. The refusal of an unknown name
+  (`confinedToolDenial`) means a provider that retries under another name
+  gets the same answer. Paths are checked as written, whether or not they
+  exist. The CLI's own file reads and writes use the same predicate.
+  Break-glass lifts it.
+- A relay or thread opened from such a turn is held too (`relayNarrowing`),
+  so it carries the same withheld shell and the same confinement.
+- Derived contexts inherit the hold through `inheritedTurnLimits`
+  (`permissions/source/lineage.ts`): the `deny_*` capabilities and the
+  `actorBreakGlassWithheld` and `actorAuthorizationMode` metadata.
+- Known residual risk: this is a policy over the tools a person's turn may
+  use, not an operating-system boundary. Turns with no person (cron, trigger,
+  heartbeat) and the operator's own turns keep their shell and unconfined
+  reads, so content those turns read can still steer them. Isolating the
+  agent's process from the operator's files is the follow-up that closes it.
 - The limit is read from the capabilities as well as the metadata
   (`isActorBreakGlassLimitedContext`), so derived contexts that inherit the
   `deny_*` keep every guard.
-- Known residual risk: inside the workspace, file tools stay open, so a
-  person without grants can edit files in the agent's workspace (AGENTS.md, MEMORY.md, skills) that later autonomous turns
-  read as instructions. Follow-up of design, not closed here.
+- Known residual risk: skills stay usable by a confined person (they are the
+  operator's, and that person writes no skill); a skill whose text runs shell
+  blocks when loaded would run them outside the Bash hook. No installed skill
+  does; a skill that needs one belongs behind break-glass.
+- Closed: a confined person no longer edits files of the agent's workspace
+  (AGENTS.md, MEMORY.md, skills, HEARTBEAT.md, any other) that later turns
+  read as instructions: their writes go only to the session's scratch
+  directory, which no turn loads.
 - Consequence: revoking the last grant of a chat can never widen a participant
   to the agent's break-glass.
 

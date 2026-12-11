@@ -21,7 +21,12 @@ export interface OwnerCardAnswerInput {
   decisionId: string;
   /** The revision of the question the card showed; a later revision or an answered decision refuses. */
   revision: number;
+  /** Free text; may be empty when an option was chosen. */
   answer: string;
+  /** The option chosen on the card, by id; its full text is what is recorded. */
+  chosen?: string;
+  /** The person confirmed the full effect of a chosen option whose risk is not `none`. */
+  riskConfirmed?: boolean;
   scope: OwnerCardScope;
   actor: { channel: string; senderId: string; accountId?: string; instanceId?: string };
   /** The interaction's own id (e.g. the Slack view id), kept as the answer's provenance. */
@@ -35,6 +40,7 @@ export type OwnerCardRefusal =
   | "not_found"
   | "scope_not_authorized"
   | "invalid_answer"
+  | "risk_not_confirmed"
   | "failed";
 
 export type OwnerCardAnswerOutcome =
@@ -59,7 +65,9 @@ export async function answerDecisionFromOwnerCard(
     return { kind: "refused", reason: "not_found" };
   if (input.scope !== "origin" && input.scope !== "org") return { kind: "refused", reason: "scope_not_authorized" };
   const answer = input.answer.trim();
-  if (!answer) return { kind: "refused", reason: "invalid_answer" };
+  const chosen = input.chosen?.trim() || undefined;
+  // One or the other: a chosen option, or another answer in free text.
+  if (!answer === !chosen) return { kind: "refused", reason: "invalid_answer" };
   const interactionRef = input.interactionRef.trim();
   if (!interactionRef) return { kind: "refused", reason: "failed" };
   const owner = deps.resolveSender({
@@ -73,6 +81,7 @@ export async function answerDecisionFromOwnerCard(
     const decision = await deps.answer(decisionId, answer, undefined, undefined, {
       scope: input.scope === "org" ? { type: "org", id: null } : { type: "origin", id: null },
       verifiedOwner: { contactId: owner.ownerId, revision: input.revision, ref: interactionRef },
+      ...(chosen ? { chosen, riskConfirmed: input.riskConfirmed === true, chosenRevision: input.revision } : {}),
     });
     return { kind: "answered", decision };
   } catch (error) {
@@ -89,6 +98,8 @@ export async function answerDecisionFromOwnerCard(
         return { kind: "refused", reason: "scope_not_authorized" };
       case "DECISION_INVALID_ANSWER":
         return { kind: "refused", reason: "invalid_answer" };
+      case "DECISION_RISK_NOT_CONFIRMED":
+        return { kind: "refused", reason: "risk_not_confirmed" };
       default:
         return { kind: "refused", reason: "failed" };
     }

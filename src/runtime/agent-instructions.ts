@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readRegularFileSync } from "../fs/safe-realpath.js";
 
 const GENERATED_AGENTS_BRIDGE_MARKER = "<!-- ravi:generated:agents-bridge -->";
 const GENERATED_CLAUDE_BRIDGE_MARKER = "<!-- ravi:generated:claude-bridge -->";
@@ -256,6 +257,100 @@ export async function loadAgentWorkspaceInstructions(cwd: string): Promise<Agent
   }
 
   return agents ?? claude;
+}
+
+/** Claude Code skips a CLAUDE.md (or an imported file) over this size (2.1.3xx, read from the shipped binary). */
+export const CLAUDE_MEMORY_FILE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** A settings file larger than this is not read to look for excludes; Ravi keeps its copy instead. */
+export const CLAUDE_SETTINGS_FILE_MAX_BYTES = 1024 * 1024;
+
+/** The bridge exactly as Ravi writes it (generated, or the plain `@AGENTS.md` line). */
+function isUneditedBridge(content: string): boolean {
+  const normalized = normalizeInstructionContent(content);
+  return (
+    normalized === normalizeInstructionContent(buildGeneratedClaudeBridge()) ||
+    normalized === SIMPLE_CLAUDE_COMPAT_BRIDGE
+  );
+}
+
+/** Managed (policy) settings Claude Code reads on macOS and Linux, files and drop-in directories. */
+export const CLAUDE_MANAGED_SETTINGS = {
+  files: ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json"],
+  dropInDirs: ["/Library/Application Support/ClaudeCode/managed-settings.d", "/etc/claude-code/managed-settings.d"],
+};
+
+/**
+ * Whether Claude Code, reading the workspace on its own (setting source `project`), loads the very file Ravi would
+ * carry as `Workspace Instructions`, so Ravi can leave its copy out and the model gets one. Claude Code then also
+ * expands the file's `@` imports, applies the project's excludes, reads the files when it starts the session (a later
+ * turn of the same live process keeps what it read, as it keeps Ravi's append) and hands them to its subagents. Only the shape Ravi writes counts: AGENTS.md holds the instructions and
+ * CLAUDE.md is the bridge that imports it, both regular files (no symlink) within Claude Code's size limit, and no
+ * settings file Claude Code reads names `claudeMdExcludes` (it could leave AGENTS.md out) or `env` (it could switch the loading off). In any other case Ravi
+ * keeps its copy: the instructions may arrive twice, never zero times.
+ */
+export function claudeCodeLoadsWorkspaceInstructions(
+  cwd: string,
+  instructions: AgentWorkspaceInstructions,
+  managed: { files: readonly string[]; dropInDirs: readonly string[] } = CLAUDE_MANAGED_SETTINGS,
+): boolean {
+  const { claudePath, agentsPath } = getAgentInstructionPaths(cwd);
+  if (instructions.path !== agentsPath) return false;
+  if (!isPlainFileWithin(agentsPath, CLAUDE_MEMORY_FILE_MAX_BYTES)) return false;
+  if (!isPlainFileWithin(claudePath, CLAUDE_MEMORY_FILE_MAX_BYTES)) return false;
+  // Only the bridge Ravi itself writes, unchanged: with any other text around it (a comment wrapping the import, an
+  // edit) Ravi cannot prove what Claude Code makes of it.
+  const bridge = readPlainFile(claudePath);
+  if (bridge === null || !isUneditedBridge(bridge)) return false;
+  // Claude Code drops HTML comments (and treats front matter apart) when it reads a memory file; Ravi's copy carried
+  // them as plain text. With either, the model would get less than before: keep Ravi's copy.
+  if (instructions.content.includes("<!--") || /^\s*---\s*$/m.test(instructions.content.split("\n")[0] ?? "")) {
+    return false;
+  }
+  // A drop-in directory Ravi does not read may carry an exclude: keep Ravi's copy.
+  if (managed.dropInDirs.some((dir) => existsSync(dir))) return false;
+  const settingsFiles = [
+    join(cwd, ".claude", "settings.json"),
+    join(cwd, ".claude", "settings.local.json"),
+    ...managed.files,
+  ];
+  for (const settingsPath of settingsFiles) {
+    if (!existsSync(settingsPath)) continue;
+    // A symlinked or oversized settings file is not read: Ravi keeps its copy.
+    if (!isPlainFileWithin(settingsPath, CLAUDE_SETTINGS_FILE_MAX_BYTES)) return false;
+    const raw = readPlainFile(settingsPath);
+    if (raw === null) return false;
+    try {
+      // `env` in settings reaches Claude Code without passing through the request's environment, where Ravi checks
+      // the switches that turn the loading off (`CLAUDE_CODE_SIMPLE` among them): keep Ravi's copy.
+      const parsed = JSON.parse(raw) as { claudeMdExcludes?: unknown; env?: unknown };
+      if (parsed.claudeMdExcludes !== undefined || parsed.env !== undefined) return false;
+    } catch {
+      // no-cause: settings Ravi cannot read may exclude anything; Ravi keeps its copy.
+      return false;
+    }
+  }
+  return true;
+}
+
+function isPlainFileWithin(path: string, maxBytes: number): boolean {
+  try {
+    const stat = lstatSync(path);
+    return stat.isFile() && !stat.isSymbolicLink() && stat.size <= maxBytes;
+  } catch {
+    // no-cause: a path that cannot be examined is not a file Claude Code is known to load.
+    return false;
+  }
+}
+
+/** Reads without ever blocking on a FIFO or device an agent may have planted. */
+function readPlainFile(path: string): string | null {
+  try {
+    return readRegularFileSync(path, "utf8");
+  } catch {
+    // no-cause: unreadable (or not a regular file): treated as unknown, so Ravi keeps its copy.
+    return null;
+  }
 }
 
 /**
