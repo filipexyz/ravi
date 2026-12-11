@@ -51,7 +51,10 @@ Crie-o vazio, com acesso só seu (`umask 077`), sem sobrescrever nada (`set -C`)
 (umask 077; set -C; : > ~/codigo-claude.txt)
 ```
 
-Abra-o num editor do terminal, cole o código, salve e saia:
+Abra-o num editor de **texto puro** do terminal, como o `nano`, cole o código,
+salve e saia. Não use TextEdit, Word ou Pages: eles podem gravar RTF ou outro
+formato, e esse conteúdo quebra o código (e pode substituir um código bom já
+gravado).
 
 ```bash
 nano ~/codigo-claude.txt
