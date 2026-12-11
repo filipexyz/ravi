@@ -22,8 +22,12 @@ Use these checks before considering the Slack CLI implemented or changed.
 - `ravi slack files-read` MUST appear in the unbraked table of `SPEC.md` and
   be covered by the "files-read" block of `src/cli/commands/slack.test.ts` and
   by `src/channels/slack/file-read.test.ts`: link parsing (accepted and
-  refused hosts), canvas HTML to text, binary and oversize not downloaded,
-  sign-in page refused, `missing_scope` and `file_not_found` explained.
+  refused hosts), canvas HTML to text (table cells), binary and oversize not
+  downloaded, `--max-bytes` validated and capped, sign-in page refused,
+  `missing_scope` and `file_not_found` explained; and by the "file download
+  read by reference" block of `src/channels/slack/client.test.ts`: token kept on
+  `files.slack.com`, redirects checked per hop with `redirect: "manual"`, body
+  cancelled at the byte limit with or without `Content-Length`.
 
 ## Behavioral Checks
 

@@ -36799,18 +36799,16 @@ public struct SlackFilesReadOptions: Codable, Sendable {
 
 public struct SlackFilesReadReturn: Codable, Sendable {
   public var connection: String
-  public var item: RaviJSON?
+  public var item: RaviJSON
   public var ok: Bool
   public var provider: String
-  public var raw: [String: RaviJSON]?
   public var source: String
 
-  public init(connection: String, item: RaviJSON? = nil, ok: Bool, provider: String, raw: [String: RaviJSON]? = nil, source: String) {
+  public init(connection: String, item: RaviJSON, ok: Bool, provider: String, source: String) {
     self.connection = connection
     self.item = item
     self.ok = ok
     self.provider = provider
-    self.raw = raw
     self.source = source
   }
 
@@ -36819,7 +36817,6 @@ public struct SlackFilesReadReturn: Codable, Sendable {
     case item = "item"
     case ok = "ok"
     case provider = "provider"
-    case raw = "raw"
     case source = "source"
   }
 }

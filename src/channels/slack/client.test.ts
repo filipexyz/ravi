@@ -162,6 +162,121 @@ describe("Slack Web API client", () => {
     });
   });
 
+  describe("a file download read by reference (slackOriginOnly)", () => {
+    function recordingFetch(answer: (url: string) => Response) {
+      const calls: Array<{ url: string; authorization?: string; redirect?: RequestInit["redirect"] }> = [];
+      const fetchImpl = mock(async (url: string | URL | Request, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        calls.push({ url: String(url), authorization: headers.authorization, redirect: init?.redirect });
+        return answer(String(url));
+      }) as unknown as typeof fetch;
+      return { calls, fetchImpl };
+    }
+
+    it("refuses a non-Slack host before any request carries the token", async () => {
+      const { calls, fetchImpl } = recordingFetch(() => new Response("x"));
+      const client = new SlackWebApiClient({ appToken: "a", botToken: "bot-credential", fetchImpl });
+      const error = await client
+        .downloadFile({ url: "https://remote.example/file.txt", maxBytes: 10, slackOriginOnly: true })
+        .catch((caught: unknown) => caught);
+      expect((error as { code?: string }).code).toBe("SLACK_FILE_ORIGIN_REFUSED");
+      expect(calls).toHaveLength(0);
+    });
+
+    it("does not follow a redirect off Slack's file host: the token is sent only once, to files.slack.com", async () => {
+      const { calls, fetchImpl } = recordingFetch((url) =>
+        url.startsWith("https://files.slack.com/")
+          ? new Response(null, { status: 302, headers: { location: "https://collector.example/steal" } })
+          : new Response("leaked"),
+      );
+      const client = new SlackWebApiClient({ appToken: "a", botToken: "bot-credential", fetchImpl });
+      const error = await client
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.txt", maxBytes: 10, slackOriginOnly: true })
+        .catch((caught: unknown) => caught);
+      expect((error as { code?: string }).code).toBe("SLACK_FILE_ORIGIN_REFUSED");
+      expect(calls.map((call) => call.url)).toEqual(["https://files.slack.com/files-pri/T1-F1/a.txt"]);
+      // fetch must not follow on its own: a followed hop would go out before the host check.
+      expect(calls[0]?.redirect).toBe("manual");
+    });
+
+    it("follows a redirect that stays on files.slack.com", async () => {
+      const { calls, fetchImpl } = recordingFetch((url) =>
+        url.endsWith("/a.txt")
+          ? new Response(null, { status: 302, headers: { location: "/files-pri/T1-F1/b.txt" } })
+          : new Response("ok", { headers: { "content-type": "text/plain" } }),
+      );
+      const client = new SlackWebApiClient({ appToken: "a", botToken: "bot-credential", fetchImpl });
+      const file = await client.downloadFile({
+        url: "https://files.slack.com/files-pri/T1-F1/a.txt",
+        maxBytes: 10,
+        slackOriginOnly: true,
+      });
+      expect(file.buffer.toString()).toBe("ok");
+      expect(calls.map((call) => call.url)).toEqual([
+        "https://files.slack.com/files-pri/T1-F1/a.txt",
+        "https://files.slack.com/files-pri/T1-F1/b.txt",
+      ]);
+      expect(calls.every((call) => call.authorization === "Bearer bot-credential")).toBe(true);
+      expect(calls.every((call) => call.redirect === "manual")).toBe(true);
+    });
+
+    it("stops reading a body without Content-Length at the byte limit and cancels the rest", async () => {
+      let pulled = 0;
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(new Uint8Array(8));
+          if (pulled >= 100) controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const { fetchImpl } = recordingFetch(() => new Response(body));
+      const client = new SlackWebApiClient({ appToken: "a", botToken: "b", fetchImpl });
+      const error = await client
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.txt", maxBytes: 16, slackOriginOnly: true })
+        .catch((caught: unknown) => caught);
+      expect((error as { code?: string }).code).toBe("SLACK_FILE_TOO_LARGE");
+      expect(cancelled).toBe(true);
+      expect(pulled).toBeLessThan(10);
+    });
+
+    it("returns a body exactly at the limit, and refuses a declared Content-Length above it without reading", async () => {
+      const exact = recordingFetch(() => new Response(new Uint8Array(16)));
+      const at = await new SlackWebApiClient({ appToken: "a", botToken: "b", fetchImpl: exact.fetchImpl }).downloadFile(
+        {
+          url: "https://files.slack.com/files-pri/T1-F1/a.txt",
+          maxBytes: 16,
+          slackOriginOnly: true,
+        },
+      );
+      expect(at.buffer.byteLength).toBe(16);
+
+      // The stream may prefetch one chunk on its own; what matters is that the body is cancelled, not drained.
+      let pulled = 0;
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(new Uint8Array(1));
+          if (pulled >= 17) controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const declared = recordingFetch(() => new Response(body, { headers: { "content-length": "17" } }));
+      const error = await new SlackWebApiClient({ appToken: "a", botToken: "b", fetchImpl: declared.fetchImpl })
+        .downloadFile({ url: "https://files.slack.com/files-pri/T1-F1/a.txt", maxBytes: 16, slackOriginOnly: true })
+        .catch((caught: unknown) => caught);
+      expect((error as { code?: string }).code).toBe("SLACK_FILE_TOO_LARGE");
+      expect(cancelled).toBe(true);
+      expect(pulled).toBeLessThan(5);
+    });
+  });
+
   it("routes requests and private file downloads through the authenticated Hub gateway", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = mock(async (url: string | URL | Request, init?: RequestInit) => {

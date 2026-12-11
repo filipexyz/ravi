@@ -26,6 +26,7 @@ import {
   canvasHtmlToText,
   explainSlackFileReadError,
   isSlackCanvas,
+  isSlackFileDownloadUrl,
   isTextualSlackFile,
   parseSlackFileRef,
 } from "../../channels/slack/file-read.js";
@@ -99,6 +100,37 @@ const slackObjectReturnSchema = z
     source: z.string(),
     item: jsonValueSchema.optional(),
     raw: jsonObjectSchema.optional(),
+  })
+  .strict();
+
+const slackFileReadReturnSchema = z
+  .object({
+    ok: z.boolean(),
+    provider: z.literal("slack"),
+    connection: z.string(),
+    source: z.string(),
+    item: z
+      .object({
+        id: z.string(),
+        kind: z.enum(["canvas", "file"]),
+        name: z.string().optional(),
+        title: z.string().optional(),
+        filetype: z.string().optional(),
+        mimetype: z.string().optional(),
+        size: z.number().optional(),
+        permalink: z.string().optional(),
+        contentTrust: z.literal("untrusted_data"),
+        content: z.enum([
+          "text",
+          "omitted_binary",
+          "omitted_external",
+          "omitted_no_download_url",
+          "omitted_untrusted_origin",
+          "omitted_too_large",
+        ]),
+        text: z.string().optional(),
+      })
+      .strict(),
   })
   .strict();
 
@@ -2521,7 +2553,7 @@ export class SlackCommands {
     risk: "medium",
     redactions: ["raviChannel", "ref"],
   })
-  @Returns(slackObjectReturnSchema)
+  @Returns(slackFileReadReturnSchema)
   async filesRead(
     @Arg("ref", { description: "File or canvas ID (F...) or a slack.com /docs/ or /files/ link" }) ref: string,
     @Option({ flags: "--channel <name>", description: "Ravi channel config" }) raviChannel?: string,
@@ -2551,8 +2583,23 @@ export class SlackCommands {
         },
       );
     }
+    if (maxBytesValue !== undefined && !/^[1-9][0-9]*$/.test(maxBytesValue.trim())) {
+      contractFail(op, "VALIDATION_ERROR", "--max-bytes precisa ser um inteiro positivo.", {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        diagnostic: errorDiagnostic("--max-bytes is not a positive integer.", {
+          operation: op,
+          provider: "slack",
+          code: "SLACK_FILE_MAX_BYTES_INVALID",
+        }),
+        details: {
+          argument: "--max-bytes",
+          suggestedAction: "Passe um inteiro positivo, por exemplo --max-bytes 200000.",
+        },
+      });
+    }
     const maxBytes = Math.min(
-      parsePositiveInt(maxBytesValue, SLACK_FILE_READ_DEFAULT_MAX_BYTES),
+      maxBytesValue === undefined ? SLACK_FILE_READ_DEFAULT_MAX_BYTES : Number(maxBytesValue.trim()),
       SLACK_FILE_READ_MAX_BYTES,
     );
     const { client, config } = await createSlackOpsContext(raviChannel, "files.info", { op, asJson });
@@ -2591,14 +2638,30 @@ export class SlackCommands {
       contentTrust: "untrusted_data",
     };
     const downloadUrl = str("url_private_download") ?? str("url_private");
+    const external = info.is_external === true || str("mode") === "external";
+    let download: { buffer: Buffer; contentType?: string } | undefined;
     if (!isTextualSlackFile(file)) {
       item.content = "omitted_binary";
+    } else if (external) {
+      // A remote file's URL belongs to whoever published it: the bot token never goes there.
+      item.content = "omitted_external";
     } else if (!downloadUrl) {
       item.content = "omitted_no_download_url";
+    } else if (!isSlackFileDownloadUrl(downloadUrl)) {
+      item.content = "omitted_untrusted_origin";
     } else if (size !== undefined && size > maxBytes) {
       item.content = "omitted_too_large";
     } else {
-      const download = await client.downloadFile({ url: downloadUrl, maxBytes });
+      try {
+        download = await client.downloadFile({ url: downloadUrl, maxBytes, slackOriginOnly: true });
+      } catch (error) {
+        const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+        if (code === "SLACK_FILE_TOO_LARGE") item.content = "omitted_too_large";
+        else if (code === "SLACK_FILE_ORIGIN_REFUSED") item.content = "omitted_untrusted_origin";
+        else throw error;
+      }
+    }
+    if (download) {
       const body = download.buffer.toString("utf8");
       const contentType = download.contentType?.toLowerCase() ?? "";
       const expectsHtml = canvas || file.mimetype?.toLowerCase().startsWith("text/html") || file.filetype === "html";

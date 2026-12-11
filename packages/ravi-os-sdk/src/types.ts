@@ -26737,10 +26737,21 @@ export type SlackFilesReadInput = {
 /** Return shape for `slack.files-read`. */
 export type SlackFilesReadReturn = {
   connection: string;
-  item?: unknown;
+  item: {
+    content: "text" | "omitted_binary" | "omitted_external" | "omitted_no_download_url" | "omitted_untrusted_origin" | "omitted_too_large";
+    contentTrust: "untrusted_data";
+    filetype?: string;
+    id: string;
+    kind: "canvas" | "file";
+    mimetype?: string;
+    name?: string;
+    permalink?: string;
+    size?: number;
+    text?: string;
+    title?: string;
+  };
   ok: boolean;
   provider: "slack";
-  raw?: Record<string, unknown>;
   source: string;
 };
 

@@ -140726,50 +140726,68 @@ class RaviSchemas {
 
   static const slackFilesReadReturnSchema = r'''
 {
-  "$defs": {
-    "__schema0": {
-      "anyOf": [
-        {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "number"
-            },
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        {
-          "items": {
-            "$ref": "#/$defs/__schema0"
-          },
-          "type": "array"
-        },
-        {
-          "additionalProperties": {
-            "$ref": "#/$defs/__schema0"
-          },
-          "propertyNames": {
-            "type": "string"
-          },
-          "type": "object"
-        }
-      ]
-    }
-  },
   "additionalProperties": false,
   "properties": {
     "connection": {
       "type": "string"
     },
     "item": {
-      "$ref": "#/$defs/__schema0"
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "enum": [
+            "text",
+            "omitted_binary",
+            "omitted_external",
+            "omitted_no_download_url",
+            "omitted_untrusted_origin",
+            "omitted_too_large"
+          ],
+          "type": "string"
+        },
+        "contentTrust": {
+          "const": "untrusted_data",
+          "type": "string"
+        },
+        "filetype": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "canvas",
+            "file"
+          ],
+          "type": "string"
+        },
+        "mimetype": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "permalink": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "contentTrust",
+        "content"
+      ],
+      "type": "object"
     },
     "ok": {
       "type": "boolean"
@@ -140777,15 +140795,6 @@ class RaviSchemas {
     "provider": {
       "const": "slack",
       "type": "string"
-    },
-    "raw": {
-      "additionalProperties": {
-        "$ref": "#/$defs/__schema0"
-      },
-      "propertyNames": {
-        "type": "string"
-      },
-      "type": "object"
     },
     "source": {
       "type": "string"
@@ -140795,7 +140804,8 @@ class RaviSchemas {
     "ok",
     "provider",
     "connection",
-    "source"
+    "source",
+    "item"
   ],
   "type": "object"
 }

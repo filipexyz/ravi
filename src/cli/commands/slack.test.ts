@@ -48,6 +48,7 @@ let filesListResult: Record<string, unknown> = { ok: true, files: [] };
 let filesInfoResult: Record<string, unknown> = { ok: true, file: {} };
 let filesInfoError: unknown;
 let downloadFileResult: { buffer: Buffer; contentType?: string } = { buffer: Buffer.from("") };
+let downloadFileError: unknown;
 let credentialsAvailable = true;
 let credentialResolutionError: unknown;
 let authTestError: unknown;
@@ -200,6 +201,7 @@ mock.module("../../channels/slack/client.js", () => ({
     }
     async downloadFile(args: Record<string, unknown>) {
       clientCalls.push({ method: "downloadFile", args });
+      if (downloadFileError !== undefined) throw downloadFileError;
       return downloadFileResult;
     }
     async blocksValidate(args: Record<string, unknown>) {
@@ -497,6 +499,7 @@ beforeEach(() => {
   filesInfoResult = { ok: true, file: {} };
   filesInfoError = undefined;
   downloadFileResult = { buffer: Buffer.from("") };
+  downloadFileError = undefined;
   credentialsAvailable = true;
   credentialResolutionError = undefined;
   authTestError = undefined;
@@ -1825,6 +1828,90 @@ describe("slack agent-first contract", () => {
         "SLACK_FILE_NOT_FOUND",
         1,
       );
+    });
+
+    it("asks the download layer to keep the token on Slack's file host", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", size: 2, url_private_download: "https://files.slack.com/d" },
+      };
+      downloadFileResult = { buffer: Buffer.from("ok"), contentType: "text/plain" };
+      const commands = new SlackCommands();
+      await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(callsTo("downloadFile")[0]?.args).toMatchObject({ slackOriginOnly: true });
+    });
+
+    it("never downloads a remote file or a URL off Slack's file host: metadata only", async () => {
+      const commands = new SlackCommands();
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", is_external: true, url_private: "https://files.slack.com/d" },
+      };
+      const external = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(external.item).toMatchObject({ content: "omitted_external" });
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", url_private: "https://remote.example/file.txt" },
+      };
+      const offHost = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(offHost.item).toMatchObject({ content: "omitted_untrusted_origin" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("keeps the metadata when the download stops at the limit or at a refused redirect", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          title: "Notas",
+          mimetype: "text/plain",
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      downloadFileError = Object.assign(new Error("too large"), { code: "SLACK_FILE_TOO_LARGE" });
+      const large = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(large.item).toMatchObject({ title: "Notas", content: "omitted_too_large" });
+      expect(large.item).not.toHaveProperty("text");
+      downloadFileError = Object.assign(new Error("origin"), { code: "SLACK_FILE_ORIGIN_REFUSED" });
+      const redirected = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(redirected.item).toMatchObject({ title: "Notas", content: "omitted_untrusted_origin" });
+    });
+
+    it("caps --max-bytes at 10 MB", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "text/plain",
+          size: 10_000_001,
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", "99999999", true));
+      expect(payload.item).toMatchObject({ content: "omitted_too_large" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("reports a text file without a download URL as omitted_no_download_url", async () => {
+      filesInfoResult = { ok: true, file: { id: "F1234567", mimetype: "text/plain" } };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ content: "omitted_no_download_url" });
+    });
+
+    it("refuses a malformed --max-bytes as a usage error before resolving credentials", async () => {
+      const commands = new SlackCommands();
+      for (const value of ["16x", "0", "-5", "1.5", ""]) {
+        await expectContractError(
+          () => commands.filesRead("F1234567", "ravi-slack", value, true),
+          "VALIDATION_ERROR",
+          2,
+        );
+      }
+      expect(credentialResolutionCalls).toHaveLength(0);
+      expect(callsTo("filesInfo")).toHaveLength(0);
     });
 
     it("rejects a reference that is not a Slack file ID or slack.com link before any Slack call", async () => {

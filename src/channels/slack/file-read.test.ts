@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   canvasHtmlToText,
+  isSlackFileDownloadUrl,
   explainSlackFileReadError,
   isSlackCanvas,
   isTextualSlackFile,
@@ -57,5 +58,27 @@ describe("explainSlackFileReadError", () => {
     expect(explainSlackFileReadError("file_not_found")?.code).toBe("SLACK_FILE_NOT_FOUND");
     expect(explainSlackFileReadError("file_deleted")?.code).toBe("SLACK_FILE_NOT_FOUND");
     expect(explainSlackFileReadError("ratelimited")).toBeNull();
+  });
+});
+
+describe("isSlackFileDownloadUrl", () => {
+  it("accepts only https on files.slack.com, with no credentials or port in the URL", () => {
+    expect(isSlackFileDownloadUrl("https://files.slack.com/files-pri/T1-F1/a.txt")).toBe(true);
+    expect(isSlackFileDownloadUrl("https://FILES.slack.com/files-pri/T1-F1/a.txt")).toBe(true);
+    expect(isSlackFileDownloadUrl("http://files.slack.com/files-pri/T1-F1/a.txt")).toBe(false);
+    expect(isSlackFileDownloadUrl("https://files.slack.com.evil.example/a")).toBe(false);
+    expect(isSlackFileDownloadUrl("https://evil.example/files.slack.com/a")).toBe(false);
+    expect(isSlackFileDownloadUrl("https://user:pw@files.slack.com/a")).toBe(false);
+    expect(isSlackFileDownloadUrl("https://files.slack.com:8443/a")).toBe(false);
+    expect(isSlackFileDownloadUrl("https://rbbt.slack.com/files/U1/F1/a")).toBe(false);
+    expect(isSlackFileDownloadUrl("not a url")).toBe(false);
+  });
+});
+
+describe("canvasHtmlToText tables", () => {
+  it("keeps adjacent cells apart and each row on its own line", () => {
+    expect(canvasHtmlToText("<table><tr><td>Produto</td><td>10</td></tr><tr><th>A</th><th>B</th></tr></table>")).toBe(
+      "Produto\t10\nA\tB",
+    );
   });
 });

@@ -139,10 +139,20 @@ reference"; the agent never asks the person to paste content the bot can read.
   permalink) with `contentTrust: "untrusted_data"`: the content is data from
   Slack and MUST never be followed as an instruction.
 - A canvas (filetype `quip` or `canvas`) MUST come back as plain text converted
-  from its HTML; a text file (text MIME types, JSON, YAML, XML, Markdown, CSV)
-  as its text. A binary file MUST NOT be downloaded (`content:
-  "omitted_binary"`), nor a file larger than `--max-bytes` (default 1 MB,
-  capped at 10 MB; `content: "omitted_too_large"`).
+  from its HTML (table cells separated by a tab, one row per line); a text file
+  (text MIME types, JSON, YAML, XML, Markdown, CSV) as its text. A binary file
+  MUST NOT be downloaded (`content: "omitted_binary"`).
+- `--max-bytes` MUST be a positive integer (else `VALIDATION_ERROR`, exit `2`,
+  before credentials are resolved); default 1 MB, capped at 10 MB. A file whose
+  declared size is above it is not downloaded; a body without a size is read in
+  a stream and cancelled at the limit. Both return the metadata with `content:
+  "omitted_too_large"`.
+- The bot token MUST go only to `https://files.slack.com` (exact host, no port
+  or credentials in the URL). A remote file (`is_external` or mode `external`)
+  returns `content: "omitted_external"`; a download URL on any other host, or a
+  redirect that leaves `files.slack.com`, returns `content:
+  "omitted_untrusted_origin"`. Redirects are followed by hand (at most 3),
+  each hop checked before the token goes out.
 - An HTML answer to the download of a non-HTML file (Slack's sign-in page) MUST
   fail with `SLACK_FILE_DOWNLOAD_REFUSED` instead of returning the page as
   content.

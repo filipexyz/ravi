@@ -31328,22 +31328,20 @@ class SlackFilesReadOptions {
 }
 
 class SlackFilesReadReturn {
-  const SlackFilesReadReturn({required this.connection, this.item, required this.ok, required this.provider, this.raw, required this.source});
+  const SlackFilesReadReturn({required this.connection, required this.item, required this.ok, required this.provider, required this.source});
 
   final String connection;
-  final RaviJson? item;
+  final RaviJson item;
   final bool ok;
   final String provider;
-  final Map<String, RaviJson>? raw;
   final String source;
 
   factory SlackFilesReadReturn.fromJson(Map<String, Object?> json) {
     return SlackFilesReadReturn(
       connection: raviJsonAsString(json["connection"]),
-      item: json["item"] == null ? null : RaviJson.from(json["item"]),
+      item: RaviJson.from(json["item"]),
       ok: raviJsonAsBool(json["ok"]),
       provider: raviJsonAsString(json["provider"]),
-      raw: json["raw"] == null ? null : raviJsonAsRaviJsonMap(json["raw"]),
       source: raviJsonAsString(json["source"]),
     );
   }
