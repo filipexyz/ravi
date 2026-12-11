@@ -478,17 +478,35 @@ describe("ConsoleApiClient", () => {
       expect(contract.exitCode, label).toBe(3);
       expect(JSON.stringify(contract.envelope()), label).not.toContain(MARKER_402);
     }
-    // Any other value in the code slot is prose and is ignored.
-    const other = new ConsoleApiClient({
-      consoleUrl: "https://console.example",
-      fetch: async () => jsonResponse({ error: { code: `${MARKER_402}_code` } }, 402),
-    });
-    const error = await other.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
-      () => null,
-      (caught: unknown) => caught as CloudAuthError,
-    );
-    expect(error?.consoleCode).toBeUndefined();
-    expect(error?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    // Any other value in the code slot is prose (or a lookalike of the listed token) and is ignored: exact equality only.
+    const variants: unknown[] = [
+      `${MARKER_402}_code`,
+      " cloud_credits_insufficient ",
+      "CLOUD_CREDITS_INSUFFICIENT",
+      "cLoUd_CrEdItS_iNsUfFiCiEnT",
+      "cloud_credits_insufficient_x",
+      "x_cloud_credits_insufficient",
+      "cloud_credits_insufficient\n",
+      42,
+      { nested: "cloud_credits_insufficient" },
+      ["cloud_credits_insufficient"],
+    ];
+    for (const variant of variants) {
+      const other = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        fetch: async () => jsonResponse({ error: { code: variant } }, 402),
+      });
+      const error = await other.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error?.consoleCode, JSON.stringify(variant)).toBeUndefined();
+      expect(error?.code, JSON.stringify(variant)).toBe("CONSOLE_PAYMENT_REQUIRED");
+      const contract = cloudAgentsErrorToContract("cloud runs start", error as CloudAuthError);
+      expect(contract.code, JSON.stringify(variant)).toBe("CONSOLE_PAYMENT_REQUIRED");
+      expect(contract.exitCode, JSON.stringify(variant)).toBe(1);
+      expect(JSON.stringify(contract.envelope()), JSON.stringify(variant)).not.toContain("topup");
+    }
   });
 
   it("decides a 402 before the body is read: a body cut after the headers changes nothing, on every path", async () => {

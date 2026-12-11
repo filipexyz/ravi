@@ -831,7 +831,7 @@ function parseOptionalActorBinding(payload: unknown): ActorBinding | null {
 /**
  * A Console HTTP 402 (a plan, payment or project limit) is decided by the status, BEFORE the body is read, and built from
  * local data only: its code, message and exit are the catalog's. Of the body, at most one TOKEN is kept, and only when it
- * equals an entry of this fixed local list: it keeps the Console's own typed refusal (`ravi cloud` reads it as
+ * equals an entry of this fixed local list (exact equality: no trim, no case change, no normalization): it keeps the Console's own typed refusal (`ravi cloud` reads it as
  * `consoleCode`). Prose, `message`, `issues`, `error_description`, a `requestId` and the `Retry-After` header are never
  * copied, and a body that cannot be read (cut, empty, not JSON) changes nothing.
  */
@@ -842,7 +842,7 @@ const PAYMENT_REQUIRED_CONSOLE_CODES: ReadonlyMap<string, string> = new Map([
 function paymentRequiredToken(payload: unknown): string | undefined {
   const data = objectValue(payload);
   const raw = objectValue(data?.error)?.code ?? data?.code ?? data?.error;
-  return typeof raw === "string" ? PAYMENT_REQUIRED_CONSOLE_CODES.get(raw.trim().toLowerCase()) : undefined;
+  return typeof raw === "string" ? PAYMENT_REQUIRED_CONSOLE_CODES.get(raw) : undefined;
 }
 
 /** Best effort: a body that cannot be read or parsed gives no token and never throws. */
