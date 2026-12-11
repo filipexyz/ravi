@@ -108832,6 +108832,350 @@ export const RuntimeCredentialsRefreshReturnSchema = {
   "type": "object"
 } as const satisfies SdkJsonSchema;
 
+/** JSON Schema for the input body of `runtime.credentials.rename`. */
+export const RuntimeCredentialsRenameInputSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "execute": {
+      "description": "Apply the rename; without it only the before/after is shown",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "Credential id",
+      "type": "string"
+    },
+    "label": {
+      "description": "New label (no secrets; unique per runtime provider; max 80 characters)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "label"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
+/** JSON Schema for the return shape of `runtime.credentials.rename`. */
+export const RuntimeCredentialsRenameReturnSchema = {
+  "additionalProperties": false,
+  "properties": {
+    "credential": {
+      "additionalProperties": false,
+      "properties": {
+        "agentAllowlist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "authMethod": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authProfileRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bindings": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "remoteForward": {
+                "type": "boolean"
+              },
+              "secretRef": {
+                "type": "string"
+              },
+              "sensitive": {
+                "type": "boolean"
+              },
+              "sourceHint": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "sourceKind": {
+                "type": "string"
+              },
+              "targetKind": {
+                "type": "string"
+              },
+              "targetName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "sourceKind",
+              "targetKind",
+              "targetName",
+              "secretRef",
+              "sourceHint",
+              "sensitive",
+              "remoteForward"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "lastErrorCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastErrorMessageRedacted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastErrorReason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modelAllowlist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modelDenylist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "type": "number"
+        },
+        "remoteForwardEnvKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resetAt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtimeProvider": {
+          "type": "string"
+        },
+        "sensitiveEnvKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessionCompatibilityKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "strategyHint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "taskProfileAllowlist": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "upstreamProvider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "runtimeProvider",
+        "upstreamProvider",
+        "modelAllowlist",
+        "modelDenylist",
+        "agentAllowlist",
+        "taskProfileAllowlist",
+        "priority",
+        "weight",
+        "enabled",
+        "status",
+        "authMethod",
+        "sourceKind",
+        "strategyHint",
+        "sessionCompatibilityKey",
+        "authProfileRef",
+        "fingerprint",
+        "sensitiveEnvKeys",
+        "remoteForwardEnvKeys",
+        "lastErrorCode",
+        "lastErrorReason",
+        "lastErrorMessageRedacted",
+        "resetAt",
+        "notes",
+        "createdAt",
+        "updatedAt",
+        "bindings"
+      ],
+      "type": "object"
+    },
+    "executed": {
+      "type": "boolean"
+    },
+    "notices": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rename": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "credentialId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "previousLabel": {
+          "type": "string"
+        },
+        "runtimeProvider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "credentialId",
+        "runtimeProvider",
+        "previousLabel",
+        "label",
+        "changed"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "executed",
+    "rename",
+    "notices",
+    "credential"
+  ],
+  "type": "object"
+} as const satisfies SdkJsonSchema;
+
 /** JSON Schema for the input body of `runtime.credentials.reset-health`. */
 export const RuntimeCredentialsResetHealthInputSchema = {
   "additionalProperties": false,

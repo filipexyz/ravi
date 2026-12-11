@@ -8151,6 +8151,19 @@ class RuntimeCredentialsNamespace {
     );
   }
 
+  Future<RuntimeCredentialsRenameReturn> rename(String id, String label, [RuntimeCredentialsRenameOptions options = const RuntimeCredentialsRenameOptions()]) async {
+    final requestBody = <String, RaviJson>{};
+    requestBody["id"] = RaviJson.from(id);
+    requestBody["label"] = RaviJson.from(label);
+    options.encodeBody(requestBody);
+    return _transport.callJson(
+      groupSegments: const ["runtime", "credentials"],
+      command: "rename",
+      body: requestBody,
+      decode: runtimeCredentialsRenameReturnFromJson,
+    );
+  }
+
   Future<RuntimeCredentialsResetHealthReturn> resetHealth(String id) async {
     final requestBody = <String, RaviJson>{};
     requestBody["id"] = RaviJson.from(id);

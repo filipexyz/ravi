@@ -5,7 +5,7 @@
 - `runtime credentials status <unknown-id> --json` MUST exit 1 with the
   `CREDENTIAL_NOT_FOUND` envelope and up to three `suggestions` built from
   real credential ids and labels.
-- `runtime credentials enable|disable|reset-health <unknown-id> --json` MUST
+- `runtime credentials enable|disable|reset-health <unknown-id> --json` and `runtime credentials rename missing novo --json` MUST
   exit 1 with `CREDENTIAL_NOT_FOUND` even though the store raises a plain
   `Error` for that case.
 - `runtime credentials refresh <unknown-id> --json` MUST exit 1 with
@@ -15,6 +15,7 @@
   unredacted auth-profile paths MUST NOT appear.
 - `runtime credentials list --fields a,b,c --json` MUST return credential
   items containing only the requested fields.
+- `runtime credentials rename <id> <label>` MUST write nothing without `--execute`; with it, only `label` changes (id, fingerprint, `sessionCompatibilityKey`, status, health, priority and `updated_at` stay identical), a rename MUST be refused with `RENAME_BLOCKED_ORDER` (message in Portuguese, naming no other credential) if it would change the credential's position among those of the same runtime provider and priority under the pool's own comparator (a tripwire: today the comparator reads no label, so it never fires; a rename inside a 501-entry same-priority group MUST be accepted and leave the candidate order and `updated_at` unchanged), a label already used in the same runtime provider or an invalid one (empty, over 80 characters, control or bidi characters) MUST fail without writing, and no secret value may appear in the result. A clash exits 1 with `CREDENTIAL_LABEL_CONFLICT`, an invalid label exits 2 with `USAGE_ERROR`, a label that spells the not-found phrase is never reported as `CREDENTIAL_NOT_FOUND`, and renaming a `claude`, `codex` or `grok` credential MUST return a `notices` entry with the provider setup command (with `<login-id>` for codex and grok and `--stdin` for claude) and the new label shell-quoted byte for byte, while a provider id outside those three never gets one; provider setup MUST find a credential by the whole key (provider, label, auth method, profile or source) even when 500 higher-priority homonyms with another profile precede it.
 - The declared unbraked mutations (`add`, `import`, `enable`, `disable`,
   `reset-health`, `refresh`) MUST keep immediate-write behavior; any future
   `remove` op MUST ship with the `--execute` write brake from its first

@@ -106,6 +106,130 @@ describe("RuntimeCredentialsCommands", () => {
     expect(runtimeCredentialsStatusReturnSchema.safeParse({}).success).toBe(false);
     expect(runtimeCredentialsStatusReturnSchema.safeParse({ total: 0 }).success).toBe(false);
   });
+  it("renames only the label: dry run by default, --execute applies, duplicates refuse without writing", async () => {
+    const { getReturnsMetadata } = await import("../decorators.js");
+    const renameSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("rename")!;
+    const { createRuntimeCredential, getRuntimeCredential } = await import("../../runtime/credential-store.js");
+    const binding = {
+      sourceKind: "env" as const,
+      targetKind: "env" as const,
+      targetName: "TEST_API_KEY",
+      secretRef: "env:TEST_API_KEY",
+      sensitive: true,
+      remoteForward: false,
+    };
+    const first = createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "claude-a",
+      priority: 1,
+      bindings: [binding],
+    });
+    const second = createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "claude-b",
+      priority: 2,
+      bindings: [binding],
+    });
+    const commands = new RuntimeCredentialsCommands();
+
+    const dry = captureConsole(() => commands.rename(first.id, "claude-principal", true, false));
+    expect(renameSchema.safeParse(dry.result).success).toBe(true);
+    expect(dry.result).toMatchObject({
+      executed: false,
+      rename: { previousLabel: "claude-a", label: "claude-principal" },
+    });
+    expect(getRuntimeCredential(first.id)?.label).toBe("claude-a");
+
+    const applied = captureConsole(() => commands.rename(first.id, "claude-principal", true, true));
+    expect(renameSchema.safeParse(applied.result).success).toBe(true);
+    expect(applied.result).toMatchObject({ executed: true, rename: { changed: true } });
+    expect(getRuntimeCredential(first.id)?.label).toBe("claude-principal");
+    expect(getRuntimeCredential(first.id)?.fingerprint).toBe(first.fingerprint);
+    expect(getRuntimeCredential(first.id)?.sessionCompatibilityKey).toBe(first.sessionCompatibilityKey);
+
+    expect(() => commands.rename(second.id, "claude-principal", true, true)).toThrow(
+      /already used by another credential/,
+    );
+    expect(getRuntimeCredential(second.id)?.label).toBe("claude-b");
+    expect(() => commands.rename(second.id, "claude-principal", true, false)).toThrow(
+      /already used by another credential/,
+    );
+
+    const human = captureConsole(() => commands.rename(first.id, "claude-principal", false, true));
+    expect(human.output).toContain("already has the label");
+
+    // A real rename of a claude credential carries the provider-setup label notice.
+    const noted = captureConsole(() => commands.rename(first.id, "claude-final", true, true)).result as {
+      notices: string[];
+    };
+    expect(noted.notices.join(" ")).toContain("ravi runtime providers claude configure --stdin --label 'claude-final'");
+    expect(renameSchema.safeParse(noted).success).toBe(true);
+
+    // Codex and grok carry the login id placeholder in the setup notice.
+    for (const provider of ["codex", "grok"] as const) {
+      const other = createRuntimeCredential({
+        runtimeProvider: provider,
+        label: `${provider}-old`,
+        priority: 1,
+        bindings: [binding],
+      });
+      const result = captureConsole(() => commands.rename(other.id, `${provider} new`, true, true)).result as {
+        notices: string[];
+      };
+      expect(result.notices.join(" ")).toContain(
+        `ravi runtime providers ${provider} login complete <login-id> --label '${provider} new'`,
+      );
+    }
+
+    // Label errors use the typed envelope: usage error (exit 2) and conflict (exit 1).
+    const usage = (() => {
+      try {
+        captureConsole(() => commands.rename(second.id, "   ", true, true));
+      } catch (error) {
+        return error as { code?: string; exitCode?: number };
+      }
+      return null;
+    })();
+    expect(usage).toMatchObject({ code: "USAGE_ERROR", exitCode: 2 });
+    const clash = (() => {
+      try {
+        captureConsole(() => commands.rename(second.id, "claude-final", true, true));
+      } catch (error) {
+        return error as { code?: string; exitCode?: number };
+      }
+      return null;
+    })();
+    expect(clash).toMatchObject({ code: "CREDENTIAL_LABEL_CONFLICT", exitCode: 1 });
+    // A label that spells the not-found phrase is still a label error, never "not found".
+    createRuntimeCredential({
+      runtimeProvider: "claude",
+      label: "Runtime credential not found",
+      priority: 3,
+      bindings: [binding],
+    });
+    const phrase = (() => {
+      try {
+        captureConsole(() => commands.rename(second.id, "Runtime credential not found", true, true));
+        return null;
+      } catch (error) {
+        return error as { code?: string };
+      }
+    })();
+    expect(phrase?.code).toBe("CREDENTIAL_LABEL_CONFLICT");
+
+    // A provider id that is also an inherited object key never yields a setup notice.
+    const odd = createRuntimeCredential({
+      runtimeProvider: "constructor" as never,
+      label: "odd-one",
+      priority: 1,
+      bindings: [binding],
+    });
+    const oddResult = captureConsole(() => commands.rename(odd.id, "odd-two", true, true)).result as {
+      notices: string[];
+    };
+    expect(oddResult.notices).toEqual([]);
+  });
+
   it("reads account usage through its own command and leaves status as a pool read", async () => {
     const { getReturnsMetadata } = await import("../decorators.js");
     const usageSchema = getReturnsMetadata(RuntimeCredentialsCommands).get("usage")!;

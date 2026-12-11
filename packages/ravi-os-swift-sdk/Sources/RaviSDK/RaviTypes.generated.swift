@@ -28845,6 +28845,45 @@ public struct RuntimeCredentialsRefreshReturn: Codable, Sendable {
   }
 }
 
+public struct RuntimeCredentialsRenameOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
+  public var credential: RaviJSON
+  public var executed: Bool
+  public var notices: [String]
+  public var rename: RaviJSON
+
+  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON) {
+    self.credential = credential
+    self.executed = executed
+    self.notices = notices
+    self.rename = rename
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credential = "credential"
+    case executed = "executed"
+    case notices = "notices"
+    case rename = "rename"
+  }
+}
+
 public struct RuntimeCredentialsResetHealthReturn: Codable, Sendable {
   public var credential: [String: RaviJSON]
   public var health: RaviJSON

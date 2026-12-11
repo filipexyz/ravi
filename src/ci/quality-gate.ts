@@ -362,6 +362,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/agent-env-policy.test.ts",
     // Credential pool: the liveness probe, the select preview and a real turn ask the same question (derived upstream, secret checks).
     "src/runtime/credential-probe-parity.test.ts",
+    "src/runtime/credential-store.test.ts",
     // Codex stored-session control spawns through the same env filter.
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.

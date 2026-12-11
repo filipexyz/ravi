@@ -30,8 +30,8 @@ agent-first contract defined by `cli`: typed error envelopes, the 0/1/2/3
 exit taxonomy and compact discovery. The surface manages provider credential
 POOLS (metadata, health, selection) — never secret values: the store only
 exposes redacted serializations (`secretRef`, env names and auth-profile paths
-are redacted at the source). The current surface has no destructive op, so no
-new brake was introduced; every mutation is declared below.
+are redacted at the source). The current surface has no destructive op; the only
+braked op is `rename` (a dry run unless `--execute`); every mutation is declared below.
 
 ## Invariants
 
@@ -39,7 +39,7 @@ new brake was introduced; every mutation is declared below.
    `{success:false, op, error:{code, message, retryable, suggestedAction, suggestions?}}`.
 2. Exit codes MUST follow the taxonomy: `0` success · `1` error (not-found) ·
    `2` usage error · `3` blocked by policy.
-3. `status <id>`, `usage <id>`, `enable`, `disable`, `reset-health` and `refresh <id>` on an
+3. `status <id>`, `usage <id>`, `enable`, `disable`, `rename`, `reset-health` and `refresh <id>` on an
    unknown credential MUST exit 1 with `CREDENTIAL_NOT_FOUND` and up to 3
    `suggestions` built from credential ids and labels — even though the
    underlying store throws plain `Error`s for the same case.
@@ -48,8 +48,9 @@ new brake was introduced; every mutation is declared below.
    profile paths MUST NEVER appear in an envelope.
 5. `runtime credentials list` MUST accept `--fields a,b,c` for compact JSON
    output; human output stays complete.
-6. All mutations on the current surface stay unbraked and MUST be listed as
-   declared in the write classification below. If a destructive `remove` op is
+6. All mutations on the current surface stay unbraked, except `rename`, which
+   is a dry run unless `--execute` is given. Every op MUST be listed in the
+   write classification below. If a destructive `remove` op is
    ever added (it is already referenced by
    `.ravi/specs/runtime/providers/credential-fallback/SPEC.md`), it MUST ship
    with the `--execute` write brake from day one.
@@ -61,18 +62,73 @@ new brake was introduced; every mutation is declared below.
 | add | creates a managed pool entry (reversible via disable) | not braked (declared) |
 | import | references an existing provider-native profile (reversible via disable) | not braked (declared) |
 | enable / disable | reversible pair | not braked (declared) |
+| rename | changes only the display label (reversible by renaming back); operators and scripts address credentials by label | braked: dry run without `--execute` (declared) |
 | reset-health | recoverable health-state maintenance | not braked (declared) |
 | refresh | health maintenance / provider hook recovery | not braked (declared) |
 | usage | uses the stored credential against the provider's account endpoint; writes no pool state | not braked (declared); `mutate`/`high` so read grants never reach it |
 | remove | DOES NOT EXIST on the current surface | future op MUST be born braked |
 | exec | DOES NOT EXIST on the current surface | n/a |
 
+## `rename`
+
+`runtime credentials rename <id> <label> [--json] [--execute]` changes only the
+`label` of one credential. It MUST NOT change the id, secret bindings, `fingerprint`,
+`sessionCompatibilityKey`, status, health, priority, `updated_at` or allow/deny lists
+(the stored `fingerprint` is frozen at creation and still encodes the original
+label). Leaving `updated_at` alone matters: the pool reads the first 500 entries
+ordered by priority and `updated_at`, so bumping it could move a credential in or out
+of that page and change which credential is selected.
+
+**Order rule (fail closed, no simulation).** The pool orders candidates by priority, active
+attempts, request count, last success and then credential `id` (`compareRuntimeCredentialSelectionKeys`
+in `credential-pool.ts`, the same function the selector sorts with); the label is not part of it. A
+rename that changes the label is nevertheless REFUSED, with `RENAME_BLOCKED_ORDER` (exit 1) and a
+message in Portuguese, if it would change the position of the credential among the credentials of the
+same runtime provider and the same priority (enabled or disabled), computed with that real comparator
+before and after the new label. The refusal names no other credential, id or signature and writes
+nothing. The selector's sort and the SQL page read no label (proved by a test that flips the alphabetical
+order inside a same-priority group and compares the selector's candidates with and without an agent scope),
+so no selection changes. Today the comparator reads no label, so the rule never fires:
+it is a tripwire that keeps the invariant if the comparator ever starts reading one. There is no clock, no
+scope and no snapshot of the pool. A rename to the stored label is a no-op (`changed: false`) and is never refused, even when that stored label is a duplicate or over 80 characters (add/import accept both): the no-op is recognized before the label rules and the clash check, which only apply to an effective change. The ordering inputs (attempts in flight, request counters) are read once per credential and reused for both orders, so concurrent traffic can never make the preview or the rename look like a reorder. The
+preview applies the same rule and writes nothing (on a database that has never held a credential it may
+initialize the empty credentials schema).
+
+**Label rules.** The label is trimmed, 1 to 80 UTF-16 code units, with no control, C1,
+line/paragraph separator or bidi override/isolate characters, and MUST be unique among
+credentials of the same runtime provider. That uniqueness is a precondition of `rename`
+only: `add`, `import` and provider setup do not enforce it. Labels are public text:
+do not put secrets in them.
+
+**Provider setup.** The setup commands (`runtime providers claude configure`,
+`runtime providers codex login complete`, `runtime providers grok login complete`)
+look a credential up by the whole key (runtime provider + label + auth method + auth
+profile or source), applied in SQL before the page limit, so a credential is found
+however many homonyms or higher-priority entries precede it. After a rename,
+reconfiguring with the old label creates a second credential, so a rename of a
+`claude`, `codex` or `grok` credential MUST return a `notices` entry with the exact
+setup command and the new label quoted for a POSIX shell (single quotes, a single quote
+written as `'\''`), byte for byte: `claude configure --stdin --label '<label>'`, and
+`codex|grok login complete <login-id> --label '<label>'`. Only those three provider ids
+have an entry (own keys; an id such as `constructor` never does).
+
+Without `--execute` it prints the before and after and writes nothing; the result
+always carries `executed`, `rename {credentialId, runtimeProvider, previousLabel,
+label, changed}`, `notices` and the redacted credential. A clash fails with
+`CREDENTIAL_LABEL_CONFLICT` (exit 1) and an invalid label with `USAGE_ERROR` (exit 2);
+neither writes. It uses the existing `mutate:runtime.credentials` access class (new
+action name, no new capability group). Unknown credential ids still use the common
+`CREDENTIAL_NOT_FOUND` envelope with its id/label suggestions (see the invariants).
+
 ## Official error cases
 
 | case | code | exit |
 |---|---|---|
-| credential not found (status / usage / enable / disable / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
+| credential not found (status / usage / enable / disable / rename / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
+| rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
+| rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
+| rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 
 ## Internal consumers
 
