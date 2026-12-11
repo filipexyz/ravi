@@ -36,6 +36,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/whatsapp-native-loop/thread-return.test.ts",
   ],
   "src/channels/": [
+    // Reading one Slack file or canvas by reference: parsing, canvas text, refusals.
+    "src/channels/slack/file-read.test.ts",
     // The full loop of a native WhatsApp line, end to end with the real components and a fake WhatsApp server.
     "src/whatsapp-native-loop/full-loop.test.ts",
     // Where an installed runner finds the packaged sidecar, and the stable detail of a failed native start.
