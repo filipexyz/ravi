@@ -18,15 +18,17 @@
   `permission-owner`, or the sender's platform identity is linked to another
   contact. Tag the right contact and check the identity link.
 - The owner's DM to a NEW Slack app is held: the line `Slack DM held by the owner guard: operator recovery` (and the
-  review event) carries `ownerHold` and
-  `operatorCommand`. `sender_unlinked`: the new app has never seen the owner; if it is the owner, run the command
+  review event) carries `ownerHold`; only the log line carries the command, never the event (it can reach a woken
+  agent's prompt). Events can arrive out of order: always look at the CURRENT state before acting.
+  `sender_unlinked`: the new app has never seen this id; if it is the owner, run `operatorCommand`
   (`ravi contacts link <owner> --channel slack --id <U…> --instance <instance>`) from the operator's terminal and ask
   the owner to write again. `identity_taken`: the id already belongs to another contact on that instance (often one
-  contact intake created); `contacts link` will not move it. If that contact is the owner's, run
-  `ravi contacts merge <that-contact> <owner> --execute`; if it is someone else, leave it held. Never link a sender you
-  have not confirmed is the owner: the link gives them the owner's session. `owner_already_linked`: the id already
-  resolves to the owner (the link was completed after this DM was held); nothing to run, the owner was told to send it
-  again.
+  contact intake created); `contacts link` will not move it. Run `operatorInspect` (`ravi contacts show <that-contact>`)
+  and decide: only if that contact is the owner's own, `ravi contacts merge <that-contact> <owner>` (dry-run first,
+  then `--execute`); if it is someone else, leave it held. Never link or merge a sender you have not confirmed is the
+  owner: it gives them the owner's session. `owner_already_linked`: the id already resolves to the owner (the link
+  was completed after this DM was held); nothing to run, the owner was sent a notice to send it again (a Slack failure
+  is only logged).
 - A person says they got "Recebi sua mensagem, mas ela não foi entregue…": their DM is held for review
   (`ravi instances pending list <instance>`); they are told once, when the pending entry is created.
 - Nothing is held and colleagues still reach the shared session: no contact is

@@ -101,25 +101,29 @@ wherever it runs, shared session or not, a group included (spec
   link stored in the empty instance scope keeps resolving on any instance with no local link (the identity resolver's
   legacy fallback); requiring a current link per instance is a separate change with a migration.
 - When the guard holds a person's (never a bot's) DM with `non_owner_dm_to_owner_session`, the identity is read AFTER
-  contact intake (`discovered` and `pending` give the id to a contact first). The log line and the review event
-  (`ravi.contacts.pending`) carry `ownerHold` and `operatorCommand`; the event goes out for a new pending entry and
-  again when the reason differs from the last one this process announced for that person (after a restart, the next
-  held DM announces once more): `sender_unlinked` (the id resolves to no contact on this instance; if the sender is the owner,
-  `ravi contacts link <owner> --channel slack --id <U…> --instance <instance>`) or `identity_taken` (the id resolves
-  to another contact on this instance, so linking again does not move it; if that contact is the owner's,
-  `ravi contacts merge <that-contact> <owner> --execute`). `<owner>` is filled in when exactly one owner contact
-  exists. Every command travels with `operatorCommandCondition` ("only if this sender is the verified owner: the
-  command gives them the owner's access to the shared session"): the guard holds colleagues too. Nothing runs the
-  command; the DM stays held. A third reason, `owner_already_linked`, is read when the id already resolves to an
-  active owner contact (the operator linked it after the guard held this DM): no command (never a merge of a contact
-  into itself), `operatorAction` says nothing is to run, the DM stays held, and the owner reads in that DM that access
-  is released and to send the message again. A reason counts as announced only after its event was published: a
-  failed publish is retried on the person's next held DM.
-- The person who wrote reads, the first time their DM is held (a new pending entry), one notice in that DM: the
+  contact intake (`discovered` and `pending` give the id to a contact first), and a reason is given:
+  - `sender_unlinked`: the id resolves to no contact on this instance.
+  - `identity_taken`: the id resolves to another contact on this instance, so linking again does not move it.
+  - `owner_already_linked`: the id already resolves to an active owner contact (linked after the guard held this DM).
+- The review event (`ravi.contacts.pending`) carries only the typed reason and references: `ownerHold`,
+  `heldContactId` (for `identity_taken`) and `ownerHoldRunbook`. It never carries a command: the event is a trigger
+  topic and its payload reaches a woken agent's prompt (`src/triggers/prompt.ts`, `compactEventLines`). It goes out for
+  a new pending entry and again when the reason differs from the last one this process published for that person
+  (after a restart, the next held DM announces once more; a failed publish is retried on the next held DM).
+- The operator's log line (`Slack DM held by the owner guard: operator recovery`) carries the action: for
+  `sender_unlinked`, `operatorCommand` = `ravi contacts link <owner> --channel slack --id <U…> --instance <instance>`
+  (`<owner>` filled in when exactly one owner contact exists), always with `operatorCommandCondition` ("only if this
+  sender is the verified owner: the command gives them the owner's access to the shared session"); for
+  `identity_taken`, a read (`operatorInspect`: `ravi contacts show <that-contact>`) and `operatorAction` (merging with
+  the owner is the operator's decision after looking at the current state), never a ready merge; for
+  `owner_already_linked`, no command (never a merge of a contact into itself). Nothing runs any of these; the DM stays
+  held.
+- The person who wrote is sent, the first time their DM is held (a new pending entry), one notice in that DM: the
   message was not delivered, this app does not recognize them yet, whoever administers this Ravi must release them,
-  and to send it again afterwards. It names no identifier, rule or command; never in a group, never to a bot, never for
-  a slash command (answered on its own). It is sent after the review event, and a notice that fails changes nothing
-  else.
+  and to send it again afterwards. For `owner_already_linked` the notice says instead that access is released and to
+  send it again. Each is one post attempt (a Slack failure is logged, not retried). It names no identifier, rule or
+  command; never in a group, never to a bot, never for a slash command (answered on its own). It is attempted after
+  the review event, and a notice that fails changes nothing else.
 - Not covered: a held message in a shared channel gets no notice; a person whose pending entry was rejected (the entry
   is removed) is told again on their next DM.
 

@@ -2460,7 +2460,7 @@ export class SlackSocketModeService {
       try {
         await this.publishInteraction(
           event.topic,
-          ownerHold ? { ...event.payload, ...slackOwnerHoldFields(ownerHold) } : event.payload,
+          ownerHold ? { ...event.payload, ...slackOwnerHoldEventFields(ownerHold) } : event.payload,
         );
       } catch (error) {
         everyEventPublished = false;
@@ -3471,21 +3471,58 @@ export const SLACK_OWNER_HOLD_COMMAND_CONDITION =
 /** Why a person's Slack DM was held out of the owner's shared session, with the operator's one-line command. */
 export type SlackOwnerHoldDiagnosis =
   | { readonly reason: "sender_unlinked"; readonly operatorCommand: string }
-  | { readonly reason: "identity_taken"; readonly heldContactId: string; readonly operatorCommand: string }
+  | {
+      readonly reason: "identity_taken";
+      readonly heldContactId: string;
+      readonly operatorInspect: string;
+      readonly operatorAction: string;
+    }
   | { readonly reason: "owner_already_linked"; readonly operatorAction: string };
 
 /** What the owner reads when their link was completed while this DM was being held (spec channels/owner-dm-guard). */
 export const SLACK_OWNER_RESEND_NOTICE =
   "Seu acesso a esta conversa já foi liberado, mas esta mensagem ficou retida. Mande a mensagem de novo.";
 
+/**
+ * What the operator reads for `identity_taken`: a read of the CURRENT state, never a ready merge. Events of two DMs
+ * of the same person may arrive out of order, so a ready merge could be stale; whether to merge is the operator's
+ * decision after looking.
+ */
+export const SLACK_IDENTITY_TAKEN_ACTION =
+  "Este id já pertence a outro contato nesta instância; contacts link não o move. Olhe o estado atual com o comando de leitura; fundir com o dono é decisão do operador, só se for o dono verificado.";
+
 /** What the operator reads for `owner_already_linked`: nothing to run. */
 export const SLACK_OWNER_ALREADY_LINKED_ACTION =
   "O vínculo já está feito: nada a rodar; basta o dono reenviar a mensagem.";
 
-/** The log and event fields of a diagnosis: a command always travels with its condition, never for the owner. */
+/**
+ * The review event carries only the typed reason and references, never a command: `ravi.contacts.pending` is a
+ * trigger topic, and its payload is flattened into the woken agent's prompt (src/triggers/prompt.ts, compactEventLines).
+ * A ready `contacts link` to the owner there would be a third party's identity turned into an instruction of power.
+ * The operator's command lives only in the log line (slackOwnerHoldFields) and the RUNBOOK.
+ */
+export const SLACK_OWNER_HOLD_RUNBOOK =
+  "spec channels/owner-dm-guard RUNBOOK: the operator resolves it from the terminal";
+
+function slackOwnerHoldEventFields(diagnosis: SlackOwnerHoldDiagnosis): Record<string, string> {
+  return {
+    ownerHold: diagnosis.reason,
+    ...(diagnosis.reason === "identity_taken" ? { heldContactId: diagnosis.heldContactId } : {}),
+    ownerHoldRunbook: SLACK_OWNER_HOLD_RUNBOOK,
+  };
+}
+
+/** The operator's log fields of a diagnosis: a command always travels with its condition, never for the owner. */
 function slackOwnerHoldFields(diagnosis: SlackOwnerHoldDiagnosis): Record<string, string> {
   if (diagnosis.reason === "owner_already_linked") {
     return { ownerHold: diagnosis.reason, operatorAction: diagnosis.operatorAction };
+  }
+  if (diagnosis.reason === "identity_taken") {
+    return {
+      ownerHold: diagnosis.reason,
+      operatorInspect: diagnosis.operatorInspect,
+      operatorAction: diagnosis.operatorAction,
+    };
   }
   return {
     ownerHold: diagnosis.reason,
@@ -3499,7 +3536,8 @@ function slackOwnerHoldFields(diagnosis: SlackOwnerHoldDiagnosis): Record<string
  * - `sender_unlinked`: the Slack user id resolves to no contact on this instance (the owner writing to a new Slack app
  *   lands here). If the sender IS the owner, the operator links the id to the owner contact.
  * - `identity_taken`: the id already resolves to another contact on this instance (for example one created by contact
- *   intake). Linking again does not move it; if that contact IS the owner, the operator merges it into the owner.
+ *   intake). Linking again does not move it. Only a READ of that contact is given (`operatorInspect`): never a ready
+ *   merge, which could be stale when events of the same person arrive out of order.
  * - `owner_already_linked`: the id already resolves to an active owner contact (the operator linked it after the
  *   guard held this DM). Nothing to run, and never a merge of a contact into itself: the owner sends it again.
  * The command fills in the owner contact when exactly one exists; it is advice for the operator, never run here.
@@ -3517,7 +3555,8 @@ export function diagnoseSlackOwnerHold(
     return {
       reason: "identity_taken",
       heldContactId: input.senderContactId,
-      operatorCommand: `ravi contacts merge ${input.senderContactId} ${owner} --execute`,
+      operatorInspect: `ravi contacts show ${input.senderContactId}`,
+      operatorAction: SLACK_IDENTITY_TAKEN_ACTION,
     };
   }
   return {

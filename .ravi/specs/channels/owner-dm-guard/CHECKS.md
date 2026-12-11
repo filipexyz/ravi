@@ -25,12 +25,13 @@
 - The owner's verified DM in `agent:<id>:main` MUST count as the operator's
   turn whatever else the session holds; the guard MUST NOT be read as a
   privacy check (`cli/connectors`, "The owner's own turn").
-- A person's Slack DM held by the guard with `non_owner_dm_to_owner_session` MUST stay held and MUST carry
-  `ownerHold` (`sender_unlinked` or `identity_taken`, read after contact intake) and the matching `operatorCommand` in
-  the log line and the review event, always with `operatorCommandCondition`, which MUST go out again when the reason
-  changes; this path MUST NOT write an
-  owner link (contact intake still links the id to an ordinary contact, with no authority). The sender MUST read the held-DM notice once (new pending entry), never in a group, never a
-  bot, never for a slash command.
+- A person's (never a bot's) Slack DM held by the guard with `non_owner_dm_to_owner_session` MUST stay held and
+  MUST carry `ownerHold` (read after contact intake) in the log line and the review event; the event MUST go out
+  again when the reason changes and MUST NOT carry any command (no `contacts link`, no merge). Only the log line of
+  `sender_unlinked` carries `operatorCommand`, always with `operatorCommandCondition`; `identity_taken` gives a read,
+  `owner_already_linked` nothing to run. This path MUST NOT write an owner link (contact intake still links the id to
+  an ordinary contact, with no authority). The sender's notice MUST be attempted once (new pending entry), never in a
+  group, never to a bot, never for a slash command.
 - `bun test src/channels/owner-dm-guard.test.ts src/channels/owner-dm-guard.routing.test.ts`,
   `bun test src/link/connector-turn.test.ts -t "counts in any session"`,
   `bun test src/channels/slack/socket-mode.test.ts -t "Slack owner DM guard"` and
