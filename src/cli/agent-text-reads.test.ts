@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { gc } from "bun";
 import { hasAgentTextRenderer, renderAgentSuccessText } from "./agent-text.js";
-import { isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
+import { containsWholeToken, isReadResult, READ_RENDERERS } from "./agent-text-reads.js";
 import { free, one, QUOTE_MARK, quoted } from "./agent-text-format.js";
 import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from "../runtime/skill-visibility.js";
 
@@ -929,6 +929,52 @@ describe("fatia 2: what the Codex review asked", () => {
     expect(line("main-t-12").split(ref)).toHaveLength(2);
     expect(line("main-t-12")).toContain(`espera review ${JSON.stringify(ref)}`);
     expect(line("main-t-12")).toContain('[fila "idle"]');
+  });
+
+  it("Codex (f89f26b, R3): the wait drops its ref only when the queue text shows the whole ref, never a piece of a word", () => {
+    // [queue text, wait ref, anchor dropped?]
+    const cases: [string, string, boolean][] = [
+      ["idle; 127 saved requests waiting (no_slot)", "27", false],
+      ["idle; waiting (review 27)", "27", true],
+      ["idle; waiting (review ref-27 x)", "27", false],
+      ["idle; waiting (review x27)", "27", false],
+      ["idle; waiting (review 270)", "27", false],
+      ["idle; waiting (review pr-270)", "pr-27", false],
+      ["idle; waiting (review pr-27)", "pr-27", true],
+      ["idle; waiting (review a.b*(c)+?[d])", "a.b*(c)+?[d]", true],
+      ["idle; waiting (review a.b*(c)+?[d]x)", "a.b*(c)+?[d]", false],
+      ["idle; waiting (review revisão)", "revisão", true],
+      ["idle; waiting (review revisãoX)", "revisão", false],
+      ["idle; waiting (review revis\u00e3o)", "revis", false],
+      ["idle; waiting (review 27\u0301)", "27", false],
+      ["idle; waiting (review 🚀27)", "27", false],
+      ["idle; waiting (review 27🚀)", "27", false],
+      ["idle; waiting (review 🚀)", "🚀", true],
+    ];
+    for (const [text, ref, dropped] of cases) {
+      const thread = {
+        ...threads.threads[0],
+        wait: { kind: "review", ref, since: null },
+        queue: { sessionName: "main-t-11", text },
+      };
+      const line = render("sessions threads", { ...threads, threads: [thread] }).split("\n")[1];
+      const anchor = `espera review ${JSON.stringify(ref)}`;
+      if (dropped) expect({ text, ref, line }).toMatchObject({ line: expect.not.stringContaining(anchor) });
+      else expect({ text, ref, line }).toMatchObject({ line: expect.stringContaining(anchor) });
+      expect(line).toContain(`[fila ${JSON.stringify(text)}]`);
+    }
+    // The edge rule itself: start and end of the text count as edges; an empty ref never counts as shown.
+    expect(containsWholeToken("27", "27")).toBe(true);
+    expect(containsWholeToken("127 then 27", "27")).toBe(true);
+    expect(containsWholeToken("127 then 272", "27")).toBe(false);
+    expect(containsWholeToken("x", "")).toBe(false);
+    // A ref cut by the 200-point limit of the record (the text ends in `…`) keeps the anchor.
+    const long = `idle; ${"x".repeat(185)} waiting (review 27)`;
+    const cutLine = render("sessions threads", {
+      ...threads,
+      threads: [{ ...threads.threads[0], wait: { kind: "review", ref: "27", since: null }, queue: { text: long } }],
+    }).split("\n")[1];
+    expect(cutLine).toContain('espera review "27"');
   });
 
   it("Codex (1e47f20, R2): an empty Authorization header in a model, a name or a parent keeps the public line after it", () => {

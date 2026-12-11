@@ -521,6 +521,98 @@ describe("fatia 2 through the real CLI", () => {
     expect(lines.filter((l) => l.startsWith("- main-t-99"))).toHaveLength(0);
   }, 90_000);
 
+  it("Codex (f89f26b, R3): through the real CLI a count of 127 never hides the wait ref 27 of an older queue record", async () => {
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const now = Date.now();
+    const thread = (n: number, eligible: number, ref: string, long: boolean) => {
+      const state = {
+        sessionName: `main-t-${n}`,
+        state: "waiting" as const,
+        reason: "review" as const,
+        since: now - 60_000,
+        activity: "idle" as const,
+        activityDetail: null,
+        toolName: null,
+        activitySince: null,
+        activityUnknownReason: null,
+        requests: {
+          saved: {
+            count: eligible,
+            eligible,
+            claimed: 0,
+            closing: 0,
+            lane: "background" as const,
+            oldestSince: now - 600_000,
+            eligibleSince: now - 600_000,
+            position: 3,
+            ahead: 2,
+          },
+          // The longer record of the review (the wait part starts after the 200-point cut) or a short one.
+          pendingStart: long ? { lane: "background" as const, since: now - 300_000 } : null,
+          noCredential: long ? { since: now - 300_000, provider: "claude", model: "opus" } : null,
+          behindOwnTurn: null,
+        },
+        waiting: { reason: "review" as const, kind: "review", ref, since: now - 60_000 },
+      };
+      return {
+        requestId: `thr_${n}`,
+        title: `t${n}`,
+        status: "open",
+        source: "action",
+        childSessionKey: `agent:main:main:thread:${n}`,
+        childSessionName: `main-t-${n}`,
+        childSessionMissing: false,
+        openDecisionCount: 0,
+        pendingAnswerCount: 0,
+        uncertainAnswerCount: 0,
+        slackThreadTs: `${n}.0`,
+        link: null,
+        runtime: null,
+        createdAt: now,
+        updatedAt: now,
+        closedAt: null,
+        parentReturn: { requested: true, pending: false },
+        wait: { kind: "review", ref, since: now - 60_000, deadlineAt: null, rechecks: 0, parentInformed: false },
+        turnHealth: null,
+        // An older producer: the record has only its text.
+        queue: { sessionName: `main-t-${n}`, text: describeSessionQueueState(state, now) },
+      };
+    };
+    // Not through the return schema: a record with only its text is the older producer's shape the renderer still reads.
+    const payload = {
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 3,
+      openTotal: 3,
+      threads: [
+        thread(127, 127, "27", true),
+        thread(128, 128, "27", true),
+        thread(129, 270, "pr-27", true),
+        thread(130, 127, "27", false),
+      ],
+    };
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads"], socket);
+    expect(text.status).toBe(0);
+    const line = (name: string) => text.stdout.split("\n").find((l) => l.startsWith(`- ${name} `)) ?? "";
+    // The count is shown, the wait part is cut out of the record: only the anchor names the wait.
+    for (const name of ["main-t-127", "main-t-128"]) {
+      expect(line(name)).toContain(`${name.slice(7)} saved requests`);
+      expect(line(name)).not.toContain("(review 27)");
+      expect(line(name)).toContain('espera review "27"');
+    }
+    expect(line("main-t-129")).toContain('espera review "pr-27"');
+    // Control: the short record shows `(review 27)` whole, so the anchor is not repeated.
+    expect(line("main-t-130")).toContain("(review 27)");
+    expect(line("main-t-130")).toContain("espera review há");
+    expect(line("main-t-130")).not.toContain('espera review "27"');
+    const json = await runCli(["sessions", "threads", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(payload, null, 2)}\n`);
+  }, 90_000);
+
   it("Codex (1e47f20, R2): through the real CLI an empty Authorization header in the title and the model keeps the next line", async () => {
     const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
     const now = Date.now();
