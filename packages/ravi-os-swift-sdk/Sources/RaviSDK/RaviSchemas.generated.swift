@@ -68453,7 +68453,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "user": {
-        "description": "Slack user who will provide the credential privately",
+        "description": "Slack user who will provide the credential privately (Slack only)",
         "type": "string"
       }
     },
@@ -68469,16 +68469,25 @@ public enum RaviSchemas {
     "additionalProperties": false,
     "properties": {
       "delivery": {
-        "const": "ephemeral",
+        "enum": [
+          "ephemeral",
+          "link"
+        ],
         "type": "string"
       },
       "expiresAt": {
         "type": "number"
       },
+      "keyFingerprint": {
+        "type": "string"
+      },
       "requestId": {
         "type": "string"
       },
       "target": {
+        "type": "string"
+      },
+      "url": {
         "type": "string"
       }
     },
@@ -68501,7 +68510,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "target": {
-        "description": "remote:<destination>:<KEY>",
+        "description": "The request target: remote:<destination>:<KEY>, or any target of a link request",
         "type": "string"
       }
     },

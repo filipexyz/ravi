@@ -3,7 +3,7 @@ import { z } from "zod";
 import { actorCanGrantRequestedPermission } from "../approval/grantor.js";
 import "../channels/slack/grantors.js";
 import type { IntakeRequest } from "./intake.js";
-import { authorizeIntakeSubject } from "./intake-authorization.js";
+import { authorizeIntakeHandoff } from "./intake-authorization.js";
 import { getDestination, type Destination } from "./remote/destinations.js";
 import { preflightRemote, remoteRequestStatus, storeRemoteSecret, RemoteCredentialError } from "./remote/ssh.js";
 
@@ -37,7 +37,6 @@ export interface RemoteIntakeDependencies {
 /** The bounded human handoff survives its issuing turn, but not live revocation. */
 export function authorizeRemoteIntake(request: IntakeRequest): boolean {
   if (!request.issuerAgentId || !request.actorContactId) return false;
-  if (!authorizeIntakeSubject("agent", request.issuerAgentId, "credentials.requests", request.target)) return false;
   const actor = actorCanGrantRequestedPermission({
     channel: "slack",
     accountId: request.accountId,
@@ -51,7 +50,7 @@ export function authorizeRemoteIntake(request: IntakeRequest): boolean {
     actor.allowed &&
     actor.subjectType === "contact" &&
     actor.subjectId === request.actorContactId &&
-    authorizeIntakeSubject("contact", request.actorContactId, "credentials.secrets", request.target)
+    authorizeIntakeHandoff(request, request.actorContactId, { issuerRequired: true })
   );
 }
 

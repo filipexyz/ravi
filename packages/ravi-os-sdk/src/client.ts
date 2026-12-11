@@ -4700,7 +4700,7 @@ export class RaviClient {
         });
       }
     },
-    /** Send a private Slack button to add an API credential; accepts metadata only */
+    /** Ask a person to add an API credential privately (Slack modal or one-time Console link); accepts metadata only */
     request: async (target: string, options?: {
       backend?: string;
       execute?: boolean;
@@ -4715,7 +4715,7 @@ export class RaviClient {
         body: { target, ...(options ?? {}) },
       });
     },
-    /** Reconcile a remote credential request without reading or resubmitting its secret */
+    /** Read the outcome of a remote or link credential request without reading or resubmitting its secret */
     requestStatus: async (target: string, requestId: string): Promise<CredentialsRequestStatusReturn> => {
       return this.transport.call({
         groupSegments: ["credentials"],
