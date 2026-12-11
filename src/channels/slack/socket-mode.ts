@@ -34,6 +34,7 @@ import {
 import {
   emitInboundRaviCommandFailure,
   type InboundRaviCommandExpansion,
+  hasInboundCommandTrace,
   prepareInboundRaviCommand,
   traceInboundRaviCommandOnce,
 } from "../../commands/inbound.js";
@@ -2721,14 +2722,46 @@ export class SlackSocketModeService {
     // A message whose turn was ALREADY accepted (its receipt exists: a redelivery, or a second runner) is not prepared
     // again. The registry may have changed since, and a command accepted a moment ago must never be answered as a
     // refusal now: its turn carries what it was accepted with, and the intake below recognises it as the same one.
-    const alreadyAccepted = Boolean(
-      dbGetChannelBackendIngressReceipt(
-        instanceId,
-        slackIngressIdempotencyKey(instanceId, message.channelId, message.ts),
-      ),
+    const priorReceipt = dbGetChannelBackendIngressReceipt(
+      instanceId,
+      slackIngressIdempotencyKey(instanceId, message.channelId, message.ts),
     );
+    const alreadyAccepted = Boolean(priorReceipt);
     // A slash command whose turn was accepted is answered by its own first answer, never twice.
     if (invocation && alreadyAccepted) return;
+    // A typed command that was accepted is finished by its receipt (the publication that is still pending is the
+    // reconciler's): the redelivery commits no route again and materializes nothing, whatever the route or the
+    // registry became since.
+    const priorCommands = priorReceipt?.prompt?.commands;
+    if (!invocation && Array.isArray(priorCommands) && priorCommands.length > 0) {
+      log.info("Slack typed command already accepted; redelivery concluded without routing again", {
+        accountId: this.options.accountId,
+        channelId: message.channelId,
+        messageTs: message.ts,
+      });
+      return;
+    }
+    // A typed command that was refused and said so is finished too: the decision taken about this message stands, so
+    // a definition enabled since does not run it from a redelivery. A NEW message (another id) reads the registry.
+    if (
+      !invocation &&
+      !alreadyAccepted &&
+      commandRawText.trimStart().startsWith("#") &&
+      hasInboundCommandTrace({
+        sessionKey: previewCommittedSessionKey(matched, { threadId: routeThreadId }),
+        eventType: "command.failed",
+        messageId: message.ts,
+        chatId: message.channelId,
+        accountId: this.options.accountId,
+      })
+    ) {
+      log.info("Slack typed command already refused; redelivery concluded without deciding again", {
+        accountId: this.options.accountId,
+        channelId: message.channelId,
+        messageTs: message.ts,
+      });
+      return;
+    }
     const commandExpansion: InboundRaviCommandExpansion =
       !alreadyAccepted && commandAgent && message.senderKind === "user" && cloudChatActor.actorType !== "agent"
         ? prepareInboundRaviCommand({ rawText: commandRawText, agent: commandAgent, invalidName: "text" })
@@ -2811,7 +2844,12 @@ export class SlackSocketModeService {
       // not refused after this release.
       detachChatFromSession(staleSubscription.sessionKey, canonicalChat.id);
     }
-    syncSlackSessionSubscription(resolved.sessionKey, canonicalChat.id);
+    // The subscription is where the answer of the turn goes (the output target of the chat). A command turn has no
+    // other way to reach the person (its slash has no message to anchor on), so it never starts without it: a
+    // failure here is a failure BEFORE the acceptance. An ordinary message keeps the best-effort bookkeeping.
+    syncSlackSessionSubscription(resolved.sessionKey, canonicalChat.id, {
+      strict: commandExpansion.status === "ready" && commandExpansion.content !== undefined,
+    });
     let createdEventOwnedByProgrammaticLifecycle = false;
     if (routeThreadId) {
       const childSession = getSession(resolved.sessionKey);
@@ -3674,7 +3712,7 @@ function compactInteractionPayload(input: Record<string, unknown>): Record<strin
 function syncSlackSessionSubscription(
   sessionKey: string,
   chatId: string,
-  options: { forceInput?: boolean } = {},
+  options: { forceInput?: boolean; strict?: boolean } = {},
 ): void {
   try {
     const existingSubscriptions = listSessionSubscriptions(sessionKey);
@@ -3700,6 +3738,7 @@ function syncSlackSessionSubscription(
       chatId,
       error: error instanceof Error ? error.message : String(error),
     });
+    if (options.strict) throw error;
   }
 }
 

@@ -8,7 +8,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dbBindCloudThreadRun } from "../../cloud-agents/chat-db.js";
@@ -335,8 +336,11 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   it("is the very message `#name args`: the same prompt, metadata, trace and ceiling", async () => {
     const person = createContact({ phone: "5511900000031", name: "Pessoa Admitida", status: "allowed" });
     linkContactIdentity(person.id, { channel: "slack", platformUserId: AUTHORIZED, instanceId: ACCOUNT });
-    await service().handleEnvelope(messageEnvelope("env-typed", "#resumo a reuniao"));
-    await slash(service(), "env-slash", "resumo a reuniao");
+    // In the person's DM, both ways: the message as an IM and the slash command in the same conversation.
+    await service().handleEnvelope(
+      messageEnvelope("env-typed", "#resumo a reuniao", { channel: "D0DM", channelType: "im" }),
+    );
+    await slash(service(), "env-slash", "resumo a reuniao", { channel: "D0DM" });
 
     expect(published).toHaveLength(2);
     const [asMessage, asSlash] = published as [Published, Published];
@@ -1220,73 +1224,114 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
       // B11 (decision: the atomicity of this sequence is a separate decision of the core): a write of the
       // infrastructure that fails in the middle of the sequence leaves exactly what was already written, and never
       // a prompt, a receipt, a trace or an event of a turn; the person is told the state could not be confirmed;
-      // a new invocation is a new invocation.
-      const SEQUENCE_TABLES = [
-        "sessions",
-        "chat_participants",
-        "chat_messages",
-        "session_chat_subscriptions",
-        "channel_backend_ingress_receipts",
-      ];
-      // EXACTLY what each injected write leaves (every table of the database is read before and after): the tables
-      // the SPEC lists as admissible residue (canonical message, session binding, subscription, participants, the
-      // response handle of the slash command or the inbox that holds the typed envelope, and the counters). Nothing
-      // else may change, and never a receipt, a prompt, a trace or an event of a turn.
+      // a new invocation is a new invocation. The residue is asserted by QUANTITY, per table, in the two databases
+      // (the state database and the contacts one) and in the notifications published before the receipt.
+      type Counts = Record<string, number>;
       const HANDLE = (kind: "slash" | "typed") =>
         kind === "slash" ? "slack_interaction_response_urls" : "slack_inbound_envelopes";
-      const EXPECTED_RESIDUE = (kind: "slash" | "typed", table: string): string[] =>
-        (
-          ({
-            sessions: [HANDLE(kind)],
-            chat_participants: [
-              "chat_messages",
-              "session_chat_subscriptions",
-              "sessions",
-              HANDLE(kind),
-              "sqlite_sequence",
-            ],
-            chat_messages: ["session_chat_subscriptions", "sessions", HANDLE(kind), "sqlite_sequence"],
-            channel_backend_ingress_receipts: [
-              "chat_messages",
-              "chat_participants",
-              "session_chat_subscriptions",
-              "sessions",
-              HANDLE(kind),
-              "sqlite_sequence",
-            ],
-          }) as Record<string, string[]>
-        )[table] ?? [];
-      function tableCounts(): Record<string, number> {
+      function countsOf(database: Database): Counts {
         const names = (
-          getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
+          database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
         ).map((row) => row.name);
-        return Object.fromEntries(names.map((name) => [name, count(name)]));
+        return Object.fromEntries(
+          names
+            // The counters of AUTOINCREMENT tables are not state anyone reads.
+            .filter((name) => name !== "sqlite_sequence")
+            .map((name) => [name, (database.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number }).n]),
+        );
       }
-      function grown(before: Record<string, number>, after: Record<string, number>): string[] {
-        return Object.keys(after).filter((name) => after[name] !== before[name]);
+      function contactsCounts(): Counts {
+        // The contacts database is created on first use: touch it so the snapshot never mistakes its creation for a write.
+        listAccountPendingContacts(ACCOUNT);
+        const file = join(stateDir ?? "", "chat.db");
+        if (!existsSync(file)) return {};
+        const database = new Database(file, { readonly: true });
+        try {
+          return countsOf(database);
+        } finally {
+          database.close();
+        }
+      }
+      function snapshot() {
+        return { state: countsOf(getDb()), contacts: contactsCounts(), topics: events.length };
+      }
+      /** The tables whose row count changed since `before`, with by how much; the counters excluded. */
+      function deltaSince(before: ReturnType<typeof snapshot>) {
+        const diff = (was: Counts, now: Counts): Counts =>
+          Object.fromEntries(
+            Object.keys({ ...was, ...now })
+              .filter((name) => (now[name] ?? 0) !== (was[name] ?? 0))
+              .sort()
+              .map((name) => [name, (now[name] ?? 0) - (was[name] ?? 0)]),
+          );
+        const now = snapshot();
+        return {
+          state: diff(before.state, now.state),
+          contacts: diff(before.contacts, now.contacts),
+          topics: events
+            .slice(before.topics)
+            .map((event) => event.topic)
+            .filter((topic) => topic.startsWith("ravi.inbound.") && topic.endsWith(".created")),
+        };
       }
 
-      // The subscription of the chat to the session is bookkeeping the adapter keeps best effort (it logs and goes on):
-      // a command does not wait for it, so its failure is no failure of the sequence.
-      const BEST_EFFORT_TABLES = new Set(["session_chat_subscriptions"]);
+      const SEQUENCE_TABLES = [
+        "sessions",
+        "session_chat_subscriptions",
+        "chat_messages",
+        "chat_participants",
+        "channel_backend_ingress_receipts",
+      ];
+      /** Exactly what each refused write leaves in the state database (the handle row depends on the kind). */
+      const EXPECTED_STATE: Record<string, (kind: "slash" | "typed") => Counts> = {
+        sessions: (kind) => ({ [HANDLE(kind)]: 1 }),
+        session_chat_subscriptions: (kind) => ({ sessions: 1, [HANDLE(kind)]: 1 }),
+        chat_messages: (kind) => ({ session_chat_subscriptions: 1, sessions: 1, [HANDLE(kind)]: 1 }),
+        chat_participants: (kind) => ({
+          chat_messages: 1,
+          session_chat_subscriptions: 1,
+          sessions: 1,
+          [HANDLE(kind)]: 1,
+        }),
+        channel_backend_ingress_receipts: (kind) => ({
+          chat_messages: 1,
+          chat_participants: 1,
+          session_chat_subscriptions: 1,
+          sessions: 1,
+          [HANDLE(kind)]: 1,
+        }),
+      };
+      /** The creation of the session is announced before the receipt, so only the refused receipt leaves it announced. */
+      const EXPECTED_TOPICS: Record<string, string[]> = {
+        sessions: [],
+        session_chat_subscriptions: [],
+        chat_messages: [],
+        chat_participants: [],
+        channel_backend_ingress_receipts: ["ravi.inbound.session.created"],
+      };
+      /** How many creations of the session are announced once the retry is done: one, and never two. */
+      const ANNOUNCED_AFTER_RETRY: Record<string, number> = {
+        sessions: 1,
+        session_chat_subscriptions: 0,
+        chat_messages: 0,
+        chat_participants: 0,
+        channel_backend_ingress_receipts: 1,
+      };
+      const SORTED = (counts: Counts): Counts =>
+        Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
 
       for (const table of SEQUENCE_TABLES) {
-        it(`[B11] a slash command whose write to ${table} fails ${BEST_EFFORT_TABLES.has(table) ? "still runs (best effort bookkeeping)" : "leaves only the admissible residue and says it could not confirm"}`, async () => {
+        it(`[B11] a slash command whose write to ${table} leaves exactly the listed residue and says it could not confirm`, async () => {
           const runner = service();
-          const before = tableCounts();
+          const before = snapshot();
           const lift = refuse(`refuse_${table}`, "INSERT", table);
           const { calls } = await slash(runner, `env-b11-${table}`, "resumo a");
           lift();
           expect(calls).toEqual([{ envelopeId: `env-b11-${table}`, payload: undefined }]);
-          if (BEST_EFFORT_TABLES.has(table)) {
-            expect(published).toHaveLength(1);
-            expect(count("channel_backend_ingress_receipts")).toBe(1);
-            expect(traceEvents("command.invoked")).toHaveLength(1);
-            expect(sentToPerson()).toEqual([]);
-            return;
-          }
-          const residue = grown(before, tableCounts());
-          expect([...residue].sort()).toEqual(EXPECTED_RESIDUE("slash", table).sort());
+          const left = deltaSince(before);
+          expect(SORTED(left.state)).toEqual(SORTED(EXPECTED_STATE[table]!("slash")));
+          expect(left.contacts).toEqual({});
+          expect(left.topics).toEqual(EXPECTED_TOPICS[table]);
           expect(published).toEqual([]);
           expect(count("channel_backend_ingress_receipts")).toBe(0);
           expect(traceEvents("command.invoked")).toEqual([]);
@@ -1295,37 +1340,49 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           expect(sentToPerson()[0]).toContain("Não envie de novo agora");
           expect(sentToPerson()[0]).not.toContain("Tente de novo");
 
-          // A new invocation, after the fault is gone, is a new invocation: one turn, one receipt, one trace.
+          // A new invocation, after the fault is gone, is a new invocation: one turn, one receipt, one trace, one
+          // session and one subscription, and the creation of the session is announced once.
           await slash(service(), `env-b11-${table}-again`, "resumo a");
           expect(published).toHaveLength(1);
           expect(count("channel_backend_ingress_receipts")).toBe(1);
           expect(traceEvents("command.invoked")).toHaveLength(1);
+          expect(count("sessions")).toBe(1);
+          expect(count("session_chat_subscriptions")).toBe(1);
+          // Never announced twice: what the failed attempt announced stays announced, and a session it created before
+          // announcing it is not announced by the retry (the retry finds the session already there).
+          expect(events.filter((event) => event.topic === "ravi.inbound.session.created")).toHaveLength(
+            ANNOUNCED_AFTER_RETRY[table],
+          );
         });
 
-        it(`[B11] a typed command whose write to ${table} fails ${BEST_EFFORT_TABLES.has(table) ? "still runs (best effort bookkeeping)" : "leaves only the admissible residue and is delivered by its redelivery"}`, async () => {
+        it(`[B11] a typed command whose write to ${table} leaves exactly the listed residue and is delivered by its redelivery`, async () => {
           const runner = service();
-          const before = tableCounts();
+          const before = snapshot();
           const lift = refuse(`refuse_${table}_typed`, "INSERT", table);
           await settle(runner, messageEnvelope(`env-b11-typed-${table}`, "#resumo a", { ts: "1713000000.001200" }));
           lift();
-          if (BEST_EFFORT_TABLES.has(table)) {
-            expect(published).toHaveLength(1);
-            expect(count("channel_backend_ingress_receipts")).toBe(1);
-            expect(traceEvents("command.invoked")).toHaveLength(1);
-            expect(chatWarnings()).toBe(0);
-            return;
-          }
-          expect(grown(before, tableCounts()).sort()).toEqual(EXPECTED_RESIDUE("typed", table).sort());
+          const left = deltaSince(before);
+          expect(SORTED(left.state)).toEqual(SORTED(EXPECTED_STATE[table]!("typed")));
+          expect(left.contacts).toEqual({});
+          expect(left.topics).toEqual(EXPECTED_TOPICS[table]);
           expect(published).toEqual([]);
           expect(count("channel_backend_ingress_receipts")).toBe(0);
           expect(traceEvents("command.invoked")).toEqual([]);
           expect(chatWarnings()).toBe(0);
 
-          // The inbox kept the envelope: its redelivery is the one turn.
+          // The inbox kept the envelope: its redelivery is the one turn, with the one session, message and subscription.
           await service().resumePendingInboundEnvelopes();
           expect(published).toHaveLength(1);
           expect(count("channel_backend_ingress_receipts")).toBe(1);
           expect(traceEvents("command.invoked")).toHaveLength(1);
+          expect(count("sessions")).toBe(1);
+          expect(count("chat_messages")).toBe(1);
+          expect(count("session_chat_subscriptions")).toBe(1);
+          // Never announced twice: what the failed attempt announced stays announced, and a session it created before
+          // announcing it is not announced by the retry (the retry finds the session already there).
+          expect(events.filter((event) => event.topic === "ravi.inbound.session.created")).toHaveLength(
+            ANNOUNCED_AFTER_RETRY[table],
+          );
         });
       }
 
@@ -1360,6 +1417,154 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         expect(published).toHaveLength(1);
         expect(count("channel_backend_ingress_receipts")).toBe(1);
         expect(traceEvents("command.invoked")).toHaveLength(1);
+      });
+
+      for (const kind of ["slash", "typed"] as const) {
+        it(`[B11] with the contacts intake on, a refused receipt of a ${kind} command leaves exactly the contact it captured, once`, async () => {
+          const intake = () => service(config({ instance: { contactIntakeMode: "discovered" } }));
+          // Somebody else's first message: the one-time bookkeeping of the contacts database is not this person's.
+          await intake().handleEnvelope(
+            messageEnvelope("env-b11-warm", "oi", { channel: "C2", user: "U0WARM", ts: "1713000000.001390" }),
+          );
+          published.length = 0;
+          const before = snapshot();
+          const lift = refuse(`refuse_receipts_discovered_${kind}`, "INSERT", "channel_backend_ingress_receipts");
+          if (kind === "slash") await slash(intake(), "env-b11-contact", "resumo a");
+          else await settle(intake(), messageEnvelope("env-b11-contact", "#resumo a", { ts: "1713000000.001400" }));
+          lift();
+          const left = deltaSince(before);
+          expect(SORTED(left.state)).toEqual(
+            SORTED({
+              chat_messages: 1,
+              chat_participants: 1,
+              session_chat_subscriptions: 1,
+              sessions: 1,
+              [HANDLE(kind)]: 1,
+            }),
+          );
+          // The person the intake captured: one contact, its platform identity, its policy and the events of both.
+          expect(SORTED(left.contacts)).toEqual(
+            SORTED({
+              contact_events: 2,
+              contact_policies: 1,
+              contacts: 1,
+              identity_link_events: 1,
+              platform_identities: 1,
+            }),
+          );
+          expect(left.topics).toEqual(["ravi.inbound.session.created"]);
+          expect(published).toEqual([]);
+
+          // A new invocation or the redelivery adds the turn and nothing of the above: not a second contact, not a
+          // second notification.
+          const afterFault = snapshot();
+          if (kind === "slash") await slash(intake(), "env-b11-contact-again", "resumo a");
+          else await intake().resumePendingInboundEnvelopes();
+          const retry = deltaSince(afterFault);
+          expect(retry.contacts).toEqual({});
+          expect(retry.topics).toEqual([]);
+          expect(published).toHaveLength(1);
+          expect(retry.state.channel_backend_ingress_receipts).toBe(1);
+          expect(traceEvents("command.invoked")).toHaveLength(1);
+        });
+      }
+
+      it("[B11] a typed command in a thread leaves exactly the lifecycle row and the notifications it published", async () => {
+        const parentTs = "1713000000.001500";
+        await service().handleEnvelope(messageEnvelope("env-b11-parent", "oi", { ts: parentTs }));
+        published.length = 0;
+        const before = snapshot();
+        const lift = refuse("refuse_receipts_thread", "INSERT", "channel_backend_ingress_receipts");
+        await settle(
+          service(),
+          messageEnvelope("env-b11-thread", "#resumo a", { ts: "1713000000.001510", threadTs: parentTs }),
+        );
+        lift();
+        const left = deltaSince(before);
+        expect(SORTED(left.state)).toEqual(
+          SORTED({
+            chat_messages: 1,
+            chat_participants: 1,
+            chats: 1,
+            session_chat_subscriptions: 1,
+            sessions: 1,
+            slack_inbound_envelopes: 1,
+            slack_thread_lifecycle: 1,
+          }),
+        );
+        expect(left.contacts).toEqual({});
+        expect(left.topics).toEqual(["ravi.inbound.thread.created", "ravi.inbound.session.created"]);
+        const lifecycle = getDb()
+          .prepare("SELECT source, status FROM slack_thread_lifecycle ORDER BY rowid DESC LIMIT 1")
+          .get() as { source: string; status: string };
+        expect(lifecycle).toEqual({ source: "inbound", status: "open" });
+        expect(published).toEqual([]);
+
+        const afterFault = snapshot();
+        await service().resumePendingInboundEnvelopes();
+        const retry = deltaSince(afterFault);
+        // The turn, and nothing that was already written or announced.
+        expect(retry.state.slack_thread_lifecycle).toBeUndefined();
+        expect(retry.state.sessions).toBeUndefined();
+        expect(retry.topics).toEqual([]);
+        expect(published).toHaveLength(1);
+        expect(retry.state.channel_backend_ingress_receipts).toBe(1);
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+      });
+
+      it("[B14] an ordinary message keeps its best-effort bookkeeping when the subscription cannot be written", async () => {
+        const lift = refuse("refuse_subscription_plain", "INSERT", "session_chat_subscriptions");
+        await service().handleEnvelope(messageEnvelope("env-b14-plain", "oi", { ts: "1713000000.001600" }));
+        lift();
+        expect(published).toHaveLength(1);
+        expect(count("session_chat_subscriptions")).toBe(0);
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+      });
+
+      it("[B15] a redelivery of an accepted typed command does not route again, whatever the route became", async () => {
+        const lift = refuseInboxMark();
+        await settle(service(), messageEnvelope("env-b15", "#ambos oi", { ts: "1713000000.001700" }));
+        expect(published).toHaveLength(1);
+        lift();
+        // Between the deliveries the chat is detached from the session and the route points to the other agent.
+        getDb().prepare("DELETE FROM session_chat_subscriptions").run();
+        const rerouted = config();
+        rerouted.routes = [{ ...rerouted.routes[0]!, agent: "beta" }, ...rerouted.routes.slice(1)];
+        const before = snapshot();
+        await service(rerouted).resumePendingInboundEnvelopes();
+        const left = deltaSince(before);
+        // The inbox is concluded and nothing else changes: no session, subscription, message or notification.
+        expect(left.state.sessions).toBeUndefined();
+        expect(left.state.session_chat_subscriptions).toBeUndefined();
+        expect(left.state.chat_messages).toBeUndefined();
+        expect(left.topics).toEqual([]);
+        expect(count("sessions")).toBe(1);
+        expect(count("session_chat_subscriptions")).toBe(0);
+        expect(published).toHaveLength(1);
+        expect(count("channel_backend_ingress_receipts")).toBe(1);
+        expect(chatWarnings()).toBe(0);
+      });
+
+      it("[B16] a refusal already said is not turned into a run by a redelivery, and a new message reads the registry", async () => {
+        const lift = refuseInboxMark();
+        await settle(service(), messageEnvelope("env-b16", "#fechado oi", { ts: "1713000000.001800" }));
+        lift();
+        expect(chatWarnings()).toBe(1);
+        expect(published).toEqual([]);
+        // The definition is enabled, and the SAME message arrives again in another service.
+        writeCommand(alphaCwd, "fechado", "Agora roda: $ARGUMENTS");
+        await service().resumePendingInboundEnvelopes();
+        expect(published).toEqual([]);
+        expect(count("channel_backend_ingress_receipts")).toBe(0);
+        expect(traceEvents("command.invoked")).toEqual([]);
+        expect(traceEvents("command.failed")).toHaveLength(1);
+        expect(chatWarnings()).toBe(1);
+        // A NEW message (another id) uses the definition as it is now.
+        await service().handleEnvelope(messageEnvelope("env-b16-new", "#fechado outra", { ts: "1713000000.001810" }));
+        expect(published).toHaveLength(1);
+        expect(String(published[0]!.payload.prompt)).toContain("Agora roda: outra");
+        expect(traceEvents("command.invoked")).toHaveLength(1);
+        expect(chatWarnings()).toBe(1);
       });
 
       it("[B12] says a typed failure once for one Slack event, whichever envelope carries it", async () => {

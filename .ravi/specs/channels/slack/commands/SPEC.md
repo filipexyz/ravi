@@ -201,15 +201,25 @@ answered at once and privately.
   subscription, trace or event of the conversation for a REFUSAL (a decision made before
   the sequence starts).
 - A write of the infrastructure that fails in the middle of the sequence that materializes
-  the conversation (session, canonical message, participants, receipt) is not a refusal: what
-  was already written (the canonical message, the session binding, the subscription and the
-  participants) MAY stay without a turn. Nothing of the turn does: zero prompt, zero receipt,
-  zero trace of a command. The person is told the state could not be confirmed and not to send
-  it again now (privately for a slash command; a typed message is kept by the inbox and
-  delivered when it is redelivered). A new invocation is a new invocation. Whether that
-  sequence is one atomic transaction is a separate decision of the core, not of this
-  adapter. The subscription of the chat to the session is bookkeeping kept best effort: its
-  failure is logged and does not stop the command.
+  the conversation (session, subscription, canonical message, participants, receipt) is not a
+  refusal. What the attempt had already written MAY stay without a turn, and only this:
+  (1) the session binding, the subscription of the chat, the canonical message and the
+  participants; (2) with the contacts intake on, the contact the person is, its platform
+  identity, its policy and the events of both (contacts database); (3) for a typed message in a
+  thread, the lifecycle row of the thread (source `inbound`, open) and the chat record of the
+  thread; (4) the notifications `ravi.inbound.session.created` and `ravi.inbound.thread.created`
+  published before the receipt; (5) the response handle of a slash command, or the inbox row of a
+  typed envelope. Nothing of the turn stays: zero prompt, zero receipt, zero trace of a command.
+  A new invocation or the redelivery of the envelope does not double any of (1) to (5): it adds
+  the turn and nothing else (one session, one contact, one lifecycle row), and a creation
+  already announced is not announced again. The person is told the state could not be confirmed
+  and not to send it again now (privately for a slash command; a typed message is kept by the
+  inbox and delivered when it is redelivered). Whether that sequence is one atomic transaction
+  is a separate decision of the core, not of this adapter.
+- A turn of a command never starts without the subscription of the chat to its session (the
+  output target its answer goes to): failing to write it is a failure before the acceptance,
+  answered as above, and the redelivery of a typed message retries. An ordinary message keeps
+  that bookkeeping best effort.
 - Anything that does not become a turn MUST be said only to the person who typed
   it, on the response URL, and MUST NOT reach the chat, the agent or its session.
   A chat the person is not admitted in MUST get one neutral sentence that names
@@ -254,8 +264,13 @@ answered at once and privately.
   (once per message of a chat of a session). A repeat of the event (a redelivery, a second
   runner, another envelope for the same Slack event) finds the trace and says nothing; if
   the runner dies between the trace and the warning, the warning is lost, never repeated.
-  A message whose turn is already accepted (its ingress receipt exists) is not prepared
-  again: a registry that changed since never turns an accepted command into a refusal.
+  A typed command whose turn is already accepted (its ingress receipt carries the command) is
+  concluded by the redelivery without routing again: no route is committed and no session,
+  subscription, message or notification is written, whatever the route or the registry became;
+  a publication still pending is the reconciler's. A typed command that was refused and said so
+  (its `command.failed` trace of that message exists) is not decided again by a redelivery: it
+  neither runs if the definition was enabled since nor is announced twice; a NEW message (another
+  id) reads the registry as it is.
 - The turn carries the command's metadata (`commands`) and the trace event
   `command.invoked`, as the message would. It has no `sourceMessageId`: no Slack
   message exists to react to or anchor a status on.

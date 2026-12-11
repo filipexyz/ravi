@@ -138,24 +138,43 @@ function recordCommandTraceOnce(event: RuntimeTraceEventInput): boolean {
   const database = getDb();
   return database
     .transaction((): boolean => {
-      if (event.messageId) {
-        const seen = database
-          .prepare(
-            "SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ? AND message_id = ? AND source_chat_id IS ? AND source_account_id IS ? LIMIT 1",
-          )
-          .get(
-            event.sessionKey,
-            event.eventType,
-            event.messageId,
-            event.source?.chatId ?? null,
-            event.source?.accountId ?? null,
-          );
-        if (seen) return false;
+      if (
+        event.messageId &&
+        hasInboundCommandTrace({
+          sessionKey: event.sessionKey,
+          eventType: event.eventType as "command.invoked" | "command.failed",
+          messageId: event.messageId,
+          chatId: event.source?.chatId ?? null,
+          accountId: event.source?.accountId ?? null,
+        })
+      ) {
+        return false;
       }
       recordRuntimeTraceEventOrThrow(event);
       return true;
     })
     .immediate();
+}
+
+/**
+ * Whether this message of this chat of this session already has the command trace of that kind (`command.invoked` or
+ * `command.failed`). The same key that keeps a trace from being written twice: a decision already taken about a
+ * message is recognised by it, whatever the registry says now.
+ */
+export function hasInboundCommandTrace(input: {
+  sessionKey: string;
+  eventType: "command.invoked" | "command.failed";
+  messageId: string;
+  chatId: string | null;
+  accountId: string | null;
+}): boolean {
+  return Boolean(
+    getDb()
+      .prepare(
+        "SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ? AND message_id = ? AND source_chat_id IS ? AND source_account_id IS ? LIMIT 1",
+      )
+      .get(input.sessionKey, input.eventType, input.messageId, input.chatId, input.accountId),
+  );
 }
 
 /**
