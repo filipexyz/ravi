@@ -42,7 +42,9 @@ pbcopy < /dev/null
 `--agents` só vale quando o cadastro é criado. Se `claude-oauth` já existe (a
 saída diz `created=false`), a lista de agentes não muda. Para usar outra lista,
 passe outro rótulo, por exemplo `--label 'claude-oauth-equipe'`. Isso cria outro
-cadastro sobre a mesma variável, e os dois usam o mesmo segredo.
+cadastro sobre a mesma variável, e os dois usam o mesmo segredo. Se o cadastro já existia
+e foi desativado, o `configure` grava o código novo mas não o reativa: siga
+"Restaurar".
 
 ### 2. Chave de API (`sk-ant-api...`, cobrada por uso)
 
@@ -89,28 +91,16 @@ mesmo sem escolher nada, então leia a primeira linha (`Selected ...` ou
 - os cadastros além dos 500 primeiros do Claude, contando os desativados: o
   seletor lê só esses 500.
 
-O `select` e o `usage` leem primeiro um valor exportado no seu shell e só depois
-o `.env`. Rode-os num terminal em que
+O `select` lê primeiro um valor exportado no seu shell e só depois
+o `.env`. Rode-o num terminal em que
 `env | grep -c -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)='` imprima `0`.
 
 ### 5. Validação
 
-A validação de verdade é a primeira conversa que seleciona o id novo. Para uma
-assinatura, este comando pergunta à Anthropic com o código guardado, sem gastar
-cota (digite o id quando ele pedir):
-
-```bash
-printf 'id da assinatura: '; read -r ID
-ravi runtime credentials usage "$ID"
-```
-
-Para um código do `setup-token`, a resposta esperada é `unsupported` (o código
-foi aceito, mas só serve para inferência). `provider_auth_rejected` quer dizer
-código recusado, e `secret_unavailable` quer dizer que a variável não está neste
-terminal.
-
-Uma chave de API **não é testada por este RUNBOOK**: com -10 ela fica atrás de
-uma assinatura, e hoje não há comando que mostre qual id atendeu uma conversa.
+Este RUNBOOK **não valida o código**. Os comandos acima não perguntam à Anthropic
+se ele vale: a primeira conversa em que essa credencial for escolhida é que
+mostra. Uma chave de API com -10 fica atrás de uma assinatura, e hoje não há
+comando que mostre qual id atendeu uma conversa.
 
 ### Desconectar
 
@@ -144,7 +134,9 @@ ravi runtime credentials status "$ID" | grep -q 'provider=claude auth=api-key' &
 Se o `select` disser `No eligible runtime credential selected.`, a prévia para
 `main`/`sonnet`/`anthropic` ficou sem credencial. Um código que sobre no `.env`
 não entra no lugar, porque o pool continua configurado mesmo só com cadastros
-desativados. Para voltar a usar o id, veja "Restaurar".
+desativados. Para voltar a usar o id, veja "Restaurar". Se, depois de desativar uma
+assinatura, o `select` mostrar `claude-api`, as conversas passam a ser cobradas
+por uso.
 
 ### Restaurar
 
