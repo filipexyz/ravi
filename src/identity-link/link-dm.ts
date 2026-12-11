@@ -8,14 +8,8 @@
 
 import { resolveOutboundAccount } from "../channels/account-resolution.js";
 import { canonicalChannelId } from "../channels/capabilities.js";
-import type { SlackBlockKitBlock } from "../channels/slack/block-kit.js";
-import { SLACK_LINK_OPEN_ACTION_ID } from "../channels/slack/link-open.js";
-import {
-  lookupSlackUserEmail,
-  sendSlackPrivateCards,
-  sendSlackText,
-  type SlackTextSendDependencies,
-} from "../channels/slack/text-send.js";
+import { deliverSlackLinkRequest, SlackPrivateLinkDeliveryError } from "../channels/slack/link-request.js";
+import { lookupSlackUserEmail, sendSlackText, type SlackTextSendDependencies } from "../channels/slack/text-send.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { LinkRequester } from "../cloud-auth/link-identity.js";
 import { resolveOmniConnection } from "../omni-config.js";
@@ -38,11 +32,11 @@ export interface LinkDmRoute {
   /** Slack user id used for the optional email hint. */
   slackUserId?: string;
   /**
-   * Slack only: the shared chat (and thread) the person asked in. The link is
-   * shown there to that person alone (an ephemeral message), falling back to
-   * their DM with the app. Absent when they asked in a DM.
+   * The shared chat (and thread) the person asked in, when the channel can
+   * show a message there to that person alone. The channel adapter decides
+   * how; the identity core never reads it. Absent when they asked in private.
    */
-  inChat?: { chatId: string; threadId?: string };
+  askedIn?: { chatId: string; threadId?: string };
   /**
    * The message would open a conversation the person did not start (a
    * WhatsApp number written to from a group). Ravi never does that on
@@ -53,23 +47,37 @@ export interface LinkDmRoute {
 
 export interface LinkMessageOptions {
   privateLink?: boolean;
-  /**
-   * Slack: show the message only to this user, in `target.chatId` (ephemeral),
-   * or in their DM with the app when the chat refuses it. Nobody else sees it.
-   */
-  privateTo?: string;
-  /** Slack Block Kit layout; `text` stays the notification fallback. */
-  blocks?: readonly SlackBlockKitBlock[];
+}
+
+/** What the identity core asks for: this approval link, to this person, privately. */
+export interface LinkRequestDelivery {
+  approveUrl: string;
+  displayName: string | null;
+  expiresInMinutes: number;
+  /** The person wrote in private because a write needed their link, not because they ran `ravi link`. */
+  answeringDm?: boolean;
+}
+
+/**
+ * The channel refused every private path. `attempts` holds one sanitized
+ * cause per path tried (never the text, URL or payload), for the log.
+ */
+export class LinkDeliveryError extends Error {
+  constructor(readonly attempts: Readonly<Record<string, string>>) {
+    super("The channel refused the private link message.");
+    this.name = "LinkDeliveryError";
+  }
 }
 
 export interface LinkMessenger {
-  /**
-   * Returns the chat the message landed in (Slack answers a user id with its
-   * DM channel). A Slack message shown only to `privateTo` in a shared chat
-   * returns that user id, so later private notes go to their DM, never to
-   * the shared chat.
-   */
+  /** Returns the chat the message landed in (Slack answers a user id with its DM channel). */
   send(target: LinkChatTarget, text: string, options?: LinkMessageOptions): Promise<{ chatId: string }>;
+  /**
+   * Delivers the approval request to `route.recipient` only. Returns the
+   * private chat later notes go to, never a shared chat. Throws
+   * `LinkDeliveryError` (or the channel error) when nothing reached them.
+   */
+  sendLinkRequest(route: LinkDmRoute, request: LinkRequestDelivery): Promise<{ chatId: string }>;
   /** Best-effort email of the person on the chat platform. Null when unknown. */
   lookupEmail(route: LinkDmRoute): Promise<string | null>;
 }
@@ -94,8 +102,8 @@ export function resolveLinkDmRoute(
     if (resolved.kind !== "native" || resolved.provider !== "slack" || !SLACK_USER_ID_PATTERN.test(sender)) {
       throw dmUnsupported();
     }
-    // A DM (`D…`) already is private; anywhere else the link is shown in place to the sender alone.
-    const inChat = origin.chatId.startsWith("D")
+    // A DM (`D…`) already is private; anywhere else Slack can show the link in place to the sender alone.
+    const askedIn = origin.chatId.startsWith("D")
       ? undefined
       : { chatId: origin.chatId, ...(origin.threadId ? { threadId: origin.threadId } : {}) };
     return {
@@ -103,7 +111,7 @@ export function resolveLinkDmRoute(
       accountId: resolved.accountId,
       recipient: sender,
       slackUserId: sender,
-      ...(inChat ? { inChat } : {}),
+      ...(askedIn ? { askedIn } : {}),
     };
   }
 
@@ -130,26 +138,9 @@ export function createChannelLinkMessenger(slack: SlackTextSendDependencies = {}
     ...slack,
     authority: { kind: "internal-service", service: "identity-link" },
   };
-  return {
+  const messenger: LinkMessenger = {
     async send(target, text, options = {}) {
       const channel = canonicalChannelId(target.channel);
-      if (channel === "slack" && options.privateTo) {
-        const delivered = await sendSlackPrivateCards(
-          {
-            accountId: target.accountId,
-            chatId: target.chatId,
-            ...(target.threadId ? { threadId: target.threadId } : {}),
-            userIds: [options.privateTo],
-            text,
-            blocks: options.blocks ?? [],
-          },
-          slackDeps,
-        );
-        const landed = delivered.deliveries[0];
-        if (!landed) throw new Error("Slack refused the private message in the chat and in the DM");
-        return { chatId: landed.kind === "dm" ? landed.chatId : options.privateTo };
-      }
-
       if (channel === "slack") {
         const delivered = await sendSlackText(
           {
@@ -177,6 +168,39 @@ export function createChannelLinkMessenger(slack: SlackTextSendDependencies = {}
       throw new Error(`Link messages are not supported on ${channel}`);
     },
 
+    async sendLinkRequest(route, request) {
+      if (route.channel === "slack" && route.askedIn && !request.answeringDm) {
+        try {
+          return await deliverSlackLinkRequest(
+            {
+              accountId: route.accountId,
+              userId: route.recipient,
+              chatId: route.askedIn.chatId,
+              ...(route.askedIn.threadId ? { threadId: route.askedIn.threadId } : {}),
+              approveUrl: request.approveUrl,
+              displayName: request.displayName,
+              expiresInMinutes: request.expiresInMinutes,
+            },
+            slackDeps,
+          );
+        } catch (error) {
+          if (error instanceof SlackPrivateLinkDeliveryError) throw new LinkDeliveryError(error.causes);
+          throw error;
+        }
+      }
+      return messenger.send(
+        { channel: route.channel, accountId: route.accountId, chatId: route.recipient },
+        linkRequestDmText({
+          approveUrl: request.approveUrl,
+          channel: route.channel,
+          displayName: request.displayName,
+          expiresInMinutes: request.expiresInMinutes,
+          ...(request.answeringDm ? { answeringDm: true } : {}),
+        }),
+        { privateLink: true },
+      );
+    },
+
     async lookupEmail(route) {
       if (route.channel !== "slack" || !route.slackUserId) return null;
       try {
@@ -186,6 +210,7 @@ export function createChannelLinkMessenger(slack: SlackTextSendDependencies = {}
       }
     },
   };
+  return messenger;
 }
 
 function isWhatsAppGroupChat(chatId: string): boolean {
@@ -224,42 +249,6 @@ export function linkRequestDmText(input: {
     link,
     `O link é só seu, vale por ${input.expiresInMinutes} minutos e funciona uma vez. Se não foi você que pediu, ignore esta mensagem.`,
   ].join("\n\n");
-}
-
-/**
- * Slack layout of the approval request: the URL lives only in the button,
- * never in the notification text, and the card says only the person sees it.
- */
-export function linkRequestSlackMessage(input: {
-  approveUrl: string;
-  displayName: string | null;
-  expiresInMinutes: number;
-  answeringDm?: boolean;
-}): { text: string; blocks: SlackBlockKitBlock[] } {
-  const greeting = input.displayName ? `Oi, ${firstName(input.displayName)}!` : "Oi!";
-  const lead = input.answeringDm
-    ? `${greeting} Para eu fazer coisas no seu nome no Ravi Console, aprove o vínculo deste chat com a sua conta.`
-    : `${greeting} Para eu fazer isso no seu nome, falta vincular este chat à sua conta do Ravi Console.`;
-  const note = `Só você vê esta mensagem. O link é só seu, vale por ${input.expiresInMinutes} minutos e funciona uma vez. Depois de aprovar, me peça de novo. Se não foi você que pediu, ignore.`;
-  return {
-    text: `${lead} (só você vê esta mensagem)`,
-    blocks: [
-      { type: "section", text: { type: "mrkdwn", text: lead } },
-      {
-        type: "actions",
-        elements: [
-          {
-            type: "button",
-            action_id: SLACK_LINK_OPEN_ACTION_ID,
-            text: { type: "plain_text", text: "Vincular minha conta", emoji: false },
-            style: "primary",
-            url: input.approveUrl,
-          },
-        ],
-      },
-      { type: "context", elements: [{ type: "mrkdwn", text: note }] },
-    ],
-  };
 }
 
 export function linkApprovedDmText(consoleUrl: string): string {

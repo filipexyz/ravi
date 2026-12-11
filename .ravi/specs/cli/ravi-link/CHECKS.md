@@ -33,8 +33,14 @@ title: "ravi link checks"
   author, the URL only in the button and never in the text, falling back to
   the author's DM; the recorded private chat is never the shared chat. Slack
   asked in a DM: the author's user id, unfurl off.
+- The DM fallback MUST run when the broker refuses `chat.postEphemeral`, and
+  MUST be authorized on `chat.postMessage` before it is posted; a refusal of
+  that method MUST post nothing.
 - When neither the ephemeral card nor the DM is accepted, nothing MUST be
-  posted to the shared chat and the link MUST fail `LINK_DM_FAILED`.
+  posted to the shared chat, the log MUST carry one sanitized cause per path
+  and the link MUST fail `LINK_DM_FAILED`.
+- `sendLinkRequest` in the identity core MUST name no channel layout (no
+  Block Kit, no ephemeral, no shared chat as target).
 - A click on the link button MUST be acknowledged and dropped by the Socket
   Mode adapter: no interaction is published.
 - A failed private message MUST cancel the Console request, record nothing and

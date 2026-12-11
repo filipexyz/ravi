@@ -125,17 +125,26 @@ Console cancels the previous one.
 
 Derived from the turn actor only:
 
+- The identity core asks the channel adapter for one thing: this approval
+  link, to this person, privately (`LinkMessenger.sendLinkRequest`). It names
+  no channel layout; the adapter picks the path and returns the private chat
+  later notes go to.
 - **Slack** (native adapter), asked in a shared channel or thread: a
   `chat.postEphemeral` to the author alone (`user` = the turn's sender), in
   the same chat and thread. The URL lives only in a "Vincular minha conta"
   URL button (`action_id` `ravi_identity_link_open`), never in the
-  notification text, and the card says only they see it. When Slack refuses
-  the ephemeral message, the same card goes to the author's user id (the app
+  notification text, and the card says only they see it. When the ephemeral
+  is refused, by the credential broker or by Slack, the same card goes to the
+  author's user id (the app DM). Each path is authorized and audited on its
+  own Slack method (`chat.postEphemeral`, then `chat.postMessage` for the
   DM). The private chat recorded for later notes (approval confirmation) is
-  the author's user id or their DM, never the shared chat. The Socket Mode
+  the author's user id or their DM, never the shared chat. When both paths
+  are refused, the log records a sanitized cause per path (`broker:<code>`,
+  `slack:<error>` or `error`), never the URL or text. The Socket Mode
   adapter acknowledges and drops the button's click: it never reaches an agent.
-  Slack's ephemeral messages are not durable (they disappear on reload and
-  reach only people active in the chat); that is why the DM is the fallback.
+  An ephemeral Slack accepts is not proven seen (it disappears on reload and
+  reaches only people active in the chat); Ravi does not retry it in the DM.
+  If the person did not see it, they ask again or write in private.
 - **Slack**, asked in a DM: `chat.postMessage` to the author's user id
   (`U…`/`W…`), which lands in the app DM, with `unfurl_links` and
   `unfurl_media` off so no unfurler fetches the single-use URL. The link is

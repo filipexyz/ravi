@@ -29,8 +29,7 @@ import { dbGetContext, dbUpdateContextRuntimeState } from "../router/router-db.j
 import { logger } from "../utils/logger.js";
 import {
   createChannelLinkMessenger,
-  linkRequestDmText,
-  linkRequestSlackMessage,
+  LinkDeliveryError,
   resolveLinkDmRoute,
   type LinkDmRoute,
   type LinkMessenger,
@@ -155,44 +154,20 @@ export async function sendLinkRequest(
     const expiresInMinutes = Math.max(1, Math.round((expiresAtMs - now()) / 60_000));
     let dmChatId: string;
     try {
-      // Slack, asked in a shared chat: shown there to the sender alone (falls back to their DM).
-      const inChat = route.channel === "slack" && !options.answeringDm ? route.inChat : undefined;
-      let delivered: { chatId: string };
-      if (inChat) {
-        const slack = linkRequestSlackMessage({
-          approveUrl: created.approveUrl,
-          displayName: requester.displayName,
-          expiresInMinutes,
-        });
-        delivered = await messenger.send(
-          {
-            channel: route.channel,
-            accountId: route.accountId,
-            chatId: inChat.chatId,
-            ...(inChat.threadId ? { threadId: inChat.threadId } : {}),
-          },
-          slack.text,
-          { privateLink: true, privateTo: route.recipient, blocks: slack.blocks },
-        );
-      } else {
-        delivered = await messenger.send(
-          { channel: route.channel, accountId: route.accountId, chatId: route.recipient },
-          linkRequestDmText({
-            approveUrl: created.approveUrl,
-            channel: route.channel,
-            displayName: requester.displayName,
-            expiresInMinutes,
-            ...(options.answeringDm ? { answeringDm: true } : {}),
-          }),
-          { privateLink: true },
-        );
-      }
+      // One intent, channel-free: this link, to this person, privately. The adapter picks how.
+      const delivered = await messenger.sendLinkRequest(route, {
+        approveUrl: created.approveUrl,
+        displayName: requester.displayName,
+        expiresInMinutes,
+        ...(options.answeringDm ? { answeringDm: true } : {}),
+      });
       dmChatId = delivered.chatId;
     } catch (error) {
       log.warn("Link request DM failed", {
         requestId: created.request.id,
         channel: route.channel,
         error: errorText(error),
+        ...(error instanceof LinkDeliveryError ? { attempts: error.attempts } : {}),
       });
       await client.cancelLinkRequest(created.request.id, credentials.accessToken).catch(() => undefined);
       throw new CloudAuthError("LINK_DM_FAILED", "Ravi could not send the private message to the person who asked.");

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { readFile } from "node:fs/promises";
 import { readCachedActorBinding, writeCachedActorBinding } from "../cloud-auth/actor-bindings.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import { resolveLinkRequester } from "../cloud-auth/link-identity.js";
@@ -16,6 +17,8 @@ import {
   slackTurnContext,
 } from "./fake-console.fixture.js";
 import { getLocalLinkRequest, listPendingLocalLinkRequestsForContact } from "./link-requests-db.js";
+import { LinkDeliveryError } from "./link-dm.js";
+import { logger } from "../utils/logger.js";
 import { requestIdentityLink, unlinkIdentity } from "./link-service.js";
 
 let stateDir: string | null = null;
@@ -116,7 +119,7 @@ describe("requestIdentityLink", () => {
         : undefined,
     );
     const credentials = createMemoryCredentials();
-    const { messenger, sent } = createFakeMessenger({ email: "luis@example.com", dmChatId: "D0LUIS" });
+    const { messenger, sent, linkRequests } = createFakeMessenger({ email: "luis@example.com", dmChatId: "D0LUIS" });
 
     const result = await requestIdentityLink(slackTurnContext(), linkDeps(fake, credentials, messenger));
 
@@ -134,31 +137,31 @@ describe("requestIdentityLink", () => {
       expectedEmail: "luis@example.com",
     });
 
-    // Asked in a shared Slack channel: shown there, in the same thread, to the author alone.
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.target).toEqual({
+    // The core asks for one thing, channel-free: this link, to the author, privately.
+    expect(linkRequests).toHaveLength(1);
+    expect(linkRequests[0]?.route).toMatchObject({
       channel: "slack",
-      accountId: "acme",
-      chatId: "C0CHANNEL",
-      threadId: "1712345678.000100",
+      recipient: "U0LUIS",
+      askedIn: { chatId: "C0CHANNEL", threadId: "1712345678.000100" },
     });
-    expect(sent[0]?.privateTo).toBe("U0LUIS");
+    expect(linkRequests[0]?.request).toEqual({
+      approveUrl: APPROVE_URL,
+      displayName: "Luís Filipe",
+      expiresInMinutes: 10,
+    });
+
+    // The (fake) adapter delivered it; the private chat it answered is what gets recorded.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.target).toEqual({ channel: "slack", accountId: "acme", chatId: "U0LUIS" });
     expect(sent[0]?.privateLink).toBe(true);
-    // The URL lives only in the button, never in the notification text.
-    expect(sent[0]?.text).not.toContain(APPROVE_URL);
-    expect(sent[0]?.text).toContain("só você vê esta mensagem");
-    const button = JSON.stringify(sent[0]?.blocks);
-    expect(button).toContain(`"url":"${APPROVE_URL}"`);
-    expect(button).toContain('"action_id":"ravi_identity_link_open"');
-    expect(button).toContain("vale por 10 minutos e funciona uma vez");
 
     const local = getLocalLinkRequest("lr_1");
     expect(local).toMatchObject({
       status: "pending",
       contactId: "contact_luis",
       installationId: "ins_console",
-      // Later private notes (approval confirmation) go to the author's DM, never to the shared chat.
-      dm: { channel: "slack", accountId: "acme", chatId: "U0LUIS" },
+      // Later private notes go where the adapter delivered privately, never to the shared chat.
+      dm: { channel: "slack", accountId: "acme", chatId: "D0LUIS" },
       origin: { chatId: "C0CHANNEL", threadId: "1712345678.000100" },
     });
     expect(JSON.stringify(local)).not.toContain("ravi_lr_secret_token");
@@ -174,7 +177,7 @@ describe("requestIdentityLink", () => {
           }
         : undefined,
     );
-    const { messenger, sent } = createFakeMessenger({ dmChatId: "D0LUIS" });
+    const { messenger, sent, linkRequests } = createFakeMessenger({ dmChatId: "D0LUIS" });
     const base = slackTurnContext();
     const context = createRuntimeContext({
       kind: "turn-runtime",
@@ -194,7 +197,7 @@ describe("requestIdentityLink", () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0]?.target).toEqual({ channel: "slack", accountId: "acme", chatId: "U0LUIS" });
-    expect(sent[0]?.privateTo).toBeUndefined();
+    expect(linkRequests[0]?.route.askedIn).toBeUndefined();
     expect(sent[0]?.text).toContain(`[Abrir e aprovar o vínculo](${APPROVE_URL})`);
   });
 
@@ -281,6 +284,38 @@ describe("requestIdentityLink", () => {
     expect(error.message).not.toContain("U0LUIS");
     expect(fake.linkCalls()).toEqual(["POST /api/cli/link/requests", "DELETE /api/cli/link/requests/lr_1"]);
     expect(getLocalLinkRequest("lr_1")).toBeNull();
+  });
+
+  it("logs each private path's cause when the channel refused them all, then cancels", async () => {
+    const fake = createFakeConsole();
+    fake.on((call) => {
+      if (call.method === "POST" && call.path === "/api/cli/link/requests") {
+        return {
+          status: 201,
+          body: { version: 1, status: "pending", request: requestPayload("pending"), approveUrl: APPROVE_URL },
+        };
+      }
+      if (call.method === "DELETE" && call.path === "/api/cli/link/requests/lr_1") {
+        return { body: { version: 1, request: requestPayload("cancelled"), binding: null } };
+      }
+      return undefined;
+    });
+    const attempts = { ephemeral: "broker:authorization_denied", dm: "slack:cannot_dm_bot" };
+    const { messenger } = createFakeMessenger({ failLinkRequest: new LinkDeliveryError(attempts) });
+    const warn = spyOn(Object.getPrototypeOf(logger) as { warn: (message: string, data?: unknown) => void }, "warn");
+    try {
+      const error = await captureAsyncError(
+        requestIdentityLink(slackTurnContext(), linkDeps(fake, createMemoryCredentials(), messenger)),
+      );
+
+      expect(error.code).toBe("LINK_DM_FAILED");
+      expect(warn).toHaveBeenCalledWith("Link request DM failed", expect.objectContaining({ attempts }));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("ravi_lr_secret_token");
+      expect(fake.linkCalls()).toEqual(["POST /api/cli/link/requests", "DELETE /api/cli/link/requests/lr_1"]);
+      expect(getLocalLinkRequest("lr_1")).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("cancels the Console request when the local record cannot be written", async () => {
@@ -438,5 +473,13 @@ describe("unlinkIdentity", () => {
     const { messenger } = createFakeMessenger();
     const result = await unlinkIdentity(slackTurnContext(), linkDeps(fake, createMemoryCredentials(), messenger));
     expect(result).toEqual({ success: true, status: "not_linked", linked: false });
+  });
+});
+
+describe("identity core stays channel-free", () => {
+  it("names no channel layout in the link service: the adapter picks how the link is shown", async () => {
+    const source = await readFile(new URL("./link-service.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/slack|ephemeral|block ?kit|blocks|privateTo/i);
+    expect(source).not.toMatch(/from "\.\.\/channels\/slack\//);
   });
 });
