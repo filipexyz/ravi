@@ -17,21 +17,15 @@
 - The owner's own DM is held: the owner contact is not tagged
   `permission-owner`, or the sender's platform identity is linked to another
   contact. Tag the right contact and check the identity link.
-- The owner's DM to a NEW Slack app is held: the carry did not prove the same workspace. The log line
-  `Owner Slack identity carried to a new instance of the same workspace` is missing; check that the first instance
-  connected since this release (it records its workspace at `auth.test`), that both apps are in the same workspace,
-  and that the owner's identity on the first instance belongs to the owner contact. If the workspaces differ (an
-  Enterprise Grid org or another workspace), link it by hand from the operator's terminal:
-  `ravi contacts link <owner-contact> --channel slack --id <U…> --instance <new-instance>`.
-- The held DM's log line carries `ownerCarry` with the reason the owner was not carried: `identity_taken` means the
-  owner's user id already resolves to another contact on this instance (for example one created by contact intake
-  before): merge that contact into the owner (`ravi contacts merge`) or link the id by hand as above;
-  `local_team_unknown`/`sender_team_unknown` mean Slack did not give the workspace: retry after the bot connects;
-  `proof_unavailable` means a read failed (see the warning before it). If the new instance has contact intake on and
-  the owner wrote in a channel there first, a discovered contact already holds the owner's id (`identity_taken`):
-  merge it into the owner as above.
-- A person says they got "Recebi sua mensagem. Ela está aguardando a liberação…": their message is held for review
-  (`ravi instances pending list <instance>`); they are told once per person on that instance.
+- The owner's DM to a NEW Slack app is held: the log line (and the review event) carries `ownerHold` and
+  `operatorCommand`. `sender_unlinked`: the new app has never seen the owner; if it is the owner, run the command
+  (`ravi contacts link <owner> --channel slack --id <U…> --instance <instance>`) from the operator's terminal and ask
+  the owner to write again. `identity_taken`: the id already belongs to another contact on that instance (often one
+  contact intake created); `contacts link` will not move it. If that contact is the owner's, run
+  `ravi contacts merge <that-contact> <owner> --execute`; if it is someone else, leave it held. Never link a sender you
+  have not confirmed is the owner: the link gives them the owner's session.
+- A person says they got "Recebi sua mensagem, mas ela não foi entregue…": their DM is held for review
+  (`ravi instances pending list <instance>`); they are told once, when the pending entry is created.
 - Nothing is held and colleagues still reach the shared session: no contact is
   tagged `permission-owner`, so the guard is off (fail-open). Tag the owner.
 - The owner's own message was refused a private read: that is not this

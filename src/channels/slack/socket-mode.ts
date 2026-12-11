@@ -41,7 +41,7 @@ import {
 import { isExplicitSessionAttach } from "../../router/route-sticky-attach.js";
 import { chosenThreadChildAgentId } from "../../threads/child-agent.js";
 import { evaluateOwnerDmGuard, isSharedOwnerSessionKey } from "../owner-dm-guard.js";
-import { carryOwnerSlackIdentity, claimSlackHeldNotice, recordSlackInstanceTeam } from "./owner-identity-carry.js";
+import { readOwnerPresence } from "../../permissions/source/no-owner.js";
 import { pendingReviewEvents } from "../pending-review-event.js";
 import { resolveSubscriptionPrecedence } from "../subscription-precedence.js";
 import {
@@ -2033,22 +2033,6 @@ export class SlackSocketModeService {
     }
   }
 
-  /** Records this instance's workspace so the owner's identity can be carried between instances of it. */
-  private recordInstanceTeam(teamId: string): void {
-    try {
-      const aliases = resolveSlackInstanceAliases(
-        this.getRouterConfig(),
-        this.options.instanceId ?? this.options.accountId,
-      ).scopedAliases;
-      recordSlackInstanceTeam(aliases, teamId);
-    } catch (error) {
-      log.warn("Slack instance workspace could not be recorded", {
-        accountId: this.options.accountId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   private async resolveLocalBotIdentity(): Promise<SlackLocalBotIdentity | null> {
     if (this.localBotIdentity) return this.localBotIdentity;
     if (this.localBotIdentityInFlight) return this.localBotIdentityInFlight;
@@ -2079,7 +2063,6 @@ export class SlackSocketModeService {
         }
         const identity: SlackLocalBotIdentity = { botId, userId, teamId };
         this.localBotIdentity = identity;
-        this.recordInstanceTeam(teamId);
         this.nextLocalBotIdentityAttemptAt = 0;
         return identity;
       })
@@ -2404,29 +2387,6 @@ export class SlackSocketModeService {
     });
   }
 
-  /**
-   * Tells the person who wrote that the message was received and is waiting for review, once per pending sender or
-   * chat (the first time it is held). Without it, a held message looks like a bot that does not work. The text names
-   * no identifier, rule or person: only that it is waiting and that the answer comes when it is released.
-   */
-  private async noticeHeldSender(message: SlackNormalizedMessage): Promise<void> {
-    if (message.senderKind !== "user") return;
-    try {
-      await this.webClient.postMessage({
-        channel: message.channelId,
-        ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
-        text: SLACK_HELD_FOR_REVIEW_NOTICE,
-      });
-    } catch (error) {
-      // The message stays held either way; a notice that did not go out changes nothing else.
-      log.warn("Slack held-for-review notice did not go out", {
-        accountId: this.options.accountId,
-        channelId: message.channelId,
-        error: error instanceof Error ? error.name : "unknown",
-      });
-    }
-  }
-
   private async holdSlackSenderForReview(input: {
     message: SlackNormalizedMessage;
     accountId: string;
@@ -2435,6 +2395,10 @@ export class SlackSocketModeService {
     intakeMode: "off" | "discovered" | "pending";
     defaultTags?: string[] | null;
     isGroup: boolean;
+    /** Why the owner's shared session held this person, when that is why (carried in the review event). */
+    ownerHold?: SlackOwnerHoldDiagnosis | null;
+    /** False for a slash invocation, which is answered on its own. */
+    notifySender?: boolean;
   }): Promise<void> {
     await this.intakeSlackHumanSender({
       message: input.message,
@@ -2451,17 +2415,9 @@ export class SlackSocketModeService {
       chatId: input.message.channelId,
       isGroup: input.isGroup,
     });
-    // Only the person who wrote, in their own DM (never posted to a shared channel), once per person on this
-    // instance: the claim is atomic and does not depend on the review queue (src/channels/slack/owner-identity-carry.ts).
-    if (
-      !input.isGroup &&
-      input.message.senderKind === "user" &&
-      claimSlackHeldNotice(input.instanceId, input.message.slackUserId ?? input.message.userId)
-    ) {
-      await this.noticeHeldSender(input.message);
-    }
     if (!isNew) return;
-    // Same events the omni path emits for a new pending sender or chat.
+    // Same events the omni path emits for a new pending sender or chat; a hold by the owner's shared session also
+    // says why and the operator's command (never acted on here).
     for (const event of pendingReviewEvents({
       channel: "slack",
       accountId: input.accountId,
@@ -2470,13 +2426,44 @@ export class SlackSocketModeService {
       isGroup: input.isGroup,
     })) {
       try {
-        await this.publishInteraction(event.topic, event.payload);
+        await this.publishInteraction(
+          event.topic,
+          input.ownerHold
+            ? {
+                ...event.payload,
+                ownerHold: input.ownerHold.reason,
+                operatorCommand: input.ownerHold.operatorCommand,
+              }
+            : event.payload,
+        );
       } catch (error) {
         log.warn("Failed to emit Slack pending review event", {
           topic: event.topic,
           error: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+    // The person who wrote learns, once (the first time they are held), that the message was not delivered and why,
+    // in their own DM only. After the events, so a notice that fails never costs the operator's review event.
+    if (!input.isGroup && input.notifySender !== false && input.message.senderKind === "user") {
+      await this.noticeHeldSender(input.message);
+    }
+  }
+
+  /** Posts SLACK_HELD_DM_NOTICE in the held DM; a failure is logged and changes nothing else. */
+  private async noticeHeldSender(message: SlackNormalizedMessage): Promise<void> {
+    try {
+      await this.webClient.postMessage({
+        channel: message.channelId,
+        ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
+        text: SLACK_HELD_DM_NOTICE,
+      });
+    } catch (error) {
+      log.warn("Slack held-DM notice did not go out", {
+        accountId: this.options.accountId,
+        channelId: message.channelId,
+        error: error instanceof Error ? error.name : "unknown",
+      });
     }
   }
 
@@ -2666,70 +2653,6 @@ export class SlackSocketModeService {
     const inboundPolicy = isGroup
       ? (routePolicy ?? instanceConfig?.groupPolicy ?? "open")
       : (routePolicy ?? instanceConfig?.dmPolicy ?? "open");
-    // A DM from anyone but the owner never lands in an agent's shared DM
-    // session, whatever the instance policy, routes or attached chats say
-    // (spec channels/owner-dm-guard). Another app's bot is not the owner
-    // either: its DM would receive the session's answers. It reads the
-    // session the commit will land in: a route that forces a session
-    // redirects there, away from `matched.sessionKey`.
-    let ownerSessionBlocked = false;
-    if (!isGroup && matched) {
-      const landingSessionKey = previewCommittedSessionKey(matched, { threadId: routeThreadId });
-      const senderUserId = message.slackUserId ?? message.userId;
-      const resolveSender = () =>
-        resolveSlackActorIdentity({
-          chatId: canonicalChat.id,
-          instanceAliases,
-          platformUserId: senderUserId,
-          senderKind: message.senderKind,
-        }).contactId;
-      let senderContactId = resolveSender();
-      let carryOutcome: string | null = null;
-      const guardFor = (contactId: string | null | undefined) =>
-        evaluateOwnerDmGuard({ peerKind, sessionKey: landingSessionKey, senderContactId: contactId });
-      let ownerGuard = guardFor(senderContactId);
-      if (
-        ownerGuard.blocked &&
-        ownerGuard.reason === "non_owner_dm_to_owner_session" &&
-        message.senderKind === "user" &&
-        isSharedOwnerSessionKey(landingSessionKey)
-      ) {
-        // The owner writing to a new Slack app of the same workspace: carry the owner's verified identity here
-        // (src/channels/slack/owner-identity-carry.ts). It never moves an identity that belongs to someone else, so a
-        // sender who already resolves to another contact gets `identity_taken` in the log instead of silence.
-        const carried = carryOwnerSlackIdentity({
-          instanceId,
-          instanceAliases: instanceAliases.scopedAliases,
-          platformUserId: senderUserId,
-          // Bounded wait (auth.test timeout) only on this path: a DM the guard holds.
-          localTeamId: message.localTeamId ?? (await this.resolveLocalBotIdentity())?.teamId,
-          // Only Slack's own word on the user's workspace (`user_team`): the event's team says where it arrived.
-          senderTeamId: message.userTeamId,
-          // Any other workspace the event names contradicts the proof.
-          eventTeamIds: [message.originTeamId],
-        });
-        if (carried.linked) {
-          senderContactId = resolveSender();
-          ownerGuard = guardFor(senderContactId);
-        } else {
-          carryOutcome = carried.reason;
-        }
-      }
-      if (ownerGuard.blocked) {
-        ownerSessionBlocked = true;
-        log.warn("Slack DM from a non-owner held: it would land in the owner's shared session", {
-          accountId: routeAccountId,
-          channelId: message.channelId,
-          userId: message.userId,
-          sessionKey: landingSessionKey,
-          reason: ownerGuard.reason,
-          ...("code" in ownerGuard ? { code: ownerGuard.code } : {}),
-          // Why the owner's identity was not carried here, when it was tried (src/channels/slack/owner-identity-carry.ts).
-          ...(carryOutcome ? { ownerCarry: carryOutcome } : {}),
-        });
-      }
-    }
-    // Read after the owner carry above: the owner's first DM on a new app counts as the approved owner contact.
     let approvedDmContact = false;
     if (!isGroup && !explicitRoute && inboundPolicy === "pairing" && matched && message.senderKind !== "bot") {
       const actor = resolveSlackActorIdentity({
@@ -2744,6 +2667,50 @@ export class SlackSocketModeService {
           !contact.opt_out &&
           (!contact.allowedAgents?.length || contact.allowedAgents.includes(matched.agentId)),
       );
+    }
+    // A DM from anyone but the owner never lands in an agent's shared DM
+    // session, whatever the instance policy, routes or attached chats say
+    // (spec channels/owner-dm-guard). Another app's bot is not the owner
+    // either: its DM would receive the session's answers. It reads the
+    // session the commit will land in: a route that forces a session
+    // redirects there, away from `matched.sessionKey`.
+    let ownerSessionBlocked = false;
+    let ownerHold: SlackOwnerHoldDiagnosis | null = null;
+    if (!isGroup && matched) {
+      const landingSessionKey = previewCommittedSessionKey(matched, { threadId: routeThreadId });
+      const senderContactId = resolveSlackActorIdentity({
+        chatId: canonicalChat.id,
+        instanceAliases,
+        platformUserId: message.slackUserId ?? message.userId,
+        senderKind: message.senderKind,
+      }).contactId;
+      const ownerGuard = evaluateOwnerDmGuard({ peerKind, sessionKey: landingSessionKey, senderContactId });
+      if (ownerGuard.blocked) {
+        ownerSessionBlocked = true;
+        // A person (never a bot) held out of the owner's shared session: say why and the one command that admits
+        // them IF they are the owner (for example the owner writing to a new Slack app). It never links anyone: only
+        // the operator does, from the terminal (spec channels/owner-dm-guard, "A held DM says why").
+        if (
+          ownerGuard.reason === "non_owner_dm_to_owner_session" &&
+          message.senderKind === "user" &&
+          isSharedOwnerSessionKey(landingSessionKey)
+        ) {
+          ownerHold = diagnoseSlackOwnerHold({
+            senderContactId,
+            platformUserId: message.slackUserId ?? message.userId,
+            instanceId,
+          });
+        }
+        log.warn("Slack DM from a non-owner held: it would land in the owner's shared session", {
+          accountId: routeAccountId,
+          channelId: message.channelId,
+          userId: message.userId,
+          sessionKey: landingSessionKey,
+          reason: ownerGuard.reason,
+          ...("code" in ownerGuard ? { code: ownerGuard.code } : {}),
+          ...(ownerHold ? { ownerHold: ownerHold.reason, operatorCommand: ownerHold.operatorCommand } : {}),
+        });
+      }
     }
     const needsReview =
       !matched ||
@@ -2760,6 +2727,8 @@ export class SlackSocketModeService {
         intakeMode: instanceConfig?.contactIntakeMode ?? "off",
         defaultTags: instanceConfig?.defaultContactTags ?? null,
         isGroup,
+        ownerHold,
+        notifySender: !invocation,
       });
       log.info("Slack inbound held for owner review", {
         accountId: routeAccountId,
@@ -3451,9 +3420,49 @@ function hasSlackBotInstallationProof(input: {
   return input.legacyInstallationTeamIds.length === 1 && input.legacyInstallationTeamIds[0] === input.localTeamId;
 }
 
-/** What a person whose Slack message was held for review reads, once (spec channels/owner-dm-guard). */
-export const SLACK_HELD_FOR_REVIEW_NOTICE =
-  "Recebi sua mensagem. Ela está aguardando a liberação de quem administra este Ravi; assim que for liberada, eu respondo por aqui.";
+/**
+ * What a person reads, once, when their Slack DM is held for review (spec channels/owner-dm-guard). It says the
+ * message was NOT delivered, why in plain words, and what unblocks it; it names no identifier, rule or command.
+ */
+export const SLACK_HELD_DM_NOTICE =
+  "Recebi sua mensagem, mas ela não foi entregue: este app do Ravi ainda não reconhece você. Quem administra este Ravi precisa liberar seu acesso; depois disso, mande a mensagem de novo.";
+
+/** Why a person's Slack DM was held out of the owner's shared session, with the operator's one-line command. */
+export type SlackOwnerHoldDiagnosis =
+  | { readonly reason: "sender_unlinked"; readonly operatorCommand: string }
+  | { readonly reason: "identity_taken"; readonly heldContactId: string; readonly operatorCommand: string };
+
+/**
+ * Read-only diagnosis of a DM the owner guard held (spec channels/owner-dm-guard, "A held DM says why"):
+ * - `sender_unlinked`: the Slack user id resolves to no contact on this instance (the owner writing to a new Slack app
+ *   lands here). If the sender IS the owner, the operator links the id to the owner contact.
+ * - `identity_taken`: the id already resolves to another contact on this instance (for example one created by contact
+ *   intake). Linking again does not move it; if that contact IS the owner, the operator merges it into the owner.
+ * The command fills in the owner contact when exactly one exists; it is advice for the operator, never run here.
+ */
+export function diagnoseSlackOwnerHold(
+  input: { senderContactId?: string | null; platformUserId: string; instanceId: string },
+  deps: { ownerContactIds?: () => readonly string[] } = {},
+): SlackOwnerHoldDiagnosis {
+  const owners = (deps.ownerContactIds ?? readOwnerContactIdsOrEmpty)();
+  const owner = owners.length === 1 ? owners[0]! : "<contato-dono>";
+  if (input.senderContactId) {
+    return {
+      reason: "identity_taken",
+      heldContactId: input.senderContactId,
+      operatorCommand: `ravi contacts merge ${input.senderContactId} ${owner} --execute`,
+    };
+  }
+  return {
+    reason: "sender_unlinked",
+    operatorCommand: `ravi contacts link ${owner} --channel slack --id ${input.platformUserId} --instance ${input.instanceId}`,
+  };
+}
+
+function readOwnerContactIdsOrEmpty(): readonly string[] {
+  const reading = readOwnerPresence();
+  return reading.kind === "owner" ? reading.ownerContactIds : [];
+}
 
 function slackTeamProvenance(message: SlackNormalizedMessage): Record<string, unknown> {
   return {

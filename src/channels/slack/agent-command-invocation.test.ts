@@ -1472,10 +1472,8 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         ).map((row) => row.name);
         return Object.fromEntries(
           names
-            // The counters of AUTOINCREMENT tables are not state anyone reads. The instance's workspace record
-            // (`slack_instance_teams`) is written by the bot-identity lookup (auth.test) whenever it resolves, one row
-            // per instance and independent of any turn, so it is not part of the residue of a sequence.
-            .filter((name) => name !== "sqlite_sequence" && name !== "slack_instance_teams")
+            // The counters of AUTOINCREMENT tables are not state anyone reads.
+            .filter((name) => name !== "sqlite_sequence")
             .map((name) => [name, (database.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number }).n]),
         );
       }

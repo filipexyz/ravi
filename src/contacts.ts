@@ -7651,52 +7651,6 @@ export function listOwnedPlatformIdentities(input: {
   return rows.map(rowToPlatformIdentity);
 }
 
-/**
- * The identities of one channel that belong to a contact and carry this platform user id, in any instance. Used to carry the installation owner's verified identity to another instance of the same workspace
- * (`src/channels/slack/owner-identity-carry.ts`); never to resolve who someone is.
- */
-export function listContactPlatformIdentitiesForUser(input: {
-  channel: string;
-  platformUserId: string;
-}): PlatformIdentity[] {
-  const userId = input.platformUserId.trim();
-  if (!userId) return [];
-  const rows = ensureDb()
-    .prepare(
-      `SELECT * FROM platform_identities
-        WHERE channel = ? AND owner_type = 'contact' AND owner_id IS NOT NULL
-          AND (normalized_platform_user_id = ? OR platform_user_id = ?)
-        ORDER BY instance_id`,
-    )
-    .all(input.channel, userId, userId) as PlatformIdentityRow[];
-  return rows.map(rowToPlatformIdentity);
-}
-
-/**
- * Platform identities of a channel, on the given instances, still owned by the contact a `link` event with this
- * reason linked them to. Read-only; used to undo a link whose proof no longer holds.
- */
-export function listContactIdentityIdsLinkedWithReason(input: {
-  channel: string;
-  instanceIds: readonly string[];
-  reason: string;
-}): string[] {
-  const instanceIds = [...new Set(input.instanceIds.map((id) => id.trim()).filter(Boolean))];
-  if (instanceIds.length === 0) return [];
-  const placeholders = instanceIds.map(() => "?").join(", ");
-  const rows = ensureDb()
-    .prepare(
-      `SELECT DISTINCT pi.id AS id FROM platform_identities pi
-         JOIN identity_link_events ile
-           ON ile.platform_identity_id = pi.id AND ile.event_type = 'link' AND ile.reason = ?
-              AND ile.target_owner_type = 'contact' AND ile.target_owner_id = pi.owner_id
-        WHERE pi.channel = ? AND pi.owner_type = 'contact' AND pi.instance_id IN (${placeholders})
-        ORDER BY pi.id`,
-    )
-    .all(input.reason, input.channel, ...instanceIds) as { id: string }[];
-  return rows.map((row) => row.id);
-}
-
 export function resolveAgentPlatformIdentity(input: {
   channel: string;
   platformUserId: string;
