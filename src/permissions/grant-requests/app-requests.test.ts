@@ -562,6 +562,32 @@ describe("app install and trust approved by the owner in the channel", () => {
       );
       expect(describeAppPlan(update, "nba", "en").lines).toContain(`Gains: nothing new. Loses: ${named}.`);
     });
+
+    it("names each provider whole, underscores kept and never cut, and as code when an underscore could pair", () => {
+      const long = `p${"a".repeat(69)}`;
+      const providers = ["my.provider", long, "google_ads", "legacy_"];
+      const credentials = Object.fromEntries(
+        providers.map((provider) => [provider, { actions: { "nba.read": ["items.list"] } }]),
+      );
+      writeApp(folder, manifest("nba", { credentials }));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.credentialProviders).toEqual({
+        added: ["google_ads", "legacy_", "my.provider", long],
+        removed: [],
+      });
+      const named = [
+        "credential provider google_ads",
+        "credential provider `legacy_`",
+        "credential provider my.provider",
+        `credential provider ${long}`,
+      ].join(", ");
+      expect(describeAppPlan(install, "nba", "pt").lines).toContain(
+        `Passa a poder: ${named}, operation nba.read. Deixa de poder: nada.`,
+      );
+      expect(describeAppPlan(install, "nba", "en").lines).toContain(
+        `Gains: ${named}, operation nba.read. Loses: nothing.`,
+      );
+    });
   });
   describe("allow an installed app to one agent", () => {
     let plan: ReturnType<typeof buildAppAllowPlan>;

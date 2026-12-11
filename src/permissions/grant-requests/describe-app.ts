@@ -9,6 +9,7 @@
  * cap. A value the agent typed is also labelled as given by the agent, so a
  * crafted path can never pass for a line the core wrote.
  */
+import { CREDENTIAL_ID_PATTERN } from "../../apps/service.js";
 import { safeId } from "./labels.js";
 import { ownerCommandDefinition } from "./owner-commands.js";
 import type {
@@ -58,12 +59,25 @@ function list(items: readonly string[], none: string): string {
   return items.length > MAX_LISTED ? `${joined} (+${items.length - MAX_LISTED})` : joined;
 }
 
+/** An `_` without a letter or digit on one side: Slack and WhatsApp can pair it with another into italics. */
+const PAIRABLE_UNDERSCORE = /(?:^|[^a-z0-9])_|_(?:[^a-z0-9]|$)/;
+
+/**
+ * A credential provider id as the card names it. An id the broker accepts (`apps check` refuses any other) is shown
+ * whole, never cut and with its `_` kept, so two providers never read the same; when one of its `_` could pair into
+ * italics (`legacy_`, `a._b`), the id is shown as inline code instead. Any other value goes through `shown`.
+ */
+function providerShown(id: string): string {
+  if (!CREDENTIAL_ID_PATTERN.test(id)) return shown(id, 60);
+  return PAIRABLE_UNDERSCORE.test(id) ? `\`${id}\`` : id;
+}
+
 /**
  * What a change gains or loses: every credential provider, then the other grants through `list`. Only those are
  * capped, so no number of operations or providers hides the providers the app will ask the credential broker for.
  */
 function grantsText(providers: readonly string[] | undefined, grants: readonly string[], none: string): string {
-  const named = (providers ?? []).map((provider) => `credential provider ${shown(provider, 60)}`);
+  const named = (providers ?? []).map((provider) => `credential provider ${providerShown(provider)}`);
   if (named.length === 0) return list(grants, none);
   return grants.length === 0 ? named.join(", ") : `${named.join(", ")}, ${list(grants, none)}`;
 }
