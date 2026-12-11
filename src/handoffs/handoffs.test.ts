@@ -266,10 +266,10 @@ describe("handoffs store and reconciler", () => {
 
   it("owner notice is fixed text and a count: nothing a thread, report, ref or name carries", () => {
     expect(ownerHandoffNoticeText(2)).toBe(
-      "2 threads esperam há mais de 45 min e o lembrete à sessão responsável não foi confirmado. Ver: ravi sessions handoffs",
+      "2 threads esperam há mais de 45 min e o lembrete à sessão responsável não pôde ser entregue. Ver: ravi sessions handoffs",
     );
     expect(ownerHandoffNoticeText(1)).toBe(
-      "1 thread espera há mais de 45 min e o lembrete à sessão responsável não foi confirmado. Ver: ravi sessions handoffs",
+      "1 thread espera há mais de 45 min e o lembrete à sessão responsável não pôde ser entregue. Ver: ravi sessions handoffs",
     );
   });
 

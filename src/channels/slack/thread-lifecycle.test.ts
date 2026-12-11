@@ -2045,6 +2045,67 @@ describe("Slack thread orchestration", () => {
     );
     expect(error).toBeInstanceOf(SessionPromptPublishTimeoutError);
     expect(error).not.toBeInstanceOf(HandoffDeliveryUncertain);
+    // Any other failure (untyped) may have reached the parent.
+    const untyped = createSlackThreadHandoffParentNotifier({
+      ...dependencies,
+      publishPrompt: async () => {
+        throw Object.assign(new Error("CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" });
+      },
+    });
+    await expect(
+      untyped({ parentSessionKey: parent.sessionKey, due: [handoff], open: [handoff], now }),
+    ).rejects.toBeInstanceOf(HandoffDeliveryUncertain);
+  });
+
+  it("an ack lost, then a connection closed on the retry, may have reached the parent: no owner notice, no resend", async () => {
+    const { createSlackThreadHandoffParentNotifier } = await import("./thread-lifecycle.js");
+    const { declareHandoff } = await import("../../handoffs/service.js");
+    const { reconcileHandoffs, resetUncertainParentRemindersForTest, HANDOFF_OWNER_ESCALATION_MS } = await import(
+      "../../handoffs/reconcile.js"
+    );
+    const { publishSessionPromptWithRetry } = await import("../../omni/session-stream.js");
+    resetUncertainParentRemindersForTest();
+    const fixture = seedPendingCreation({ teamId: "T0123" });
+    const { dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const parent = getSession("ravi-parent")!;
+    const t0 = Date.now() - HANDOFF_OWNER_ESCALATION_MS - 5 * 60_000;
+    await declareHandoff({
+      childSessionKey: child.sessionKey,
+      parentSessionKey: parent.sessionKey,
+      kind: "merge",
+      now: t0,
+    });
+    // The production retry over an in-memory stream: the first publish is stored but its ack is lost (TIMEOUT),
+    // the retry finds the connection closed (#1448 review B4).
+    let publishes = 0;
+    const stream = async () => {
+      publishes++;
+      if (publishes === 1) throw Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
+      throw Object.assign(new Error("CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" });
+    };
+    const notify = createSlackThreadHandoffParentNotifier({
+      ...dependencies,
+      publishPrompt: async (_session, _payload, options) =>
+        publishSessionPromptWithRetry(stream, options ?? {}, { delay: async () => {} }),
+    });
+    let ownerCalls = 0;
+    const ports = {
+      notifyParent: notify,
+      notifyOwner: async () => {
+        ownerCalls++;
+        return true;
+      },
+    };
+    const now = Date.now();
+    await reconcileHandoffs({ now, ports });
+    const afterFirstTick = publishes;
+    await reconcileHandoffs({ now: now + 30_000, ports });
+    expect(afterFirstTick).toBeGreaterThanOrEqual(2);
+    expect(publishes).toBe(afterFirstTick);
+    expect(ownerCalls).toBe(0);
+    resetUncertainParentRemindersForTest();
   });
 
   it("closing a waiting thread through the shared close path ends its handoff", async () => {

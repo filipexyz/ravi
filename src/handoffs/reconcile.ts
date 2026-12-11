@@ -17,7 +17,7 @@ const log = logger.child("handoffs");
 export const HANDOFF_PARENT_NUDGE_MS = 15 * 60_000;
 /**
  * The owner gets one aggregated notice for handoffs that waited this long AND whose parent was never reminded
- * (no notifyParent port, or the reminder was refused or failed for certain). A parent that was reminded, or may
+ * (no notifyParent port, or the reminder failed for certain: refused, or a typed failure proving nothing was sent). A parent that was reminded, or may
  * have been (unknown outcome, receipt not written), owns the wait: the owner is not told (11/12: "1 thread espera a sessão main" reached the owner's DM every time a
  * wait crossed 45 min, while the main session had already been reminded of each one).
  */
@@ -288,9 +288,14 @@ async function reconcileOnce(options: {
       continue;
     }
     try {
-      claimParentNudge(id, now);
+      const recorded = claimParentNudge(id, now);
       remindedUnrecorded.delete(id);
       receiptsRecordedNow.add(id);
+      const handoff = recorded ? open.find((h) => h.id === id) : undefined;
+      if (handoff) {
+        nudged++;
+        await publishHandoffEvent("stale", { ...handoff, parentNudgedAt: now }, now);
+      }
     } catch (error) {
       log.warn("Handoff reminder receipt still not recorded", { handoffId: id, error: errorMessage(error) });
     }

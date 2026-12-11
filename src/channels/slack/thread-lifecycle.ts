@@ -3166,11 +3166,14 @@ function buildSlackThreadClosedEvent(record: SlackThreadLifecycleRecord): Record
   };
 }
 
-/** A session-prompt publish that timed out after the request went out (`PROMPT_PUBLISH_TIMEOUT`, `mayHaveRun`). */
-function publishTimeoutMayHaveRun(error: unknown): boolean {
+/**
+ * A session-prompt publish failure that proves nothing was sent: `PROMPT_PUBLISH_TIMEOUT` with `mayHaveRun` false
+ * (connect, infrastructure or budget phase). Read by shape, not by class: tests replace the session-stream module.
+ */
+function publishNeverSent(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const shape = error as Error & { code?: unknown; mayHaveRun?: unknown };
-  return shape.code === "PROMPT_PUBLISH_TIMEOUT" && shape.mayHaveRun === true;
+  return shape.code === "PROMPT_PUBLISH_TIMEOUT" && shape.mayHaveRun === false;
 }
 
 function stringField(record: Record<string, unknown>, field: string): string | undefined {
@@ -3250,13 +3253,12 @@ export function createSlackThreadHandoffParentNotifier(
         dependencies.publishPrompt,
       );
     } catch (error) {
-      // A publish that timed out after the request went out may have reached the parent: it is a reminder of
-      // unknown outcome (never resent, never escalated), not a failure to retry.
-      // Read by shape (code + mayHaveRun), not by class: tests replace the session-stream module wholesale.
-      if (publishTimeoutMayHaveRun(error)) {
-        throw new HandoffDeliveryUncertain(errorMessage(error));
-      }
-      throw error;
+      // Only a failure that proves nothing was sent (the typed publish failure of a step before the publish, or
+      // of a budget spent before the first attempt) is a certain non-delivery, retried on the next tick. Anything
+      // else may have reached the parent (an ack lost after the stream stored the prompt, then a closed connection
+      // on the retry; #1448 review B4): a reminder of unknown outcome, never resent and never escalated.
+      if (publishNeverSent(error)) throw error;
+      throw new HandoffDeliveryUncertain(errorMessage(error));
     }
     return true;
   };

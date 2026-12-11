@@ -83,7 +83,7 @@ export function listOpenHandoffs(parentSessionKey?: string): Handoff[] {
  */
 export function ownerHandoffNoticeText(count: number): string {
   const waits = count === 1 ? "1 thread espera" : `${count} threads esperam`;
-  return `${waits} há mais de 45 min e o lembrete à sessão responsável não foi confirmado. Ver: ravi sessions handoffs`;
+  return `${waits} há mais de 45 min e o lembrete à sessão responsável não pôde ser entregue. Ver: ravi sessions handoffs`;
 }
 
 /**
