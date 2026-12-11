@@ -113,6 +113,7 @@ export function createSlackLinkAdapter(deps: SlackTextSendDependencies = {}): Sl
       try {
         return await lookupSlackUserEmail({ accountId: route.accountId, userId: route.recipient }, slackDeps);
       } catch {
+        // no-cause: the email is an optional hint for the Console; without it the link still works
         return null;
       }
     },
