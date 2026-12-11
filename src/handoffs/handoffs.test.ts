@@ -560,6 +560,38 @@ describe("handoffs store and reconciler", () => {
     expect(ownerCalls).toBe(0);
   });
 
+  it("a receipt still failing on the next tick: no second reminder and no owner notice", async () => {
+    resetUncertainParentRemindersForTest();
+    await declareHandoff({ childSessionKey: CHILD_A, parentSessionKey: PARENT, kind: "review", now: T0 });
+    const b = await declareHandoff({ childSessionKey: CHILD_B, parentSessionKey: PARENT, kind: "review", now: T0 });
+    let parentCalls = 0;
+    let ownerCalls = 0;
+    const ports: HandoffDeliveryPorts = {
+      notifyParent: async () => {
+        parentCalls++;
+        return true;
+      },
+      notifyOwner: async () => {
+        ownerCalls++;
+        return true;
+      },
+    };
+    const realClaim = handoffStore.claimParentNudge;
+    const claim = spyOn(handoffStore, "claimParentNudge").mockImplementation((id: string, at: number) => {
+      if (id === b.id) throw new Error("SQLITE_IOERR: disk I/O error");
+      return realClaim(id, at);
+    });
+    try {
+      await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS, ports });
+      await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS + 30_000, ports });
+      await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS + 60_000, ports });
+      expect(getHandoff(b.id)?.parentNudgedAt).toBeNull();
+      expect({ parentCalls, ownerCalls }).toEqual({ parentCalls: 1, ownerCalls: 0 });
+    } finally {
+      claim.mockRestore();
+    }
+  });
+
   it("a delivered reminder whose receipt fails to write is never escalated nor resent (B3 of #1448)", async () => {
     resetUncertainParentRemindersForTest();
     const a = await declareHandoff({ childSessionKey: CHILD_A, parentSessionKey: PARENT, kind: "review", now: T0 });
