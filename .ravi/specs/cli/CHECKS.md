@@ -325,7 +325,7 @@ test identity and platform evidence, not only totals.
   `quoted()`, serves all five reads); `sessions read` names the source chat; a long or
   multi-line value never breaks
   the first line; `apps run` is never offered as a repeatable read and never claims a write; `daemon logs --clear|--path`,
-  `permissions inventory --code` and `sessions trace --raw|--show-*-prompt|--include-stream` keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
+  `permissions inventory --code`, `sessions trace --raw|--show-*-prompt|--include-stream` and `sessions threads|handoffs --audit` (the audit in the payload or the flag in the call) keep the JSON; through the real CLI, `sessions threads --json` is byte for byte the gateway JSON
   and an app process and `RAVI_CLI_OUTPUT=json` keep it, and `self whoami` never prints the context id. Guards with a
   killed mutant: the thread turn state, a message kept multi-line, the trace time order, `codeStale`, the `daemon
   logs` action gate, `apps run` never offered for a second run, the app's stderr, control sequences stripped, the orphaned

@@ -52,10 +52,20 @@ function runtimeOf(runtime: unknown): string | null {
 
 // ---------------------------------------------------------------------------------------------------- sessions threads
 
+/**
+ * `sessions threads|handoffs --audit` answers with an `audit` report no renderer words yet: the call keeps the JSON
+ * instead of a listing that silently drops it.
+ */
+export function asksAudit(payload: Rec, input: Rec): boolean {
+  return payload.audit !== undefined || (input.audit !== undefined && input.audit !== null && input.audit !== false);
+}
+
 /** Without `total` in the payload (older gateway), the listing stops at this many threads. */
 const THREADS_LIST_CAP = 50;
 
-const renderThreads: Renderer = (p) => {
+const renderThreads: Renderer = (p, input) => {
+  // `--audit` adds a report this text does not word: the JSON carries it whole (security review of acf3435, B1).
+  if (asksAudit(p, input)) return null;
   if (!Array.isArray(p.threads) || !p.threads.every(isRec)) return null;
   const threads = p.threads as Rec[];
   if (!threads.every((thread) => (str(thread.childSessionName) || str(thread.requestId)) && str(thread.status)))

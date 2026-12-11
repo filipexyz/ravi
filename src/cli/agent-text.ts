@@ -21,7 +21,7 @@
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../channels/slack/thread-request-identity.js";
 import type { ContractErrorEnvelope } from "./agent-contract.js";
 import { isRec, one, type Rec, type Renderer, type RenderResult, sessionLabel, str } from "./agent-text-format.js";
-import { READ_RENDERERS, isReadResult } from "./agent-text-reads.js";
+import { READ_RENDERERS, asksAudit, isReadResult } from "./agent-text-reads.js";
 
 /**
  * The env a daemon-spawned automation carries (`RAVI_AUTOMATION_PRINCIPAL_ENV` in `src/runtime/turn-origin.ts`; a test
@@ -169,7 +169,9 @@ function ageLabel(minutes: unknown): string {
   return typeof minutes === "number" && Number.isFinite(minutes) ? `há ${Math.round(minutes)} min` : "";
 }
 
-const renderHandoffs: Renderer = (p) => {
+const renderHandoffs: Renderer = (p, input) => {
+  // `--audit` adds a report this text does not word: the JSON carries it whole (security review of acf3435, N1).
+  if (asksAudit(p, input)) return null;
   if (!Array.isArray(p.handoffs)) return null;
   const handoffs = p.handoffs.filter(isRec);
   if (handoffs.length !== p.handoffs.length) return null;

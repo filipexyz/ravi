@@ -355,7 +355,8 @@ details and policy outcome:
   printed without its user info; and a Library skill names its ref and version and warns
   when the answer came from the offline cache (`stale`), with or without
   `--file`. `sessions threads` names answers with uncertain delivery and the
-  wait deadline. `daemon logs --clear|--path`, `permissions inventory --code`
+  wait deadline; `sessions threads --audit` and `sessions handoffs --audit`
+  keep the JSON, so the audit report is never dropped from the text. `daemon logs --clear|--path`, `permissions inventory --code`
   and `sessions trace --raw|--show-system-prompt|--show-user-prompt|--include-stream`
   keep the JSON.
 - Exported tool: returns the canonical envelope as tool content without a

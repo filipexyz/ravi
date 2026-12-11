@@ -755,6 +755,43 @@ describe("fatia 2: what the Codex review asked", () => {
     expect(renderAgentSuccessText("skills list", JSON.stringify(skillsList), {})).not.toBeNull();
   });
 
+  it("B1 (acf3435): sessions threads|handoffs --audit keep the JSON, never a listing without the audit", () => {
+    const audit = {
+      openTotal: 1,
+      prsRead: 1,
+      readFailures: 0,
+      counts: { live: 0, prEnded: 1, headMoved: 0, untied: 0, unread: 0, targetConflict: 0 },
+      findings: [{ childSessionName: "main-t-1", pr: "o/r#1", verdict: "pr-ended", reason: "PR merged" }],
+    };
+    const threads = {
+      parentSession: "main",
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
+      threads: [
+        { childSessionName: "main-t-1", requestId: "r1", status: "open", title: "x", runtime: {}, parentReturn: {} },
+      ],
+    };
+    const handoffs = {
+      handoffs: [{ id: "h1", thread: "main-t-1", kind: "review", ref: "o/r#1@abc", status: "open", ageMin: 3 }],
+    };
+    // Control: without --audit both read as text.
+    expect(renderAgentSuccessText("sessions threads", JSON.stringify(threads), {})).not.toBeNull();
+    expect(renderAgentSuccessText("sessions handoffs", JSON.stringify(handoffs), {})).not.toBeNull();
+    // The report in the payload or the flag in the call: the JSON, with every finding.
+    for (const [op, payload] of [
+      ["sessions threads", threads],
+      ["sessions handoffs", handoffs],
+    ] as const) {
+      expect(renderAgentSuccessText(op, JSON.stringify({ ...payload, audit }), {})).toBeNull();
+      expect(renderAgentSuccessText(op, JSON.stringify({ ...payload, audit }), { audit: true })).toBeNull();
+      expect(renderAgentSuccessText(op, JSON.stringify(payload), { audit: true })).toBeNull();
+      expect(renderAgentSuccessText(op, JSON.stringify(payload), { audit: false })).not.toBeNull();
+    }
+  });
+
   it("B4: cron list and show say what keeps a job from running or delivering, and the next run", () => {
     const shell = {
       ...cronJob,
