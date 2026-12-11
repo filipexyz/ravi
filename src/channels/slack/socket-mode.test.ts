@@ -7754,13 +7754,14 @@ describe("Slack slash commands (/ravi)", () => {
     expect(published[0]?.payload).toMatchObject({ ackedWithHelp: true, text: "" });
   });
 
-  it("names a word it does not know and the command as it was typed", async () => {
+  it("names a word that is neither a control nor a possible command name, and the command as it was typed", async () => {
     const { service } = commandService();
     const { calls, ack } = acks();
 
-    await service.handleEnvelope(commandEnvelope("env-cmd-unknown", { command: "/hana", text: "dance" }), ack);
+    // `dance` could be a command of the agent: that is asked of the route's agent, not answered here.
+    await service.handleEnvelope(commandEnvelope("env-cmd-unknown", { command: "/hana", text: "dance_now" }), ack);
 
-    expect(String(calls[0]?.payload?.text)).toContain("I don't know `dance`");
+    expect(String(calls[0]?.payload?.text)).toContain("I don't know `dance_now`");
     expect(String(calls[0]?.payload?.text)).toContain("/hana status");
   });
 

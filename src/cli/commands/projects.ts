@@ -102,6 +102,9 @@ export class ProjectsCommands {
     @Option({
       flags: "--default-page-site [slug]",
       description: "Also create a default Ravi Pages site; uses the project slug when omitted",
+      // A bare flag reaches the gateway as `true` (commander); the inferred schema of an
+      // optional-value flag is string-only, so this field declares what the CLI can send.
+      schema: z.union([z.string(), z.literal(true)]).optional(),
     })
     defaultPageSite?: boolean | string,
     @Option({ flags: "--console <url>", description: "Console base URL" }) consoleUrl?: string,

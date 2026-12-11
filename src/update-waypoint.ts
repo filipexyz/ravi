@@ -1,6 +1,7 @@
 /**
  * The automatic waypoint of `ravi update`. A state written before the thread fence that a release older than
- * 3.261113.2 prepared cannot be adopted by the target: the update takes it through 3.261113.2 first, by itself.
+ * 3.261113.2 prepared cannot be adopted by the target: the update takes it through the waypoint (3.261113.3, see
+ * FENCE_ADOPTION_WAYPOINT_RELEASE) first, by itself.
  *
  * Runs in the update supervisor (the target's bundle), after both processes of the release that wrote the state
  * have stopped and that state is in a snapshot. The waypoint is installed in the same global install and started
@@ -37,7 +38,7 @@ type RunOptions = { cwd?: string; env?: NodeJS.ProcessEnv; stream?: boolean };
 
 export type WaypointHopDependencies = {
   stateDir: string;
-  /** The release the state goes through (3.261113.2). */
+  /** The release the state goes through (FENCE_ADOPTION_WAYPOINT_RELEASE, 3.261113.3). */
   waypoint: string;
   /** The release the update installs after the waypoint. */
   target: ManagedRuntimeTarget;

@@ -18,7 +18,13 @@
 import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
-import { CHANNELS_PM2_PROCESS_NAME, clearedPm2ContextEnv, PM2_PROCESS_NAME, type Pm2Process } from "./pm2.js";
+import {
+  CHANNELS_PM2_PROCESS_NAME,
+  clearedPm2ContextEnv,
+  DAEMON_PM2_INTERPRETER,
+  PM2_PROCESS_NAME,
+  type Pm2Process,
+} from "./pm2.js";
 
 const STDIN_FD = 0;
 
@@ -113,7 +119,7 @@ export function buildDaemonPm2StartArgs(input: { bundlePath: string }): string[]
     "--name",
     PM2_PROCESS_NAME,
     "--interpreter",
-    "/bin/sh",
+    DAEMON_PM2_INTERPRETER,
     "--interpreter-args",
     `-c '${PM2_INERT_STDIN_SHELL_COMMAND}'`,
     "--kill-timeout",

@@ -30,7 +30,7 @@ A person copies the session they are in into a new chat with a name they choose:
 
 ## Commands
 
-- `ravi sessions clone <name> [--session <origin>] [-n <count>] [--invite <ids>] [--execute] [--json]`: dry-run by default (exit 3 with the plan); `--execute` creates the chat, the session and delivers the seed.
+- `ravi sessions clone <name> [--session <origin>] [-n <count>] [--invite <ids>] [--execute] [--json]`: dry-run by default (exit 3 with the plan); `--execute` creates the chat and the session, then attempts to publish the seed; `clone.seedDelivered` is true only when the publisher confirmed it.
 - `/ravi clone <name>` (chat command): runs the same runner with `--execute`, inviting the person who typed it.
 
 ## Rules
@@ -44,10 +44,13 @@ A person copies the session they are in into a new chat with a name they choose:
 - Everything that came from the origin (messages, its goal, its name) MUST pass through one fold: every line separator (LF, CR, VT, FF, NEL, LS, PS) becomes ` ⏎ `, control and direction-override characters are dropped, and the text cannot spell `CLONE_CONTEXT`. Messages and the goal MUST sit inside the fence; nothing copied may start a line a reader sees.
 - The fence MUST be `CLONE_CONTEXT_<nonce>` with a random nonce per seed. A history over budget MUST be cut at whole lines.
 - The seed MUST run with no authority, whoever asked: it is a `session.bootstrap` turn (`after_response`) whose caller context grants nothing and is a narrowed relay (`clone-seed` context, `src/sessions/clone-seed-turn.ts`). The runtime caps the turn at that empty ceiling and every automation sink sees it as held. The CLI's publisher MUST go through that builder.
+- On Claude Code the seed turn MUST run at low effort (`CLONE_SEED_TURN_EFFORT`), whatever the session's effort; there each turn is a new query, so the next turn returns to the session's effort at no cost (other providers keep the session's effort: Grok respawns its transport on an effort change). The seed only reads the copied history and answers one short line. The runtime recognizes the seed by its caller context's kind (`clone-seed`, read from the registry), never by the prompt text; another `session.bootstrap` (a Slack thread's first turn) keeps the session's effort. On 05/12 the seed of `nba-console` ran at xhigh (max thinking on Claude) and thought for 2 min 24 s.
 - `--invite` MUST be refused from a turn (`CLONE_INVITE_REQUIRES_OPERATOR`); only the operator's terminal names other people. `/ravi clone` invites only the verified person who asked.
 - No grant of the origin chat is copied. The new chat starts with none, so a person turn there gets the minimum (#953) and the asker acts with their own grants.
 - `/ravi clone` MUST ask the person for access to the origin session AND for the mutating capability `sessions clone` declares (read from the CLI metadata, as `close` and `stop` do); without that metadata, or with a non-mutating one, it MUST be refused.
-- A failure after the chat exists MUST say so (chat id and session name) instead of looking like nothing happened.
+- The Slack provisioner MUST refuse with `CLONE_PROVISION_FAILED` when Slack returns no channel id, when the channel is not routed to the agent (naming the channel) and when its route is not visible to the router yet; recovering from those is not part of this contract.
+- The seed is published only after the session store returned the clone's session; a failure to create it is not turned into a clone (no lookup by name: another session may hold that name), and no recap is published.
+- Once the chat and the session exist, a seed that could not be published MUST NOT refuse the clone: the result is `status: "cloned"` with `clone.seedDelivered: false`. The Slack reply and the CLI's text output are only where the clone went and "Não consegui confirmar que o resumo chegou; confira o canal." (`CLONE_SEED_UNCONFIRMED_TEXT`), plus the invite line when the invite failed: no message count, no "as context", never asking to clone or paste again.
 
 ## Slack
 

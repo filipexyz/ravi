@@ -772,6 +772,8 @@ function taskDecisionProjection(decision: Decision): TaskDecision {
     sourceMessageId: _sourceMessageId,
     sourceExcerpt: _sourceExcerpt,
     supersededBy: _supersededBy,
+    choice: _choice,
+    answerChoiceId: _answerChoiceId,
     ...fields
   } = decision;
   return { ...fields, taskId: origin.id };

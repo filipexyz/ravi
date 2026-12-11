@@ -25,7 +25,9 @@ import {
   updateSupervisorResultPath,
   planOperatorRollback,
   isRaviRelease,
+  UPDATE_LEGACY_SERVICE,
   UPDATE_ROLLBACK_UNAVAILABLE,
+  UpdateLegacyServiceError,
   UpdateRollbackUnavailableError,
   type OperatorRollbackPlan,
 } from "../../update-rollback.js";
@@ -158,6 +160,8 @@ export interface UpdateExecutionDeps {
     supervise?: typeof runManagedRuntimeRebindSupervisor;
     /** The Ravi package this command runs from; by default the one of `process.argv[1]`. */
     ownPackageRoot?: string | null;
+    /** The pre-PM2 service files present (`legacyServiceFiles`). */
+    legacyServices?: () => string[];
   };
 }
 
@@ -1350,10 +1354,19 @@ async function runOperatorRollback(
   const processes = getProcesses();
   let rollback: OperatorRollbackPlan;
   try {
-    rollback = planOperatorRollback({ stateDir, processes, installMethod, keepCommands: options.execute === true });
+    rollback = planOperatorRollback({
+      stateDir,
+      processes,
+      installMethod,
+      keepCommands: options.execute === true,
+      legacyServices: deps.rollbackRuntime?.legacyServices,
+    });
   } catch (cause) {
     if (cause instanceof UpdateRollbackUnavailableError)
       throw new UpdateFailure(cause.message, UPDATE_ROLLBACK_UNAVAILABLE, 1, { cause });
+    // The refusal's own code reaches the contract (an unconverted error would come out as UNHANDLED_ERROR).
+    if (cause instanceof UpdateLegacyServiceError)
+      throw new UpdateFailure(cause.message, UPDATE_LEGACY_SERVICE, 1, { cause });
     throw cause;
   }
   const { manifest, plan } = rollback;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePm2Jlist } from "./pm2-output.js";
@@ -11,7 +11,13 @@ import {
   mergePathEntries,
   parsePm2Processes,
   pm2RegistrationLauncherMissing,
+  daemonRegistrationNeedsRecreate,
+  removeStaleDaemonRegistration,
+  DAEMON_PM2_INTERPRETER,
   runPm2,
+  describePm2ReadFailure,
+  pm2JlistOptions,
+  stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
 
@@ -328,6 +334,248 @@ describe("PM2 registration launcher", () => {
   });
 });
 
+describe("daemon registration written by an earlier release", () => {
+  const exists = (path: string) => path === "/bin/sh" || path === "/pkg/.bun/dist/bundle/ravi-pm2-stdin";
+
+  it("keeps only the registration this release writes", () => {
+    expect(DAEMON_PM2_INTERPRETER).toBe("/bin/sh");
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/bin/sh" }, exists)).toBe(false);
+    expect(daemonRegistrationNeedsRecreate({ interpreter: " /bin/sh " }, exists)).toBe(false);
+  });
+
+  it("recreates the earlier wrapper registration even while its launcher still exists", () => {
+    // The wrapper's path contains "bun", so PM2 runs its own Bun container and the guard refuses the daemon.
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin" }, exists)).toBe(true);
+    expect(daemonRegistrationNeedsRecreate({ interpreter: "/pkg/dist/bundle/ravi-pm2-stdin" }, () => false)).toBe(true);
+    for (const interpreter of ["bun", "node", "none", "/usr/bin/env"])
+      expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(true);
+  });
+
+  it("does not judge a snapshot without an interpreter", () => {
+    for (const interpreter of ["", null, undefined])
+      expect(daemonRegistrationNeedsRecreate({ interpreter }, exists)).toBe(false);
+  });
+
+  it("removes a stale registration by its pm_id after offering its identifying fields to the backup", () => {
+    const removed: number[] = [];
+    const backedUp: unknown[] = [];
+    const stale = {
+      name: "ravi",
+      pm_id: 7,
+      interpreter: "/pkg/.bun/dist/bundle/ravi-pm2-stdin",
+      execPath: "/pkg/.bun/dist/bundle/index.js",
+      args: ["daemon", "run"],
+      cwd: "/pkg",
+      version: "3.260927.5",
+      pathEnv: "/opt/tools/bin:/usr/bin",
+    };
+    const runner = { ...stale, pm_id: 3, name: "ravi-channels", interpreter: "bun" };
+    const outcome = removeStaleDaemonRegistration({
+      list: () => (removed.length > 0 ? [runner] : [runner, stale]),
+      remove: (pmId) => {
+        removed.push(pmId);
+        return 0;
+      },
+      backup: (entry) => {
+        backedUp.push(entry);
+        return "/state/backup.json";
+      },
+      exists,
+    });
+    expect(outcome).toEqual({
+      replaced: true,
+      failed: false,
+      interpreter: stale.interpreter,
+      backup: "/state/backup.json",
+      pathEnv: "/opt/tools/bin:/usr/bin",
+    });
+    // The judged entry, by id: never "ravi" by name (that also removes duplicates and a namespace named ravi).
+    expect(removed).toEqual([7]);
+    expect(backedUp).toEqual([stale]);
+  });
+
+  it("leaves the official registration and an absent one alone", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 0, interpreter: "/bin/sh" }],
+        remove,
+        exists,
+      }),
+    ).toEqual({
+      replaced: false,
+      failed: false,
+    });
+    expect(removeStaleDaemonRegistration({ list: () => [], remove, exists })).toEqual({
+      replaced: false,
+      failed: false,
+    });
+  });
+
+  it("removes nothing with more than one ravi entry", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    const backup = () => {
+      throw new Error("must not back up");
+    };
+    // An official entry beside a stale one: a supervised restart in flight, left to it.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [
+          { name: "ravi", pm_id: 1, interpreter: "bun" },
+          { name: "ravi", pm_id: 2, interpreter: "/bin/sh" },
+        ],
+        remove,
+        backup,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: false });
+    // Only stale ones: the operator settles them.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [
+          { name: "ravi", pm_id: 1, interpreter: "bun" },
+          { name: "ravi", pm_id: 2, interpreter: "node" },
+        ],
+        remove,
+        backup,
+        exists,
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "duplicate", interpreter: "bun", backup: null });
+  });
+
+  it("removes nothing when the caller may not remove (inside the daemon tree or a runtime turn)", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }],
+        remove: () => {
+          throw new Error("must not remove");
+        },
+        backup: () => {
+          throw new Error("must not back up");
+        },
+        exists,
+        refuseRemoval: () => "inside_daemon",
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "inside_daemon", interpreter: "bun", backup: null });
+  });
+
+  it("leaves a state written before the thread fence to the upgrade restart", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }],
+        remove: () => {
+          throw new Error("must not remove");
+        },
+        exists,
+        refuseRemoval: () => "pre_fence_state",
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "pre_fence_state", interpreter: "bun", backup: null });
+  });
+
+  it("removes nothing when the judged entry changed before the removal (PM2 reuses ids)", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    let reads = 0;
+    // The second read (right before the removal) shows the official registration under the reused id.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 0, pid: 100, interpreter: reads++ === 0 ? "bun" : "/bin/sh" }],
+        remove,
+        exists,
+      }),
+    ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("removes a crash-looping registration whose pid changes between reads", () => {
+    // The state boundary refuses it on every start and PM2 restarts it: a new pid at each read, same registration.
+    let reads = 0;
+    let removed = false;
+    const outcome = removeStaleDaemonRegistration({
+      list: () =>
+        removed
+          ? []
+          : [
+              {
+                name: "ravi",
+                pm_id: 0,
+                pid: 100 + reads++,
+                interpreter: "/pkg/.bun/ravi-pm2-stdin",
+                execPath: "/pkg/index.js",
+              },
+            ],
+      remove: () => {
+        removed = true;
+        return 0;
+      },
+      exists,
+    });
+    expect(outcome).toMatchObject({ replaced: true, failed: false });
+  });
+
+  it("removes nothing when another process is named or namespaced as the id (pm2 delete <id> would match it)", () => {
+    const remove = () => {
+      throw new Error("must not remove");
+    };
+    for (const other of [
+      { name: "4", pm_id: 9, interpreter: "node" },
+      { name: "api", namespace: "4", pm_id: 9, interpreter: "node" },
+    ])
+      expect(
+        removeStaleDaemonRegistration({
+          list: () => [{ name: "ravi", pm_id: 4, interpreter: "bun" }, other],
+          remove,
+          exists,
+        }),
+      ).toMatchObject({ failed: true, cause: "changed" });
+  });
+
+  it("does not report a replacement when the judged entry is still listed after the delete", () => {
+    // pm2 delete <id> resolved another process (a name or namespace equal to the id): the stale entry stays.
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 1, pid: 50, interpreter: "bun" }],
+        remove: () => 0,
+        exists,
+      }),
+    ).toMatchObject({ replaced: false, failed: true, cause: "not_removed" });
+  });
+
+  it("reports the processes that disappeared with the removal, so nothing starts", () => {
+    let removed = false;
+    const outcome = removeStaleDaemonRegistration({
+      list: () =>
+        removed
+          ? []
+          : [
+              { name: "ravi", pm_id: 4, interpreter: "bun" },
+              { name: "api", pm_id: 9, interpreter: "node" },
+            ],
+      remove: () => {
+        removed = true;
+        return 0;
+      },
+      exists,
+    });
+    expect(outcome).toMatchObject({ failed: true, cause: "collateral", missing: ["api (id 9)"] });
+  });
+
+  it("reports a removal PM2 refused, so nothing starts over the stale registration", () => {
+    expect(
+      removeStaleDaemonRegistration({
+        list: () => [{ name: "ravi", pm_id: 5, interpreter: "bun" }],
+        remove: () => 1,
+        exists,
+        refuseRemoval: () => null,
+      }),
+    ).toEqual({ replaced: false, failed: true, cause: "remove_refused", interpreter: "bun", backup: null });
+  });
+});
+
 it("resolves PM2 before applying the pinned Bun executable PATH", () => {
   const root = mkdtempSync(join(tmpdir(), "ravi-pm2-path-"));
   const originalPath = process.env.PATH;
@@ -353,4 +601,129 @@ it("resolves PM2 before applying the pinned Bun executable PATH", () => {
     else process.env.PATH = originalPath;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("strict PM2 read", () => {
+  const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
+  const read = (
+    prelude = "",
+  ) => `import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      ${prelude}
+      try { console.log(JSON.stringify({ processes: getPm2Processes({ strict: true }) })); }
+      catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
+
+  it("tries a failed read once more before it gives up", () => {
+    // The first call fails, the second answers.
+    const pm2 =
+      '#!/bin/sh\n[ "$1" = "jlist" ] || exit 1\nif [ ! -e "$PM2_HOME/tried" ]; then : > "$PM2_HOME/tried"; ' +
+      'echo "connect ECONNREFUSED" >&2; exit 1; fi\n/bin/cat "$PM2_HOME/../jlist.txt"\n';
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("waits a second before the second try, and a display read tries once and shows no processes", () => {
+    // Every call fails and is counted.
+    const pm2 = '#!/bin/sh\necho x >> "$PM2_HOME/calls"\necho "connect ECONNREFUSED" >&2\nexit 1\n';
+    const probe = (strict: boolean) => `import { readFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { getPm2Processes } from ${JSON.stringify(new URL("./pm2.ts", import.meta.url).href)};
+      const started = Date.now();
+      let processes = null, error = null;
+      try { processes = getPm2Processes(${strict ? "{ strict: true }" : ""}); } catch (cause) { error = cause.message; }
+      const calls = readFileSync(join(process.env.PM2_HOME, "calls"), "utf8").trim().split("\\n").length;
+      console.log(JSON.stringify({ processes, error, calls, ms: Date.now() - started }));`;
+    const strict = runWithPm2Jlist("", probe(true), pm2);
+    expect(strict.status, strict.stderr).toBe(0);
+    const strictRead = JSON.parse(strict.stdout);
+    expect(strictRead).toMatchObject({ processes: null, calls: 2 });
+    expect(strictRead.ms).toBeGreaterThanOrEqual(900);
+    const display = runWithPm2Jlist("", probe(false), pm2);
+    expect(display.status, display.stderr).toBe(0);
+    expect(JSON.parse(display.stdout)).toMatchObject({ processes: [], error: null, calls: 1 });
+  });
+
+  it("says why the read failed", () => {
+    const pm2 = '#!/bin/sh\necho "[PM2][ERROR] Daemon not responding" >&2\nexit 3\n';
+    const result = runWithPm2Jlist("", read(), pm2);
+    expect(result.status, result.stderr).toBe(0);
+    const { error } = JSON.parse(result.stdout);
+    expect(error).toContain("Unable to read the managed PM2 processes (pm2 jlist exited with status 3: ");
+    expect(error).toContain("Daemon not responding");
+  });
+
+  it("reads PM2 from a working directory that was removed (the package directory an update replaced)", () => {
+    const gone = `const { mkdtempSync, rmSync } = await import("node:fs");
+      const dir = mkdtempSync(process.env.PM2_HOME + "-cwd-");
+      process.chdir(dir);
+      rmSync(dir, { recursive: true });`;
+    const result = runWithPm2Jlist(JSON.stringify([entry]), read(gone));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+
+  it("reads a process list larger than 1 MiB", () => {
+    const large = [{ ...entry, pm2_env: { status: "online", padding: "x".repeat(2 * 1024 * 1024) } }];
+    const result = runWithPm2Jlist(JSON.stringify(large), read());
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).processes?.[0]).toMatchObject({ name: "ravi", pid: 101 });
+  });
+});
+
+describe("stableWorkingDirectory", () => {
+  it("is the home directory when it exists, and the root directory otherwise", () => {
+    expect(existsSync(stableWorkingDirectory())).toBe(true);
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => true,
+      ),
+    ).toBe("/home/ravi");
+    expect(
+      stableWorkingDirectory(
+        () => "/home/ravi",
+        () => false,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => "",
+        () => true,
+      ),
+    ).toBe("/");
+    expect(
+      stableWorkingDirectory(
+        () => {
+          throw new Error("no account");
+        },
+        () => true,
+      ),
+    ).toBe("/");
+  });
+});
+
+describe("describePm2ReadFailure", () => {
+  it("names a timeout and an output over the limit", () => {
+    expect(describePm2ReadFailure({ code: "ETIMEDOUT" }, 30_000)).toBe("pm2 jlist did not answer within 30 s");
+    expect(describePm2ReadFailure({ code: "ENOBUFS" }, 30_000)).toBe("pm2 jlist printed more than the output limit");
+  });
+
+  it("names PM2's last error line, not a warning before it", () => {
+    const stderr =
+      "[PM2][WARN] Current process list is not synchronized\n[PM2][ERROR] first error\n[PM2][ERROR] connect EACCES\n";
+    expect(describePm2ReadFailure({ status: 1, stderr }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: [PM2][ERROR] connect EACCES",
+    );
+    expect(describePm2ReadFailure({ status: 1, stderr: "only line\n" }, 30_000)).toBe(
+      "pm2 jlist exited with status 1: only line",
+    );
+  });
+});
+
+describe("pm2JlistOptions", () => {
+  it("gives a strict read 30 s and a display read 10 s, both 64 MiB of output, from the stable directory", () => {
+    expect(pm2JlistOptions(true)).toMatchObject({ timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+    expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
+  });
 });

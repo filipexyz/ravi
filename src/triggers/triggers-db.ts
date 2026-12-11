@@ -201,6 +201,58 @@ export function dbListTriggers(opts?: { enabledOnly?: boolean }): Trigger[] {
   return rows.map(rowToTrigger);
 }
 
+/**
+ * The triggers that reply into any of the given sessions (key or name), newest first. The same rows `dbListTriggers`
+ * would return for those sessions, read without scanning and decoding the whole table: hot paths (thread waits,
+ * auto-close) call this many times a second, and the table holds a row per published Page.
+ */
+export function dbListTriggersByReplySession(
+  replySessions: ReadonlyArray<string | null | undefined>,
+  opts?: { enabledOnly?: boolean },
+): Trigger[] {
+  const targets = uniqueSessionTargets(replySessions);
+  if (targets.length === 0) return [];
+  const placeholders = targets.map(() => "?").join(", ");
+  const sql = `SELECT * FROM triggers WHERE reply_session IN (${placeholders})${
+    opts?.enabledOnly ? " AND enabled = 1" : ""
+  } ORDER BY created_at DESC`;
+  const rows = getDb()
+    .prepare(sql)
+    .all(...targets) as TriggerRow[];
+  return rows.map(rowToTrigger);
+}
+
+/** The triggers that run in any of the given sessions (key or name), newest first; see `dbListTriggersByReplySession`. */
+export function dbListTriggersBySession(
+  sessions: ReadonlyArray<string | null | undefined>,
+  opts?: { enabledOnly?: boolean },
+): Trigger[] {
+  const targets = uniqueSessionTargets(sessions);
+  if (targets.length === 0) return [];
+  const placeholders = targets.map(() => "?").join(", ");
+  const sql = `SELECT * FROM triggers WHERE session IN (${placeholders})${
+    opts?.enabledOnly ? " AND enabled = 1" : ""
+  } ORDER BY created_at DESC`;
+  const rows = getDb()
+    .prepare(sql)
+    .all(...targets) as TriggerRow[];
+  return rows.map(rowToTrigger);
+}
+
+/** The triggers whose name starts with `prefix` (a literal prefix, not a pattern), newest first. */
+export function dbListTriggersByNamePrefix(prefix: string, opts?: { enabledOnly?: boolean }): Trigger[] {
+  if (prefix.length === 0) return dbListTriggers(opts);
+  const sql = `SELECT * FROM triggers WHERE substr(name, 1, ?) = ?${
+    opts?.enabledOnly ? " AND enabled = 1" : ""
+  } ORDER BY created_at DESC`;
+  const rows = getDb().prepare(sql).all(prefix.length, prefix) as TriggerRow[];
+  return rows.map(rowToTrigger);
+}
+
+function uniqueSessionTargets(values: ReadonlyArray<string | null | undefined>): string[] {
+  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.length > 0))];
+}
+
 /** An owner is a principal; an unattributable turn (`unknown`) owns nothing. */
 function normalizeTriggerOwner(ownerPrincipal: string | null | undefined): string | null {
   const owner = ownerPrincipal?.trim();
