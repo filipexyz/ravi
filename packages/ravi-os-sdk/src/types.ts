@@ -24041,6 +24041,7 @@ export type SessionsThreadsReturn = {
       headMoved: number;
       live: number;
       prEnded: number;
+      targetConflict: number;
       unread: number;
       untied: number;
     };
@@ -24050,7 +24051,7 @@ export type SessionsThreadsReturn = {
       reason: string | null;
       requestId: string;
       title: string | null;
-      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread" | "target-conflict";
       via: ("wait" | "review") | null;
     }>;
     openTotal: number;

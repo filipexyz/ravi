@@ -118779,7 +118779,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "audit": {
-      "description": "Read the PR of each open wait (at most 30 PRs) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only; the reconciler closes them",
+      "description": "Read the PR of each open wait (at most 30 PRs within 20 s) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only and closes nothing: the parent closes a wait (handoff-ack); the reconciler closes only a review or merge wait whose PR ended",
       "type": "boolean"
     },
     "session": {
@@ -126137,7 +126137,7 @@ class RaviSchemas {
       "type": "boolean"
     },
     "audit": {
-      "description": "Judge every open thread, all pages, against its PR (the PR of its open wait, or the PR and SHA of a review the runtime opened): live, pr-ended, head-moved, untied or unread. Reads at most 30 PRs; changes nothing",
+      "description": "Judge every open thread, all pages, against its PR (the PR and SHA of a review the runtime opened, or else the PR its open wait names): live, pr-ended, head-moved, untied, unread, or target-conflict when a review's wait names another PR. Reads at most 30 PRs within 20 s; changes nothing",
       "type": "boolean"
     },
     "limit": {
@@ -126180,6 +126180,9 @@ class RaviSchemas {
             "prEnded": {
               "type": "number"
             },
+            "targetConflict": {
+              "type": "number"
+            },
             "unread": {
               "type": "number"
             },
@@ -126192,7 +126195,8 @@ class RaviSchemas {
             "prEnded",
             "headMoved",
             "untied",
-            "unread"
+            "unread",
+            "targetConflict"
           ],
           "type": "object"
         },
@@ -126249,7 +126253,8 @@ class RaviSchemas {
                   "pr-ended",
                   "head-moved",
                   "untied",
-                  "unread"
+                  "unread",
+                  "target-conflict"
                 ],
                 "type": "string"
               },

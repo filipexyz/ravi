@@ -1008,6 +1008,7 @@ export const sessionThreadsReturnSchema = z
             headMoved: z.number(),
             untied: z.number(),
             unread: z.number(),
+            targetConflict: z.number(),
           })
           .strict(),
         findings: z.array(
@@ -1017,7 +1018,7 @@ export const sessionThreadsReturnSchema = z
               childSessionName: z.string().nullable(),
               title: z.string().nullable(),
               via: z.enum(["wait", "review"]).nullable(),
-              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread"]),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread", "target-conflict"]),
               pr: z.string().nullable(),
               reason: z.string().nullable(),
             })
@@ -9445,7 +9446,7 @@ export class SessionCommands {
     @Option({
       flags: "--audit",
       description:
-        "Judge every open thread, all pages, against its PR (the PR of its open wait, or the PR and SHA of a review the runtime opened): live, pr-ended, head-moved, untied or unread. Reads at most 30 PRs; changes nothing",
+        "Judge every open thread, all pages, against its PR (the PR and SHA of a review the runtime opened, or else the PR its open wait names): live, pr-ended, head-moved, untied, unread, or target-conflict when a review's wait names another PR. Reads at most 30 PRs within 20 s; changes nothing",
     })
     audit?: boolean,
   ) {
@@ -9472,7 +9473,7 @@ export class SessionCommands {
     const offset = parseCount(offsetOption, "--offset", 0, Number.MAX_SAFE_INTEGER, 0);
     const session = this.resolveTarget(target);
     if (!session) return;
-    const listed = listSlackThreadsForSession(session, { state, limit, offset });
+    const listed = listSlackThreadsForSession(session, { state, limit, offset, withAudit: Boolean(audit) });
     const threadScope = getScopeContext();
     const threadScopeEnforced = isScopeEnforced(threadScope);
     // The live activity of a child is shown only when the caller may read that child, and never for a
@@ -9538,7 +9539,9 @@ export class SessionCommands {
       const { auditSlackThreadsForSession } = await import("../../channels/slack/thread-lifecycle.js");
       const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
       const read = reviewGithubRead();
-      const result = await auditSlackThreadsForSession(session, (pr) => readPullLifecycle(pr, read));
+      const result = await auditSlackThreadsForSession(session, (pr) => readPullLifecycle(pr, read), {
+        ...(listed.auditSnapshot ? { snapshot: listed.auditSnapshot } : {}),
+      });
       const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
       auditResult = {
         openTotal: result.openTotal,
@@ -9550,6 +9553,7 @@ export class SessionCommands {
           headMoved: count("head-moved"),
           untied: count("untied"),
           unread: count("unread"),
+          targetConflict: count("target-conflict"),
         },
         findings: result.findings,
       };
@@ -9598,7 +9602,8 @@ export class SessionCommands {
       const { counts } = auditResult;
       console.log(
         `Auditoria de ${auditResult.openTotal} thread(s) aberta(s): ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ` +
-          `${counts.headMoved} em head antigo, ${counts.untied} sem PR, ${counts.unread} sem leitura ` +
+          `${counts.headMoved} em head antigo, ${counts.untied} sem PR, ${counts.unread} sem leitura, ` +
+          `${counts.targetConflict} com conflito de alvo ` +
           `(${auditResult.prsRead} PR lidas de no máximo 30, ${auditResult.readFailures} falha(s) de leitura).`,
       );
       for (const finding of auditResult.findings)
@@ -10212,7 +10217,7 @@ export class SessionCommands {
     @Option({
       flags: "--audit",
       description:
-        "Read the PR of each open wait (at most 30 PRs) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only; the reconciler closes them",
+        "Read the PR of each open wait (at most 30 PRs within 20 s) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only and closes nothing: the parent closes a wait (handoff-ack); the reconciler closes only a review or merge wait whose PR ended",
     })
     audit?: boolean,
   ) {

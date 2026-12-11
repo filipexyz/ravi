@@ -1,6 +1,8 @@
+import packageInfo from "../../package.json" with { type: "json" };
 import { dbListTriggers } from "../triggers/triggers-db.js";
 import { redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { listWatchedRepositories } from "../watch/watch-db.js";
+import { listRecordedFollowedRepositories } from "./followed-repositories.js";
 import {
   type HandoffPullTarget,
   type PullRequestSnapshot,
@@ -39,13 +41,27 @@ export type PullRequestReader = (target: {
  * only marks its row, so the row outlives both.
  */
 export function followedRepositoriesHere(): ReadonlySet<string> {
-  const repos = new Set<string>();
+  const repos = new Set<string>(listRecordedFollowedRepositories());
+  const own = installationRepository();
+  if (own) repos.add(own);
   for (const trigger of dbListTriggers({ enabledOnly: true })) {
     const match = /^gh-follow:([^#\s]+)#\d+$/i.exec(trigger.name);
     if (match) repos.add(match[1]!.toLowerCase());
   }
   for (const repo of listWatchedRepositories("github")) if (/^[^/\s#]+\/[^/\s#]+$/.test(repo)) repos.add(repo);
   return repos;
+}
+
+/**
+ * The repository of this install's own package: the `repository` of the `package.json` it runs from (a GitHub URL),
+ * shipped with the runtime and not written by anyone at run time. Its PRs are always readable.
+ */
+export function installationRepository(
+  repository: unknown = (packageInfo as { repository?: unknown }).repository,
+): string | null {
+  const url = typeof repository === "string" ? repository : (repository as { url?: unknown } | null)?.url;
+  const match = typeof url === "string" ? /github\.com[/:]([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(url) : null;
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
 }
 
 const NOT_FOLLOWED_REASON = "the PR is of a repository this install does not follow: not read";
@@ -93,11 +109,12 @@ export const HANDOFF_AUDIT_MAX_PRS = 30;
 /** The time one audit may spend reading PRs: under the gateway's 30 s request time, with room for the reply. */
 export const HANDOFF_AUDIT_BUDGET_MS = 20_000;
 
-export type HandoffAuditVerdict = "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+export type HandoffAuditVerdict = "live" | "pr-ended" | "head-moved" | "untied" | "unread" | "target-conflict";
 
 export interface HandoffAuditFinding {
   handoffId: string;
-  verdict: HandoffAuditVerdict;
+  /** A wait names one PR at most, so it is never `target-conflict` (that is a thread whose review and wait disagree). */
+  verdict: Exclude<HandoffAuditVerdict, "target-conflict">;
   /** `owner/repo#n` when the wait is tied to a PR. */
   pr: string | null;
   /** Why: the PR's end or its new head, or why it could not be judged. */
@@ -140,7 +157,12 @@ export async function auditHandoffPullRequests(
     options,
   );
   return {
-    findings: result.findings.map(({ id, ...finding }) => ({ handoffId: id, ...finding })),
+    // No item carries a conflict here, so no finding is `target-conflict`.
+    findings: result.findings.map(({ id, verdict, ...finding }) => ({
+      handoffId: id,
+      verdict: verdict as HandoffAuditFinding["verdict"],
+      ...finding,
+    })),
     prsRead: result.prsRead,
     readFailures: result.readFailures,
   };
@@ -152,7 +174,14 @@ export async function auditHandoffPullRequests(
  * `unread` with the cause, never `pr-ended`.
  */
 export async function auditPullTargets(
-  items: ReadonlyArray<{ id: string; target: HandoffPullTarget | null; age?: number; untiedReason?: string }>,
+  items: ReadonlyArray<{
+    id: string;
+    target: HandoffPullTarget | null;
+    age?: number;
+    untiedReason?: string;
+    /** The item names two PRs that disagree: reported as `target-conflict`, never read nor judged. */
+    conflict?: string;
+  }>,
   read: PullRequestReader,
   options: {
     maxPrs?: number;
@@ -178,8 +207,8 @@ export async function auditPullTargets(
     ? (options.followedRepositories ?? followedRepositoriesHere)()
     : new Set<string>();
   const readable = (target: HandoffPullTarget) => followed.has(target.repo.toLowerCase());
-  for (const { target } of items) {
-    if (!target || !readable(target)) continue;
+  for (const { target, conflict } of items) {
+    if (!target || conflict || !readable(target)) continue;
     const key = prKey(target);
     if (snapshots.has(key) || snapshots.size >= maxPrs) continue;
     const remaining = deadline - Date.now();
@@ -204,9 +233,10 @@ export async function auditPullTargets(
       snapshots.set(key, error instanceof Error ? error : new Error(String(error)));
     }
   }
-  const findings = items.map(({ id, target, age, untiedReason }) => {
+  const findings = items.map(({ id, target, age, untiedReason, conflict }) => {
     if (!target) return { id, verdict: "untied" as const, pr: null, reason: untiedReason ?? null };
     const pr = prKey(target);
+    if (conflict) return { id, verdict: "target-conflict" as const, pr, reason: conflict };
     if (!readable(target)) return { id, verdict: "unread" as const, pr, reason: NOT_FOLLOWED_REASON };
     const snapshot = snapshots.get(pr);
     if (!snapshot)

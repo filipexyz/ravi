@@ -234,4 +234,66 @@ describe("sessions threads: pages, state and a total; the audit sweeps every ope
       'ravi sessions report "<one line for the parent>" --awaiting instruction --ref <owner/repo#n>@abcdef0123456789abcdef0123456789abcdef01',
     );
   });
+
+  it("a runtime review is judged by the PR its brief pins; a wait naming another PR is a target conflict (B13)", async () => {
+    // A review of #938 whose wait names #937 (a row written before any check existed).
+    const review = seedThread(50, {
+      prompt: reviewBrief(938, HEAD),
+      requestId: slackThreadRequestIdForKey(PARENT, reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha: HEAD })),
+    });
+    await declareHandoff({
+      childSessionKey: review.child,
+      parentSessionKey: PARENT,
+      kind: "merge",
+      ref: `filipexyz/ravi#937@${HEAD}`,
+      now: T0,
+    });
+    // A runtime review whose wait names its own PR, on another head: judged by the brief, not the wait.
+    const sameReview = seedThread(51, {
+      prompt: reviewBrief(939, HEAD),
+      requestId: slackThreadRequestIdForKey(PARENT, reviewThreadKey({ repo: "filipexyz/ravi", pr: 939, sha: HEAD })),
+    });
+    await declareHandoff({
+      childSessionKey: sameReview.child,
+      parentSessionKey: PARENT,
+      kind: "instruction",
+      ref: `filipexyz/ravi#939@${OLD}`,
+      now: T0,
+    });
+    const reads: number[] = [];
+    const audit = await auditSlackThreadsForSession(
+      getSession(PARENT)!,
+      async ({ pr }) => {
+        reads.push(pr);
+        return pr === 937 ? { state: "merged" } : { state: "open", headSha: HEAD };
+      },
+      { followedRepositories: () => new Set(["filipexyz/ravi"]) },
+    );
+    const byId = new Map(audit.findings.map((f) => [f.requestId, f]));
+    expect(byId.get(review.requestId)).toMatchObject({
+      via: "review",
+      verdict: "target-conflict",
+      pr: "filipexyz/ravi#938",
+      reason: "the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+    });
+    expect(byId.get(sameReview.requestId)).toMatchObject({ via: "review", verdict: "live", pr: "filipexyz/ravi#939" });
+    // The PR of the conflicting wait is never read, so no "PR merged" can be attributed to the review.
+    expect(reads).toEqual([939]);
+  });
+
+  it("the page, both totals and the audit entries come from one read: a close after it changes none of them (B6)", async () => {
+    const first = seedThread(60);
+    seedThread(61);
+    const listed = listSlackThreadsForSession(getSession(PARENT)!, { withAudit: true });
+    expect(listed.auditSnapshot).toHaveLength(2);
+    // A thread closes between the listing and the audit's GitHub reads.
+    closeSlackThreadLifecycle({ childSessionKey: first.child, requestId: first.requestId, closedAt: T0 + 99_000 });
+    const audit = await auditSlackThreadsForSession(getSession(PARENT)!, async () => ({ state: "merged" }), {
+      followedRepositories: () => new Set(["filipexyz/ravi"]),
+      snapshot: listed.auditSnapshot!,
+    });
+    expect([listed.total, listed.openTotal, audit.openTotal, audit.findings.length]).toEqual([2, 2, 2, 2]);
+    // Without the listing's snapshot the audit reads the threads now.
+    expect(listSlackThreadsForSession(getSession(PARENT)!).auditSnapshot).toBeUndefined();
+  });
 });

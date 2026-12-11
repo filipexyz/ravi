@@ -102,10 +102,13 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
   - `head-moved`: its PR is open on another head (`PR head moved: <sha7>`);
   - `untied`: a decision, free text, or a plain SHA. A plain SHA (any case) comes with the exact command that ties it, `ravi sessions report "<one line for the parent>" --awaiting <kind> --ref <owner/repo#n>@<sha>` (`tieCommand`, SHA in lower case), in the text output and in the JSON. The message is required and the PR goes in `--ref`, so every kind takes it, `dispatch` included. For a runtime review's merge verdict, the record line is checked against the SHA inside that ref, so the command works for it too;
   - `unread`: the PR is of a repository not followed here (not read at all), its read failed (the cause redacted like any diagnostic, `redactDiagnosticText`), or a limit was reached, naming which: `audit PR limit reached` (`HANDOFF_AUDIT_MAX_PRS`, 30 PRs) or `audit time budget reached` (`HANDOFF_AUDIT_BUDGET_MS`, 20 s, under the gateway's 30 s request time; B7).
-- The audits read a PR with the runtime's GitHub credential only when this install follows its repository (`followedRepositoriesHere`, the #944 rule that a thread cannot point the credential at a repository of its choosing). It covers any enabled `gh-follow:<repo>#<n>`, and any repository with a GitHub watch row here, whatever its status. The watch rows are read as the full set (`listWatchedRepositories`), never a page (B16b).
-  - The list is persisted and monotonic. Every follow arms a watch (`ensureRepoWatch`), and a watch removal only marks its row.
-  - It is not built from the live follows. When the last PR of a repository merges, the follow sweep deletes its follow and then the repository's orphan local watch, and a set of live follows lost the repository right when that PR mattered (round 6, B1).
-  - Only the install's follow and watch paths write it, never a wait's ref.
+- The audits read a PR with the runtime's GitHub credential only when this install follows its repository (`followedRepositoriesHere`, the #944 rule that a thread cannot point the credential at a repository of its choosing). Four sources, none of them written by a wait's ref:
+  - this install's own repository: the `repository` URL of the `package.json` it runs from (`installationRepository`), shipped with the runtime, so an install with no follow and no watch still reads its own repository;
+  - the repositories recorded by the path that confirms a follow (`ensureGhWatchFollow` writes one `settings` row `handoffs.followed-repository:<repo>` before arming any watch, `recordFollowedRepository`). The rows are written once and never removed by the runtime;
+  - any enabled `gh-follow:<repo>#<n>`;
+  - any repository with a GitHub watch row here, whatever its status, read as the full set (`listWatchedRepositories`), never a page (B16b).
+
+  The set is persisted and monotonic, not built from the live follows. When the last PR of a repository merges, the follow sweep deletes its follow and then the repository's orphan local watch. A set of live follows lost the repository right when that PR mattered (round 6, B1), and so did the watch history alone when no watch could be created for the follow (round 8, B1). Reading the set writes nothing, not even a missing table.
 - `ravi sessions threads` takes:
   - `--state open|closed|all` (default `open`; `--all` is `all`);
   - `--limit` (1-500, default 50);
@@ -113,7 +116,11 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
 
   Any other value is refused with `USAGE_ERROR` before listing. The page, `total` (the state asked) and `openTotal` come from one read transaction, shown as a `1-50 of N (M open)` header (B6). Threads opened at the same instant are ordered by request id.
 
-  `ravi sessions threads --audit` reads EVERY open thread of the parent in one query, with no page that a close or an open in between could shift. It ties each thread through its own open wait or, for a review the runtime opened (identity from the record's request id, never the title), through the PR and SHA its brief pins (`reviewBriefTarget`). It judges them with the same verdict and limits, and shows the tie command for a thread whose open wait names only a SHA.
+  `ravi sessions threads --audit` reads EVERY open thread of the parent in one query, with no page that a close or an open in between could shift. It reads them in the same read transaction as the page and the totals (`listSlackThreadsForSession` with `withAudit`), so `total`, `openTotal` and `audit.openTotal` describe one moment; the queue and GitHub are read after it (round 8, B6). Each thread is tied as follows:
+  - a review the runtime opened (identity from the record's request id, never the title) by the repository, PR and SHA its brief pins (`reviewBriefTarget`), never by its wait. When its open wait names another PR, the finding is `target-conflict` with both PRs, and neither PR gets a verdict (round 8, B13);
+  - any other thread through the PR its own open wait names.
+
+  It judges them with the same verdict and limits, and shows the tie command for a thread whose open wait names only a SHA.
 - The parent reminder names what is new: the waits due now and the ones the parent was never reminded of. The waits already reminded, unchanged, are only counted (`(+N esperas abertas já lembradas, sem mudança: ravi sessions handoffs)`); before, a list of about 60 came back with every reminder. Known limit: a wait listed but not due yet is listed again until its own deadline.
 - Tests replace the handoff event publisher (`setHandoffEventPublisherForTest`), so they never reach the host's NATS.
 - Not part of this contract (review of #1435, rounds 1-7):
@@ -129,3 +136,4 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
     It is one state machine with several origins (watch, poll, manual ack, reopen, continuation). It will be designed as a whole, with those probes as acceptance cases. The work in progress is kept in `research/autoclose-wip-1435.patch` of the `main` workspace.
   - The runtime-review identity (`isRuntimeReviewRecord`) can be forged with `create-thread --idempotency-key review:<repo>#<n>@<sha>`. The thread audit only reads, so it adds no authority to a forged identity.
   - `src/threads/wait-reconcile.ts` reads the PR a thread wait names without this follow check (security N4). This predates #1435 and is not covered here.
+  - `sessions report` accepts a runtime review's wait naming another PR than its brief (`--pr`, or the PR inside `--ref owner/repo#n@<sha>`), as on `dev`. Refusing it before the wait is written is in the backlog; the thread audit reports such a review as `target-conflict`.

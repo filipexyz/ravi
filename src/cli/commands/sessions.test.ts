@@ -89,6 +89,9 @@ let closeThreadError: unknown = null;
 /** When set, the thread was already closed: the close changes nothing and keeps this stored return. */
 let alreadyClosedThread: { closeResult?: string } | null = null;
 let reportSlackThreadError: unknown = null;
+// What `sessions threads` asked the thread listing and the thread audit for (the mock records it, never ignores it).
+const listedThreadOptions: Array<Record<string, unknown>> = [];
+const threadAuditCalls: Array<Record<string, unknown>> = [];
 let sendSlackThreadError: unknown = null;
 let sentSlackThreadDeadlines: Array<number | undefined> = [];
 const closedSlackThreads: Array<{ session: Record<string, unknown>; returnResult?: string }> = [];
@@ -358,13 +361,36 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
           }
         : null,
   summarizeSlackThread: () => fakeSlackThreadSummary,
-  listSlackThreadsForSession: (session: Record<string, unknown>) => ({
-    parentSessionKey: String(session.sessionKey).split(":thread:")[0],
-    parentSessionName: "dev-slack",
-    threads: [fakeSlackThreadSummary],
-    total: 1,
-    openTotal: 1,
-  }),
+  listSlackThreadsForSession: (session: Record<string, unknown>, options: Record<string, unknown> = {}) => {
+    listedThreadOptions.push(options);
+    return {
+      parentSessionKey: String(session.sessionKey).split(":thread:")[0],
+      parentSessionName: "dev-slack",
+      threads: [fakeSlackThreadSummary],
+      total: 1,
+      openTotal: 1,
+      ...(options.withAudit ? { auditSnapshot: [{ snapshotOf: "listing" }] } : {}),
+    };
+  },
+  auditSlackThreadsForSession: async (_session: unknown, _read: unknown, options: Record<string, unknown> = {}) => {
+    threadAuditCalls.push(options);
+    return {
+      openTotal: Array.isArray(options.snapshot) ? options.snapshot.length : 0,
+      prsRead: 1,
+      readFailures: 0,
+      findings: [
+        {
+          requestId: "slack-thread:req-1",
+          childSessionName: "dev-slack-t-1",
+          title: "Revisão independente: filipexyz/ravi #938 @ 135fbbc",
+          via: "review",
+          verdict: "target-conflict",
+          pr: "filipexyz/ravi#938",
+          reason: "the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+        },
+      ],
+    };
+  },
   reportSlackThreadProgress: async (session: Record<string, unknown>, message: string) => {
     reportedSlackThreads.push({ session, message });
     if (reportSlackThreadError !== null) throw reportSlackThreadError;
@@ -953,6 +979,8 @@ beforeEach(() => {
   sendSlackThreadError = null;
   sentSlackThreadDeadlines = [];
   reportedSlackThreads.length = 0;
+  listedThreadOptions.length = 0;
+  threadAuditCalls.length = 0;
   childThreadLifecycle = null;
   sentSlackThreadMessages.length = 0;
   configuredSlackThreadCalls.length = 0;
@@ -5014,8 +5042,32 @@ describe("SessionCommands attach hints", () => {
       // Legacy field: true whenever closed threads can appear.
       includeClosed: true,
     });
+    // The listing is asked for exactly that state and page (a mock that ignored them let a regression pass, N1).
+    expect(listedThreadOptions.at(-1)).toEqual({ state: "closed", limit: 10, offset: 20, withAudit: false });
     const human = await captureLogsAsync(() => commands.threads());
     expect(human).toContain("open Slack threads for dev-slack: 1-1 of 1 (1 open)");
+    expect(listedThreadOptions.at(-1)).toEqual({ state: "open", limit: 50, offset: 0, withAudit: false });
+    // --audit reads its entries with the listing (one read, B6) and reports a review whose wait names another PR.
+    const audited = (await commands.threads(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    )) as Record<string, any>;
+    expectReturnShape(sessionThreadsReturnSchema, audited);
+    expect(listedThreadOptions.at(-1)).toMatchObject({ withAudit: true });
+    expect(threadAuditCalls.at(-1)).toEqual({ snapshot: [{ snapshotOf: "listing" }] });
+    expect(audited.audit).toMatchObject({ openTotal: 1, counts: { targetConflict: 1, prEnded: 0 } });
+    const auditText = await captureLogsAsync(() =>
+      commands.threads(undefined, undefined, undefined, undefined, undefined, undefined, true),
+    );
+    expect(auditText).toContain("1 com conflito de alvo");
+    expect(auditText).toContain(
+      "target-conflict: the review is of filipexyz/ravi#938 but its wait names filipexyz/ravi#937",
+    );
     for (const [args, label] of [
       [[undefined, undefined, true, "archived"], "unknown state"],
       [[true, undefined, true, "open"], "--all with another state"],

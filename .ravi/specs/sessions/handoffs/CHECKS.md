@@ -57,3 +57,22 @@
     - the record line compared with the whole ref;
     - the tie command in upper case;
     - the audit on the shown history page.
+- (11/12, #1435 round 8)
+  - `handoff-audit.test.ts`:
+    - "an install with no follow and no watch still reads its own repository, and nothing else": the installation repository is read and another is not;
+    - "the installation repository comes only from a GitHub repository URL";
+    - "a follow whose watches could not be created keeps its repository after the sweep": through the real `ensureGhWatchFollow`, with both watches failing and the follow deleted, the audit still reads the PR;
+    - "the recorded list is monotonic…": reading the watch history writes no table.
+  - `thread-list-audit.test.ts`:
+    - "a runtime review is judged by the PR its brief pins…": a review of #938 with a wait on #937 is `target-conflict` and #937 is never read. A review whose wait is on another head of its own PR is judged by the brief;
+    - "the page, both totals and the audit entries come from one read…": a thread closed after the listing changes no count.
+  - `src/hooks/gh-watch.test.ts` › "records the repository as followed before any watch…": the record comes before the follow trigger, even when no watch can be created.
+  - `sessions.test.ts` › "threads takes a page and a state…": the listing receives the state, page and `withAudit` it was asked for. `--audit` passes the listing's snapshot to the audit, and the text and JSON report `target-conflict`.
+  - Mutants, each failing a test:
+    - the installation repository dropped;
+    - the recorded list dropped;
+    - the record call removed from `ensureGhWatchFollow`;
+    - the wait judged before the review's brief;
+    - no conflict check;
+    - the audit not reusing the listing's snapshot;
+    - the CLI not asking the listing for the page.

@@ -520,6 +520,30 @@ describe("gh watch follow", () => {
     expect(created).toHaveLength(1);
   });
 
+  it("records the repository as followed before any watch, even when no watch can be created", async () => {
+    const recorded: string[] = [];
+    const created: string[] = [];
+    const result = await ensureGhWatchFollow({ repo: "o/r", prNumber: 7 }, {
+      recordFollowedRepository: (repo: string) => recorded.push(repo),
+      listWatches: () => ({ items: [] }) as never,
+      localEventTypes: () => [],
+      createWatch: async () => {
+        throw new Error("console unavailable");
+      },
+      listTriggers: () => [] as Trigger[],
+      createTrigger: (input: TriggerInput) => {
+        // The repository is already recorded when the follow is created.
+        expect(recorded).toEqual(["o/r"]);
+        created.push(input.name);
+        return trigger();
+      },
+      emitTriggersRefresh: async () => {},
+    } as never);
+    expect(result.watchId).toBeNull();
+    expect(created).toEqual(["gh-follow:o/r#7"]);
+    expect(recorded).toEqual(["o/r"]);
+  });
+
   it("refreshes the instructions of an existing follow", async () => {
     const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
     const stale = trigger({

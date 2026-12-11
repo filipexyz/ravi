@@ -40,6 +40,7 @@ import {
 } from "../watch/index.js";
 import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.js";
 import type { WatchRecord } from "../watch/types.js";
+import { recordFollowedRepository } from "../handoffs/followed-repositories.js";
 import { addPendingGhFollow, type PendingGhFollow } from "./gh-follow-pending.js";
 
 const log = logger.child("gh-watch");
@@ -134,6 +135,8 @@ export interface GhWatchFollowResult {
 }
 
 export interface GhWatchFollowDeps {
+  /** Records the repository as followed here for good (`src/handoffs/followed-repositories.ts`). */
+  recordFollowedRepository?: (repo: string) => void;
   /** Explicit publication only needs the local producer; do not introduce Console network work. */
   localOnly?: boolean;
   listWatches?: typeof listWatchRecords;
@@ -959,6 +962,9 @@ export async function ensureGhWatchFollow(
   deps: GhWatchFollowDeps = {},
 ): Promise<GhWatchFollowResult> {
   const context = input.context ?? {};
+  // Recorded first, so the repository stays followed for the audits even when no watch can be created and the
+  // follow is later swept (review of #1435, round 8, B1).
+  (deps.recordFollowedRepository ?? recordFollowedRepository)(input.repo);
   const watch = await ensureRepoWatch(input.repo, deps);
   const result: GhWatchFollowResult = {
     repo: input.repo,

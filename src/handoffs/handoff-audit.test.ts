@@ -3,7 +3,11 @@ import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateTrigger, dbDeleteTrigger, dbUpdateTrigger } from "../triggers/triggers-db.js";
 import { deleteWatch, upsertWatch } from "../watch/watch-db.js";
-import { auditHandoffPullRequests, followedRepositoriesHere } from "./audit.js";
+import { ensureGhWatchFollow } from "../hooks/gh-watch.js";
+import { getDb } from "../router/router-db.js";
+import { listWatchedRepositories } from "../watch/watch-db.js";
+import { auditHandoffPullRequests, followedRepositoriesHere, installationRepository } from "./audit.js";
+import { listRecordedFollowedRepositories, recordFollowedRepository } from "./followed-repositories.js";
 import { setHandoffEventPublisherForTest } from "./events.js";
 import {
   HANDOFF_HEAD_MOVED_MIN_AGE_MS,
@@ -183,11 +187,13 @@ describe("the repositories this install follows: persisted and monotonic, never 
     });
     deleteWatch(removed.id);
     upsertWatch({ provider: "notion", placement: "console", resourceRef: "page/1", eventTypes: [], eventSubjects: [] });
+    // `filipexyz/ravi` is also this install's own repository (its package's `repository`).
     expect([...followedRepositoriesHere()].sort()).toEqual([
       "filipexyz/ravi",
       "filipexyz/ravi-console",
       "someone/swept",
     ]);
+    expect(followedRepositoriesHere().has("someone/off")).toBe(false);
   });
 
   it("the last PR of a repository is still read after the sweep removed its follow and watch (round 6, B1)", async () => {
@@ -225,6 +231,73 @@ describe("the repositories this install follows: persisted and monotonic, never 
     expect(audit.findings.find((f) => f.handoffId === foreign.id)).toMatchObject({ verdict: "unread" });
   });
 
+  it("an install with no follow and no watch still reads its own repository, and nothing else (round 8, B1)", async () => {
+    expect(installationRepository()).toBe("filipexyz/ravi");
+    const own = await wait("instruction", `filipexyz/ravi#1500@${HEAD}`);
+    const foreign = await wait("instruction", `someone/private#12@${HEAD}`);
+    const reads: string[] = [];
+    const audit = await auditHandoffPullRequests(
+      listHandoffs(),
+      async ({ repo, pr }) => {
+        reads.push(`${repo}#${pr}`);
+        return { state: "merged" };
+      },
+      { now: LATER },
+    );
+    expect(reads).toEqual(["filipexyz/ravi#1500"]);
+    expect(audit.findings.find((f) => f.handoffId === own.id)).toMatchObject({ verdict: "pr-ended" });
+    expect(audit.findings.find((f) => f.handoffId === foreign.id)).toMatchObject({ verdict: "unread" });
+  });
+
+  it("the installation repository comes only from a GitHub repository URL", () => {
+    expect(installationRepository({ url: "git+https://github.com/FilipeXYZ/Ravi.git" })).toBe("filipexyz/ravi");
+    expect(installationRepository("git@github.com:owner/repo.git")).toBe("owner/repo");
+    expect(installationRepository({ url: "https://gitlab.com/owner/repo" })).toBeNull();
+    expect(installationRepository(null)).toBeNull();
+    expect(installationRepository({})).toBeNull();
+  });
+
+  it("a follow whose watches could not be created keeps its repository after the sweep (round 8, B1)", async () => {
+    // The real follow path, with both the local and the Console watch failing to be created.
+    const result = await ensureGhWatchFollow({ repo: "acme/widgets", prNumber: 77 }, {
+      listWatches: (() => ({ items: [], total: 0, limit: 50, offset: 0 })) as never,
+      localEventTypes: () => [],
+      createWatch: async () => {
+        throw new Error("console unavailable");
+      },
+      emitTriggersRefresh: async () => {},
+    } as never);
+    expect(result.triggerId).toBeTruthy();
+    expect(result.watchId).toBeNull();
+    expect(listWatchedRepositories("github")).not.toContain("acme/widgets");
+    const merged = await wait("merge", `acme/widgets#77@${HEAD}`);
+    // The PR merges and the maintenance removes its (last) follow.
+    dbDeleteTrigger(result.triggerId!);
+    const reads: string[] = [];
+    const audit = await auditHandoffPullRequests(
+      listHandoffs(),
+      async ({ repo, pr }) => {
+        reads.push(`${repo}#${pr}`);
+        return { state: "merged" };
+      },
+      { now: LATER },
+    );
+    expect(reads).toEqual(["acme/widgets#77"]);
+    expect(audit.findings.find((f) => f.handoffId === merged.id)).toMatchObject({ verdict: "pr-ended" });
+  });
+
+  it("the recorded list is monotonic, ignores a malformed name, and reading it writes no schema", () => {
+    recordFollowedRepository("Acme/Widgets", 1);
+    recordFollowedRepository("acme/widgets", 2);
+    recordFollowedRepository("a/../b");
+    recordFollowedRepository("no-owner");
+    expect(listRecordedFollowedRepositories()).toEqual(["acme/widgets"]);
+    // With no watch table there is no watch history, and the read does not create one.
+    getDb().exec("DROP TABLE IF EXISTS watches");
+    expect(listWatchedRepositories("github")).toEqual([]);
+    expect(getDb().prepare("SELECT 1 FROM sqlite_master WHERE name = 'watches'").get()).toBeNull();
+  });
+
   it("covers every watched repository, past any page of watches (B16b)", () => {
     for (let n = 0; n <= 500; n++)
       upsertWatch({
@@ -236,7 +309,8 @@ describe("the repositories this install follows: persisted and monotonic, never 
         eventSubjects: [],
       });
     const followed = followedRepositoriesHere();
-    expect(followed.size).toBe(501);
+    // 501 watched repositories plus this install's own.
+    expect(followed.size).toBe(502);
     expect(followed.has("owner/repo-0")).toBe(true);
     expect(followed.has("owner/repo-500")).toBe(true);
   });
