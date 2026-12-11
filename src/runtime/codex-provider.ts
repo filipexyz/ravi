@@ -1,4 +1,9 @@
 import { filterAgentRuntimeBaseEnv } from "./agent-env-policy.js";
+import {
+  CONFINED_CODEX_FEATURES_OFF,
+  unreviewedCodexFeatures,
+  unreviewedCodexRefusal,
+} from "./codex-confined-features.js";
 import type { RuntimeGoal, RuntimeGoalStatus } from "./types.js";
 import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
 import { basename, dirname, join, resolve } from "node:path";
@@ -295,6 +300,39 @@ export function resolveCodexTurnSecurity(
   const heldTurn = env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
   if (ownerTurn && !heldTurn) return UNRESTRICTED_CODEX_THREAD_SECURITY;
   return resolveAgentSecurity(agentId);
+}
+
+/**
+ * Codex tools that read files without asking the host, switched off for a person confined to the session workspace
+ * (the held mark the daemon sets for a person held below the agent, or narrowed to chat grants without break-glass),
+ * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read, and
+ * the native features that outlive the turn (goals, memories, subagents, plugins, automations...) are off.
+ */
+/** Whether this Codex turn is a person's confined to the session workspace (the held mark the daemon sets). */
+export function isConfinedCodexTurn(env: Record<string, string | undefined> | undefined): boolean {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
+}
+
+export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
+  if (!isConfinedCodexTurn(env)) return {};
+  // Every native feature that outlives the turn or acts outside the host's checks is off: goals, memories, subagents,
+  // plugins, apps, automations, browser and computer use... (`CONFINED_CODEX_FEATURES_OFF`).
+  return {
+    "tools.view_image": false,
+    ...Object.fromEntries(CONFINED_CODEX_FEATURES_OFF.map((feature) => [`features.${feature}`, false])),
+  };
+}
+
+/**
+ * Why Codex's `apply_patch` is refused for a person confined to the session workspace, or null. Codex's file-change
+ * approval names no path (`FileChangeRequestApprovalParams`: thread, turn, item id, reason), so the host cannot check
+ * where it writes: the confined person changes no file through it. They write in the session's scratch directory only,
+ * which no Codex tool reaches without a path the host can check.
+ */
+export function confinedCodexFileChangeDenial(env: Record<string, string | undefined> | undefined): string | null {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1"
+    ? "Permissão negada: o turno de quem pediu não altera arquivos pelo apply_patch do Codex, porque o pedido não diz quais arquivos muda; quem pediu não escreve no workspace."
+    : null;
 }
 
 /**
@@ -864,8 +902,18 @@ async function* normalizeCodexEvents(
   syncedSkillNames: string[],
   closeTransport: () => Promise<void>,
 ): AsyncGenerator<RuntimeEvent> {
-  let previousSessionId = resolveCodexResumeId(input.resumeSession, input.resume, input.cwd);
-  let forkFromSessionId = input.forkSession ? previousSessionId : undefined;
+  const resumeSessionId = resolveCodexResumeId(input.resumeSession, input.resume, input.cwd);
+  // The fork's origin (the parent's thread) and the session's own thread are kept apart. The session's thread is the
+  // last one a turn of other power ran on, recorded as soon as the provider names it (even if that turn is then
+  // interrupted); a confined turn's thread never is. A forked session has none until a turn of other power names its
+  // fork: until then the fork stays pending, and the parent's thread is never resumed nor reported as the session's.
+  let forkFromSessionId = input.forkSession ? resumeSessionId : undefined;
+  let previousSessionId = input.forkSession ? undefined : resumeSessionId;
+  const recordSessionThread = (threadId: string | undefined): void => {
+    if (!threadId || isConfinedCodexTurn(input.env)) return;
+    previousSessionId = threadId;
+    forkFromSessionId = undefined;
+  };
   const outerAbortSignal = input.abortController.signal;
   const systemPromptAppend = await buildCodexSystemPromptAppend(
     input.cwd,
@@ -910,7 +958,6 @@ async function* normalizeCodexEvents(
         dynamicTools: undefined,
         handleRuntimeToolCall: undefined,
       });
-      forkFromSessionId = undefined;
 
       state.activeTurn = turn;
 
@@ -977,6 +1024,7 @@ async function* normalizeCodexEvents(
             const threadId = thread?.id;
             if (threadId) {
               turnSessionId = threadId;
+              recordSessionThread(threadId);
             }
             if (thread) {
               yield {
@@ -994,6 +1042,8 @@ async function* normalizeCodexEvents(
             if (turnMetadata?.id) {
               activeTurnId = turnMetadata.id;
             }
+            // The thread the provider started this turn on: the one it names, never a fallback.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             if (turnMetadata) {
               yield {
                 type: "turn.started",
@@ -1123,12 +1173,16 @@ async function* normalizeCodexEvents(
           }
 
           if (event.type === "turn.failed") {
-            previousSessionId = metadata.thread?.id ?? turnSessionId;
+            // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
+            // Only a thread the event names for this turn: never the fallback of an earlier one.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
+            // While the fork waits, the session has no thread of its own yet: the parent's is never reported as its own.
+            const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.failed",
-              providerSessionId: previousSessionId,
+              providerSessionId: sessionThreadId,
               session: buildCodexSessionState(
-                previousSessionId,
+                sessionThreadId,
                 input.cwd,
                 buildCodexSkillVisibilitySnapshot(syncedSkillNames),
                 input.env?.CODEX_HOME,
@@ -1147,15 +1201,18 @@ async function* normalizeCodexEvents(
           }
 
           if (event.type === "turn.completed") {
-            previousSessionId = metadata.thread?.id ?? turnSessionId;
+            // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
+            // Only a thread the event names for this turn: never the fallback of an earlier one.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             const skillVisibility = markLoadedFromInstructionSources(
               buildCodexSkillVisibilitySnapshot(syncedSkillNames),
               stringArray(event.instruction_sources),
             );
+            const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.complete",
-              providerSessionId: previousSessionId,
-              session: buildCodexSessionState(previousSessionId, input.cwd, skillVisibility, input.env?.CODEX_HOME),
+              providerSessionId: sessionThreadId,
+              session: buildCodexSessionState(sessionThreadId, input.cwd, skillVisibility, input.env?.CODEX_HOME),
               execution: buildCodexExecutionMetadata(
                 input,
                 defaultModel,
@@ -1215,6 +1272,8 @@ async function* normalizeCodexEvents(
           { threadId: turnSessionId, turnId: activeTurnId },
         );
         const terminal = terminalTracker.fail({
+          // The session's own thread, as every completed or failed terminal reports it (none while a fork waits).
+          ...(previousSessionId ? { providerSessionId: previousSessionId } : {}),
           error: lastErrorMessage ?? `Codex CLI exited without a terminal event (${exitDetail})`,
           recoverable: true,
           failureKind: lastErrorMessage ? undefined : "transport",
@@ -1244,9 +1303,10 @@ async function* normalizeCodexEvents(
             { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
             { threadId: turnSessionId, turnId: activeTurnId },
           );
-          const terminal = terminalTracker.fail(
-            buildCodexTransportFailure(error, { result, stderrTail, lastErrorMessage, lastErrorEvent, metadata }),
-          );
+          const terminal = terminalTracker.fail({
+            ...buildCodexTransportFailure(error, { result, stderrTail, lastErrorMessage, lastErrorEvent, metadata }),
+            ...(previousSessionId ? { providerSessionId: previousSessionId } : {}),
+          });
           if (terminal) {
             yield terminal;
           }
@@ -1433,6 +1493,41 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let forcedKillTimer: ReturnType<typeof setTimeout> | null = null;
   let nextRequestId = 1;
   let currentThreadId: string | undefined;
+  // Whether the thread in use was opened by a confined turn. The session's own thread is the provider's (`resume`):
+  // one identity, recorded when Codex names it for a turn of other power, replays and recoveries included.
+  let currentThreadConfined = false;
+
+  /** Refuses a confined turn on a Codex whose feature list this review does not cover (fail closed). */
+  const assertConfinedCodexFeaturesReviewed = async (): Promise<void> => {
+    const names: string[] = [];
+    let cursor: string | null = null;
+    // Every page must be read whole: a page without its list, an item without a name or a cursor that is not text
+    // is a list that could not be read (one unreadable feature could be one this review never saw).
+    let unreadable = false;
+    try {
+      for (let page = 0; page < 50; page++) {
+        const response = await sendRequest("experimentalFeature/list", { cursor, limit: 500 }, { timeoutMs: 10_000 });
+        if (!Array.isArray(response.data)) unreadable = true;
+        for (const item of Array.isArray(response.data) ? response.data : []) {
+          const name = asRecord(item)?.name;
+          if (typeof name === "string" && name.trim()) names.push(name);
+          else unreadable = true;
+        }
+        // Only an absent cursor ends the list: an empty one (or one not text) is a list whose end is not confirmed.
+        const next = response.nextCursor;
+        if (next !== undefined && next !== null && (typeof next !== "string" || next === "")) unreadable = true;
+        cursor = typeof next === "string" && next ? next : null;
+        if (unreadable || !cursor) break;
+      }
+    } catch (error) {
+      throw new Error(unreviewedCodexRefusal(null), { cause: error });
+    }
+    // An empty list, one with an unreadable page or item, or one still unfinished after the last page read, is a list
+    // that could not be read.
+    if (unreadable || names.length === 0 || cursor) throw new Error(unreviewedCodexRefusal(null));
+    const unreviewed = unreviewedCodexFeatures(names);
+    if (unreviewed.length > 0) throw new Error(unreviewedCodexRefusal(unreviewed));
+  };
   // The security of the thread this transport opened; the control thread.fork reuses it.
   let currentSecurity: CodexThreadSecurity = UNRESTRICTED_CODEX_THREAD_SECURITY;
   let currentInstructionSources: string[] = [];
@@ -1770,7 +1865,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       activeTurn?.queue.push(buildApprovalTraceEvent("approval.requested", request));
 
       let approvalResult: RuntimeApprovalResult;
-      if (activeTurn?.heldBelowAgent) {
+      const confinedFileChange =
+        request.kind === "file_change" ? confinedCodexFileChangeDenial(activeTurn?.heldEnv) : null;
+      if (confinedFileChange) {
+        approvalResult = { approved: false, reason: confinedFileChange };
+      } else if (activeTurn?.heldBelowAgent) {
         // Resolve the credential of THIS held turn anew for every approval. Never use the agent's ceiling.
         const key = activeTurn.heldEnv?.RAVI_CONTEXT_KEY;
         const context = key ? resolveRuntimeContext(key, { touch: false }) : null;
@@ -2549,6 +2648,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       model_reasoning_effort: effort,
       ...security.config,
       ...(input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY.config : {}),
+      ...confinedCodexToolConfig(input.env),
     };
     if (input.allowedSkills?.length || input.hiddenSkills?.length) {
       const inventory = await sendRequest("skills/list", { cwds: [input.cwd], forceReload: true });
@@ -2559,10 +2659,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         input.hiddenSkills,
       );
     }
-    if (!resumeThreadId && !forkThreadId) {
-      // Do not let a rejected resumed thread leak into the fresh-thread fallback.
-      currentThreadId = undefined;
-    }
+    // The thread in use is the one this request opens, or none: a thread of an earlier turn (a confined one's, a
+    // rejected resume's, a fork's origin) never stands for it, not even in the failure of this request.
+    currentThreadId = undefined;
 
     const threadResponse = forkThreadId
       ? await sendRequest("thread/fork", {
@@ -2621,11 +2720,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     if (forkThreadId && !nextThreadId) {
       throw new Error("Codex app-server did not return a forked thread id");
     }
-    currentThreadId = firstString(
-      nextThreadId,
-      forkThreadId ? undefined : currentThreadId,
-      forkThreadId ? undefined : (resumeThreadId ?? undefined),
-    );
+    currentThreadId = firstString(nextThreadId, forkThreadId ? undefined : (resumeThreadId ?? undefined));
+    currentThreadConfined = isConfinedCodexTurn(input.env);
     if (resumeThreadId && currentThreadId) {
       // A persisted goal need not emit an update on resume. Older servers may
       // not implement goal/get; bound this optional capability probe.
@@ -2728,7 +2824,20 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         });
 
         if (controlOnly) currentThreadId = input.resume;
-        else await bootstrapThread(input, currentThreadId ?? input.resume ?? null, input.forkFrom ?? null);
+        else {
+          // A confined turn never reopens a thread: Codex keeps native tools of the config a thread was opened with,
+          // so it always starts a fresh one with the confined config. A turn of other power never reopens a thread a
+          // confined turn opened: it goes back to the session's own thread, the one the provider resumes (the last
+          // one Codex named for a turn of other power, interrupted, replayed or recovered ones included).
+          const confined = isConfinedCodexTurn(input.env);
+          if (confined) await assertConfinedCodexFeaturesReviewed();
+          const reusable = confined
+            ? null
+            : currentThreadConfined
+              ? (input.resume ?? null)
+              : (currentThreadId ?? input.resume ?? null);
+          await bootstrapThread(input, reusable, confined ? null : (input.forkFrom ?? null));
+        }
       } finally {
         bootstrapPromise = null;
       }
@@ -2975,7 +3084,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             turn.queue.push({
               type: "turn.failed",
               source: "codex.app-server",
-              thread_id: turn.threadId ?? currentThreadId,
+              // Only the thread this turn started on: a failure before it has one names none (never an earlier turn's).
+              thread_id: turn.threadId,
               turn_id: turn.turnId,
               ...error.failure,
               ...(error.method === "turn/start" && !turn.turnId && isCodexCapacityError(error.failure)
@@ -4667,12 +4777,19 @@ export function restrictedCodexApprovalShell(value: unknown): { path: string; lo
   return { path: argv[0], login: argv[1] === "-lc" };
 }
 
+/**
+ * The approval policy of one turn. A person confined to the session workspace whose turn runs in the agent's own
+ * sandbox (the default `contactSandbox`) gets `untrusted`: every `apply_patch` and every command that is not
+ * known-safe asks the host first, so the workspace and instruction-file checks of `authorizeCodexFileChange` and the
+ * shell refusal see it. The contact sandbox (`held`) keeps its own policy: the sandbox already stops its writes.
+ */
 export function restrictedCodexApprovalPolicy(
   held: boolean | undefined,
   env: NodeJS.ProcessEnv,
   cwd: string,
-): "never" | "on-request" {
-  if (!held || !env.RAVI_CONTEXT_KEY) return "never";
+): "never" | "on-request" | "untrusted" {
+  if (!held) return env[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" ? "untrusted" : "never";
+  if (!env.RAVI_CONTEXT_KEY) return "never";
   const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
   return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
     ? "on-request"

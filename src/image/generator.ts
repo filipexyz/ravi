@@ -10,8 +10,10 @@ import { GoogleGenAI } from "@google/genai";
 import OpenAI, { toFile } from "openai";
 import { extname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { logger } from "../utils/logger.js";
+import { withImageProviderErrors } from "./errors.js";
+import { resolveOpenAIImageSize } from "./options.js";
 
 const log = logger.child("image");
 
@@ -36,17 +38,6 @@ const SOURCE_MIME: Record<string, string> = {
   ".webp": "image/webp",
   ".gif": "image/gif",
 };
-
-const OPENAI_DIRECT_SIZES = new Set([
-  "auto",
-  "1024x1024",
-  "1536x1024",
-  "1024x1536",
-  "1792x1024",
-  "1024x1792",
-  "256x256",
-  "512x512",
-]);
 
 export interface GeneratedImage {
   filePath: string;
@@ -163,31 +154,6 @@ function normalizeCompression(value?: number): number | undefined {
   return value;
 }
 
-export function resolveOpenAIImageSize(input?: { size?: string; aspect?: string }): string | undefined {
-  const rawSize = input?.size?.trim();
-  if (rawSize) {
-    if (OPENAI_DIRECT_SIZES.has(rawSize) || /^\d+x\d+$/.test(rawSize)) return rawSize;
-    if (!["1K", "2K", "4K"].includes(rawSize.toUpperCase())) {
-      throw new Error(`Invalid OpenAI image size: ${rawSize}`);
-    }
-  }
-
-  const aspect = input?.aspect?.trim();
-  if (!aspect && !rawSize) return undefined;
-
-  const scale = rawSize?.toUpperCase();
-  if (scale === "2K" || scale === "4K") {
-    // The Images API accepts provider-native pixel sizes. Keep the legacy size
-    // intent visible without fabricating unsupported high-res dimensions.
-    return "auto";
-  }
-
-  if (aspect === "1:1") return "1024x1024";
-  if (["9:16", "2:3", "3:4"].includes(aspect ?? "")) return "1024x1536";
-  if (["16:9", "21:9", "3:2", "4:3"].includes(aspect ?? "")) return "1536x1024";
-  return rawSize ? "1024x1024" : undefined;
-}
-
 export function resolveImageOptions(opts: GenerateImageOptions = {}): ResolvedImageOptions {
   const mode = normalizeMode(opts.mode);
   const provider = normalizeImageProvider(opts.provider);
@@ -267,9 +233,12 @@ function writeImageResult(input: {
   };
 }
 
-async function generateGeminiImage(prompt: string, opts: ResolvedImageOptions): Promise<GeneratedImage[]> {
-  const client = getGeminiClient();
-
+/** `client` is a seam for tests; production always uses the configured client. */
+export async function generateGeminiImage(
+  prompt: string,
+  opts: ResolvedImageOptions,
+  client: GoogleGenAI = getGeminiClient(),
+): Promise<GeneratedImage[]> {
   log.info("Generating image", {
     provider: "gemini",
     model: opts.model,
@@ -289,17 +258,20 @@ async function generateGeminiImage(prompt: string, opts: ResolvedImageOptions): 
 
   parts.push({ text: prompt });
 
-  const response = await client.models.generateContent({
-    model: opts.model,
-    contents: [{ role: "user", parts }],
-    config: {
-      responseModalities: ["TEXT", "IMAGE"],
-      imageConfig: {
-        ...(opts.aspect ? { aspectRatio: opts.aspect } : {}),
-        ...(opts.size ? { imageSize: opts.size } : {}),
+  // Only the provider call is classified: what the model answers in text, and local file errors, stay as they are.
+  const response = await withImageProviderErrors("gemini", () =>
+    client.models.generateContent({
+      model: opts.model,
+      contents: [{ role: "user", parts }],
+      config: {
+        responseModalities: ["TEXT", "IMAGE"],
+        imageConfig: {
+          ...(opts.aspect ? { aspectRatio: opts.aspect } : {}),
+          ...(opts.size ? { imageSize: opts.size } : {}),
+        },
       },
-    },
-  });
+    }),
+  );
 
   const candidate = response.candidates?.[0];
   if (!candidate?.content?.parts) {
@@ -337,9 +309,12 @@ async function generateGeminiImage(prompt: string, opts: ResolvedImageOptions): 
   return results;
 }
 
-async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): Promise<GeneratedImage[]> {
-  const client = getOpenAIClient();
-
+/** `client` is a seam for tests; production always uses the configured client. */
+export async function generateOpenAIImage(
+  prompt: string,
+  opts: ResolvedImageOptions,
+  client: OpenAI = getOpenAIClient(),
+): Promise<GeneratedImage[]> {
   log.info("Generating image", {
     provider: "openai",
     model: opts.model,
@@ -359,12 +334,13 @@ async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): 
     ...(opts.background ? { background: opts.background as never } : {}),
   };
 
-  const response = opts.source
-    ? await client.images.edit({
-        ...common,
-        image: await toFile(readFileSync(opts.source), basename(opts.source), { type: getSourceMime(opts.source) }),
-      })
-    : await client.images.generate(common);
+  const sourceFile = opts.source
+    ? await toFile(readFileSync(opts.source), basename(opts.source), { type: getSourceMime(opts.source) })
+    : undefined;
+  // Only the provider call is classified: local file errors and an empty answer stay as they are.
+  const response = await withImageProviderErrors("openai", () =>
+    sourceFile ? client.images.edit({ ...common, image: sourceFile }) : client.images.generate(common),
+  );
 
   const images = response.data ?? [];
   const timestamp = Date.now();
@@ -396,8 +372,22 @@ async function generateOpenAIImage(prompt: string, opts: ResolvedImageOptions): 
   return results;
 }
 
+/**
+ * The output folder must exist BEFORE the provider is called: the provider bills the image when it is generated, so a
+ * write that fails afterwards (the folder was never created) loses an image that was already paid for.
+ */
+export function ensureImageOutputDir(outputDir: string): void {
+  try {
+    mkdirSync(outputDir, { recursive: true });
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot create the image output folder ${outputDir}: ${cause}. No image was requested.`);
+  }
+}
+
 export async function generateImage(prompt: string, opts: GenerateImageOptions = {}): Promise<GeneratedImage[]> {
   const resolved = resolveImageOptions(opts);
+  ensureImageOutputDir(resolved.outputDir);
   if (resolved.provider === "openai") {
     return generateOpenAIImage(prompt, resolved);
   }

@@ -25,6 +25,10 @@ on:
   # pending manual run replace each other. It never publishes: `version.yml` needs `event == 'push'`.
   workflow_dispatch: {}
 
+# Every job only checks out and uploads artifacts, so the token needs read access to contents and nothing else.
+permissions:
+  contents: read
+
 # A manual run has its own group, so it never replaces (or is replaced by) the push run that gates `@next`,
 # and a newer manual run of the same ref supersedes the older one instead of queueing behind it.
 concurrency:

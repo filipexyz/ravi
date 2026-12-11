@@ -15,6 +15,7 @@ tags:
 applies_to:
   - src/cli/commands/runtime-credentials.ts
   - src/cli/agent-contract.ts
+  - src/runtime/credential-live-status.ts
 owners:
   - ravi-dev
 status: active
@@ -29,8 +30,8 @@ agent-first contract defined by `cli`: typed error envelopes, the 0/1/2/3
 exit taxonomy and compact discovery. The surface manages provider credential
 POOLS (metadata, health, selection) — never secret values: the store only
 exposes redacted serializations (`secretRef`, env names and auth-profile paths
-are redacted at the source). The current surface has no destructive op, so no
-new brake was introduced; every mutation is declared below.
+are redacted at the source). The current surface has no destructive op; the only
+braked op is `rename` (a dry run unless `--execute`); every mutation is declared below.
 
 ## Invariants
 
@@ -38,7 +39,7 @@ new brake was introduced; every mutation is declared below.
    `{success:false, op, error:{code, message, retryable, suggestedAction, suggestions?}}`.
 2. Exit codes MUST follow the taxonomy: `0` success · `1` error (not-found) ·
    `2` usage error · `3` blocked by policy.
-3. `status <id>`, `enable`, `disable`, `reset-health` and `refresh <id>` on an
+3. `status <id>`, `usage <id>`, `enable`, `disable`, `rename`, `reset-health` and `refresh <id>` on an
    unknown credential MUST exit 1 with `CREDENTIAL_NOT_FOUND` and up to 3
    `suggestions` built from credential ids and labels — even though the
    underlying store throws plain `Error`s for the same case.
@@ -47,8 +48,9 @@ new brake was introduced; every mutation is declared below.
    profile paths MUST NEVER appear in an envelope.
 5. `runtime credentials list` MUST accept `--fields a,b,c` for compact JSON
    output; human output stays complete.
-6. All mutations on the current surface stay unbraked and MUST be listed as
-   declared in the write classification below. If a destructive `remove` op is
+6. All mutations on the current surface stay unbraked, except `rename`, which
+   is a dry run unless `--execute` is given. Every op MUST be listed in the
+   write classification below. If a destructive `remove` op is
    ever added (it is already referenced by
    `.ravi/specs/runtime/providers/credential-fallback/SPEC.md`), it MUST ship
    with the `--execute` write brake from day one.
@@ -60,17 +62,73 @@ new brake was introduced; every mutation is declared below.
 | add | creates a managed pool entry (reversible via disable) | not braked (declared) |
 | import | references an existing provider-native profile (reversible via disable) | not braked (declared) |
 | enable / disable | reversible pair | not braked (declared) |
+| rename | changes only the display label (reversible by renaming back); operators and scripts address credentials by label | braked: dry run without `--execute` (declared) |
 | reset-health | recoverable health-state maintenance | not braked (declared) |
 | refresh | health maintenance / provider hook recovery | not braked (declared) |
+| usage | uses the stored credential against the provider's account endpoint; writes no pool state | not braked (declared); `mutate`/`high` so read grants never reach it |
 | remove | DOES NOT EXIST on the current surface | future op MUST be born braked |
 | exec | DOES NOT EXIST on the current surface | n/a |
+
+## `rename`
+
+`runtime credentials rename <id> <label> [--json] [--execute]` changes only the
+`label` of one credential. It MUST NOT change the id, secret bindings, `fingerprint`,
+`sessionCompatibilityKey`, status, health, priority, `updated_at` or allow/deny lists
+(the stored `fingerprint` is frozen at creation and still encodes the original
+label). Leaving `updated_at` alone matters: the pool reads the first 500 entries
+ordered by priority and `updated_at`, so bumping it could move a credential in or out
+of that page and change which credential is selected.
+
+**Order rule (fail closed, no simulation).** The pool orders candidates by priority, active
+attempts, request count, last success and then credential `id` (`compareRuntimeCredentialSelectionKeys`
+in `credential-pool.ts`, the same function the selector sorts with); the label is not part of it. A
+rename that changes the label is nevertheless REFUSED, with `RENAME_BLOCKED_ORDER` (exit 1) and a
+message in Portuguese, if it would change the position of the credential among the credentials of the
+same runtime provider and the same priority (enabled or disabled), computed with that real comparator
+before and after the new label. The refusal names no other credential, id or signature and writes
+nothing. The selector's sort and the SQL page read no label (proved by a test that flips the alphabetical
+order inside a same-priority group and compares the selector's candidates with and without an agent scope),
+so no selection changes. Today the comparator reads no label, so the rule never fires:
+it is a tripwire that keeps the invariant if the comparator ever starts reading one. There is no clock, no
+scope and no snapshot of the pool. A rename to the stored label is a no-op (`changed: false`) and is never refused, even when that stored label is a duplicate or over 80 characters (add/import accept both): the no-op is recognized before the label rules and the clash check, which only apply to an effective change. The ordering inputs (attempts in flight, request counters) are read once per credential and reused for both orders, so concurrent traffic can never make the preview or the rename look like a reorder. The
+preview applies the same rule and writes nothing (on a database that has never held a credential it may
+initialize the empty credentials schema).
+
+**Label rules.** The label is trimmed, 1 to 80 UTF-16 code units, with no control, C1,
+line/paragraph separator or bidi override/isolate characters, and MUST be unique among
+credentials of the same runtime provider. That uniqueness is a precondition of `rename`
+only: `add`, `import` and provider setup do not enforce it. Labels are public text:
+do not put secrets in them.
+
+**Provider setup.** The setup commands (`runtime providers claude configure`,
+`runtime providers codex login complete`, `runtime providers grok login complete`)
+look a credential up by the whole key (runtime provider + label + auth method + auth
+profile or source), applied in SQL before the page limit, so a credential is found
+however many homonyms or higher-priority entries precede it. After a rename,
+reconfiguring with the old label creates a second credential, so a rename of a
+`claude`, `codex` or `grok` credential MUST return a `notices` entry with the exact
+setup command and the new label quoted for a POSIX shell (single quotes, a single quote
+written as `'\''`), byte for byte: `claude configure --stdin --label '<label>'`, and
+`codex|grok login complete <login-id> --label '<label>'`. Only those three provider ids
+have an entry (own keys; an id such as `constructor` never does).
+
+Without `--execute` it prints the before and after and writes nothing; the result
+always carries `executed`, `rename {credentialId, runtimeProvider, previousLabel,
+label, changed}`, `notices` and the redacted credential. A clash fails with
+`CREDENTIAL_LABEL_CONFLICT` (exit 1) and an invalid label with `USAGE_ERROR` (exit 2);
+neither writes. It uses the existing `mutate:runtime.credentials` access class (new
+action name, no new capability group). Unknown credential ids still use the common
+`CREDENTIAL_NOT_FOUND` envelope with its id/label suggestions (see the invariants).
 
 ## Official error cases
 
 | case | code | exit |
 |---|---|---|
-| credential not found (status / enable / disable / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
+| credential not found (status / usage / enable / disable / rename / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
+| rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
+| rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
+| rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 
 ## Internal consumers
 
@@ -104,3 +162,104 @@ teaches this surface.
 validate as `{credential, health}`. The command return schema and generated
 clients MUST express both variants. `reset-health` remains a single credential
 response. Neither status variant mutates credentials or exposes secrets.
+
+## Account usage (`usage`)
+
+`ravi runtime credentials usage [id]` asks the provider, on demand, how much of
+each usage window of a credential is spent and when it resets, and whether use
+is allowed. `status` stays a read of the pool and never calls a provider.
+
+- Providers read today: Claude subscription (OAuth) tokens bound to an
+  environment variable, through the provider's fixed usage endpoint. Every
+  other credential answers `unsupported` without any call. Codex answers
+  `unsupported` with the message "a leitura de uso do Codex ainda não está
+  disponível": its reader (JSON-RPC to a local `codex app-server`) was removed
+  in #1404 after review rounds kept finding correlation and envelope defects;
+  the direction to bring it back is in the backlog. The output fields
+  `account`, `plan` and `credits` stay in the contract and are null for every
+  credential read today. `windowMinutes` is the nominal length of the window
+  named in the answer (300 for `five_hour`, 10 080 for the `seven_day*`
+  windows), from a table in the reader, not a value the provider sends.
+- Access: `usage` is declared `mutate runtime.credentials usage`, risk `high`,
+  because it uses the stored credential against the provider's account
+  endpoint. A grant for `status`, or `read:runtime.credentials:*`, MUST NOT
+  reach it. The operator holds it; no agent or contact receives it by default
+  and this command adds no grant. The legacy group grant
+  `execute:group:runtime_credentials` (the gateway joins the group segments
+  with `_`; a grant spelled with a dot does not match) also reaches it, as it
+  already reaches every mutation of the group (`add`, `import`, `refresh`):
+  whoever holds it gains no new power.
+- Effects: it MUST NOT start a turn, spend model quota or write the pool.
+- Not on the turn dispatch path: the command is the only caller.
+- Every credential in the answer carries `error` or a read. A failed read, an
+  answer whose shape the reader does not know (`unknown_shape`), or a
+  credential that was not read MUST NOT come back as zero usage or as allowed.
+- Shape: the 200 answer is parsed ONCE against a strict schema (an allowlist:
+  an undeclared key, a missing required key, a wrong type or a value out of
+  range fails the whole answer) BEFORE any field is read; the mapper reads only
+  the parsed object. An answer that does not match is `unknown_shape` with no
+  windows and `usageAllowed` null. The answer is an object whose only keys are
+  the windows Claude Code itself knows (`five_hour`, `seven_day`,
+  `seven_day_oauth_apps`, `seven_day_opus`, `seven_day_sonnet`,
+  `seven_day_overage_included`, `seven_day_omelette`, `seven_day_cowork`) plus
+  `extra_usage` (any JSON, never read). A window is `{utilization: 0–100 |
+  null, resets_at?: ISO 8601 instant with explicit offset and a real calendar
+  day | null}` (`resets_at` may be absent, read as null), nothing else; null utilization only with a null reset (a window
+  not started, then skipped). Before the schema runs, an own `__proto__` key
+  in any object down to depth 32 (the root is depth 0) fails the answer (the
+  schema library drops that key silently), and so does any object deeper than
+  32: what the guard cannot inspect is refused, never trusted.
+  An answer with no started window is `unknown_shape`. A new key in the
+  provider's answer makes `usage` answer `unknown_shape` until the schema is
+  updated: a safe failure, never a guessed reading.
+- A 403 is read through its own schema, only for
+  `error.details.error_code`, after the same reserved-key and depth guard;
+  `oauth_scope_insufficient` is `unsupported` (inference-only token), anything
+  else `provider_auth_rejected`.
+- Transport: the token is sent in one request to the fixed usage URL and
+  nowhere else. A redirect is never followed (`redirect: "manual"`): a 3xx is
+  `provider_error`, not retryable, with a Portuguese message saying the read
+  did not follow it.
+- Diagnostics: an `unknown_shape` message names where the answer left its
+  schema by declared field names and positions only; a provider key shows as
+  `*`.
+- An empty id (`""` or blank) is `INVALID_ARGUMENT`; it never reads the whole
+  pool. Omitting the id reads every credential.
+- `usageAllowed` is DERIVED from the windows of a read answer (Claude's
+  endpoint does not say): `false` when one is at 100 %, `true` otherwise. Any
+  error, `unknown_shape` included, has `usageAllowed` null. A derived `true`
+  does not rule out another block (e.g. an inference 429).
+- `retryAfterMs` is null when the provider sends no usable `Retry-After`
+  (missing, empty, an HTTP date, a negative, signed or decimal number, or
+  seconds whose milliseconds are not a safe integer); only plain digits are
+  read. It never reads as "retry now".
+- Error codes: `unsupported` (no reader for this provider or credential kind,
+  e.g. Codex, API keys and inference-only Claude tokens), `disabled` (not
+  probed), `secret_unavailable` (the bound env var is unset in the daemon),
+  `provider_rate_limited` (with `retryAfterMs`), `provider_auth_rejected`,
+  `provider_error` (another non-200 status, or a call that threw), `unknown_shape`,
+  `timeout` (the 15 s probe timer or the fetch's own timer ran out, before the
+  headers or while the body was read).
+  `retryable` is true for `timeout`, `provider_rate_limited` and a
+  `provider_error` with a 5xx status or a thrown call, false for a 4xx
+  `provider_error` and the other codes.
+- Cost bounds: 15 s per credential; at most 4 at a time; the whole call stops
+  probing after 90 s and answers the rest as `timeout` without a call; the
+  gateway waits 120 s. At most 500 credentials per call (`truncated` when the
+  pool has more). Answers are cached 60 s per credential and secret source,
+  including errors the provider returned (e.g. an inference-only token's
+  `unsupported`); a provider rate limit is cached until its retry-after (at
+  most 1 h). Errors decided before any provider call (`disabled`, no reader,
+  API-key shape, unset variable) are not cached.
+- Text output: a time that a Date cannot print shows `?`, and a time is cut at
+  the minute whatever the width of the year; one credential never stops the
+  listing of the others.
+- Secrets: the token is sent only to the provider's usage URL (no redirect is
+  followed); error text is redacted (provider keys, bearer values, JWTs and
+  long opaque tokens).
+- Order of answers: a disabled credential is `disabled`; once the call's 90 s
+  budget is spent, every remaining enabled credential (Codex included) is
+  `timeout` without a call; otherwise Codex is `unsupported` and Claude is
+  read.
+
+

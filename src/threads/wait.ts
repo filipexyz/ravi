@@ -8,7 +8,7 @@ import type { TurnOrigin } from "../runtime/turn-provenance.js";
 import { dbGetSetting, getDb } from "../router/router-db.js";
 import type { SessionTurnRecord } from "../session-trace/types.js";
 import { GH_FOLLOW_TRIGGER_PREFIX, isGhFollowTriggerName } from "../triggers/follow-trigger-names.js";
-import { dbListTriggers } from "../triggers/triggers-db.js";
+import { dbListTriggersByNamePrefix, dbListTriggersByReplySession } from "../triggers/triggers-db.js";
 
 /**
  * Waiting thread rule.
@@ -254,7 +254,7 @@ export function findThreadCiFollow(
   childSessionName: string | null | undefined,
 ): { name: string; createdAt: number } | null {
   return (
-    dbListTriggers({ enabledOnly: true })
+    dbListTriggersByReplySession([childSessionKey, childSessionName], { enabledOnly: true })
       .filter(
         (trigger) =>
           isGhFollowTriggerName(trigger.name) &&
@@ -314,6 +314,102 @@ export function readThreadWait(input: {
   const task = findThreadBackgroundTask(input.childSessionKey, input.now);
   if (task) return { kind: "task", ref: task.taskId, since: task.startedAt };
   return null;
+}
+
+/**
+ * Every session's wait in one pass, for the session queue: the same precedence as `readThreadWait`
+ * (handoff, then open thread decision, then CI follow, then background task), but each source is read
+ * ONCE per call instead of once per session (with hundreds of followed sessions the per-session reader
+ * scanned every trigger for each of them). Discovery covers every wait kind, so a session whose only
+ * wait is a decision or a background task is found too. Keyed by session key.
+ */
+export interface ThreadWaitBatchSources {
+  handoffs(): ReturnType<typeof listHandoffs>;
+  decisions(): ReturnType<typeof listDecisions>;
+  triggers(): ReturnType<typeof dbListTriggersByNamePrefix>;
+  tasks(since: number): { session_key: string; task_id: unknown; started_at: number }[];
+}
+
+function readOpenBackgroundTasks(since: number): { session_key: string; task_id: unknown; started_at: number }[] {
+  return getDb()
+    .prepare(`
+    SELECT s.session_key AS session_key, json_extract(s.payload_json, '$.taskId') AS task_id, s.timestamp AS started_at
+    FROM session_events s
+    WHERE s.event_type = 'background_task.started' AND s.timestamp >= ?
+      AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM session_events e
+        WHERE e.session_key = s.session_key
+          AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
+          AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
+      )
+    ORDER BY s.timestamp ASC
+  `)
+    .all(since) as { session_key: string; task_id: unknown; started_at: number }[];
+}
+
+/** The stores the batch reads; tests pass their own so they never depend on shared state. */
+export const defaultThreadWaitBatchSources: ThreadWaitBatchSources = {
+  handoffs: () => listHandoffs(),
+  decisions: () => listDecisions(undefined, true),
+  // Only the PR follows are read here (the loop below skips every other trigger).
+  triggers: () => dbListTriggersByNamePrefix(GH_FOLLOW_TRIGGER_PREFIX, { enabledOnly: true }),
+  tasks: readOpenBackgroundTasks,
+};
+
+export function readThreadWaitsBatch(
+  now: number,
+  resolveKey: (replySession: string) => string | null,
+  sources: ThreadWaitBatchSources = defaultThreadWaitBatchSources,
+): Map<string, ThreadWait> {
+  const handoffByKey = new Map<string, ThreadWait>();
+  for (const handoff of sources.handoffs()) {
+    // listHandoffs is oldest first: the latest one per thread wins, as in readThreadWait.
+    handoffByKey.set(handoff.childSessionKey, { kind: handoff.kind, ref: handoff.ref, since: handoff.createdAt });
+  }
+  const decisionByKey = new Map<string, ThreadWait>();
+  for (const decision of sources.decisions()) {
+    if (decision.origin.type !== "thread" || !decision.origin.sessionKey) continue;
+    decisionByKey.set(decision.origin.sessionKey, { kind: "decision", ref: decision.id, since: decision.createdAt });
+  }
+  const followByReply = new Map<string, { name: string; createdAt: number }>();
+  for (const trigger of sources.triggers()) {
+    if (!isGhFollowTriggerName(trigger.name) || trigger.replySession === undefined) continue;
+    const previous = followByReply.get(trigger.replySession);
+    if (!previous || trigger.createdAt > previous.createdAt) {
+      followByReply.set(trigger.replySession, { name: trigger.name, createdAt: trigger.createdAt });
+    }
+  }
+  const taskRows = sources.tasks(now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS);
+  const taskByKey = new Map<string, ThreadWait>();
+  for (const row of taskRows) {
+    taskByKey.set(row.session_key, {
+      kind: "task",
+      ref: typeof row.task_id === "string" ? row.task_id : null,
+      since: row.started_at,
+    });
+  }
+
+  const keys = new Set<string>([...handoffByKey.keys(), ...decisionByKey.keys(), ...taskByKey.keys()]);
+  const followKeys = new Map<string, ThreadWait>();
+  for (const [reply, follow] of followByReply) {
+    const key = resolveKey(reply);
+    if (!key) continue;
+    const wait: ThreadWait = {
+      kind: "ci",
+      ref: follow.name.slice(GH_FOLLOW_TRIGGER_PREFIX.length),
+      since: follow.createdAt,
+    };
+    const previous = followKeys.get(key);
+    if (!previous || wait.since > previous.since) followKeys.set(key, wait);
+    keys.add(key);
+  }
+  const out = new Map<string, ThreadWait>();
+  for (const key of keys) {
+    const wait = handoffByKey.get(key) ?? decisionByKey.get(key) ?? followKeys.get(key) ?? taskByKey.get(key);
+    if (wait) out.set(key, wait);
+  }
+  return out;
 }
 
 /**

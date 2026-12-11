@@ -315,6 +315,18 @@ MUST revalidate the human caller chain and contact before each protected call.
       `connector_approval_denied` (403) exits 3, with
       `connector_approval_invalid` (400) exits 1, with the copy of
       invariant 4.
+12a. Every link the CLI opens in a browser (`ravi login`, `connectors
+    connect`, gmail approvals and step-up, MCP login) goes through
+    `openExternal` in `src/link/open-external.ts`, and no other module starts
+    a browser opener. The link MUST parse as a URL and MUST be `https:`, or
+    `http:` only on `localhost`, `127.0.0.1` or `[::1]`; anything else (a
+    path, `file:`, another scheme, a value that starts with `-`) is refused
+    before a program starts. The opener receives the parsed `href`, never the
+    raw text, as its only argument, and no shell is involved on any platform
+    (`open` on macOS, `rundll32 url.dll,FileProtocolHandler` on Windows,
+    `xdg-open` elsewhere). The links come from Console and authorization
+    server answers, so a hostile answer can at most open a web page; the
+    caller prints the link first, so a refused link stays usable by hand.
 
 ### Cron owner
 

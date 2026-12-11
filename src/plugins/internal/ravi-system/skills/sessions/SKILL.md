@@ -310,8 +310,13 @@ A sessão de um DM ou canal do Slack orquestra as threads que abre; cada thread 
 # Abrir uma thread nova na raiz do canal; a mensagem é a raiz visível e a primeira instrução da filha
 ravi sessions create-thread "<mensagem inicial>" [--model <model>]
 
-# Na sessão do canal: listar as threads (abertas; --all inclui fechadas) e mandar instruções para uma
-ravi sessions threads [--all] --json
+# Na sessão do canal: listar as threads (abertas por padrão; --state open|closed|all, página com --limit 1-500 e
+# --offset; o JSON traz total e openTotal de todas as páginas) e mandar instruções para uma
+ravi sessions threads [--state open|closed|all] [--limit 50] [--offset 0] --json
+# Só leitura, não fecha nada: cada thread aberta (todas as páginas) e cada espera aberta contra a sua PR
+# (live, pr-ended, head-moved, untied com o comando que liga a espera à PR, unread, target-conflict)
+ravi sessions threads --audit --json
+ravi sessions handoffs --audit --json
 ravi sessions thread-send <sessão-da-thread|request-id|thread-ts> "instruções" [--steer | --immediate]
 
 # No pai: configurar o próximo turno de uma filha pelo vínculo da thread
@@ -364,7 +369,7 @@ Uma thread pode precisar de decisão sem task. Leia `ravi skills show decisions`
 ```bash
 ravi decisions ask --thread <sessão-filha> --key janela --ask "Qual janela?" --owner human:<contato> --execute --json
 ravi decisions list --thread <sessão-filha> --json
-# Registrar pela sessão pai autorizada ou CLI do operador:
+# Registrar pela sessão pai imediata (o dono responde no cartão verificado):
 ravi decisions answer <decision-id> --text "Após 18h" --execute --json
 ravi decisions show <decision-id> --json
 ```
