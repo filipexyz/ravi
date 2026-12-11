@@ -88,13 +88,15 @@ const renderThreads: Renderer = (p, input) => {
       : "";
   if (total !== null) {
     if (threads.length === 0)
-      return [`nenhuma thread ${scope}${of} nesta página (offset ${offset}; ${total} no total${openTotal})`];
+      return [
+        `nenhuma thread ${emptyScope(scope)}${of} nesta página (offset ${offset}; ${total} no total${openTotal})`,
+      ];
     const last = offset + threads.length;
     const next = last < total ? `; próximas com --offset ${last}` : "";
     const slice = offset > 0 || last < total ? ` (${offset + 1}-${last}${next})` : "";
     return [`${threads.length} de ${total} thread(s) ${scope}${of}${openTotal}${slice}`, ...threadLines(threads)];
   }
-  if (threads.length === 0) return [`nenhuma thread ${scope}${of}`];
+  if (threads.length === 0) return [`nenhuma thread ${emptyScope(scope)}${of}`];
   // Older gateway without `total`: the listing stops at the newest THREADS_LIST_CAP, so at the cap the count is the
   // page, not the total (CodeRabbit and correctness review of 8f5dee6, N1).
   const capped = threads.length >= THREADS_LIST_CAP;
@@ -103,6 +105,11 @@ const renderThreads: Renderer = (p, input) => {
     ...threadLines(threads),
   ];
 };
+
+/** "nenhuma thread" takes the singular (Codex review of acf3435, N). */
+function emptyScope(scope: string): string {
+  return scope === "abertas" ? "aberta" : scope === "fechadas" ? "fechada" : scope;
+}
 
 function threadLines(threads: Rec[]): string[] {
   const now = Date.now();
@@ -125,7 +132,7 @@ function threadLines(threads: Rec[]): string[] {
       const wait = thread.wait;
       const since = minutesSince(wait.since, now);
       parts.push(
-        `espera ${one(wait.kind, 30)}${str(wait.ref) ? ` ${one(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
+        `espera ${one(wait.kind, 30)}${str(wait.ref) ? ` ${q(wait.ref, 80)}` : ""}${since ? ` ${since}` : ""}${utcDateTime(wait.deadlineAt) ? ` · prazo ${utcDateTime(wait.deadlineAt)}` : ""}${wait.parentInformed === true ? " (pai avisado)" : ""}`,
       );
     }
     const decisions = count(thread.openDecisionCount);
@@ -138,6 +145,11 @@ function threadLines(threads: Rec[]): string[] {
       parts.push(
         `${uncertain} resposta(s) com entrega INCERTA (inspecione ravi sessions trace ${name} antes de reenviar; decisions retry recusa enquanto incerta)`,
       );
+    // The child's queue record (SPEC runtime/session-queue: "text in brackets"). Its text carries the wait ref someone
+    // else wrote, so it is redacted like a preview; an open thread the producer gave no record for says so, never idle
+    // (Codex review of acf3435).
+    if (isRec(thread.queue) && str(thread.queue.text)) parts.push(`[${free(thread.queue.text, 200)}]`);
+    else if (thread.status === "open" && thread.childSessionMissing !== true) parts.push("[fila não informada]");
     if (isRec(thread.parentReturn) && thread.parentReturn.pending === true) parts.push("retorno ao pai pendente");
     const updated = minutesSince(thread.updatedAt, now);
     if (updated) parts.push(`atualizada ${updated}`);

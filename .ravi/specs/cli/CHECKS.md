@@ -359,8 +359,13 @@ test identity and platform evidence, not only totals.
   separators and later fields kept; on an `Authorization:` header line the value is redacted to the end of the line,
   list or not; linear in the number of items), a quoted value that never crosses a line break even after a backslash, the
   `Authorization` value redacted whole when it holds a context key or id, and no PM2 alignment or infrastructure
-  default printed as a reading when PM2 is unavailable. After the reviews of `8f5dee6`: `sessions threads` at its
-  50-thread cap says the count is the newest page, `sessions read --workspace` keeps the JSON even with an empty
+  default printed as a reading when PM2 is unavailable. After the reviews of `8f5dee6`: `sessions threads` from an older
+  gateway without `total`, at its 50-thread cap, says the count is the newest page, `sessions read --workspace` keeps the JSON even with an empty
   history, `skills show` with `--source`, `--installed` or `--project` keeps the JSON, a skill source URL is printed
   without its user info and a next command that would repeat it is left out, and the `sessions queue` text ends with
-  the read footer.
+  the read footer. After the reviews of `acf3435` (`agent-text-reads.test.ts` and, through the real CLI with a return
+  parsed by `sessionThreadsReturnSchema`, `agent-text-cli.test.ts`): the paged header offers the next `--offset` only
+  when another page exists; each open thread keeps its `queue` text in brackets, redacted, and an open thread without
+  one prints `[fila não informada]`; a wait ref is quoted and redacted (a planted context key never printed);
+  `sessions threads|handoffs --audit` keep the JSON byte for byte. Mutants killed: brackets dropped, no-record line
+  dropped, queue text not redacted, wait ref not redacted, plural kept on the empty page, each `--audit` guard removed.

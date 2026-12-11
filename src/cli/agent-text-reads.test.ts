@@ -328,7 +328,7 @@ const CASES: Case[] = [
       '"LIMPEZA DE DISCO"',
       "claude/sonnet effort medium",
       "turno running há 4 min",
-      `espera review ${"a".repeat(40)} há 10 min (pai avisado)`,
+      `espera review "${"a".repeat(40)}" há 10 min (pai avisado)`,
       "1 decisão(ões) aberta(s)",
       "retorno ao pai pendente",
       "pedido thr_req_11",
@@ -478,7 +478,7 @@ describe("fatia 2: the reads agents call most", () => {
 
   it("an empty list says so on the first line", () => {
     expect(render("sessions threads", { ...threads, threads: [] }).split("\n")[0]).toBe(
-      "nenhuma thread abertas de main",
+      "nenhuma thread aberta de main",
     );
     expect(render("cron list", { ...cronList, items: [], total: 0 }).split("\n")[0]).toBe(
       "nenhum cron do agente main (total 0)",
@@ -790,6 +790,53 @@ describe("fatia 2: what the Codex review asked", () => {
       expect(renderAgentSuccessText(op, JSON.stringify(payload), { audit: true })).toBeNull();
       expect(renderAgentSuccessText(op, JSON.stringify(payload), { audit: false })).not.toBeNull();
     }
+  });
+
+  it("Codex (acf3435): each open thread keeps its queue record in brackets, redacted; no record says so", () => {
+    const key = ["rctx", "_", "Q".repeat(40)].join("");
+    const withQueue = {
+      ...threads.threads[0],
+      queue: {
+        sessionName: "main-t-11",
+        state: "waiting",
+        activity: "idle",
+        text: `idle; waiting 10 min (review o/r#1@${"a".repeat(40)})`,
+      },
+    };
+    const unknown = {
+      ...threads.threads[0],
+      childSessionName: "main-t-33",
+      requestId: "thr_req_33",
+      queue: {
+        sessionName: "main-t-33",
+        state: "unknown",
+        activity: "unknown",
+        text: `activity unknown (no answer from the runtime host); waiting (review ${key})`,
+      },
+    };
+    const omitted = { ...threads.threads[0], childSessionName: "main-t-44", requestId: "thr_req_44" };
+    const closedThread = { ...omitted, childSessionName: "main-t-55", requestId: "thr_req_55", status: "closed" };
+    const out = render("sessions threads", { ...threads, threads: [withQueue, unknown, omitted, closedThread] });
+    const line = (name: string) => out.split("\n").find((l) => l.startsWith(`- ${name} `)) ?? "";
+    expect(line("main-t-11")).toContain(`[idle; waiting 10 min (review o/r#1@${"a".repeat(40)})]`);
+    expect(line("main-t-33")).toContain("[activity unknown (no answer from the runtime host); waiting (review ");
+    expect(line("main-t-44")).toContain("[fila não informada]");
+    expect(line("main-t-55")).not.toContain("[fila");
+    expect(out).not.toContain(key);
+  });
+
+  it("Codex (acf3435): a wait ref is quoted and redacted like a preview; an ordinary ref stays readable", () => {
+    const key = ["rctx", "_", "W".repeat(40)].join("");
+    const ordinary = { ...threads.threads[0], wait: { ...threads.threads[0].wait, ref: "o/r#1@abc1234" } };
+    const planted = {
+      ...threads.threads[0],
+      childSessionName: "main-t-66",
+      wait: { ...threads.threads[0].wait, ref: `nota ${key}` },
+    };
+    const out = render("sessions threads", { ...threads, threads: [ordinary, planted] });
+    expect(out).toContain('espera review "o/r#1@abc1234"');
+    expect(out).not.toContain(key);
+    expect(out.split("\n").find((l) => l.startsWith("- main-t-66 "))).toContain('espera review "nota [REDACTED');
   });
 
   it("B4: cron list and show say what keeps a job from running or delivering, and the next run", () => {
@@ -1585,21 +1632,27 @@ describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
       childSessionName: `main-t-${i}`,
       requestId: `r${i}`,
     }));
+    // Shapes the producer returns (sessions.ts threads): `open` has total === openTotal; `closed`/`all` set includeClosed.
     const paged = { ...threads, state: "open", limit: 50, offset: 0, total: 302, openTotal: 302, threads: page };
     expect(render("sessions threads", paged).split("\n")[0]).toBe(
       "50 de 302 thread(s) abertas de main (1-50; próximas com --offset 50)",
     );
     const lastPage = { ...paged, offset: 300, threads: page.slice(0, 2) };
     expect(render("sessions threads", lastPage).split("\n")[0]).toBe("2 de 302 thread(s) abertas de main (301-302)");
-    const whole = { ...paged, total: 50 };
+    const whole = { ...paged, total: 50, openTotal: 50 };
     expect(render("sessions threads", whole).split("\n")[0]).toBe("50 de 50 thread(s) abertas de main");
     const all = { ...paged, state: "all", includeClosed: true, total: 400, openTotal: 52 };
     expect(render("sessions threads", all).split("\n")[0]).toBe(
       "50 de 400 thread(s) incluindo fechadas de main, 52 aberta(s) (1-50; próximas com --offset 50)",
     );
-    const closed = { ...paged, state: "closed", total: 0, openTotal: 7, threads: [] };
+    const closed = { ...paged, state: "closed", includeClosed: true, total: 0, openTotal: 7, threads: [] };
     expect(render("sessions threads", closed).split("\n")[0]).toBe(
-      "nenhuma thread fechadas de main nesta página (offset 0; 0 no total, 7 aberta(s))",
+      "nenhuma thread fechada de main nesta página (offset 0; 0 no total, 7 aberta(s))",
+    );
+    // Past the last page: no next offset is offered.
+    const past = { ...paged, state: "closed", includeClosed: true, offset: 8, total: 7, openTotal: 1, threads: [] };
+    expect(render("sessions threads", past).split("\n")[0]).toBe(
+      "nenhuma thread fechada de main nesta página (offset 8; 7 no total, 1 aberta(s))",
     );
   });
 

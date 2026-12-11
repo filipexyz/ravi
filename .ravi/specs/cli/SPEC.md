@@ -246,7 +246,11 @@ violation, not a softer success.
   `sessions threads --json` pages with `--state open|closed|all`, `--limit`
   (1-500, default 50) and `--offset`, and returns `total` (the state asked) and
   `openTotal` from one read; it has no `pagination.hasMore` yet (follow-up).
-  Its agent-turn text names the slice, the `total` and the next `--offset`.
+  Its agent-turn text names the slice and the `total`, and the next `--offset`
+  only when another page exists. In that text each open thread keeps its queue
+  record (the `queue` text, redacted) in brackets, and an open thread with no
+  record says so instead of reading as idle; a wait ref is printed quoted and
+  redacted like a preview.
 
 Each guard has a test that fails when the guard is removed (mutant check).
 

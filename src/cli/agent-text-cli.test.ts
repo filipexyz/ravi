@@ -364,6 +364,124 @@ describe("fatia 2 through the real CLI", () => {
     expect(json.stdout).toBe(`${JSON.stringify(THREADS, null, 2)}\n`);
   }, 60_000);
 
+  it("Codex (acf3435): a current producer return (paged, queue records) reads as text with each queue in brackets", async () => {
+    const { sessionThreadsReturnSchema } = await import("./commands/sessions.js");
+    const { describeSessionQueueState } = await import("../runtime/session-queue-state.js");
+    const now = Date.now();
+    const state = {
+      sessionName: "main-t-9",
+      state: "unknown" as const,
+      reason: null,
+      since: null,
+      activity: "unknown" as const,
+      activityDetail: null,
+      toolName: null,
+      activitySince: null,
+      activityUnknownReason: "no answer from the runtime host",
+      requests: { saved: null, pendingStart: null, noCredential: null, behindOwnTurn: null },
+      waiting: { reason: "review" as const, kind: "review", ref: "o/r#1@abc1234", since: now - 60_000 },
+    };
+    const runtime = {
+      provider: "claude",
+      providerSource: "thread",
+      model: "opus",
+      modelSource: "thread",
+      effort: "high",
+      effortSource: "thread",
+      thinking: null,
+      thinkingSource: null,
+      requested: { provider: "claude", model: "opus", effort: "high", thinking: null },
+    };
+    const child = (n: number, queue: boolean) => ({
+      requestId: `thr_${n}`,
+      title: `t${n}`,
+      status: "open" as const,
+      source: "action" as const,
+      childSessionKey: `agent:main:main:thread:${n}`,
+      childSessionName: `main-t-${n}`,
+      childSessionMissing: false,
+      openDecisionCount: 0,
+      pendingAnswerCount: 0,
+      uncertainAnswerCount: 0,
+      slackThreadTs: `${n}.0`,
+      link: null,
+      runtime,
+      createdAt: now,
+      updatedAt: now,
+      closedAt: null,
+      parentReturn: { requested: true, pending: false },
+      wait: null,
+      turnHealth: null,
+      ...(queue
+        ? { queue: { ...state, sessionName: `main-t-${n}`, text: describeSessionQueueState(state, now) } }
+        : {}),
+    });
+    // Parsed by the producer's own return schema: the shape `sessions threads` answers today.
+    const payload = sessionThreadsReturnSchema.parse({
+      parentSession: { sessionKey: "agent:main:main", sessionName: "main" },
+      includeClosed: false,
+      state: "open",
+      limit: 2,
+      offset: 0,
+      total: 3,
+      openTotal: 3,
+      threads: [child(9, true), child(8, false)],
+    });
+    const socket = await gateway(() => Response.json(payload));
+    const text = await runCli(["sessions", "threads", "--limit", "2"], socket);
+    expect(text.status).toBe(0);
+    const lines = text.stdout.trimEnd().split("\n");
+    expect(lines[0]).toBe("2 de 3 thread(s) abertas de main (1-2; próximas com --offset 2)");
+    expect(lines[1]).toContain(
+      "[activity unknown (no answer from the runtime host); waiting for 1m (review o/r#1@abc1234)]",
+    );
+    expect(lines[2]).toContain("[fila não informada]");
+    const json = await runCli(["sessions", "threads", "--limit", "2", "--json"], socket);
+    expect(json.stdout).toBe(`${JSON.stringify(payload, null, 2)}\n`);
+  }, 90_000);
+
+  it("B1/N1 (acf3435): sessions threads|handoffs --audit keep the gateway JSON byte for byte through the real CLI", async () => {
+    const audit = {
+      openTotal: 1,
+      prsRead: 1,
+      readFailures: 0,
+      counts: { live: 0, prEnded: 1, headMoved: 0, untied: 0, unread: 0, targetConflict: 0 },
+      findings: [
+        {
+          requestId: "thr_9",
+          childSessionName: "main-t-9",
+          title: "nove",
+          via: "wait",
+          verdict: "pr-ended",
+          pr: "o/r#1",
+          reason: "PR merged",
+        },
+      ],
+    };
+    const handoffs = {
+      handoffs: [
+        {
+          id: "hof_a",
+          thread: { sessionName: "main-t-9" },
+          kind: "review",
+          ref: "o/r#1@abc",
+          status: "open",
+          ageMin: 3,
+        },
+      ],
+      audit,
+    };
+    for (const [args, body] of [
+      [["sessions", "threads", "--audit"], { ...THREADS, audit }],
+      [["sessions", "handoffs", "--audit"], handoffs],
+    ] as const) {
+      const socket = await gateway(() => Response.json(body));
+      const result = await runCli([...args], socket);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${JSON.stringify(body, null, 2)}\n`);
+    }
+  }, 90_000);
+
   it("self whoami prints who and where, never the context id", async () => {
     const socket = await gateway(() => Response.json(WHOAMI));
     const result = await runCli(["self", "whoami"], socket);
