@@ -370,6 +370,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/restart-background-tasks.test.ts",
     // A closed cron/trigger run drops what is queued behind its turn: no restart snapshot resumes it.
     "src/runtime/closed-run-restart-resume.test.ts",
+    // A closed cron run starts no turn: late notice, stash, debounce and restart all start nothing.
+    "src/cron/closed-run-turn-gate.test.ts",
     "src/runtime/ravi-rules.test.ts",
     // Person credentials: a relay made with one person's key is that person's turn, never the agent's.
     "src/runtime/person-credential.test.ts",

@@ -134,6 +134,7 @@ import {
   type RuntimeRestartNotices,
 } from "./restart-notice.js";
 import { abortDropsQueuedMessages, abortDropsRestartNotices } from "./abort-reasons.js";
+import { findClosedChildRunForSession } from "../automation/closed-run-gate.js";
 import { isSameRuntimeTurnSurface } from "./turn-surface.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import {
@@ -610,6 +611,20 @@ export class RuntimeSessionDispatcher {
     let recorded = 0;
     for (const snapshot of snapshots.values()) {
       if (!snapshot.nonIdle) continue;
+      // A closed automation run never runs another turn: nothing it held is resumed by the next daemon.
+      const closedRun = findClosedChildRunForSession({
+        sessionKey: snapshot.sessionKey,
+        sessionName: snapshot.sessionName,
+      });
+      if (closedRun) {
+        log.info("Not recording a restart snapshot for a closed automation run", {
+          restartEpoch: options.restartEpoch,
+          sessionName: snapshot.sessionName,
+          runId: closedRun.runId,
+          pendingMessages: snapshot.pendingMessages.length,
+        });
+        continue;
+      }
       if (resolveCrashRecoveryRestartResumeMode(snapshot.metadata) === "skip" && snapshot.pendingMessages.length > 0) {
         snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
       }
@@ -735,6 +750,21 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  /** Drop the stash and the debounce buffer a closed run still holds, with a log line when there was any. */
+  private dropClosedRunBuffers(sessionName: string, abortReason: string): void {
+    const stashed = this.stashedMessages.get(sessionName)?.length ?? 0;
+    this.stashedMessages.delete(sessionName);
+    const debounce = this.debounceStates.get(sessionName);
+    if (debounce) {
+      clearTimeout(debounce.timer);
+      this.debounceStates.delete(sessionName);
+    }
+    const debounced = debounce?.messages.length ?? 0;
+    if (stashed + debounced > 0) {
+      log.info("Dropping buffered messages of a closed run", { sessionName, abortReason, stashed, debounced });
+    }
+  }
+
   /**
    * A closed child run never starts again, so the messages queued behind its turn (job notices, late
    * replies) would wait in the stash until the next daemon restart turned them into a "continue" resume of
@@ -793,6 +823,17 @@ export class RuntimeSessionDispatcher {
       found: Boolean(resolved),
       provenance,
     });
+    if (abortDropsQueuedMessages(abortReason)) {
+      // The run closed: whatever an earlier abort stashed or a debounce still buffers for it goes, even when
+      // its runtime is already gone (the stash and the buffer outlive the runtime).
+      for (const name of new Set([identity.sessionName, resolved?.name].filter((n): n is string => Boolean(n)))) {
+        // A name is reusable: drop only buffers of the run's own session, never those of another session that
+        // goes by that name now.
+        const owner = getSessionByName(name)?.sessionKey;
+        if (identity.sessionKey && owner && owner !== identity.sessionKey) continue;
+        this.dropClosedRunBuffers(name, abortReason);
+      }
+    }
     if (!resolved) return false;
 
     const sessionName = resolved.name;
@@ -1247,6 +1288,43 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  /**
+   * A closed automation child run (cron or trigger) already returned to its parent and never runs another
+   * turn: every turn reaches the runtime through `handlePromptImmediate` (a new prompt, a debounce flush, a
+   * daemon restart resume, a stashed-session restart), so this is the one place that refuses it, whatever
+   * was queued, stashed or buffered for the run before or after it closed. What the run still held is
+   * dropped with it. A person writing in a visible run's thread is not an automation input and is left to
+   * the thread's own lifecycle.
+   */
+  private refuseTurnForClosedRun(
+    sessionName: string,
+    sessionKey: string | undefined,
+    prompt: RuntimeLaunchPrompt,
+  ): boolean {
+    if (prompt.source?.actorType === "contact") return false;
+    const closed = findClosedChildRunForSession({ sessionKey, sessionName });
+    if (!closed) return false;
+    const stashed = this.stashedMessages.get(sessionName)?.length ?? 0;
+    this.stashedMessages.delete(sessionName);
+    const debounce = this.debounceStates.get(sessionName);
+    if (debounce) {
+      clearTimeout(debounce.timer);
+      this.debounceStates.delete(sessionName);
+    }
+    log.warn("Refusing a turn for a closed automation run", {
+      sessionName,
+      sessionKey: sessionKey ?? null,
+      runId: closed.runId,
+      restartResume: Boolean(prompt._daemonRestartResume),
+      droppedStashed: stashed,
+      droppedDebounced: debounce?.messages.length ?? 0,
+    });
+    if (prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
+    if (prompt._taskAssignmentId) throw new Error("Task assignment session is a closed automation run");
+    if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention session is a closed automation run");
+    return true;
+  }
+
   private assertThreadAttentionRuntime(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -1282,6 +1360,7 @@ export class RuntimeSessionDispatcher {
       : (getSessionByName(sessionName) ?? getSession(sessionName));
     assertThreadAttentionSession(prompt, sessionEntry);
     const canonicalSessionKey = sessionEntry?.sessionKey ?? sessionKeyOverride;
+    if (this.refuseTurnForClosedRun(sessionName, canonicalSessionKey, prompt)) return;
     let existing = this.streamingSessions.get(sessionName);
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     let daemonRestartMessages: RuntimeUserMessage[] | undefined;

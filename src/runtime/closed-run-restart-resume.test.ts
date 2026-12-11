@@ -194,3 +194,35 @@ describe("a closed child run is never resumed by a daemon restart", () => {
     }
   });
 });
+
+describe("a close-run abort by name never touches another session's buffers", () => {
+  it("a session that now goes by the run's old name keeps its stash", async () => {
+    const dispatcher = createDispatcher();
+    getOrCreateSession("agent:main:other:owner", "main", stateDir!, { name: "reused-name" });
+    dispatcher.stashedMessages.set("reused-name", [jobNotice("someone else's queued message")]);
+
+    dispatcher.abortSession(
+      { sessionName: "reused-name", sessionKey: "agent:main:cron:job:run:gone" } as never,
+      {
+        reason: CLOSED_CHILD_RUN_ABORT_REASON,
+      } as never,
+    );
+
+    expect(dispatcher.stashedMessages.get("reused-name")).toHaveLength(1);
+  });
+
+  it("control: the run's own session (same key) loses its stash on close", async () => {
+    const dispatcher = createDispatcher();
+    getOrCreateSession("agent:main:cron:job:run:own", "main", stateDir!, { name: "own-run" });
+    dispatcher.stashedMessages.set("own-run", [jobNotice("[System] Job job_2 terminou.")]);
+
+    dispatcher.abortSession(
+      { sessionName: "own-run", sessionKey: "agent:main:cron:job:run:own" } as never,
+      {
+        reason: CLOSED_CHILD_RUN_ABORT_REASON,
+      } as never,
+    );
+
+    expect(dispatcher.stashedMessages.has("own-run")).toBe(false);
+  });
+});
