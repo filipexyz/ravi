@@ -200,14 +200,15 @@ function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: st
 
 /**
  * Characters the owner cannot see but that are recorded: by Unicode property, not by list. Controls (Cc), format
- * characters (Cf: bidi controls and isolates, zero-width marks, tags), default-ignorable code points (variation
+ * characters (Cf: bidi controls and isolates, zero-width marks, tags), lone surrogates (Cs: the database joins one
+ * with the next character into a tag), default-ignorable code points (variation
  * selectors, Hangul fillers, invisible operators), line and paragraph separators (Zl, Zp) and the blank braille
  * pattern U+2800. Tab and line breaks are plain whitespace. Narrow exceptions inside emoji, which are visible shapes:
  * the zero-width joiner right after a pictograph (and its modifier or selector) and right before another, the
  * variation selector right after a pictograph (its immediate neighbour, not a modifier), and the keycap sequence digit/#/* + selector + U+20E3. Tag characters
  * (U+E0000–E007F) have no exception: subdivision flags are not accepted.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/u;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/u;
 const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
 const EMOJI_MODIFIER = /^\p{Emoji_Modifier}$/u;
 
