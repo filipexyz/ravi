@@ -5,11 +5,6 @@ import type { SlackSocketEnvelope } from "./types.js";
 
 export const SLACK_INBOUND_ENVELOPE_CLAIM_LEASE_MS = 5 * 60_000;
 export const SLACK_INBOUND_ENVELOPE_RECONCILE_LIMIT = 25;
-/**
- * Envelope ids that start with this prefix are operator replays (`ravi slack messages-replay`). Only the operator's
- * next replay moves them: the pending list never offers them, so no process can deliver one by itself.
- */
-export const SLACK_REPLAY_ENVELOPE_PREFIX = "replay:";
 export const SLACK_INBOUND_ENVELOPE_RETENTION_MS = 14 * 24 * 60 * 60_000;
 
 export type SlackInboundEnvelopeState = "accepted" | "processing" | "processed";
@@ -241,7 +236,6 @@ export function listPendingSlackInboundEnvelopes(input: {
       SELECT *
       FROM slack_inbound_envelopes
       WHERE scope_id = ?
-        AND substr(envelope_id, 1, ${SLACK_REPLAY_ENVELOPE_PREFIX.length}) <> '${SLACK_REPLAY_ENVELOPE_PREFIX}'
         AND (
           state = 'accepted'
           OR (

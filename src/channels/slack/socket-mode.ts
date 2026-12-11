@@ -146,7 +146,6 @@ import {
   pruneProcessedSlackInboundEnvelopes,
   releaseSlackInboundEnvelopeClaim,
   SLACK_INBOUND_ENVELOPE_RETENTION_MS,
-  SLACK_REPLAY_ENVELOPE_PREFIX,
   type SlackInboundEnvelopeRecord,
 } from "./inbound-inbox.js";
 import { registerSlackThreadInboundLifecycle } from "./thread-lifecycle.js";
@@ -1553,31 +1552,20 @@ export class SlackSocketModeService {
       }
       const routed = await this.routeMessage(normalized);
       if (routed === "held") {
-        // Held for an unknown conversation type: nothing was delivered, and it is said plainly. The operator event
-        // carries the replay command that delivers it once Slack answers.
+        // Held for an unknown conversation type: nothing was delivered, and it is said plainly. The receipt is settled
+        // (processed) here, so the reconcile loop never picks the message up: the sender sends it again and the new
+        // message is classified anew.
         log.error("Slack inbound envelope settled without delivery", {
           envelopeId: record.envelopeId,
           accountId: this.options.accountId,
           code: SLACK_CONVERSATION_TYPE_UNKNOWN_CODE,
         });
-        if (record.envelopeId.startsWith(SLACK_REPLAY_ENVELOPE_PREFIX)) {
-          // A replay the operator ran while Slack still did not answer is not spent: the claim is released, the same
-          // replay tries again and delivers once Slack answers. The pending list never offers a replay, so only the operator's next replay moves it.
-          releaseSlackInboundEnvelopeClaim({
-            scopeId: record.scopeId,
-            envelopeId: record.envelopeId,
-            claimId,
-            releasedAt: this.now(),
-          });
-        } else {
-          // A live envelope is settled (it is not replayed every tick); its replay has an envelope id of its own.
-          markSlackInboundEnvelopeProcessed({
-            scopeId: record.scopeId,
-            envelopeId: record.envelopeId,
-            claimId,
-            processedAt: this.now(),
-          });
-        }
+        markSlackInboundEnvelopeProcessed({
+          scopeId: record.scopeId,
+          envelopeId: record.envelopeId,
+          claimId,
+          processedAt: this.now(),
+        });
         return "ignored";
       }
       markSlackInboundEnvelopeProcessed({
@@ -2550,9 +2538,7 @@ export class SlackSocketModeService {
     if (conversationTypeUnknown) {
       // Neither the event nor Slack named the conversation: the message is held, never delivered by itself. It is not
       // routed, not stored as a chat, not a contact review (the sender did nothing to be reviewed) and no agent
-      // answers it. The operator gets a diagnostic of the conversation, with the one command that classifies and
-      // delivers it again once Slack answers.
-      const recovery = `ravi slack messages-replay ${message.channelId} ${message.ts} --force --execute`;
+      // answers it. Recovery: the sender sends the message again, and the new message is classified anew.
       log.warn("Slack inbound held: the conversation type could not be confirmed", {
         code: SLACK_CONVERSATION_TYPE_UNKNOWN_CODE,
         accountId: routeAccountId,
@@ -2561,22 +2547,6 @@ export class SlackSocketModeService {
         userId: message.userId,
         delivered: false,
       });
-      try {
-        await this.publishInteraction("ravi.inbound.held", {
-          code: SLACK_CONVERSATION_TYPE_UNKNOWN_CODE,
-          channel: "slack",
-          accountId: routeAccountId,
-          chatId: message.channelId,
-          messageTs: message.ts,
-          senderId: message.userId,
-          delivered: false,
-          recovery,
-        });
-      } catch (error) {
-        log.warn("Failed to emit Slack held-message event", {
-          errorCode: error instanceof Error ? error.name : "unknown",
-        });
-      }
       if (invocation) await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
       return "held";
     }
