@@ -11,6 +11,8 @@ export const CLOUD_AUTH_ERROR_CODES = [
   "PUBLISH_NOT_ALLOWED",
   "DOMAIN_SETUP_REQUIRED",
   "PAYLOAD_INVALID",
+  // HTTP 402: the Console refused for a plan, payment or project limit. Not an input error, and repeating the same call does not help.
+  "CONSOLE_PAYMENT_REQUIRED",
   "RATE_LIMITED",
   "SERVER_UNAVAILABLE",
   "HOST_UNREACHABLE",
@@ -194,6 +196,9 @@ export function normalizeCloudAuthErrorCode(
     .toUpperCase()
     .replace(/[^A-Z0-9_]/g, "_");
   const mapped = options.linkAliases === false ? normalized : (CONSOLE_LINK_ERROR_ALIASES[normalized] ?? normalized);
+  // `CONSOLE_PAYMENT_REQUIRED` is only ever made by the HTTP status (402): a body that names it on another status, or
+  // on a route with its own status table, is just an unknown code, and the status decides.
+  if (mapped === "CONSOLE_PAYMENT_REQUIRED") return fallback;
   return KNOWN_CODES.has(mapped) ? (mapped as CloudAuthErrorCode) : fallback;
 }
 

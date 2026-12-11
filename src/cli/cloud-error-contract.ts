@@ -256,6 +256,8 @@ function publicMessage(code: CloudAuthError["code"], sourceMessage: string): str
       return safeDomainSetupMessage(sourceMessage);
     case "PAYLOAD_INVALID":
       return sanitizePayloadInvalidMessage(sourceMessage) ?? "Console request input was invalid.";
+    case "CONSOLE_PAYMENT_REQUIRED":
+      return "The Console refused the request with HTTP 402: a plan, payment or project limit, not the command input. The operator resolves it in the Console.";
     case "RATE_LIMITED":
       return "Console request was rate limited.";
     case "SERVER_UNAVAILABLE":
@@ -375,6 +377,8 @@ function suggestedAction(code: CloudAuthError["code"]): string {
       return "complete the displayed DNS action, wait for propagation, then rerun the same command";
     case "PAYLOAD_INVALID":
       return "correct the command input and retry";
+    case "CONSOLE_PAYMENT_REQUIRED":
+      return "ask the operator to check the plan, payment or limits of the project in the Console; repeating the command does not help";
     case "RATE_LIMITED":
       return "wait for the provider rate limit to reset, then retry";
     case "SERVER_UNAVAILABLE":
