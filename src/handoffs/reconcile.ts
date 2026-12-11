@@ -460,13 +460,42 @@ export async function auditHandoffPullRequests(
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
   options: { maxPrs?: number; timeoutMs?: number } = {},
 ): Promise<{ findings: HandoffAuditFinding[]; prsRead: number; readFailures: number }> {
+  const tied = new Map(tieWaitsToPullRequests(open).map((entry) => [entry.handoff.id, entry.target]));
+  const result = await auditPullTargets(
+    open
+      .filter((handoff) => handoff.status === "open")
+      .map((handoff) => ({ id: handoff.id, target: tied.get(handoff.id) ?? null })),
+    read,
+    options,
+  );
+  return {
+    findings: result.findings.map(({ id, ...finding }) => ({ handoffId: id, ...finding })),
+    prsRead: result.prsRead,
+    readFailures: result.readFailures,
+  };
+}
+
+/**
+ * The audit verdict for any items that may be tied to a PR (a wait, a thread): one read per distinct PR, at most
+ * `maxPrs`, reads only. An item with no target is `untied`; one whose PR was not read (failure, or the cap) is
+ * `unread` with the cause, never `pr-ended`.
+ */
+export async function auditPullTargets(
+  items: ReadonlyArray<{ id: string; target: HandoffPullTarget | null }>,
+  read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
+  options: { maxPrs?: number; timeoutMs?: number } = {},
+): Promise<{
+  findings: Array<{ id: string; verdict: HandoffAuditVerdict; pr: string | null; reason: string | null }>;
+  prsRead: number;
+  readFailures: number;
+}> {
   const maxPrs = options.maxPrs ?? HANDOFF_AUDIT_MAX_PRS;
   const timeoutMs = options.timeoutMs ?? HANDOFF_PR_READ_TIMEOUT_MS;
-  const tied = new Map(tieWaitsToPullRequests(open).map((entry) => [entry.handoff.id, entry.target]));
   const snapshots = new Map<string, PullRequestSnapshot | Error>();
   let prsRead = 0;
   let readFailures = 0;
-  for (const target of tied.values()) {
+  for (const { target } of items) {
+    if (!target) continue;
     const key = prKey(target);
     if (snapshots.has(key) || snapshots.size >= maxPrs) continue;
     try {
@@ -480,19 +509,16 @@ export async function auditHandoffPullRequests(
       snapshots.set(key, error instanceof Error ? error : new Error(String(error)));
     }
   }
-  const findings = open
-    .filter((handoff) => handoff.status === "open")
-    .map((handoff): HandoffAuditFinding => {
-      const target = tied.get(handoff.id);
-      if (!target) return { handoffId: handoff.id, verdict: "untied", pr: null, reason: null };
-      const pr = prKey(target);
-      const snapshot = snapshots.get(pr);
-      if (!snapshot) return { handoffId: handoff.id, verdict: "unread", pr, reason: "audit read cap reached" };
-      if (snapshot instanceof Error) return { handoffId: handoff.id, verdict: "unread", pr, reason: snapshot.message };
-      const verdict = pullRequestWaitVerdict(target, snapshot);
-      return verdict.verdict === "live"
-        ? { handoffId: handoff.id, verdict: "live", pr, reason: null }
-        : { handoffId: handoff.id, verdict: verdict.verdict, pr, reason: verdict.reason };
-    });
+  const findings = items.map(({ id, target }) => {
+    if (!target) return { id, verdict: "untied" as const, pr: null, reason: null };
+    const pr = prKey(target);
+    const snapshot = snapshots.get(pr);
+    if (!snapshot) return { id, verdict: "unread" as const, pr, reason: "audit read cap reached" };
+    if (snapshot instanceof Error) return { id, verdict: "unread" as const, pr, reason: snapshot.message };
+    const verdict = pullRequestWaitVerdict(target, snapshot);
+    return verdict.verdict === "live"
+      ? { id, verdict: "live" as const, pr, reason: null }
+      : { id, verdict: verdict.verdict, pr, reason: verdict.reason };
+  });
   return { findings, prsRead, readFailures };
 }

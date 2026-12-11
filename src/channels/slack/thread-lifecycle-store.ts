@@ -919,9 +919,25 @@ export function listPendingSlackThreadParentReturns(
   return rows.map(rowToSlackThreadLifecycle);
 }
 
+/**
+ * Which threads a listing covers: `open` (anything not closed), `closed`, or `all`. `includeClosed` is the older
+ * spelling of `all`; an explicit `state` wins.
+ */
+export type SlackThreadListState = "open" | "closed" | "all";
+
+function threadListState(input: { includeClosed?: boolean; state?: SlackThreadListState }): SlackThreadListState {
+  return input.state ?? (input.includeClosed ? "all" : "open");
+}
+
+const THREAD_STATE_CLAUSE: Record<SlackThreadListState, string> = {
+  open: "status != 'closed'",
+  closed: "status = 'closed'",
+  all: "1 = 1",
+};
+
 export function listSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean; limit?: number; offset?: number } = {},
+  input: { includeClosed?: boolean; state?: SlackThreadListState; limit?: number; offset?: number } = {},
 ): SlackThreadLifecycleRecord[] {
   const limit = Math.max(1, Math.min(input.limit ?? 50, 500));
   const offset = Math.max(0, Math.floor(input.offset ?? 0));
@@ -931,19 +947,19 @@ export function listSlackThreadLifecyclesByParent(
       SELECT *
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
-        AND (? = 1 OR status != 'closed')
+        AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
       ORDER BY created_at DESC, request_id DESC
       LIMIT ? OFFSET ?
     `,
     )
-    .all(parentSessionKey, input.includeClosed ? 1 : 0, limit, offset) as SlackThreadLifecycleRow[];
+    .all(parentSessionKey, limit, offset) as SlackThreadLifecycleRow[];
   return rows.map(rowToSlackThreadLifecycle);
 }
 
 /** How many threads a parent session has, with no page limit: a count never undercounts. */
 export function countSlackThreadLifecyclesByParent(
   parentSessionKey: string,
-  input: { includeClosed?: boolean } = {},
+  input: { includeClosed?: boolean; state?: SlackThreadListState } = {},
 ): number {
   const row = getDb()
     .prepare(
@@ -951,11 +967,27 @@ export function countSlackThreadLifecyclesByParent(
       SELECT COUNT(*) AS count
       FROM slack_thread_lifecycle
       WHERE parent_session_key = ?
-        AND (? = 1 OR status != 'closed')
+        AND ${THREAD_STATE_CLAUSE[threadListState(input)]}
     `,
     )
-    .get(parentSessionKey, input.includeClosed ? 1 : 0) as { count: number };
+    .get(parentSessionKey) as { count: number };
   return row.count;
+}
+
+/**
+ * Every thread of a parent in a state, page by page in the same order as the listing, with no cap: a sweep that
+ * must not stop at the newest page (11/12: 252 thread sessions of `main` were older than the 50 the listing shows).
+ */
+export function listAllSlackThreadLifecyclesByParent(
+  parentSessionKey: string,
+  state: SlackThreadListState,
+): SlackThreadLifecycleRecord[] {
+  const all: SlackThreadLifecycleRecord[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const page = listSlackThreadLifecyclesByParent(parentSessionKey, { state, limit: 500, offset });
+    all.push(...page);
+    if (page.length < 500) return all;
+  }
 }
 
 /** Reopen a closed thread for new work; a pending parent completion is kept. */

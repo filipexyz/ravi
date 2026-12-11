@@ -989,7 +989,42 @@ export const sessionThreadsReturnSchema = z
       sessionName: z.string(),
     }),
     includeClosed: z.boolean(),
+    state: z.enum(["open", "closed", "all"]),
+    limit: z.number(),
+    offset: z.number(),
+    total: z.number(),
+    openTotal: z.number(),
     threads: z.array(slackThreadSummarySchema),
+    audit: z
+      .object({
+        openTotal: z.number(),
+        prsRead: z.number(),
+        readFailures: z.number(),
+        counts: z
+          .object({
+            live: z.number(),
+            prEnded: z.number(),
+            headMoved: z.number(),
+            untied: z.number(),
+            unread: z.number(),
+          })
+          .strict(),
+        findings: z.array(
+          z
+            .object({
+              requestId: z.string(),
+              childSessionName: z.string().nullable(),
+              title: z.string().nullable(),
+              via: z.enum(["wait", "review"]).nullable(),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread"]),
+              pr: z.string().nullable(),
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const slackThreadReportReturnSchema = z
@@ -9397,6 +9432,21 @@ export class SessionCommands {
     sessionOverride?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    @Option({
+      flags: "--state <state>",
+      description: "Which threads to list: open (default), closed or all (--all is all)",
+    })
+    stateOption?: string,
+    @Option({ flags: "--limit <n>", description: "Threads per page, newest first (1-500, default 50)" })
+    limitOption?: string,
+    @Option({ flags: "--offset <n>", description: "Skip this many threads of the state before the page (default 0)" })
+    offsetOption?: string,
+    @Option({
+      flags: "--audit",
+      description:
+        "Judge every open thread, all pages, against its PR (the PR of its open wait, or the PR and SHA of a review the runtime opened): live, pr-ended, head-moved, untied or unread. Reads at most 30 PRs; changes nothing",
+    })
+    audit?: boolean,
   ) {
     const target = sessionOverride?.trim() || resolveCurrentSessionRef();
     if (!target) {
@@ -9405,9 +9455,23 @@ export class SessionCommands {
       );
       return;
     }
+    const state = stateOption?.trim() || (includeClosed ? "all" : "open");
+    if (state !== "open" && state !== "closed" && state !== "all")
+      throw new CliExpectedError(`--state must be open, closed or all (got ${state})`, "USAGE_ERROR", 2);
+    if (stateOption?.trim() && includeClosed && state !== "all")
+      throw new CliExpectedError("--all lists every state; use --state alone", "USAGE_ERROR", 2);
+    const parseCount = (value: string | undefined, flag: string, min: number, max: number, fallback: number) => {
+      if (value === undefined) return fallback;
+      const n = Number(value.trim());
+      if (!Number.isInteger(n) || n < min || n > max)
+        throw new CliExpectedError(`${flag} must be an integer from ${min} to ${max} (got ${value})`, "USAGE_ERROR", 2);
+      return n;
+    };
+    const limit = parseCount(limitOption, "--limit", 1, 500, 50);
+    const offset = parseCount(offsetOption, "--offset", 0, Number.MAX_SAFE_INTEGER, 0);
     const session = this.resolveTarget(target);
     if (!session) return;
-    const listed = listSlackThreadsForSession(session, { includeClosed: Boolean(includeClosed) });
+    const listed = listSlackThreadsForSession(session, { state, limit, offset });
     const threadScope = getScopeContext();
     const threadScopeEnforced = isScopeEnforced(threadScope);
     // The live activity of a child is shown only when the caller may read that child, and never for a
@@ -9456,17 +9520,48 @@ export class SessionCommands {
         sessionKey: listed.parentSessionKey,
         sessionName: listed.parentSessionName,
       },
-      includeClosed: Boolean(includeClosed),
+      includeClosed: state === "all",
+      state,
+      limit,
+      offset,
+      total: listed.total,
+      openTotal: listed.openTotal,
       threads: listed.threads.map((thread) => {
         const queue = queueByRequest.get(thread.requestId);
         return queue ? { ...thread, queue } : thread;
       }),
     };
-    if (asJson) printJson(payload);
+    let auditResult: z.infer<typeof sessionThreadsReturnSchema>["audit"];
+    if (audit) {
+      const { auditSlackThreadsForSession } = await import("../../channels/slack/thread-lifecycle.js");
+      const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
+      const read = reviewGithubRead();
+      const result = await auditSlackThreadsForSession(session, (pr) => readPullLifecycle(pr, read));
+      const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
+      auditResult = {
+        openTotal: result.openTotal,
+        prsRead: result.prsRead,
+        readFailures: result.readFailures,
+        counts: {
+          live: count("live"),
+          prEnded: count("pr-ended"),
+          headMoved: count("head-moved"),
+          untied: count("untied"),
+          unread: count("unread"),
+        },
+        findings: result.findings,
+      };
+    }
+    const output = auditResult ? { ...payload, audit: auditResult } : payload;
+    const shownFrom = listed.threads.length === 0 ? 0 : offset + 1;
+    const header = `${state === "all" ? "" : `${state} `}Slack threads for ${listed.parentSessionName}: ${shownFrom}-${offset + listed.threads.length} of ${listed.total} (${listed.openTotal} open)`;
+    if (asJson) printJson(output);
     else if (listed.threads.length === 0) {
-      console.log(`No ${includeClosed ? "" : "open "}Slack threads for ${listed.parentSessionName}`);
+      console.log(
+        `No ${state === "all" ? "" : `${state} `}Slack threads for ${listed.parentSessionName} in this page (${listed.total} in total, ${listed.openTotal} open)`,
+      );
     } else {
-      console.log(`Slack threads for ${listed.parentSessionName}:`);
+      console.log(header);
       for (const thread of payload.threads) {
         const name = thread.childSessionName ?? thread.requestId;
         const title = thread.title ? ` — ${thread.title}` : "";
@@ -9492,8 +9587,25 @@ export class SessionCommands {
           `  [${thread.status}${health}] ${name}${title}${pending}${missing}${decisions}${answers}${uncertain}${wait}${runtime ? ` (${runtime})` : ""}${queue}`,
         );
       }
+      if (offset + listed.threads.length < listed.total)
+        console.log(
+          `  (${listed.total - offset - listed.threads.length} more: --offset ${offset + listed.threads.length})`,
+        );
     }
-    return payload;
+    if (auditResult && !asJson) {
+      const { counts } = auditResult;
+      console.log(
+        `Auditoria de ${auditResult.openTotal} thread(s) aberta(s): ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ` +
+          `${counts.headMoved} em head antigo, ${counts.untied} sem PR, ${counts.unread} sem leitura ` +
+          `(${auditResult.prsRead} PR lidas, ${auditResult.readFailures} falha(s) de leitura).`,
+      );
+      for (const finding of auditResult.findings)
+        if (finding.verdict === "pr-ended" || finding.verdict === "head-moved" || finding.verdict === "unread")
+          console.log(
+            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason ?? ""}`,
+          );
+    }
+    return output;
   }
 
   @Command({

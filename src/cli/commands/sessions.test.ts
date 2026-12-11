@@ -362,6 +362,8 @@ mock.module("../../channels/slack/thread-lifecycle.js", () => ({
     parentSessionKey: String(session.sessionKey).split(":thread:")[0],
     parentSessionName: "dev-slack",
     threads: [fakeSlackThreadSummary],
+    total: 1,
+    openTotal: 1,
   }),
   reportSlackThreadProgress: async (session: Record<string, unknown>, message: string) => {
     reportedSlackThreads.push({ session, message });
@@ -4879,6 +4881,37 @@ describe("SessionCommands attach hints", () => {
     });
   });
 
+  it("threads takes a page and a state, says the total, and refuses a bad page or state before listing", async () => {
+    const rootKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
+    toolContext = { sessionKey: rootKey, sessionName: "dev-slack" };
+    const commands = new SessionCommands();
+    const listed = (await commands.threads(undefined, undefined, true, "closed", "10", "20")) as Record<string, any>;
+    expectReturnShape(sessionThreadsReturnSchema, listed);
+    expect(listed).toMatchObject({
+      state: "closed",
+      limit: 10,
+      offset: 20,
+      total: 1,
+      openTotal: 1,
+      includeClosed: false,
+    });
+    const human = await captureLogsAsync(() => commands.threads());
+    expect(human).toContain("open Slack threads for dev-slack: 1-1 of 1 (1 open)");
+    for (const [args, label] of [
+      [[undefined, undefined, true, "archived"], "unknown state"],
+      [[true, undefined, true, "open"], "--all with another state"],
+      [[undefined, undefined, true, undefined, "0"], "limit 0"],
+      [[undefined, undefined, true, undefined, "501"], "limit over 500"],
+      [[undefined, undefined, true, undefined, undefined, "-1"], "negative offset"],
+      [[undefined, undefined, true, undefined, "1.5"], "fractional limit"],
+    ] as const) {
+      await expect((commands.threads as (...a: unknown[]) => Promise<unknown>)(...args), label).rejects.toMatchObject({
+        code: "USAGE_ERROR",
+      });
+    }
+  });
+
   it.each([0, 1, 2])("renders %i pending answers in human and JSON thread listings", async (count) => {
     const rootKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = { sessionKey: rootKey, name: "dev-slack", agentId: "dev", agentCwd: "/tmp/dev" };
@@ -5240,6 +5273,11 @@ describe("SessionCommands attach hints", () => {
     expect(listed).toEqual({
       parentSession: { sessionKey: rootKey, sessionName: "dev-slack" },
       includeClosed: false,
+      state: "open",
+      limit: 50,
+      offset: 0,
+      total: 1,
+      openTotal: 1,
       // The open thread carries its queue state; the runtime double gives no live snapshot, so it is not idle-for-sure.
       threads: [
         {

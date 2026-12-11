@@ -9906,7 +9906,11 @@ export class RaviClient {
     /** List the Slack threads this session opened or owns */
     threads: async (options?: {
       all?: boolean;
+      audit?: boolean;
+      limit?: string;
+      offset?: string;
       session?: string;
+      state?: string;
     }): Promise<SessionsThreadsReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],
