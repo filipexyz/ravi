@@ -133,6 +133,21 @@ label, and how a terminal wraps a long line. A credential stored before this rul
 label and is shown escaped, never refused (rename it to clean it). Labels are public text: do
 not put secrets in them.
 
+**Identifier fields.** The runtime provider, upstream provider and auth method of a credential
+follow one grammar: a lowercase letter or digit, then up to 63 lowercase letters, digits, `.`, `_`
+or `-` (`isRuntimeCredentialIdentifier` in `src/runtime/credential-label.ts`). The store refuses a
+value outside it on create (`RuntimeCredentialIdentifierError`). `runtime credentials add` checks
+`--provider`, `--upstream` and `--auth-method`, and `import` checks `--provider`, whenever the option is
+given (an empty or blank value is refused, not treated as omitted), as given before any
+trim, and answers `USAGE_ERROR` (exit 2) with the field name in `error.field` of the JSON envelope
+(`runtimeProvider`, `upstreamProvider` or `authMethod`), writing nothing; the refusal never
+echoes the value. A value stored before this rule is shown in the `provider=`, `upstream=` and
+`auth=` fields of `runtime credentials status` and `list` and the `doctor` credential-pool lines through `displayRuntimeCredentialIdentifier`: a value inside the
+grammar is printed as is; otherwise controls, whitespace (the listed space class included) and `=`
+are written as `\uXXXX`, so the field stays one token. `--json` keeps the stored value. Not part of
+this contract: any other message that interpolates one of these fields (provider registry, model
+broker, secret-shape and pool-refusal texts).
+
 **Provider setup.** The setup commands (`runtime providers claude configure`,
 `runtime providers codex login complete`, `runtime providers grok login complete`)
 look a credential up by the whole key (runtime provider + label + auth method + auth
@@ -161,6 +176,7 @@ action name, no new capability group). Unknown credential ids still use the comm
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
 | rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
 | add / import / provider setup: label with a control, separator, bidi or zero-width character | `USAGE_ERROR` | 2 |
+| add: `--provider`, `--upstream` or `--auth-method`, import: `--provider`, given and outside the identifier grammar (empty or blank included) | `USAGE_ERROR` (`error.field`) | 2 |
 | rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
 | rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 

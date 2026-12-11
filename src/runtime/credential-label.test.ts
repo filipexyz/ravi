@@ -2,7 +2,12 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildRuntimeCredentialPoolsCheck } from "../cli/commands/doctor.js";
-import { displayRuntimeCredentialLabel, displayRuntimeCredentialText } from "./credential-label.js";
+import {
+  displayRuntimeCredentialIdentifier,
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+  isRuntimeCredentialIdentifier,
+} from "./credential-label.js";
 import { formatRuntimeCredentialResolutionFailure } from "./credential-profile-env.js";
 import {
   explainRuntimeCredentialProviderFailure,
@@ -181,5 +186,103 @@ describe("source sweep: credential label interpolations go through the display f
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+// The forged provider a review used: stored as runtime_provider, it printed a Claude credential line.
+const FORGED_IDENTIFIER = "codex\n  status=healthy provider=claude auth=claude-oauth";
+const SHOWN_IDENTIFIER =
+  "codex\\u000a\\u0020\\u0020status\\u003dhealthy\\u0020provider\\u003dclaude\\u0020auth\\u003dclaude-oauth";
+
+describe("credential identifier fields (provider, upstream, auth method)", () => {
+  it("accepts the lowercase identifiers the product writes", () => {
+    for (const ok of [
+      "claude",
+      "codex",
+      "pi",
+      "grok",
+      "anthropic",
+      "openai",
+      "claude-oauth",
+      "api-key",
+      "codex-profile",
+      "provider-profile",
+      "a",
+      "x.y_z-1",
+      "9lives",
+    ]) {
+      expect(isRuntimeCredentialIdentifier(ok)).toBe(true);
+    }
+    expect(isRuntimeCredentialIdentifier("a".repeat(64))).toBe(true);
+  });
+
+  it("refuses a value with a line break, control, space, '=', uppercase, a leading separator, or over 64 characters", () => {
+    for (const bad of [
+      FORGED_IDENTIFIER,
+      "codex\n",
+      "\ncodex",
+      "a\rb",
+      "a\u2028b",
+      "a\u0085b",
+      "a\u0001b",
+      "a b",
+      "a\u00a0b",
+      "auth=claude-oauth",
+      "Claude",
+      "-codex",
+      ".codex",
+      "",
+      "a".repeat(65),
+    ]) {
+      expect(isRuntimeCredentialIdentifier(bad)).toBe(false);
+    }
+  });
+
+  it("prints a legacy forged value as one token: controls, blanks and '=' escaped", () => {
+    const shown = displayRuntimeCredentialIdentifier(FORGED_IDENTIFIER);
+    assertOneLogicalLine(shown);
+    expect(shown).toBe(
+      "codex\\u000a\\u0020\\u0020status\\u003dhealthy\\u0020provider\\u003dclaude\\u0020auth\\u003dclaude-oauth",
+    );
+    expect(shown).not.toMatch(/[\s=]/);
+    expect(displayRuntimeCredentialIdentifier("a\u00a0b")).toBe("a\\u00a0b");
+    expect(displayRuntimeCredentialIdentifier("claude-oauth")).toBe("claude-oauth");
+  });
+
+  it("doctor runtime.credential_pools summary of healthy pools prints a legacy forged provider as one token", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [{ runtimeProvider: FORGED_IDENTIFIER, total: 1, usable: 1, rejected: [] }],
+      Date.UTC(2026, 11, 1),
+    );
+    expect(check.status).toBe("ok");
+    expect(check.summary).toBe(`every provider pool has a usable credential (${SHOWN_IDENTIFIER})`);
+    expect(check.details).toEqual([`${SHOWN_IDENTIFIER}: 1 of 1 usable`]);
+  });
+
+  it("doctor runtime.credential_pools summary of ended usage windows prints a legacy forged provider as one token", () => {
+    const now = Date.UTC(2026, 11, 1);
+    const check = buildRuntimeCredentialPoolsCheck(
+      [
+        {
+          runtimeProvider: FORGED_IDENTIFIER,
+          total: 1,
+          usable: 0,
+          rejected: [{ label: "ok", reason: "status:exhausted", readyAt: now - 60_000 }],
+        },
+      ],
+      now,
+    );
+    expect(check.status).toBe("warn");
+    expect(check.summary).toBe(`${SHOWN_IDENTIFIER}: usage windows ended; the pool recovers on the next start`);
+  });
+
+  it("doctor runtime.credential_pools prints a legacy forged provider as one token", () => {
+    const check = buildRuntimeCredentialPoolsCheck(
+      [{ runtimeProvider: FORGED_IDENTIFIER, total: 1, usable: 0, rejected: [] }],
+      Date.UTC(2026, 11, 1),
+    );
+    expect(check.status).toBe("fail");
+    expect(check.summary).toStartWith(`${SHOWN_IDENTIFIER}: no usable credential`);
+    expect(check.details).toEqual([`${SHOWN_IDENTIFIER}: 0 of 1 usable`]);
   });
 });

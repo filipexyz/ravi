@@ -1,7 +1,12 @@
 import {
   displayRuntimeCredentialLabel,
   displayRuntimeCredentialText,
+  displayRuntimeCredentialIdentifier,
   hasUnsafeRuntimeCredentialLabelCharacter,
+  isRuntimeCredentialIdentifier,
+  RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS,
+  type RuntimeCredentialIdentifierField,
+  runtimeCredentialIdentifierMessage,
   RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE,
 } from "./credential-label.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -457,6 +462,27 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
 
 export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
 
+/** A runtime provider, upstream provider or auth method that does not follow the identifier grammar. */
+export class RuntimeCredentialIdentifierError extends Error {
+  constructor(readonly field: RuntimeCredentialIdentifierField) {
+    super(runtimeCredentialIdentifierMessage(field));
+    this.name = "RuntimeCredentialIdentifierError";
+  }
+}
+
+/** Refuse an identifier field outside the grammar (raw value; undefined or null is absent, any string is checked, empty included). */
+export function assertRuntimeCredentialIdentifiers(input: {
+  runtimeProvider?: string | null;
+  upstreamProvider?: string | null;
+  authMethod?: string | null;
+}): void {
+  for (const field of RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS) {
+    const value = input[field];
+    if (value === undefined || value === null) continue;
+    if (!isRuntimeCredentialIdentifier(value)) throw new RuntimeCredentialIdentifierError(field);
+  }
+}
+
 /** A rename was refused for the label itself: `invalid` (usage error) or `conflict` (already used). */
 export class RuntimeCredentialLabelError extends Error {
   constructor(
@@ -507,7 +533,7 @@ export function assertRuntimeCredentialLabelPrintable(label: string): void {
   }
 }
 
-export { displayRuntimeCredentialLabel, displayRuntimeCredentialText };
+export { displayRuntimeCredentialIdentifier, displayRuntimeCredentialLabel, displayRuntimeCredentialText };
 
 export function resolveRuntimeCredentialRename(
   db: ReturnType<typeof getDb>,
@@ -1030,7 +1056,8 @@ function validateRuntimeCredentialInput(input: RuntimeCredentialInput): void {
   // The raw value, first: a control at an edge must not be trimmed away before the rule sees it.
   assertRuntimeCredentialLabelPrintable(input.label);
   if (!input.label.trim()) throw new Error("Credential label is required");
-  if (!input.runtimeProvider.trim()) throw new Error("Runtime provider is required");
+  if (typeof input.runtimeProvider !== "string") throw new Error("Runtime provider is required");
+  assertRuntimeCredentialIdentifiers(input);
   if (input.authMethod === "model-broker") {
     throw new Error("Model-broker routes must be leased by a registered broker, not stored as local credentials");
   }

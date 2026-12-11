@@ -46,3 +46,40 @@ const LABEL_SPACE_RUN = /[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u3164]{2,
 export function displayRuntimeCredentialLabel(label: string): string {
   return displayRuntimeCredentialText(label).replace(LABEL_SPACE_RUN, " ");
 }
+
+/**
+ * The grammar of the identifier fields of a credential (runtime provider, upstream provider, auth
+ * method): lowercase letters and digits, then up to 63 more of letters, digits, `.`, `_` or `-`.
+ * No space, `=` or control can pass, so a stored value cannot print a forged `key=value` line in
+ * `runtime credentials status|list`. Checked on the raw value, before any trim.
+ */
+const IDENTIFIER = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export const RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS = ["runtimeProvider", "upstreamProvider", "authMethod"] as const;
+export type RuntimeCredentialIdentifierField = (typeof RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS)[number];
+
+const IDENTIFIER_FLAG: Record<RuntimeCredentialIdentifierField, string> = {
+  runtimeProvider: "--provider",
+  upstreamProvider: "--upstream",
+  authMethod: "--auth-method",
+};
+
+/** True when the value follows the identifier grammar above. */
+export function isRuntimeCredentialIdentifier(value: string): boolean {
+  return IDENTIFIER.test(value);
+}
+
+/** The refusal message for an identifier field; it never echoes the refused value. */
+export function runtimeCredentialIdentifierMessage(field: RuntimeCredentialIdentifierField): string {
+  return `${IDENTIFIER_FLAG[field]} must be a lowercase identifier: letters, digits, '.', '_' or '-', up to 64 characters`;
+}
+
+/**
+ * An identifier field in its own `key=value` slot of human output. A value stored before the grammar
+ * existed may hold anything: controls are escaped (as in labels) and every blank or `=` is written as
+ * `\uXXXX`, so the field stays one token and cannot start a forged `key=value` pair.
+ */
+export function displayRuntimeCredentialIdentifier(value: string): string {
+  if (isRuntimeCredentialIdentifier(value)) return value;
+  return displayRuntimeCredentialText(value).replace(/[\s=   -   　ㅤ]/gu, escapeCodePoint);
+}
