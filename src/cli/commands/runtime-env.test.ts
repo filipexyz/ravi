@@ -103,6 +103,29 @@ describe("RuntimeEnvCommands", () => {
     }
   });
 
+  it("keeps a held .env lock as ENV_FILE_BUSY in the envelope, with no command to run", async () => {
+    const commands = new RuntimeEnvCommands(noManagedProcesses);
+    await captureConsoleAsync(() => commands.set("GROK_DISABLE_AUTOUPDATER", "1", false, true));
+    const lock = join(process.env.RAVI_STATE_DIR!, ".env.lock");
+    writeFileSync(lock, "", { mode: 0o600, flag: "wx" });
+    let failure: unknown;
+    try {
+      await commands.set("GROK_DISABLE_AUTOUPDATER", "0", false, true);
+    } catch (err) {
+      failure = err;
+    }
+    expect(failure).toBeInstanceOf(ContractError);
+    const contract = failure as ContractError;
+    // Same code, exit and suggested action as before this change; only the message explains the lock.
+    expect(contract.code).toBe("ENV_FILE_BUSY");
+    expect(contract.exitCode).toBe(1);
+    const envelope = JSON.stringify(contract.envelope());
+    expect(envelope).toContain("ENV_FILE_BUSY");
+    expect(envelope).toContain("Inspect the key/value constraints and retry");
+    expect(envelope).toContain("manutenção manual do operador");
+    expect(envelope).not.toMatch(/\brm\b/);
+  });
+
   it("unsets keys and registers gateway routes", async () => {
     const commands = new RuntimeEnvCommands(noManagedProcesses);
     await captureConsoleAsync(() => commands.set("GROK_DISABLE_AUTOUPDATER", "1", false, true));

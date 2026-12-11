@@ -121,11 +121,14 @@ invalid UTF-8 and malformed assignments) MUST fail without modifying the file.
   are written. Secret and raw filesystem errors MUST NOT escape, including as
   `cause`. A post-rename failure MUST report `ENV_WRITE_UNCERTAIN`.
 - Crashed-process lock/temp recovery is an explicit trusted maintenance action,
-  not automatic cleanup. The writer MUST NOT remove, stamp or steal anything on
-  its own; `ENV_FILE_BUSY` MUST instead say in Portuguese that the write may be
-  live or interrupted, that no `ravi` may be running, and give the exact quoted
-  `rm` of the lock and of every writer temporary (`<file>.<uuid>.tmp`, regular
-  files only; mode 0600, may hold secrets). It MUST NOT contain file contents. A process crash after rename may require reconciliation;
+  not automatic cleanup. The writer MUST NOT remove, stamp, steal or inspect
+  anything on its own, and the code MUST stay `ENV_FILE_BUSY` (intake:
+  `INTAKE_TARGET_BUSY`). Its message MUST say in Portuguese that the lock at
+  its path is busy; that only with no `ravi` running (writers stopped, checked
+  first) an interrupted write may have left it; that removing it is manual
+  operator maintenance; and that a `.env.<id>.tmp` (0600, may hold a secret)
+  may sit in the same folder for manual inspection. It MUST NOT print a
+  command, enumerate files or contain file contents. A process crash after rename may require reconciliation;
   the intake keeps pending requests blocked rather than authorizing blind retry.
 
 ### Legacy writer register

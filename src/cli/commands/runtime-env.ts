@@ -111,9 +111,7 @@ function failEnv(op: string, err: unknown, asJson?: boolean): never {
               ? `Use an allowlisted key: ${RAVI_ENV_ALLOWLIST.join(", ")}`
               : err.code === "SECRET_SHAPE_MISMATCH"
                 ? "Use CLAUDE_CODE_OAUTH_TOKEN for sk-ant-oat tokens and ANTHROPIC_API_KEY for sk-ant-api keys"
-                : err.code === "ENV_FILE_BUSY"
-                  ? err.message
-                  : "Inspect the key/value constraints and retry",
+                : "Inspect the key/value constraints and retry",
           ...(err.code === "ENV_KEY_NOT_ALLOWED" ? { allowedKeys: [...RAVI_ENV_ALLOWLIST] } : {}),
         },
       },

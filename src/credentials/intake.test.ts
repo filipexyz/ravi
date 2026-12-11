@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -205,6 +205,16 @@ describe("credential intake boundary", () => {
     await expect(storeIntakeSecret(request, `${TOKEN}-replacement`)).rejects.toThrow("INTAKE_TARGET_EXISTS");
     expect(getIntakeRequest(request.id)?.status).toBe("failed");
     expect(readFileSync(join(stateDir, ".env"), "utf8")).not.toContain("replacement");
+  });
+
+  it("maps a held .env lock to INTAKE_TARGET_BUSY and leaves the lock in place", async () => {
+    const request = claimed();
+    const lock = join(stateDir, ".env.lock");
+    writeFileSync(lock, "", { mode: 0o600, flag: "wx" });
+    await expect(storeIntakeSecret(request, TOKEN)).rejects.toThrow("INTAKE_TARGET_BUSY");
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_TARGET_BUSY" });
+    expect(readFileSync(lock, "utf8")).toBe("");
+    expect(JSON.stringify(auditRows())).not.toContain("manutenção");
   });
 
   it("refuses an inherited process credential before touching the env file", async () => {

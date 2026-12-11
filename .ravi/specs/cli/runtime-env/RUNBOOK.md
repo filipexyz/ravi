@@ -15,20 +15,23 @@
 
 ## Known limit: interrupted write (`ENV_FILE_BUSY`)
 
-A write to `~/.ravi/.env` that is interrupted (Ctrl-C, power loss, killed
-process) leaves `~/.ravi/.env.lock` and possibly `~/.ravi/.env.<uuid>.tmp`
-(mode 0600, may contain secrets). Every later write fails `ENV_FILE_BUSY`. By
-spec nothing is removed automatically: a live writer and a dead one look the
-same from outside. The error message names the exact command, for example:
+`ENV_FILE_BUSY` persists only while `~/.ravi/.env.lock` exists. Either a write
+is running (wait and retry) or a write was interrupted (Ctrl-C, power loss,
+killed process) and left the lock behind, possibly with a
+`~/.ravi/.env.<id>.tmp` (mode 0600, may contain secrets). By spec Ravi removes
+nothing and prints no command: a live writer and a dead one look the same from
+outside.
 
-```bash
-rm '/Users/<you>/.ravi/.env.lock' '/Users/<you>/.ravi/.env.<uuid>.tmp'
-```
+Recovery is manual maintenance, in a maintenance window:
 
-Run it only after confirming no `ravi` is running (no open `ravi` command and
-no credential being received by the daemon). Delete the temporary too: it may
-hold a secret. Then repeat the original command. An explicit maintenance
-command is backlog, not part of this contract.
+1. Stop every writer: no open `ravi` command and the daemon not receiving
+   credentials. Keep the tree stable (no directory replaced meanwhile).
+2. Inspect `~/.ravi/` by hand. Remove the lock only if it is a regular file
+   you are sure no writer holds. Inspect any `.env.<id>.tmp`: it may hold a
+   secret; delete it once you are sure it is a leftover.
+3. Repeat the original command.
+
+An explicit maintenance command is backlog, not part of this contract.
 
 ## Validation
 
