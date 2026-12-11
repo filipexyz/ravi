@@ -3254,7 +3254,7 @@ export function createSlackThreadHandoffParentNotifier(
       // unknown outcome (never resent, never escalated), not a failure to retry.
       // Read by shape (code + mayHaveRun), not by class: tests replace the session-stream module wholesale.
       if (publishTimeoutMayHaveRun(error)) {
-        throw new HandoffDeliveryUncertain(error.message);
+        throw new HandoffDeliveryUncertain(errorMessage(error));
       }
       throw error;
     }
