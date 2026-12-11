@@ -532,7 +532,7 @@ describe("ACTOR_NOT_LINKED after the person's link started", () => {
       );
     expect(contract("awaiting_dm")).toMatchObject({ exitCode: 3, details: { linkFlow: "awaiting_dm" } });
     expect(String(contract("awaiting_dm").details.chatLinePt)).toContain("Me chama na DM");
-    expect(contract("dm_sent").message).toContain("sent them a private approval link");
+    expect(contract("dm_sent").message).toContain("sent them, and only them, the approval link");
     expect(contract("already_linked").details.suggestedAction).toBe("retry the same command once");
     // A cron run acting for its creator: nobody to talk to, so no chat line.
     expect(contract("routine").message).toContain("person who created the cron job");

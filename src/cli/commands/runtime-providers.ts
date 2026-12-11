@@ -15,6 +15,7 @@ import {
   startDeviceLogin,
 } from "../../runtime/provider-device-login.js";
 import { RaviEnvFileError } from "../../runtime/ravi-env-file.js";
+import { RuntimeCredentialLabelError } from "../../runtime/credential-store.js";
 import {
   runtimeProviderConfigureReturnSchema,
   runtimeProviderLoginCompleteReturnSchema,
@@ -147,6 +148,16 @@ function failProvider(op: string, err: unknown, asJson?: boolean): never {
                 ? "Run login start and use the returned login id"
                 : "Start a new device login",
         },
+      },
+      diagnostic: errorDiagnostic(err, { operation: op }),
+    });
+  }
+  if (err instanceof RuntimeCredentialLabelError) {
+    contractFail(op, "USAGE_ERROR", err.message, {
+      ...{
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { suggestedAction: "Use a --label without line breaks, control or bidi characters" },
       },
       diagnostic: errorDiagnostic(err, { operation: op }),
     });

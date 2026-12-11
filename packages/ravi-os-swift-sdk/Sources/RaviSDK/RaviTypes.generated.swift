@@ -36779,6 +36779,54 @@ public struct SlackFilesListReturn: Codable, Sendable {
   }
 }
 
+public struct SlackFilesReadOptions: Codable, Sendable {
+  public var channel: String?
+  public var maxBytes: String?
+
+  public init(channel: String? = nil, maxBytes: String? = nil) {
+    self.channel = channel
+    self.maxBytes = maxBytes
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case channel = "channel"
+    case maxBytes = "maxBytes"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.channel {
+      body["channel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxBytes {
+      body["maxBytes"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SlackFilesReadReturn: Codable, Sendable {
+  public var connection: String
+  public var item: RaviJSON
+  public var ok: Bool
+  public var provider: String
+  public var source: String
+
+  public init(connection: String, item: RaviJSON, ok: Bool, provider: String, source: String) {
+    self.connection = connection
+    self.item = item
+    self.ok = ok
+    self.provider = provider
+    self.source = source
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case connection = "connection"
+    case item = "item"
+    case ok = "ok"
+    case provider = "provider"
+    case source = "source"
+  }
+}
+
 public struct SlackInteractionsRespondOptions: Codable, Sendable {
   public var channel: String?
   public var execute: Bool?

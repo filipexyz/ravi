@@ -8,6 +8,7 @@
  * section that could not be measured says so.
  */
 
+import { displayRuntimeCredentialLabel } from "../../runtime/credential-label.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -217,7 +218,10 @@ function credentialsText(snapshot: OpsHealthSnapshot, timeZone: string): string 
     const returning = list
       .filter((credential) => !credentialIsUsable(credential.status) && credential.returnsAt)
       .sort((a, b) => (a.returnsAt ?? 0) - (b.returnsAt ?? 0))
-      .map((credential) => `${escape(credential.label)} volta ${dayClock(credential.returnsAt ?? 0, timeZone)}`);
+      .map(
+        (credential) =>
+          `${escape(displayRuntimeCredentialLabel(credential.label))} volta ${dayClock(credential.returnsAt ?? 0, timeZone)}`,
+      );
     lines.push(
       `• ${escape(provider)}: ${usable} de ${list.length} disponíveis${returning.length ? `; ${returning.join(", ")}` : ""}`,
     );

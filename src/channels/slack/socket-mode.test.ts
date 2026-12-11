@@ -1,3 +1,4 @@
+import { SLACK_LINK_OPEN_ACTION_ID } from "./link-open.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -2500,6 +2501,63 @@ describe("Slack Socket Mode routing", () => {
       },
     ]);
     expect(JSON.stringify(interactions[0]?.payload)).not.toContain("hooks.slack.com");
+  });
+
+  it("acknowledges and drops a click on the private link button without publishing it", async () => {
+    const order: string[] = [];
+    const prompts: unknown[] = [];
+    const interactions: unknown[] = [];
+    const service = new SlackSocketModeService({
+      appToken: "xapp-test",
+      botToken: "xoxb-test",
+      accountId: "ravi-rbbt-slack",
+      routeAccountId: "ravi-rbbt-slack",
+      instanceId: "slack-instance-1",
+      getRouterConfig: () => ({
+        agents: {},
+        routes: [],
+        defaultAgent: "ravi-hil",
+        defaultDmScope: "per-peer",
+        accountAgents: {},
+        instanceToAccount: {},
+        instances: {},
+      }),
+      publishPrompt: async (_sessionName, payload) => {
+        prompts.push(payload);
+      },
+      publishInteraction: async (_topic, payload) => {
+        interactions.push(payload);
+      },
+      webClient: {} as never,
+    });
+    const click = (actionId: string) => ({
+      envelope_id: `env-link-${actionId}`,
+      payload: {
+        type: "block_actions",
+        team: { id: "T1" },
+        user: { id: "U0ISRAEL" },
+        channel: { id: "C0REUNIAO" },
+        container: { type: "message", channel_id: "C0REUNIAO", is_ephemeral: true },
+        response_url: "https://hooks.slack.com/actions/T1/B1/secret",
+        actions: [{ type: "button", action_id: actionId, action_ts: "1713000001.000200" }],
+      },
+    });
+
+    const result = await service.handleEnvelope(click(SLACK_LINK_OPEN_ACTION_ID), async () => {
+      order.push("ack");
+    });
+
+    expect(result).toBe("ignored");
+    expect(order).toEqual(["ack"]);
+    expect(prompts).toHaveLength(0);
+    expect(interactions).toHaveLength(0);
+
+    // Control: any other button on the same kind of card is still published.
+    const other = await service.handleEnvelope(click("ravi_blockkit_approve"), async () => {
+      order.push("ack");
+    });
+    expect(other).toBe("processed");
+    expect(interactions).toHaveLength(1);
   });
 
   it("publishes a message shortcut with its callback id, the message and the thread it is in", async () => {

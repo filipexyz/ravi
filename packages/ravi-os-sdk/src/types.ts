@@ -26729,6 +26729,35 @@ export type SlackFilesListReturn = {
   source: string;
 };
 
+/** Input shape for `slack.files-read`. */
+export type SlackFilesReadInput = {
+  channel?: string;
+  maxBytes?: string;
+  ref: string;
+};
+
+/** Return shape for `slack.files-read`. */
+export type SlackFilesReadReturn = {
+  connection: string;
+  item: {
+    content: "text" | "omitted_binary" | "omitted_external" | "omitted_no_download_url" | "omitted_untrusted_origin" | "omitted_too_large" | "omitted_download_failed";
+    contentNote?: string;
+    contentTrust: "untrusted_data";
+    filetype?: string;
+    id: string;
+    kind: "canvas" | "file";
+    mimetype?: string;
+    name?: string;
+    permalink?: string;
+    size?: number;
+    text?: string;
+    title?: string;
+  };
+  ok: boolean;
+  provider: "slack";
+  source: string;
+};
+
 /** Input shape for `slack.interactions-respond`. */
 export type SlackInteractionsRespondInput = {
   channel?: string;

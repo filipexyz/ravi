@@ -26,6 +26,9 @@ import {
   resetRuntimeCredentialHealth,
   serializeRuntimeCredential,
   RuntimeCredentialLabelError,
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+  assertRuntimeCredentialLabelPrintable,
   setRuntimeCredentialEnabled,
 } from "../../runtime/credential-store.js";
 import {
@@ -246,16 +249,45 @@ function failRuntimeCredentialRenameBlocked(
 
 function failRuntimeCredentialLabel(op: string, err: RuntimeCredentialLabelError, asJson?: boolean): never {
   const conflict = err.kind === "conflict";
+  const rename = op === "runtime credentials rename";
   contractFail(op, conflict ? "CREDENTIAL_LABEL_CONFLICT" : "USAGE_ERROR", err.message, {
     asJson,
     exitCode: conflict ? 1 : 2,
     details: {
       suggestedAction: conflict
         ? "Pick a label that no other credential of the same runtime provider uses (list with: ravi runtime credentials list --all --json)"
-        : "Use 1 to 80 characters without control or bidi characters",
+        : rename
+          ? "Use 1 to 80 characters without line breaks, control or bidi characters"
+          : "Use a label without line breaks, control, bidi or invisible characters",
     },
     diagnostic: errorDiagnostic(err.message, { operation: op }),
   });
+}
+
+/** Refuse an unsafe label as given (before any trim), with the same `USAGE_ERROR` envelope as `rename`. */
+function refuseUnsafeLabel(op: string, label: string | undefined, asJson: boolean | undefined): void {
+  if (label === undefined) return;
+  try {
+    assertRuntimeCredentialLabelPrintable(label);
+  } catch (err) {
+    if (err instanceof RuntimeCredentialLabelError) failRuntimeCredentialLabel(op, err, asJson);
+    throw err;
+  }
+}
+
+/** Create a credential; a refused label answers with the same `USAGE_ERROR` envelope as `rename`. */
+function createLabeledCredential(
+  op: string,
+  asJson: boolean | undefined,
+  buildInput: () => Parameters<typeof createRuntimeCredential>[0],
+): ReturnType<typeof createRuntimeCredential> {
+  const input = buildInput();
+  try {
+    return createRuntimeCredential(input);
+  } catch (err) {
+    if (err instanceof RuntimeCredentialLabelError) failRuntimeCredentialLabel(op, err, asJson);
+    throw err;
+  }
 }
 
 function runCredentialOp<T>(op: string, credentialId: string, asJson: boolean | undefined, action: () => T): T {
@@ -359,16 +391,16 @@ export class RuntimeCredentialsCommands {
     printPayload(payload, asJson, () => {
       console.log(`\nRuntime credentials (${page.items.length} returned of ${page.total}):\n`);
       for (const [index, credential] of serialized.entries()) {
-        console.log(`  ${credential.id}  ${credential.label}`);
+        console.log(`  ${credential.id}  ${displayRuntimeCredentialLabel(credential.label)}`);
         console.log(
           `    provider=${credential.runtimeProvider} upstream=${credential.upstreamProvider ?? "-"} status=${credential.status} auth=${credential.authMethod ?? "-"}`,
         );
         console.log(`    priority=${credential.priority} fingerprint=${credential.fingerprint}`);
         if (credential.lastErrorMessageRedacted && credential.status !== "healthy") {
-          console.log(`    error=${credential.lastErrorMessageRedacted}`);
+          console.log(`    error=${displayRuntimeCredentialText(credential.lastErrorMessageRedacted)}`);
         }
         const shapeWarning = describeLocalSecretShapeWarning(page.items[index]);
-        if (shapeWarning) console.log(`    warning=${shapeWarning}`);
+        if (shapeWarning) console.log(`    warning=${displayRuntimeCredentialText(shapeWarning)}`);
       }
       if (pagination.nextCommand) {
         console.log("\nNext page:");
@@ -408,7 +440,8 @@ export class RuntimeCredentialsCommands {
     @Option({ flags: "--read-only", description: "Mark the source as external/read-only in notes" }) readOnly = false,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
-    const credential = createRuntimeCredential(
+    refuseUnsafeLabel("runtime credentials add", label, asJson);
+    const credential = createLabeledCredential("runtime credentials add", asJson, () =>
       buildCredentialInput({
         provider,
         label,
@@ -429,7 +462,7 @@ export class RuntimeCredentialsCommands {
     const payload = { credential: serializeRuntimeCredential(credential, { includeBindings: true }) };
     printPayload(payload, asJson, () => {
       console.log(
-        `Added runtime credential ${credential.id} (${credential.label}) status=${credential.status} auth=${credential.authMethod ?? "-"}`,
+        `Added runtime credential ${credential.id} (${displayRuntimeCredentialLabel(credential.label)}) status=${credential.status} auth=${credential.authMethod ?? "-"}`,
       );
       if (credential.status === "invalid" && credential.lastErrorMessageRedacted) {
         console.log(credential.lastErrorMessageRedacted);
@@ -452,11 +485,12 @@ export class RuntimeCredentialsCommands {
     managedRefresh = false,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
+    refuseUnsafeLabel("runtime credentials import", label, asJson);
     if (!provider?.trim()) fail("--provider is required.");
     if (!label?.trim()) fail("--label is required.");
     const authProfile = codexHome?.trim() || (fromClaudeCode ? "~/.claude" : undefined);
     if (!authProfile) fail("Provide --from-codex-home <path> or --from-claude-code.");
-    const credential = createRuntimeCredential({
+    const credential = createLabeledCredential("runtime credentials import", asJson, () => ({
       label: label.trim(),
       runtimeProvider: provider.trim(),
       authMethod: provider === "codex" ? "codex-profile" : provider === "claude" ? "claude-oauth" : "provider-profile",
@@ -476,10 +510,10 @@ export class RuntimeCredentialsCommands {
           remoteForward: false,
         },
       ],
-    });
+    }));
     const payload = { credential: serializeRuntimeCredential(credential, { includeBindings: true }) };
     printPayload(payload, asJson, () => {
-      console.log(`Imported runtime credential ${credential.id} (${credential.label})`);
+      console.log(`Imported runtime credential ${credential.id} (${displayRuntimeCredentialLabel(credential.label)})`);
     });
     return payload;
   }
@@ -503,15 +537,15 @@ export class RuntimeCredentialsCommands {
         health: getRuntimeCredentialHealth(id),
       };
       printPayload(payload, asJson, () => {
-        console.log(`${credential.id} (${credential.label})`);
+        console.log(`${credential.id} (${displayRuntimeCredentialLabel(credential.label)})`);
         console.log(
           `  status=${credential.status} provider=${credential.runtimeProvider} auth=${credential.authMethod ?? "-"}`,
         );
         if (credential.lastErrorMessageRedacted && credential.status !== "healthy") {
-          console.log(`  error=${credential.lastErrorMessageRedacted}`);
+          console.log(`  error=${displayRuntimeCredentialText(credential.lastErrorMessageRedacted)}`);
         }
         const shapeWarning = describeLocalSecretShapeWarning(credential);
-        if (shapeWarning) console.log(`  warning=${shapeWarning}`);
+        if (shapeWarning) console.log(`  warning=${displayRuntimeCredentialText(shapeWarning)}`);
         console.log(`  health=${JSON.stringify(payload.health)}`);
       });
       return payload;
@@ -626,8 +660,8 @@ export class RuntimeCredentialsCommands {
       printPayload(payload, asJson, () => {
         console.log(
           result.rename.changed
-            ? `Renamed runtime credential ${result.credential.id}: "${result.rename.previousLabel}" -> "${result.rename.label}"`
-            : `Runtime credential ${result.credential.id} already has the label "${result.rename.label}"`,
+            ? `Renamed runtime credential ${result.credential.id}: "${displayRuntimeCredentialLabel(result.rename.previousLabel)}" -> "${displayRuntimeCredentialLabel(result.rename.label)}"`
+            : `Runtime credential ${result.credential.id} already has the label "${displayRuntimeCredentialLabel(result.rename.label)}"`,
         );
         for (const notice of payload.notices) console.log(`Note: ${notice}`);
       });
@@ -647,7 +681,7 @@ export class RuntimeCredentialsCommands {
     };
     printPayload(payload, asJson, () => {
       console.log(
-        `Dry run: would rename ${rename.credentialId} "${rename.previousLabel}" -> "${rename.label}"${
+        `Dry run: would rename ${rename.credentialId} "${displayRuntimeCredentialLabel(rename.previousLabel)}" -> "${displayRuntimeCredentialLabel(rename.label)}"${
           rename.changed ? "" : " (no change)"
         }. Re-run with --execute to apply.`,
       );
@@ -760,10 +794,13 @@ export class RuntimeCredentialsCommands {
       rejected: result.rejected,
     };
     printPayload(payload, asJson, () => {
-      if (result.selected) console.log(`Selected ${result.selected.id} (${result.selected.label})`);
+      if (result.selected)
+        console.log(`Selected ${result.selected.id} (${displayRuntimeCredentialLabel(result.selected.label)})`);
       else console.log("No eligible runtime credential selected.");
       for (const item of result.rejected) {
-        console.log(`  refused ${item.label}: ${item.reason}${item.detail ? ` (${item.detail})` : ""}`);
+        console.log(
+          `  refused ${displayRuntimeCredentialLabel(item.label)}: ${displayRuntimeCredentialText(item.reason)}${item.detail ? ` (${displayRuntimeCredentialText(item.detail)})` : ""}`,
+        );
       }
       if (secretEnvironment.secretEnvironmentNote) console.log(`Note: ${secretEnvironment.secretEnvironmentNote}`);
     });
@@ -848,10 +885,10 @@ function printLiveStatuses(statuses: RuntimeCredentialLiveStatus[]): void {
   console.log("\nAccount usage (asked to each provider):\n");
   for (const item of statuses) {
     const who = [item.account?.email, item.plan].filter(Boolean).join(" ");
-    console.log(`  ${item.label}  ${item.provider}${who ? `  ${who}` : ""}`);
+    console.log(`  ${displayRuntimeCredentialLabel(item.label)}  ${item.provider}${who ? `  ${who}` : ""}`);
     if (item.error) {
       const retry = item.error.retryAfterMs ? ` (retry in ${Math.ceil(item.error.retryAfterMs / 60_000)} min)` : "";
-      console.log(`    not read: ${item.error.code}: ${item.error.message}${retry}`);
+      console.log(`    not read: ${item.error.code}: ${displayRuntimeCredentialText(item.error.message)}${retry}`);
       continue;
     }
     for (const window of item.windows) {

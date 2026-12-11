@@ -1,3 +1,4 @@
+import { displayRuntimeCredentialLabel, displayRuntimeCredentialText } from "../../runtime/credential-label.js";
 import { type DiskThresholds, classifyDiskFree, resolveDiskThresholds } from "../../runtime/disk-space.js";
 import {
   type MeasuredStorageArea,
@@ -1795,7 +1796,9 @@ export function buildRuntimeCredentialPoolsCheck(
     details.push(`${pool.runtimeProvider}: ${pool.usable} of ${pool.total} usable`);
     for (const item of pool.rejected) {
       const kind = classifyRejectedCredentialReason(item.reason);
-      const parts = [`  ${item.label}: ${kind.replace(/_/g, " ")} (${item.reason})`];
+      const parts = [
+        `  ${displayRuntimeCredentialLabel(item.label)}: ${kind.replace(/_/g, " ")} (${displayRuntimeCredentialText(item.reason)})`,
+      ];
       if (item.lastFailureAt !== undefined) parts.push(`failed ${formatDuration(now - item.lastFailureAt)} ago`);
       if (item.readyAt !== undefined) {
         parts.push(

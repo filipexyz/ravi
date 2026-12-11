@@ -1,18 +1,18 @@
 /**
- * Private delivery for `ravi link`.
+ * Private delivery contract for `ravi link`.
  *
- * The approval URL carries a single-use token, so it goes straight from the
- * daemon to the chat platform: never through `ravi.outbound.deliver`, NATS,
- * logs, agent output or the session transcript.
+ * The identity core asks a channel adapter for one thing: this approval link,
+ * to this person, privately. How a channel shows it, and what a channel's
+ * refusal means, live in the adapter (`src/channels/link-messenger.ts`), which
+ * answers with one typed result. The approval URL carries a single-use token,
+ * so it goes straight from the daemon to the chat platform: never through
+ * `ravi.outbound.deliver`, NATS, logs, agent output or the session transcript.
  */
 
 import { resolveOutboundAccount } from "../channels/account-resolution.js";
 import { canonicalChannelId } from "../channels/capabilities.js";
-import { lookupSlackUserEmail, sendSlackText } from "../channels/slack/text-send.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { LinkRequester } from "../cloud-auth/link-identity.js";
-import { resolveOmniConnection } from "../omni-config.js";
-import { OmniSender } from "../omni/sender.js";
 
 const SLACK_USER_ID_PATTERN = /^[UW][A-Z0-9]{2,}$/;
 
@@ -28,8 +28,11 @@ export interface LinkDmRoute {
   channel: "slack" | "whatsapp";
   accountId: string;
   recipient: string;
-  /** Slack user id used for the optional email hint. */
-  slackUserId?: string;
+  /**
+   * The chat (and thread) the person asked in. The channel adapter decides
+   * whether and how to reach them privately there; the core never reads it.
+   */
+  origin?: { chatId: string; threadId?: string };
   /**
    * The message would open a conversation the person did not start (a
    * WhatsApp number written to from a group). Ravi never does that on
@@ -38,18 +41,47 @@ export interface LinkDmRoute {
   startsConversation?: boolean;
 }
 
+export interface LinkMessageOptions {
+  privateLink?: boolean;
+}
+
+/** What the identity core asks for: this approval link, to this person, privately. */
+export interface LinkRequestDelivery {
+  approveUrl: string;
+  displayName: string | null;
+  expiresInMinutes: number;
+  /** The person wrote in private because a write needed their link, not because they ran `ravi link`. */
+  answeringDm?: boolean;
+}
+
+/**
+ * The adapter's one answer. `refused`: the channel (or its credential broker)
+ * said no on every private path; `unavailable`: the channel could not be
+ * used at all. `reasons` holds sanitized codes per path, never the URL, the
+ * text or the payload; `error` is the underlying error, kept as the cause.
+ */
+export type LinkDeliveryResult =
+  | { status: "delivered"; chatId: string }
+  | { status: "refused" | "unavailable"; reasons: Readonly<Record<string, string>>; cause?: unknown };
+
 export interface LinkMessenger {
-  /** Returns the chat the message landed in (Slack answers a user id with its DM channel). */
-  send(target: LinkChatTarget, text: string, options?: { privateLink?: boolean }): Promise<{ chatId: string }>;
+  /** Returns the chat the message landed in (a platform may answer a user id with its private chat). */
+  send(target: LinkChatTarget, text: string, options?: LinkMessageOptions): Promise<{ chatId: string }>;
+  /**
+   * Delivers the approval request to `route.recipient` only. `delivered`
+   * names the private chat later notes go to, never a shared chat.
+   */
+  sendLinkRequest(route: LinkDmRoute, request: LinkRequestDelivery): Promise<LinkDeliveryResult>;
   /** Best-effort email of the person on the chat platform. Null when unknown. */
   lookupEmail(route: LinkDmRoute): Promise<string | null>;
 }
 
 /**
- * Resolve the private chat with the author. Slack posts to the user id (Slack
- * opens the DM with the app). WhatsApp answers in the same chat when the turn
- * is already a direct chat; from a group it names the sender's own number,
- * marked `startsConversation`, which the caller must not write to first.
+ * Resolve who receives the private link and on which account, from the turn
+ * actor only. Slack: the sender's user id on a native account. WhatsApp: the
+ * same chat when the turn is already a direct chat; from a group the sender's
+ * own number, marked `startsConversation`, which the caller must not write to
+ * first. The adapter decides how the message reaches them.
  */
 export function resolveLinkDmRoute(
   requester: LinkRequester,
@@ -65,7 +97,12 @@ export function resolveLinkDmRoute(
     if (resolved.kind !== "native" || resolved.provider !== "slack" || !SLACK_USER_ID_PATTERN.test(sender)) {
       throw dmUnsupported();
     }
-    return { channel: "slack", accountId: resolved.accountId, recipient: sender, slackUserId: sender };
+    return {
+      channel: "slack",
+      accountId: resolved.accountId,
+      recipient: sender,
+      origin: { chatId: origin.chatId, ...(origin.threadId ? { threadId: origin.threadId } : {}) },
+    };
   }
 
   if (channel === "whatsapp") {
@@ -78,6 +115,7 @@ export function resolveLinkDmRoute(
       channel: "whatsapp",
       accountId: origin.accountId,
       recipient,
+      origin: { chatId: origin.chatId, ...(origin.threadId ? { threadId: origin.threadId } : {}) },
       ...(fromGroup ? { startsConversation: true } : {}),
     };
   }
@@ -85,57 +123,8 @@ export function resolveLinkDmRoute(
   throw dmUnsupported();
 }
 
-export function createChannelLinkMessenger(): LinkMessenger {
-  return {
-    async send(target, text, options = {}) {
-      const channel = canonicalChannelId(target.channel);
-      if (channel === "slack") {
-        const delivered = await sendSlackText(
-          {
-            accountId: target.accountId,
-            chatId: target.chatId,
-            text,
-            ...(target.threadId ? { threadId: target.threadId } : {}),
-            ...(options.privateLink ? { unfurlLinks: false } : {}),
-          },
-          { authority: { kind: "internal-service", service: "identity-link" } },
-        );
-        const landed = delivered.raw.channel;
-        return { chatId: typeof landed === "string" && landed ? landed : target.chatId };
-      }
-
-      if (channel === "whatsapp") {
-        const resolved = resolveOutboundAccount(target.accountId, { channel: "whatsapp" });
-        const connection = resolveOmniConnection();
-        if (resolved.kind !== "omni" || !connection) throw new Error("WhatsApp delivery is not configured");
-        const sender = new OmniSender(connection.apiUrl, connection.apiKey);
-        await sender.send(resolved.instanceId, toWhatsAppJid(target.chatId), text);
-        return { chatId: target.chatId };
-      }
-
-      throw new Error(`Link messages are not supported on ${channel}`);
-    },
-
-    async lookupEmail(route) {
-      if (route.channel !== "slack" || !route.slackUserId) return null;
-      try {
-        return await lookupSlackUserEmail(
-          { accountId: route.accountId, userId: route.slackUserId },
-          { authority: { kind: "internal-service", service: "identity-link" } },
-        );
-      } catch {
-        return null;
-      }
-    },
-  };
-}
-
 function isWhatsAppGroupChat(chatId: string): boolean {
   return chatId.startsWith("group:") || chatId.endsWith("@g.us");
-}
-
-function toWhatsAppJid(chatId: string): string {
-  return chatId.startsWith("group:") ? `${chatId.slice("group:".length)}@g.us` : chatId;
 }
 
 function dmUnsupported(): CloudAuthError {
@@ -149,23 +138,34 @@ function dmUnsupported(): CloudAuthError {
 // Copy (PT-BR, the language the chats run in)
 // ---------------------------------------------------------------------------
 
-export function linkRequestDmText(input: {
-  approveUrl: string;
-  channel: LinkDmRoute["channel"];
+/**
+ * The words of the approval request, without the link: each adapter places
+ * the link in its own syntax between `lead` and `note`.
+ */
+export function linkRequestCopy(input: {
   displayName: string | null;
   expiresInMinutes: number;
   /** The person wrote in private because a write needed their link, not because they ran `ravi link`. */
   answeringDm?: boolean;
-}): string {
+}): { lead: string; note: string } {
   const greeting = input.displayName ? `Oi, ${firstName(input.displayName)}!` : "Oi!";
-  const link = input.channel === "slack" ? `[Abrir e aprovar o vínculo](${input.approveUrl})` : input.approveUrl;
-  return [
-    input.answeringDm
+  return {
+    lead: input.answeringDm
       ? `${greeting} Para eu fazer coisas no seu nome no Ravi Console, aprove o vínculo deste chat com a sua conta.`
       : `${greeting} Você pediu para vincular este chat à sua conta do Ravi Console.`,
-    link,
-    `O link é só seu, vale por ${input.expiresInMinutes} minutos e funciona uma vez. Se não foi você que pediu, ignore esta mensagem.`,
-  ].join("\n\n");
+    note: `O link é só seu, vale por ${input.expiresInMinutes} minutos e funciona uma vez. Se não foi você que pediu, ignore esta mensagem.`,
+  };
+}
+
+/** The approval request as plain text, the link on its own line. */
+export function linkRequestDmText(input: {
+  approveUrl: string;
+  displayName: string | null;
+  expiresInMinutes: number;
+  answeringDm?: boolean;
+}): string {
+  const copy = linkRequestCopy(input);
+  return [copy.lead, input.approveUrl, copy.note].join("\n\n");
 }
 
 export function linkApprovedDmText(consoleUrl: string): string {

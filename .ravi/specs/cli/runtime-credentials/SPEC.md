@@ -96,9 +96,42 @@ initialize the empty credentials schema).
 
 **Label rules.** The label is trimmed, 1 to 80 UTF-16 code units, with no control, C1,
 line/paragraph separator or bidi override/isolate characters, and MUST be unique among
-credentials of the same runtime provider. That uniqueness is a precondition of `rename`
-only: `add`, `import` and provider setup do not enforce it. Labels are public text:
-do not put secrets in them.
+credentials of the same runtime provider. That uniqueness and the length are preconditions of
+`rename` only: `add`, `import` and provider setup do not enforce them. The character rule
+applies everywhere a credential is created: `add`, `import` and provider setup refuse a
+label with a C0/C1 control, soft hyphen, line/paragraph separator, bidi mark, override or
+isolate, zero-width or invisible operator, BOM, Unicode tag character or lone surrogate with
+`USAGE_ERROR` (exit 2) and write nothing. The rule reads the value as given, before any
+trim or default: a control at the start or end is refused, not trimmed away, and a value made
+only of controls never falls back to the default label; ordinary spaces are still trimmed.
+`rename` applies the same raw check (repeating the stored label exactly stays a no-op).
+Provider setup refuses it before the Claude token reaches the env file and before a device
+login is read. One module, `src/runtime/credential-label.ts`, formats a label, or a line that embeds one,
+for human output. Every point that prints a stored label (one created before this rule, or
+not validated by the current call) uses it: the `status` header and `list`, the `warning=`,
+`error=` and `select` refusal lines, `add`/`import`/`rename`/`select`/`usage` output,
+`doctor`'s `runtime.credential_pools` details, the Slack owner Home, the turn's
+no-credential failure and the secret-shape and provider-failure messages (source sweep and
+per-family tests in `src/runtime/credential-label.test.ts`; CLI tests "prints a stored label
+with control characters escaped on one line in status and list" and "keeps the warning and
+error lines of a stored forged label on one line too"; ops-home "shows a credential label
+with a line break on one line, escaped"). A message that interpolates a label validated by
+the same call (the rename conflict message, the rename notice's setup command) does not need
+it: that label already passed the character rule. The contract is: no label puts a line
+break, a control character or a forged line into human output; in the points above each
+unsafe character is shown as `\uXXXX` (`\u{XXXXX}` above U+FFFF), edges included, and
+`--json` keeps the stored value. A label shown in its own field (the `status` header, `list`,
+`select`, `doctor`, the turn failure, the Slack owner Home) also has each run of two or more
+spaces of the listed class (U+0020, U+00A0, U+1680, U+2000–U+200A, U+202F, U+205F, U+3000,
+U+3164) shown as one ASCII space ("label field: the listed Unicode spaces" in the label
+test). Not part of this contract: the spacing of a label embedded in a message or a stored
+diagnostic (`error=`, the rename conflict message keep it as given), the copyable
+provider-setup command of a rename notice (it carries the new label exactly, shell-quoted,
+as described below), other blank-looking characters outside the listed class, the
+distinction between an escaped character and the same `\uXXXX` text typed literally in a
+label, and how a terminal wraps a long line. A credential stored before this rule keeps its
+label and is shown escaped, never refused (rename it to clean it). Labels are public text: do
+not put secrets in them.
 
 **Provider setup.** The setup commands (`runtime providers claude configure`,
 `runtime providers codex login complete`, `runtime providers grok login complete`)
@@ -127,6 +160,7 @@ action name, no new capability group). Unknown credential ids still use the comm
 | credential not found (status / usage / enable / disable / rename / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
 | rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
+| add / import / provider setup: label with a control, separator, bidi or zero-width character | `USAGE_ERROR` | 2 |
 | rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
 | rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 
