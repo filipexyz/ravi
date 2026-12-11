@@ -422,6 +422,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-context-lifetime.test.ts",
     // Slack thread and task turns keep the verified requester for Bases.
     "src/runtime/delegated-requester.test.ts",
+    // A refused relay names only the evidence it verified was missing.
+    "src/runtime/handoff-diagnosis.test.ts",
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",

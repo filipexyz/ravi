@@ -7887,6 +7887,20 @@ export function dbGetOpenThreadHumanRequestTurns(childSessionKey: string): {
   };
 }
 
+/**
+ * Whether `childSessionKey` is (or was) a Slack thread's child session under
+ * `parentSessionKey`, whatever its status. Read-only; diagnosis only.
+ */
+export function dbIsSlackThreadChildOf(childSessionKey: string, parentSessionKey: string): boolean {
+  const child = childSessionKey.trim();
+  const parent = parentSessionKey.trim();
+  if (!child || !parent) return false;
+  const row = getDb()
+    .prepare("SELECT 1 FROM slack_thread_lifecycle WHERE child_session_key = ? AND parent_session_key = ? LIMIT 1")
+    .get(child, parent);
+  return Boolean(row);
+}
+
 export function dbFindChat(input: {
   channel: string;
   instanceId?: string | null;

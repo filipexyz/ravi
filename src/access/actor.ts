@@ -183,7 +183,9 @@ function refusalReason(result: Extract<ConnectorTurnResult, { ok: false }>): Tur
     };
   }
   if (result.ended) return { kind: "ended" };
-  if (result.actorPrincipal.startsWith("agent:")) return { kind: "agent_relay" };
+  if (result.actorPrincipal.startsWith("agent:")) {
+    return result.handoffMiss ? { kind: "agent_relay", handoff: result.handoffMiss } : { kind: "agent_relay" };
+  }
   return { kind: "unknown" };
 }
 

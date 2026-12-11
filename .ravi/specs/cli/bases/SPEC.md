@@ -149,9 +149,29 @@ writes only through a view, via the `ravi.bases.*` Pages connector actions
    audit. Work delegated from a verified request (a Slack thread's later
    handoffs from its own parent session, a task's dispatch turns) MUST act for
    that requester under "Delegated Work Keeps Its Requester" in the same spec.
-   An agent-only relay remains refused. Remote transport MUST preserve
+   An agent-only relay remains refused. After that refusal is final, and
+   only then, `error.handoff` may name which evidence was missing, and only
+   evidence Ravi verified: `origin_unconfirmed` (no record of where the
+   handoff came from in this channel), `sibling_thread` (the parent turn
+   that handed it over was set off by another thread of the same parent),
+   `handoff_unproven`, `no_inheritable_request`, `requester_invalid` (the
+   request could not be confirmed; the copy says only that) or
+   `requester_expired` (a known, finite age over 72 hours, read as the
+   authority reads it; an unreadable age, such as blank text, text or an
+   infinite value, names nothing; the age read is the origin's own, so when
+   its row is gone only a caller that is the origin itself stands in, never
+   an intermediate hop of a chain). The expired copy speaks of the automatic
+   return only and MUST NOT say a direct forwarding expires. The diagnosis MUST NOT change who acts, and a failure while
+   reading it MUST leave the plain relay refusal. The agent-relay copy is in
+   Portuguese, MUST NOT state who opened a thread, who wrote a report or that
+   a session is not a thread, and MUST NOT name the person or why someone can
+   no longer be represented. Its next step is never a retry from the refused
+   turn: the person asks directly, or the parent session forwards the
+   person's new request, which works in the same thread. Remote transport
+   MUST preserve
    the bounded public `ACTOR_UNKNOWN` message, suggested action, typed refusal
-   reason and request correlation, never replace them with generic
+   reason (with `handoff` only when it is one of those values) and request
+   correlation, never replace them with generic
    "Remote command was blocked by policy." Raw Console errors still pass
    through the local catalog mapper before remote projection.
 6b. An agent turn a trigger fired (`automation:trigger:<id>`) MUST act in
