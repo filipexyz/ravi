@@ -26,7 +26,6 @@ import { readCloudCredentials } from "../cloud-auth/storage.js";
 import type { ActorBinding, CloudCredentials } from "../cloud-auth/types.js";
 import { logger } from "../utils/logger.js";
 import {
-  createChannelLinkMessenger,
   linkApprovedDmText,
   linkApprovedOriginText,
   linkDeniedDmText,
@@ -34,6 +33,7 @@ import {
   type LinkChatTarget,
   type LinkMessenger,
 } from "./link-dm.js";
+import { createChannelLinkMessenger } from "../channels/link-messenger.js";
 import {
   completeLocalLinkRequest,
   listPendingLocalLinkRequests,
