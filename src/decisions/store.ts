@@ -3,6 +3,12 @@ import { randomUUID } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { DecisionError, normalizeDecisionKey, parseDecisionOwner, sameDecisionScope } from "./model.js";
+import {
+  parseDecisionChoice,
+  formatDecisionChoice,
+  readStoredDecisionChoice,
+  serializeDecisionChoice,
+} from "./question.js";
 import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 export interface DecisionRow {
@@ -28,6 +34,8 @@ export interface DecisionRow {
   source_message_id: string | null;
   source_excerpt: string | null;
   superseded_by: string | null;
+  choice_json: string | null;
+  answer_choice_id: string | null;
   revision: number;
   created_at: number;
   updated_at: number;
@@ -43,11 +51,13 @@ export function decisionFromRow(row: DecisionRow): Decision {
     ownerType: row.owner_type,
     ownerId: row.owner_id,
     ask: row.ask,
+    choice: readStoredDecisionChoice(row.choice_json),
     askedBy: row.asked_by,
     askedAt: row.asked_at,
     // Rows from before `revised_at` existed: a re-asked one (revision > 1) takes its last change as the cutoff.
     revisedAt: row.revised_at ?? (row.revision > 1 ? row.updated_at : row.asked_at),
     answer: row.answer,
+    answerChoiceId: row.answer_choice_id ?? null,
     answeredBy: row.answered_by,
     answeredAt: row.answered_at,
     blocks: row.blocks === 1,
@@ -112,7 +122,33 @@ export function validateDecisionAsk(input: DecisionAsk): DecisionAsk {
   const owner = parseDecisionOwner(
     input.ownerType && input.ownerType !== "unassigned" ? `${input.ownerType}:${input.ownerId ?? ""}` : "unassigned",
   );
-  return { ...input, ...owner, key, ask, scope: input.scope ?? { type: "origin", id: null } };
+  const choice = input.choice ?? null;
+  // The text every reader sees is generated from the choice; a different text would show one thing and accept another.
+  // Whoever built the choice (CLI, card, a future adapter), it is written only in its canonical, valid form: the same
+  // rules as --choice-json, so what is stored always reads back as written.
+  if (choice) {
+    let canonical: string;
+    try {
+      canonical = serializeDecisionChoice(parseDecisionChoice(serializeDecisionChoice(choice)));
+    } catch (error) {
+      const invalid = new DecisionError(
+        "DECISION_INVALID_ASK",
+        error instanceof Error ? error.message : String(error),
+        { exitCode: 2 },
+      );
+      invalid.cause = error;
+      throw invalid;
+    }
+    if (canonical !== serializeDecisionChoice(choice))
+      throw new DecisionError("DECISION_INVALID_ASK", "The choice is not in its canonical form (one-line texts).", {
+        exitCode: 2,
+      });
+  }
+  if (choice && formatDecisionChoice(choice) !== ask)
+    throw new DecisionError("DECISION_INVALID_ASK", "The question text must be the one its choice generates.", {
+      exitCode: 2,
+    });
+  return { ...input, ...owner, key, ask, choice, scope: input.scope ?? { type: "origin", id: null } };
 }
 
 export function validateDecisionAnswer(answer: string): string {
@@ -132,6 +168,8 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     if (
       existing &&
       existing.ask === input.ask &&
+      // Same text, different choices (ids, risk, recommended option) is a new revision: the card would differ.
+      choiceText(existing.choice) === choiceText(input.choice ?? null) &&
       existing.ownerType === input.ownerType &&
       existing.ownerId === (input.ownerId ?? null) &&
       existing.blocks === Boolean(input.blocks) &&
@@ -142,8 +180,9 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     if (existing) {
       runThreadMutation(
         db,
-        "UPDATE decisions SET ask=?,owner_type=?,owner_id=?,blocks=?,scope_type=?,scope_id=?,revised_at=?,updated_at=?,revision=revision+1 WHERE id=?",
+        "UPDATE decisions SET ask=?,choice_json=?,owner_type=?,owner_id=?,blocks=?,scope_type=?,scope_id=?,revised_at=?,updated_at=?,revision=revision+1 WHERE id=?",
         input.ask,
+        choiceText(input.choice ?? null),
         input.ownerType!,
         input.ownerId ?? null,
         input.blocks ? 1 : 0,
@@ -156,8 +195,8 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     } else {
       runThreadMutation(
         db,
-        `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,choice_json,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?,?)`,
         id,
         origin.type,
         origin.id,
@@ -167,6 +206,7 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
         input.ownerType!,
         input.ownerId ?? null,
         input.ask,
+        choiceText(input.choice ?? null),
         input.actor ?? null,
         now,
         now,
@@ -186,6 +226,11 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
 
 const ORIGIN_SCOPE: DecisionScope = { type: "origin", id: null };
 
+/** The stored form of a choice: canonical text, or null for a free-text question. */
+function choiceText(choice: Decision["choice"] | null | undefined): string | null {
+  return choice ? serializeDecisionChoice(choice) : null;
+}
+
 /**
  * Record the answer. The scope it settles is explicit: a caller that does not pass one leaves the decision in its
  * origin, so a proposed wide scope never takes effect without the path that checked its authority.
@@ -195,6 +240,7 @@ export function answerDecisionRecord(
   raw: string,
   actor?: string,
   scope: DecisionScope = ORIGIN_SCOPE,
+  choiceId: string | null = null,
 ): Decision {
   const answer = validateDecisionAnswer(raw);
   return decisionWrite((db) => {
@@ -204,8 +250,9 @@ export function answerDecisionRecord(
     const now = Date.now();
     runThreadMutation(
       db,
-      "UPDATE decisions SET status='answered',answer=?,answered_by=?,answered_at=?,scope_type=?,scope_id=?,updated_at=?,revision=revision+1 WHERE id=? AND status='open'",
+      "UPDATE decisions SET status='answered',answer=?,answer_choice_id=?,answered_by=?,answered_at=?,scope_type=?,scope_id=?,updated_at=?,revision=revision+1 WHERE id=? AND status='open'",
       answer,
+      choiceId,
       actor ?? null,
       now,
       scope.type,

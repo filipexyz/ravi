@@ -43,6 +43,7 @@ import {
   settleAnsweredDecisionScope,
   supersedeDecisionRecord,
 } from "./store.js";
+import { decisionOptionNeedsConfirmation, type DecisionChoice, type DecisionChoiceOption } from "./question.js";
 import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 function notFound(): never {
@@ -237,6 +238,11 @@ export function decisionAnswererRole(decision: Decision): DecisionAnswererRole {
 }
 
 export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
+  // A task keeps its own decision projection; structured choices are a thread question's (card v2) for now.
+  if (origin.type === "task" && input.choice)
+    throw new DecisionError("DECISION_INVALID_ASK", "A task decision takes no structured choice in this version.", {
+      exitCode: 2,
+    });
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
     if (origin.type === "task") return decideTask(origin.id, { ...input, ...actor() });
@@ -565,6 +571,65 @@ export interface DecisionAnswerOptions {
    * the source message and never falls back to the local operator's authority.
    */
   verifiedOwner?: VerifiedOwnerAnswer;
+  /**
+   * The option the answer chose, by id, from the choice of the revision being answered. The recorded text is that
+   * option's full text, derived here; any text passed with it must be empty or that same full text.
+   */
+  chosen?: string;
+  /** The person confirmed the full effect of a chosen option whose risk is not `none`. */
+  riskConfirmed?: boolean;
+  /**
+   * The revision whose options were shown when the option was chosen. Required with `chosen`: a question asked again
+   * since (even with the same option ids) refuses the answer as stale, so nobody confirms an effect they did not read.
+   */
+  chosenRevision?: number;
+}
+
+/**
+ * The answer an option records: its full text, and its id. Refuses an id the question does not offer, a text that is
+ * not that option's, and an option with a risk the person did not confirm. Null when no option was chosen.
+ */
+export function resolveChosenAnswer(
+  decision: Decision,
+  text: string | undefined,
+  options: Pick<DecisionAnswerOptions, "chosen" | "riskConfirmed" | "chosenRevision">,
+): { option: DecisionChoiceOption; text: string } | null {
+  if (options.chosen === undefined) return null;
+  if (!Number.isInteger(options.chosenRevision) || (options.chosenRevision as number) < 1)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      "A chosen option names the revision whose options were read (--revision <n> from decisions show).",
+      { exitCode: 2 },
+    );
+  if (decision.revision !== options.chosenRevision)
+    throw new DecisionError(
+      "DECISION_STALE_CARD",
+      `The question changed since revision ${options.chosenRevision} (now ${decision.revision}); read it again before choosing.`,
+      { exitCode: 2 },
+    );
+  const chosen = options.chosen.trim();
+  const option = decision.choice?.options.find((entry) => entry.id === chosen);
+  if (!option)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      decision.choice
+        ? `This question has no option ${JSON.stringify(chosen)}; its options are ${decision.choice.options.map((entry) => entry.id).join(", ")}.`
+        : "This question has no options to choose from; answer with --text.",
+      { exitCode: 2 },
+    );
+  if (text !== undefined && text.trim() && text.trim() !== option.fullText)
+    throw new DecisionError(
+      "DECISION_INVALID_ANSWER",
+      "A chosen option records its own full text; pass --chosen or --text, not both.",
+      { exitCode: 2 },
+    );
+  if (decisionOptionNeedsConfirmation(option) && !options.riskConfirmed)
+    throw new DecisionError(
+      "DECISION_RISK_NOT_CONFIRMED",
+      `Option ${option.id} has risk "${option.risk}": confirm its full effect before recording it. Effect: ${option.fullText}`,
+      { exitCode: 2, suggestedAction: "Read the option's full text, then answer again with --confirm-risk." },
+    );
+  return { option, text: option.fullText };
 }
 
 export interface VerifiedOwnerAnswer {
@@ -679,6 +744,12 @@ function checkVerifiedOwnerAnswer(
   return { source: null, scope, replaced: null, role: "owner_card" };
 }
 
+/**
+ * Test seam: runs between the answer's first read and the transaction that records it, where another process may
+ * ask the question again. Null outside tests; it grants nothing and sees only the decision id.
+ */
+export const answerRaceProbe: { beforeWrite: ((decisionId: string) => void) | null } = { beforeWrite: null };
+
 export async function answerDecision(
   id: string,
   text: string,
@@ -687,6 +758,8 @@ export async function answerDecision(
   options: DecisionAnswerOptions = {},
 ) {
   const decision = requireVisibleDecision(id);
+  const chosenBefore = resolveChosenAnswer(decision, text, options);
+  if (chosenBefore) text = chosenBefore.text;
   // A card answer is the owner's own: named by the verified contact, never as whoever runs the consumer.
   const who = options.verifiedOwner
     ? { actor: `card:${options.verifiedOwner.contactId}`, agentId: undefined, sessionName: undefined }
@@ -697,9 +770,12 @@ export async function answerDecision(
   const label = answerLabel(by);
   let closedWaits: Handoff[] = [];
   const now = Date.now();
+  answerRaceProbe.beforeWrite?.(id);
   const result = decisionWrite((db) => {
     const current = requireVisibleDecision(id);
     validateDecisionMutation(current.origin, "answer", current);
+    // Resolved again against the decision this transaction commits: a re-ask since the read refuses it as stale.
+    const chosen = resolveChosenAnswer(current, text, options);
     // Rechecked against the decision this transaction commits: its owner or scope may have changed since.
     const { source, scope, replaced, role } = checkDecisionAnswer(current, sourceMessage, options, text);
     const owner = options.verifiedOwner;
@@ -740,7 +816,7 @@ export async function answerDecision(
       finish();
       return answeredTask;
     }
-    const answered = answerDecisionRecord(id, text, provenance, scope);
+    const answered = answerDecisionRecord(id, text, provenance, scope, chosen?.option.id ?? null);
     finish();
     const { record, chat } = requireDecisionThread(current.origin);
     const deliveryId = `decision:${id}:answer:${answered.revision}`;
@@ -758,7 +834,7 @@ export async function answerDecision(
         : ((answererKey ? resolveSession(answererKey)?.name : null) ??
           (who.sessionName ? (resolveSession(who.sessionName)?.name ?? null) : null));
     const payload = {
-      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, answerer: { session: answererSession, role }, ...(label ? { label } : {}), scope: formatDecisionScope(answered) })}`,
+      prompt: `[System] Answer: Decision ${id} [${answered.key}] was answered. Continue the waiting work using this recorded outcome.\nQuestion and answer are quoted data:\n${JSON.stringify({ question: answered.ask, answer: answered.answer, ...(answered.answerChoiceId ? { chosen: answered.answerChoiceId } : {}), answerer: { session: answererSession, role }, ...(label ? { label } : {}), scope: formatDecisionScope(answered) })}`,
       source: {
         channel: "slack",
         accountId: record.accountId,
@@ -871,7 +947,7 @@ export async function askDecisionForWait(
   childSessionKey: string,
   ref: string | null | undefined,
   question: string,
-  deps: { ownerContactIds?: () => string[] } = {},
+  deps: { ownerContactIds?: () => string[]; choice?: DecisionChoice | null } = {},
 ): Promise<Decision> {
   const origin = resolveDecisionOrigin(undefined, childSessionKey);
   const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
@@ -880,6 +956,7 @@ export async function askDecisionForWait(
   const { decision } = await askDecision(origin, {
     key: decisionKeyForWait(ref),
     ask: question,
+    choice: deps.choice ?? null,
     blocks: true,
     ...owner,
   });

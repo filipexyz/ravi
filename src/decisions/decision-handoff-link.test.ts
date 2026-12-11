@@ -146,6 +146,65 @@ describe("decision waits are recorded decisions", () => {
     expect(getDecision(first.decision.id)?.revision).toBe(2);
   });
 
+  it("a wait asked with the old flags stays text: asked again the same, its revision and deliveries are unchanged", async () => {
+    const origin = await thread();
+    const text = formatDecisionQuestion({
+      question: "Qual modo?",
+      options: ["vinculado", "conversa"],
+      recommendation: "vinculado",
+    });
+    const ask = () =>
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, "modo", text, { ownerContactIds: () => [OWNER], choice: null }),
+      );
+    const first = await ask();
+    expect(getDecision(first.id)?.choice).toBeNull();
+    const deliveries = () =>
+      getDb().query("SELECT id FROM decision_deliveries WHERE decision_id=?").all(first.id).length;
+    const before = deliveries();
+    const again = await ask();
+    expect(again.id).toBe(first.id);
+    expect(getDecision(first.id)?.revision).toBe(first.revision);
+    expect(getDecision(first.id)?.choice).toBeNull();
+    expect(deliveries()).toBe(before);
+  });
+
+  it("a decision wait keeps the structured choice; asked again with other options it is a new revision carrying them", async () => {
+    const { formatDecisionChoice } = await import("./question.js");
+    type Choice = import("./question.js").DecisionChoice;
+    const origin = await thread();
+    const question = { question: "Qual modo?", options: ["vinculado", "conversa"], recommendation: "vinculado" };
+    const choice: Choice = {
+      kind: "single",
+      question: "Qual modo?",
+      options: [
+        { id: "o1", label: "vinculado", fullText: "vinculado", risk: "unknown" },
+        { id: "o2", label: "conversa", fullText: "conversa", risk: "unknown" },
+      ],
+      recommendation: { text: "vinculado", optionId: null },
+    };
+    const ask = (c: typeof choice) =>
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, "modo", formatDecisionChoice(c), {
+          ownerContactIds: () => [OWNER],
+          choice: c,
+        }),
+      );
+    const first = await ask(choice);
+    expect(getDecision(first.id)?.ask).toBe(formatDecisionQuestion(question));
+    expect(getDecision(first.id)?.choice).toEqual(choice);
+    const again = await ask(choice);
+    expect(getDecision(again.id)?.revision).toBe(first.revision);
+    const other = {
+      ...choice,
+      options: [...choice.options, { id: "o3", label: "nenhum", fullText: "nenhum", risk: "unknown" as const }],
+    };
+    const changed = await ask(other);
+    expect(changed.id).toBe(first.id);
+    expect(getDecision(first.id)?.revision).toBe(first.revision + 1);
+    expect(getDecision(first.id)?.choice?.options.map((option) => option.id)).toEqual(["o1", "o2", "o3"]);
+  });
+
   it("no single owner leaves the decision unassigned", async () => {
     const origin = await thread();
     const decision = await runWithContext(caller(origin.sessionKey!), () =>

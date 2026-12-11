@@ -5507,7 +5507,10 @@ export class RaviClient {
     /** Record an immutable answer; thread answers resume the waiting work */
     answer: async (id: string, options?: {
       by?: string;
+      chosen?: string;
+      confirmRisk?: boolean;
       execute?: boolean;
+      revision?: string;
       scope?: string;
       sourceMessage?: string;
       sourceQuote?: string;
@@ -5524,6 +5527,7 @@ export class RaviClient {
     ask: async (options?: {
       ask?: string;
       blocks?: boolean;
+      choiceJson?: string;
       execute?: boolean;
       key?: string;
       owner?: string;
@@ -9623,6 +9627,7 @@ export class RaviClient {
     report: async (message: string, options?: {
       ask?: string;
       awaiting?: string;
+      choiceJson?: string;
       options?: string;
       pr?: string;
       recommend?: string;

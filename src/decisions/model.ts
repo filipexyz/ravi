@@ -26,7 +26,8 @@ export type DecisionErrorCode =
   | "DECISION_INVALID_SCOPE"
   | "DECISION_SCOPE_NOT_AUTHORIZED"
   | "DECISION_NOT_ANSWERED"
-  | "DECISION_STALE_CARD";
+  | "DECISION_STALE_CARD"
+  | "DECISION_RISK_NOT_CONFIRMED";
 
 export class DecisionError extends Error {
   readonly code: DecisionErrorCode;
