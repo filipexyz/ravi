@@ -156,7 +156,9 @@ function failProvider(op: string, err: unknown, asJson?: boolean): never {
       ...{
         asJson,
         exitCode: CONTRACT_EXIT_USAGE,
-        details: { suggestedAction: "Inspect the env allowlist and retry" },
+        details: {
+          suggestedAction: err.code === "ENV_FILE_BUSY" ? err.message : "Inspect the env allowlist and retry",
+        },
       },
       diagnostic: errorDiagnostic(err, { operation: op }),
     });

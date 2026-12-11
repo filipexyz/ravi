@@ -27,5 +27,11 @@
 - Symlink file/ancestor, hardlink, FIFO, writable directory/file, preexisting
   temporary/lock and directory replacement probes must leave outside files and
   modes unchanged. No real secrets or operator state may be used.
+- `bun test src/runtime/ravi-env-file.test.ts` MUST prove the busy-lock message:
+  Portuguese text with the "confirme que nenhum `ravi` está rodando" caveat,
+  ending in the exact quoted `rm` of the lock and the writer's leftover
+  temporaries (never a symlink or another `.tmp`), no secret value, nothing
+  removed by the writer, and that running the named command lets the next
+  write succeed.
 - On macOS run fixtures under a canonical temporary root (`TMPDIR=/private/tmp`),
   since the writer deliberately rejects `/var` and `/tmp` symlink aliases.

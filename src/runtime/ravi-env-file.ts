@@ -16,12 +16,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   unlinkSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { describeResolvedSecretShapeMismatch } from "./credential-secret-shape.js";
 import { clearRaviEnvFileSourced, isRaviEnvFileSourced, markRaviEnvFileSourced } from "./ravi-env-file-origin.js";
@@ -353,6 +354,52 @@ function removeOwned(path: string, info: Stats | undefined): void {
   }
 }
 
+const LEFTOVER_TEMPORARY = /^\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** Writer temporaries (`<file>.<uuid>.tmp`, regular files) next to `path`. Listed only; never opened or removed. */
+function leftoverTemporaries(path: string): string[] {
+  const prefix = basename(path);
+  let names: string[];
+  try {
+    names = readdirSync(dirname(path));
+  } catch {
+    // no-cause: An unlistable directory only shortens the guidance; the write already failed busy.
+    return [];
+  }
+  return names
+    .filter((name) => name.startsWith(prefix) && LEFTOVER_TEMPORARY.test(name.slice(prefix.length)))
+    .map((name) => join(dirname(path), name))
+    .filter((candidate) => infoIfExists(candidate)?.isFile() === true)
+    .sort();
+}
+
+/**
+ * The lock is held or orphaned. The spec keeps it fail-closed: nothing is removed or stolen here (a live writer and
+ * a dead one look the same from outside). The message tells the operator how to tell them apart and the exact
+ * command that clears an interrupted write, including its 0600 temporaries, which may hold secrets.
+ */
+function busyLockError(path: string, lockPath: string): RaviEnvFileError {
+  const temporaries = leftoverTemporaries(path);
+  const command = ["rm", ...[lockPath, ...temporaries].map(shellQuote)].join(" ");
+  const leftovers =
+    temporaries.length > 0
+      ? `o lock ficou para trás junto com ${temporaries.length === 1 ? "um arquivo temporário" : `${temporaries.length} arquivos temporários`} em modo 0600 que podem conter segredos e devem ser apagados`
+      : "o lock ficou para trás";
+  return new RaviEnvFileError(
+    "ENV_FILE_BUSY",
+    [
+      "O .env do Ravi está travado por outra gravação.",
+      "Se um comando ravi está gravando agora, espere ele terminar e tente de novo.",
+      `Se uma gravação anterior foi interrompida (Ctrl-C, queda, processo morto), ${leftovers}.`,
+      `Nesse caso, confirme que nenhum \`ravi\` está rodando e então apague: ${command}`,
+    ].join(" "),
+  );
+}
+
 function mutateEnvFile(key: string, value: string | undefined, env: NodeJS.ProcessEnv, addOnly: boolean): boolean {
   let lockFd: number | undefined;
   let lockInfo: Stats | undefined;
@@ -376,7 +423,7 @@ function mutateEnvFile(key: string, value: string | undefined, env: NodeJS.Proce
       );
     } catch (error) {
       // no-cause: A preexisting lock is busy/unsafe, never followed or stolen; OS diagnostics may include paths.
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw fixedError("ENV_FILE_BUSY");
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw busyLockError(path, lockPath);
       throw fixedError("ENV_PATH_UNSAFE");
     }
     lockInfo = fstatSync(lockFd);

@@ -13,6 +13,23 @@
 4. If an envelope ever contains a token, rctx, or secret value, treat that
    as a security regression.
 
+## Known limit: interrupted write (`ENV_FILE_BUSY`)
+
+A write to `~/.ravi/.env` that is interrupted (Ctrl-C, power loss, killed
+process) leaves `~/.ravi/.env.lock` and possibly `~/.ravi/.env.<uuid>.tmp`
+(mode 0600, may contain secrets). Every later write fails `ENV_FILE_BUSY`. By
+spec nothing is removed automatically: a live writer and a dead one look the
+same from outside. The error message names the exact command, for example:
+
+```bash
+rm '/Users/<you>/.ravi/.env.lock' '/Users/<you>/.ravi/.env.<uuid>.tmp'
+```
+
+Run it only after confirming no `ravi` is running (no open `ravi` command and
+no credential being received by the daemon). Delete the temporary too: it may
+hold a secret. Then repeat the original command. An explicit maintenance
+command is backlog, not part of this contract.
+
 ## Validation
 
 ```bash

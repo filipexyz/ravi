@@ -1,4 +1,7 @@
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -168,5 +171,75 @@ describe("ravi-env-file", () => {
     expect(next).toContain("# keep me");
     expect(next).toContain("CODEX_HOME=/tmp/b");
     expect(next).toContain("GROK_HOME=/tmp/g");
+  });
+
+  describe("a held or orphaned lock", () => {
+    // Synthetic value assembled at run time; never a real credential.
+    const secret = () => ["sk-ant-oat01", randomUUID().replaceAll("-", "")].join("-");
+    const lockPath = () => `${getRaviEnvFilePath()}.lock`;
+    const plant = (path: string, text: string) => writeFileSync(path, text, { mode: 0o600, flag: "wx" });
+    const busy = (): RaviEnvFileError => {
+      try {
+        setRaviEnvKey("CODEX_HOME", "/tmp/after");
+      } catch (error) {
+        if (error instanceof RaviEnvFileError) return error;
+        throw error;
+      }
+      throw new Error("expected ENV_FILE_BUSY");
+    };
+
+    beforeEach(() => {
+      setRaviEnvKey("CODEX_HOME", "/tmp/before");
+    });
+
+    it("says in Portuguese how to clear an interrupted write, with the exact rm of the lock and its 0600 temporary", () => {
+      const value = secret();
+      const temporary = `${getRaviEnvFilePath()}.${randomUUID()}.tmp`;
+      plant(lockPath(), "");
+      plant(temporary, `CLAUDE_CODE_OAUTH_TOKEN=${value}\n`);
+      const before = readFileSync(getRaviEnvFilePath(), "utf8");
+
+      const error = busy();
+
+      expect(error.code).toBe("ENV_FILE_BUSY");
+      expect(error.message).toContain("O .env do Ravi está travado");
+      expect(error.message).toContain("espere ele terminar e tente de novo");
+      expect(error.message).toContain("interrompida");
+      expect(error.message).toContain("0600");
+      expect(error.message).toContain("segredos");
+      expect(error.message).toContain("confirme que nenhum `ravi` está rodando");
+      expect(error.message.endsWith(`apague: rm '${lockPath()}' '${temporary}'`)).toBe(true);
+      expect(error.message).not.toContain(value);
+      // Nothing is removed on the operator's behalf.
+      expect(readFileSync(lockPath(), "utf8")).toBe("");
+      expect(readFileSync(temporary, "utf8")).toContain(value);
+      expect(readFileSync(getRaviEnvFilePath(), "utf8")).toBe(before);
+
+      // The command is exact: running it clears the leftovers and the next write goes through.
+      const command = error.message.slice(error.message.indexOf("apague: ") + "apague: ".length);
+      expect(spawnSync("sh", ["-c", command]).status).toBe(0);
+      expect(existsSync(lockPath())).toBe(false);
+      expect(existsSync(temporary)).toBe(false);
+      setRaviEnvKey("CODEX_HOME", "/tmp/after");
+      expect(getRaviEnvKey("CODEX_HOME").value).toBe("/tmp/after");
+    });
+
+    it("names only the lock when no temporary was left, and never another file", () => {
+      const dir = dirname(getRaviEnvFilePath());
+      const other = join(dir, "other.txt");
+      plant(other, "keep");
+      const symlink = `${getRaviEnvFilePath()}.${randomUUID()}.tmp`;
+      symlinkSync(other, symlink);
+      plant(`${getRaviEnvFilePath()}.backup.tmp`, "keep");
+      plant(lockPath(), "");
+
+      const error = busy();
+
+      expect(error.message.endsWith(`apague: rm '${lockPath()}'`)).toBe(true);
+      expect(error.message).not.toContain("temporário");
+      expect(error.message).not.toContain(symlink);
+      expect(error.message).not.toContain(".backup.tmp");
+      expect(lstatSync(symlink).isSymbolicLink()).toBe(true);
+    });
   });
 });
