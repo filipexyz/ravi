@@ -63,7 +63,7 @@ export function createSlackLinkAdapter(deps: SlackTextSendDependencies = {}): Sl
   return {
     send,
 
-    async sendLinkRequest(route, request) {
+    async sendLinkRequest(route, request): Promise<LinkDeliveryResult> {
       const shared = route.origin && !isSlackDirectMessage(route.origin.chatId) && !request.answeringDm;
       if (shared && route.origin) {
         const card = linkRequestSlackCard(request);
@@ -91,7 +91,7 @@ export function createSlackLinkAdapter(deps: SlackTextSendDependencies = {}): Sl
         const failure = result.failures.find((entry) => entry.userId === route.recipient);
         return {
           status: "refused",
-          reasons: failure?.causes ?? { slack: "error" },
+          reasons: definedReasons(failure?.causes) ?? { slack: "error" },
           cause: new Error("Slack refused the private link message in the chat and in the DM."),
         };
       }
@@ -117,6 +117,12 @@ export function createSlackLinkAdapter(deps: SlackTextSendDependencies = {}): Sl
       }
     },
   };
+}
+
+/** The per-path causes Slack reported, without the paths it never tried. */
+function definedReasons(causes: { readonly ephemeral?: string; readonly dm?: string } | undefined) {
+  const entries = Object.entries(causes ?? {}).filter((entry): entry is [string, string] => Boolean(entry[1]));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** Slack direct-message conversation ids start with `D`: already private. */

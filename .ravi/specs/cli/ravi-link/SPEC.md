@@ -125,10 +125,14 @@ Console cancels the previous one.
 
 Derived from the turn actor only:
 
-- The identity core asks the channel adapter for one thing: this approval
-  link, to this person, privately (`LinkMessenger.sendLinkRequest`). It names
-  no channel layout; the adapter picks the path and returns the private chat
-  later notes go to.
+- The identity core (`src/identity-link/`) asks the channel adapter for one
+  thing: this approval link, to this person, privately
+  (`LinkMessenger.sendLinkRequest`), and gets one typed result back:
+  `delivered` with the private chat later notes go to, or `refused` /
+  `unavailable` with sanitized reasons per path and the cause. It imports no
+  Slack module and names no channel mechanics (ephemeral, DM fallback, Block
+  Kit, link syntax); the adapters live in `src/channels/link-messenger.ts` and
+  `src/channels/slack/link-request.ts`.
 - **Slack** (native adapter), asked in a shared channel or thread: a
   `chat.postEphemeral` to the author alone (`user` = the turn's sender), in
   the same chat and thread. The URL lives only in a "Vincular minha conta"

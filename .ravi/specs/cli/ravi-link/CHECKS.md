@@ -39,8 +39,11 @@ title: "ravi link checks"
 - When neither the ephemeral card nor the DM is accepted, nothing MUST be
   posted to the shared chat, the log MUST carry one sanitized cause per path
   and the link MUST fail `LINK_DM_FAILED`.
-- `sendLinkRequest` in the identity core MUST name no channel layout (no
-  Block Kit, no ephemeral, no shared chat as target).
+- No source under `src/identity-link/` MAY import a `channels/slack/` module
+  or name a channel's private-delivery mechanics (ephemeral, DM fallback,
+  Block Kit, a DM-id rule, link syntax). The adapter answers with one typed
+  result (`delivered`, `refused`, `unavailable`); anything but `delivered`
+  MUST cancel the Console request and fail `LINK_DM_FAILED`.
 - A click on the link button MUST be acknowledged and dropped by the Socket
   Mode adapter: no interaction is published.
 - A failed private message MUST cancel the Console request, record nothing and

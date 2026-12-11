@@ -490,7 +490,10 @@ describe("identity core stays channel-free", () => {
     expect(sources).toContain("link-dm.ts");
     for (const name of sources) {
       const source = await readFile(new URL(name, dir), "utf8");
-      expect({ name, slackImport: /from "[^"]*channels\/slack\//.test(source) }).toEqual({ name, slackImport: false });
+      expect({ name, slackImport: /(?:from|import)\s*\(?\s*"[^"]*channels\/slack\//.test(source) }).toEqual({
+        name,
+        slackImport: false,
+      });
       expect({
         name,
         mechanics:
