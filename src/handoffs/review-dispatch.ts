@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { dbGetSetting } from "../router/router-db.js";
+import type { PullRequestSnapshot } from "./pr-lifecycle.js";
 
 /**
  * Review dispatch: when a thread declares it waits for a review of a PR at a SHA, the runtime opens the
@@ -210,6 +211,26 @@ export async function readPullClosure(
 ): Promise<{ merged: boolean } | null> {
   const pull = pullClosureSchema.parse(await read(`repos/${target.repo}/pulls/${target.pr}`));
   return pull.state === "closed" ? { merged: pull.merged === true || !!pull.merged_at } : null;
+}
+
+const pullLifecycleSchema = z.object({
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean().optional(),
+  merged_at: z.string().nullable().optional(),
+  head: z.object({ sha: z.string() }).optional(),
+});
+
+/**
+ * One read of a PR for the wait reconciler: ended (merged or closed) or open with its head. A failed read
+ * throws; the caller leaves every wait as it is.
+ */
+export async function readPullLifecycle(
+  target: Pick<ReviewTarget, "repo" | "pr">,
+  read: GithubRead,
+): Promise<PullRequestSnapshot> {
+  const pull = pullLifecycleSchema.parse(await read(`repos/${target.repo}/pulls/${target.pr}`));
+  if (pull.state === "closed") return { state: pull.merged === true || pull.merged_at ? "merged" : "closed" };
+  return { state: "open", headSha: pull.head?.sha ?? null };
 }
 
 export type ReviewDispatchDecision = { dispatch: true } | { dispatch: false; reason: string };

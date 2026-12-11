@@ -118778,6 +118778,10 @@ class RaviSchemas {
       "description": "Also list closed handoffs (acknowledged, superseded, expired), newest 100, to audit how each wait ended",
       "type": "boolean"
     },
+    "audit": {
+      "description": "Read the PR of each open wait (at most 30 PRs) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only; the reconciler closes them",
+      "type": "boolean"
+    },
     "session": {
       "description": "Only handoffs waiting on this parent session (defaults to all)",
       "type": "string"
@@ -118791,6 +118795,100 @@ class RaviSchemas {
 {
   "additionalProperties": false,
   "properties": {
+    "audit": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "additionalProperties": false,
+          "properties": {
+            "headMoved": {
+              "type": "number"
+            },
+            "live": {
+              "type": "number"
+            },
+            "prEnded": {
+              "type": "number"
+            },
+            "unread": {
+              "type": "number"
+            },
+            "untied": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "live",
+            "prEnded",
+            "headMoved",
+            "untied",
+            "unread"
+          ],
+          "type": "object"
+        },
+        "findings": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "handoffId": {
+                "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "verdict": {
+                "enum": [
+                  "live",
+                  "pr-ended",
+                  "head-moved",
+                  "untied",
+                  "unread"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "handoffId",
+              "verdict",
+              "pr",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "prsRead": {
+          "type": "number"
+        },
+        "readFailures": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "prsRead",
+        "readFailures",
+        "counts",
+        "findings"
+      ],
+      "type": "object"
+    },
     "handoffs": {
       "items": {
         "additionalProperties": false,

@@ -110,7 +110,7 @@ describe("a wait on a PR closes when the PR ends, without any PR event", () => {
     expect(await reconcileHandoffs({ now: T0 + 1, ports })).toMatchObject({ prClosed: 1, failures: 0 });
     expect(getHandoff(review.id)).toMatchObject({ status: "acknowledged", ackReason: "PR closed" });
     expect(getHandoff(open.id)?.status).toBe("open");
-    // Only review and merge waits name a PR the reconciler reads; a decision on the same PR is the parent's.
+    // A plain SHA two PRs named (#7 and #8) is tied to neither; a decision on the same PR is the parent's.
     expect(getHandoff(plain.id)?.status).toBe("open");
     expect(getHandoff(decision.id)?.status).toBe("open");
     expect(reads.sort()).toEqual([7, 8]);

@@ -31456,21 +31456,27 @@ public struct SessionsHandoffAckReturn: Codable, Sendable {
 
 public struct SessionsHandoffsOptions: Codable, Sendable {
   public var all: Bool?
+  public var audit: Bool?
   public var session: String?
 
-  public init(all: Bool? = nil, session: String? = nil) {
+  public init(all: Bool? = nil, audit: Bool? = nil, session: String? = nil) {
     self.all = all
+    self.audit = audit
     self.session = session
   }
 
   enum CodingKeys: String, CodingKey {
     case all = "all"
+    case audit = "audit"
     case session = "session"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.all {
       body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
@@ -31479,13 +31485,16 @@ public struct SessionsHandoffsOptions: Codable, Sendable {
 }
 
 public struct SessionsHandoffsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
   public var handoffs: [RaviJSON]
 
-  public init(handoffs: [RaviJSON]) {
+  public init(audit: RaviJSON? = nil, handoffs: [RaviJSON]) {
+    self.audit = audit
     self.handoffs = handoffs
   }
 
   enum CodingKeys: String, CodingKey {
+    case audit = "audit"
     case handoffs = "handoffs"
   }
 }

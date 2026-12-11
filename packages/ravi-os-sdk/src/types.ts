@@ -22721,11 +22721,29 @@ export type SessionsHandoffAckReturn = {
 /** Input shape for `sessions.handoffs`. */
 export type SessionsHandoffsInput = {
   all?: boolean;
+  audit?: boolean;
   session?: string;
 };
 
 /** Return shape for `sessions.handoffs`. */
 export type SessionsHandoffsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      handoffId: string;
+      pr: string | null;
+      reason: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+    }>;
+    prsRead: number;
+    readFailures: number;
+  };
   handoffs: Array<{
     ackReason: string | null;
     acknowledgedAt: number | null;

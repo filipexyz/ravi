@@ -1078,6 +1078,32 @@ export const sessionHandoffsReturnSchema = z
         })
         .strict(),
     ),
+    audit: z
+      .object({
+        prsRead: z.number(),
+        readFailures: z.number(),
+        counts: z
+          .object({
+            live: z.number(),
+            prEnded: z.number(),
+            headMoved: z.number(),
+            untied: z.number(),
+            unread: z.number(),
+          })
+          .strict(),
+        findings: z.array(
+          z
+            .object({
+              handoffId: z.string(),
+              verdict: z.enum(["live", "pr-ended", "head-moved", "untied", "unread"]),
+              pr: z.string().nullable(),
+              reason: z.string().nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 const sessionObservationSchema = z
@@ -10064,6 +10090,12 @@ export class SessionCommands {
         "Also list closed handoffs (acknowledged, superseded, expired), newest 100, to audit how each wait ended",
     })
     includeClosed?: boolean,
+    @Option({
+      flags: "--audit",
+      description:
+        "Read the PR of each open wait (at most 30 PRs) and report the waits that outlived it: PR merged or closed, or a head the PR no longer has. Reads only; the reconciler closes them",
+    })
+    audit?: boolean,
   ) {
     let parentSessionKey: string | undefined;
     if (sessionOverride?.trim()) {
@@ -10102,14 +10134,49 @@ export class SessionCommands {
         ackReason: handoff.ackReason,
       })),
     };
-    if (asJson) printJson(payload);
+    let auditResult: z.infer<typeof sessionHandoffsReturnSchema>["audit"];
+    if (audit) {
+      const { auditHandoffPullRequests } = await import("../../handoffs/reconcile.js");
+      const { readPullLifecycle, reviewGithubRead } = await import("../../handoffs/review-dispatch.js");
+      const read = reviewGithubRead();
+      const result = await auditHandoffPullRequests(
+        handoffs.filter((handoff) => handoff.status === "open"),
+        (target) => readPullLifecycle(target, read),
+      );
+      const count = (verdict: string) => result.findings.filter((finding) => finding.verdict === verdict).length;
+      auditResult = {
+        prsRead: result.prsRead,
+        readFailures: result.readFailures,
+        counts: {
+          live: count("live"),
+          prEnded: count("pr-ended"),
+          headMoved: count("head-moved"),
+          untied: count("untied"),
+          unread: count("unread"),
+        },
+        findings: result.findings,
+      };
+    }
+    const output = auditResult ? { ...payload, audit: auditResult } : payload;
+    if (asJson) printJson(output);
     else if (handoffs.length === 0) console.log(includeClosed ? "No handoffs" : "No open handoffs");
     else
       for (const handoff of handoffs) {
         const line = describeHandoff(handoff, sessionDisplayName(handoff.childSessionKey), now);
         console.log(handoff.status === "open" ? line : `${line} — ${handoff.status}: ${handoff.ackReason ?? ""}`);
       }
-    return payload;
+    if (auditResult && !asJson) {
+      const { counts } = auditResult;
+      console.log(
+        `Auditoria: ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ${counts.headMoved} em head antigo, ` +
+          `${counts.untied} sem PR identificável, ${counts.unread} sem leitura (${auditResult.prsRead} PR lidas, ` +
+          `${auditResult.readFailures} falha(s) de leitura).`,
+      );
+      for (const finding of auditResult.findings)
+        if (finding.verdict === "pr-ended" || finding.verdict === "head-moved" || finding.verdict === "unread")
+          console.log(`- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason ?? ""}`);
+    }
+    return output;
   }
 
   /**

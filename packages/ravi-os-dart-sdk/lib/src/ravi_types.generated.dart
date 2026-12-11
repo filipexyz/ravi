@@ -26856,14 +26856,18 @@ class SessionsHandoffAckReturn {
 SessionsHandoffAckReturn sessionsHandoffAckReturnFromJson(Object? json) => SessionsHandoffAckReturn.fromJsonValue(json);
 
 class SessionsHandoffsOptions {
-  const SessionsHandoffsOptions({this.all, this.session});
+  const SessionsHandoffsOptions({this.all, this.audit, this.session});
 
   final bool? all;
+  final bool? audit;
   final String? session;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (all != null) {
       into["all"] = RaviJson.from(all);
+    }
+    if (audit != null) {
+      into["audit"] = RaviJson.from(audit);
     }
     if (session != null) {
       into["session"] = RaviJson.from(session);
@@ -26872,12 +26876,14 @@ class SessionsHandoffsOptions {
 }
 
 class SessionsHandoffsReturn {
-  const SessionsHandoffsReturn({required this.handoffs});
+  const SessionsHandoffsReturn({this.audit, required this.handoffs});
 
+  final RaviJson? audit;
   final List<RaviJson> handoffs;
 
   factory SessionsHandoffsReturn.fromJson(Map<String, Object?> json) {
     return SessionsHandoffsReturn(
+      audit: json["audit"] == null ? null : RaviJson.from(json["audit"]),
       handoffs: raviJsonAsList(json["handoffs"], RaviJson.from),
     );
   }

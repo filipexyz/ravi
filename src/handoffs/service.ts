@@ -129,8 +129,8 @@ export function registerDefaultHandoffOwnerPort(): void {
 export function registerDefaultHandoffPullRequestReader(): void {
   registerHandoffDeliveryPorts({
     readPullRequestState: async (target) => {
-      const { readPullClosure, reviewGithubRead } = await import("./review-dispatch.js");
-      return readPullClosure(target, reviewGithubRead());
+      const { readPullLifecycle, reviewGithubRead } = await import("./review-dispatch.js");
+      return readPullLifecycle(target, reviewGithubRead());
     },
   });
 }

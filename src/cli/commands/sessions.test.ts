@@ -4201,6 +4201,68 @@ describe("SessionCommands attach hints", () => {
     expect(listOpenHandoffs(parentKey).find((h) => h.id === structuredWait.handoff.id)?.note).toBe("Mergeio a #1?");
   });
 
+  it("handoffs --audit reads the PR of each open wait and reports the waits that outlived it, closing nothing", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById, declareHandoff } = await import("../../handoffs/service.js");
+    const { setReviewGithubReadForTest } = await import("../../handoffs/review-dispatch.js");
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    const merged = "1".repeat(40);
+    const old = "2".repeat(40);
+    const head = "3".repeat(40);
+    // The author's review request paired the SHA with its PR; the reviewer's verdict names only the SHA.
+    await declareHandoff({
+      childSessionKey: "agent:dev:audit-author",
+      parentSessionKey: parentKey,
+      kind: "review",
+      ref: `filipexyz/ravi#1500@${merged}`,
+      closedReason: "review dispatched",
+    });
+    const ended = await declareHandoff({
+      childSessionKey: "agent:dev:audit-reviewer",
+      parentSessionKey: parentKey,
+      kind: "instruction",
+      ref: merged,
+    });
+    const moved = await declareHandoff({
+      childSessionKey: "agent:dev:audit-codex",
+      parentSessionKey: parentKey,
+      kind: "merge",
+      ref: `filipexyz/ravi#1501@${old}`,
+    });
+    const reads: string[] = [];
+    setReviewGithubReadForTest(async (endpoint) => {
+      reads.push(endpoint);
+      if (endpoint.endsWith("/pulls/1500")) return { state: "closed", merged: true };
+      return { state: "open", head: { sha: head } };
+    });
+    try {
+      const result = (await new SessionCommands().handoffs(undefined, true, false, true)) as Record<string, any>;
+      expectReturnShape(sessionHandoffsReturnSchema, result);
+      expect(result.audit.counts).toEqual({ live: 0, prEnded: 1, headMoved: 1, untied: 0, unread: 0 });
+      expect(result.audit.findings).toEqual(
+        expect.arrayContaining([
+          { handoffId: ended.id, verdict: "pr-ended", pr: "filipexyz/ravi#1500", reason: "PR merged" },
+          { handoffId: moved.id, verdict: "head-moved", pr: "filipexyz/ravi#1501", reason: "PR head moved: 3333333" },
+        ]),
+      );
+      expect(reads.sort()).toEqual(["repos/filipexyz/ravi/pulls/1500", "repos/filipexyz/ravi/pulls/1501"]);
+      // A report, not an action: the reconciler closes them.
+      expect(
+        listOpenHandoffs(parentKey)
+          .map((h) => h.id)
+          .sort(),
+      ).toEqual([ended.id, moved.id].sort());
+      // Without --audit nothing is read and the payload has no audit.
+      reads.length = 0;
+      const plain = (await new SessionCommands().handoffs(undefined, true)) as Record<string, any>;
+      expect(plain).not.toHaveProperty("audit");
+      expect(reads).toEqual([]);
+    } finally {
+      setReviewGithubReadForTest(null);
+      for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    }
+  });
+
   it("report --awaiting review --pr opens the review only for the PR head with a green gate", async () => {
     const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
     const { setReviewGithubReadForTest } = await import("../../handoffs/review-dispatch.js");

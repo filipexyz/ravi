@@ -1,0 +1,81 @@
+import { parsePullRequestHandoffRef } from "./review-dispatch.js";
+import type { Handoff } from "./store.js";
+
+/**
+ * A wait tied to a PR follows that PR's life: it is owed nothing once the PR ended, and a wait about a head the
+ * PR no longer has is about code nobody will merge. Before this rule only `review`/`merge` waits that named the
+ * PR in their ref (`owner/repo#n@<sha>`) closed when the PR ended; a reviewer's verdict reported with a plain
+ * SHA (`--awaiting instruction <sha>`, `--awaiting merge <sha>`) and every wait about an old head of a PR still
+ * open stayed open until the 7-day expiry, and the parent was reminded of all of them (11/12: 134 open waits on
+ * `main`, most of them on PRs already merged or on heads replaced by a newer push).
+ *
+ * Pure and channel-free: the reconciler reads the PRs and closes the waits; `sessions handoffs --audit` uses the
+ * same verdict to report what is left.
+ */
+
+/** What one read of a PR says. `headSha` is present only when the PR is open and its head was read. */
+export type PullRequestSnapshot = { state: "merged" | "closed" } | { state: "open"; headSha: string | null };
+
+export interface HandoffPullTarget {
+  /** `owner/repo` lower-cased, as review refs store it. */
+  repo: string;
+  pr: number;
+  /** The head the wait is about, when it names one. */
+  sha: string | null;
+  /** How the PR was found: the wait's own ref, or a SHA some recorded wait paired with exactly one PR. */
+  via: "ref" | "sha";
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+
+export function prKey(target: { repo: string; pr: number }): string {
+  return `${target.repo.toLowerCase()}#${target.pr}`;
+}
+
+/**
+ * The PR a wait is about, or null. A decision wait is never tied: its question is the owner's, answered or
+ * retired only through its own paths. A plain SHA is tied only when the recorded history pairs it with exactly
+ * one PR; a SHA two PRs share (stacked PRs) or none named stays untied, so no wait is closed on a guess.
+ */
+export function handoffPullTarget(
+  handoff: Pick<Handoff, "kind" | "ref" | "decisionId" | "status">,
+  prsBySha: ReadonlyMap<string, ReadonlySet<string>>,
+): HandoffPullTarget | null {
+  if (handoff.status !== "open" || handoff.kind === "decision" || handoff.decisionId) return null;
+  const named = parsePullRequestHandoffRef(handoff.ref);
+  if (named) return { repo: named.repo, pr: named.pr, sha: named.sha, via: "ref" };
+  const sha = handoff.ref?.trim().toLowerCase() ?? "";
+  if (!FULL_SHA.test(sha)) return null;
+  const prs = prsBySha.get(sha);
+  if (!prs || prs.size !== 1) return null;
+  const match = /^([^#\s]+)#(\d+)$/.exec([...prs][0]!);
+  if (!match) return null;
+  const pr = Number(match[2]);
+  return Number.isSafeInteger(pr) && pr > 0 ? { repo: match[1]!, pr, sha, via: "sha" } : null;
+}
+
+export type PullRequestWaitVerdict =
+  | { verdict: "live" }
+  | { verdict: "pr-ended"; status: "acknowledged"; reason: "PR merged" | "PR closed" }
+  | { verdict: "head-moved"; status: "superseded"; reason: string };
+
+/**
+ * What a read of the PR means for one wait tied to it. The PR ended: the wait closes (`PR merged`/`PR closed`,
+ * the same reason the PR event gives). The PR is open and its head is another commit than the one the wait is
+ * about: the wait is superseded (`PR head moved: <sha7>`); a verdict on an old head is not a verdict on the PR.
+ * An open PR whose head was not read, or a wait that names no head, stays live.
+ */
+export function pullRequestWaitVerdict(
+  target: HandoffPullTarget,
+  snapshot: PullRequestSnapshot,
+): PullRequestWaitVerdict {
+  if (snapshot.state !== "open")
+    return {
+      verdict: "pr-ended",
+      status: "acknowledged",
+      reason: snapshot.state === "merged" ? "PR merged" : "PR closed",
+    };
+  const head = snapshot.headSha?.trim().toLowerCase() ?? "";
+  if (!target.sha || !FULL_SHA.test(head) || head === target.sha) return { verdict: "live" };
+  return { verdict: "head-moved", status: "superseded", reason: `PR head moved: ${head.slice(0, 7)}` };
+}

@@ -1,12 +1,19 @@
 import { logger } from "../utils/logger.js";
-import { parsePullRequestHandoffRef } from "./review-dispatch.js";
+import {
+  type HandoffPullTarget,
+  type PullRequestSnapshot,
+  handoffPullTarget,
+  prKey,
+  pullRequestWaitVerdict,
+} from "./pr-lifecycle.js";
 import {
   type Handoff,
   acknowledgeHandoff,
-  acknowledgeHandoffsForPullRequest,
   claimOwnerEscalation,
   claimParentNudge,
+  closeOpenHandoffs,
   listHandoffs,
+  pullRequestsNamingShas,
   releaseOwnerEscalation,
 } from "./store.js";
 import { publishHandoffEvent } from "./events.js";
@@ -104,10 +111,14 @@ export interface HandoffDeliveryPorts {
   }) => Promise<boolean>;
   notifyOwner?: (input: { parentSessionKey: string; handoffs: readonly Handoff[]; now: number }) => Promise<boolean>;
   /**
-   * Reads whether a PR ended: `{ merged }` when it is closed, null while it is open. Absent: waits on a PR
-   * close only through the PR events. A read that fails or times out leaves the wait open for the next tick.
+   * Reads a PR: ended (`{ state: "merged" | "closed" }`) or open with its head (`{ state: "open", headSha }`).
+   * The older answer `{ merged }` (ended) or null (open, head unknown) is still understood. Absent: waits on a PR
+   * close only through the PR events. A read that fails or times out leaves every wait open for the next tick.
    */
-  readPullRequestState?: (target: { repo: string; pr: number }) => Promise<{ merged: boolean } | null>;
+  readPullRequestState?: (target: {
+    repo: string;
+    pr: number;
+  }) => Promise<PullRequestSnapshot | { merged: boolean } | null>;
 }
 
 let registered: HandoffDeliveryPorts = {};
@@ -125,57 +136,94 @@ export function resetHandoffDeliveryPortsForTest(): void {
 /** When each PR was last read, so a PR is read at most once per `HANDOFF_PR_CHECK_MS` whatever the tick rate. */
 const lastPullRequestCheck = new Map<string, number>();
 
+function toSnapshot(reading: PullRequestSnapshot | { merged: boolean } | null): PullRequestSnapshot {
+  if (!reading) return { state: "open", headSha: null };
+  if ("state" in reading) return reading;
+  return { state: reading.merged ? "merged" : "closed" };
+}
+
 /**
- * The open waits whose PR has ended, closed now with the same reason the PR event would give. Returns the
- * waits it closed. One read per PR, never more often than `HANDOFF_PR_CHECK_MS`; a failed read changes nothing.
+ * The open waits tied to a PR (by their ref, or by a SHA the recorded history pairs with exactly one PR), each
+ * with its PR. Decision waits and waits no PR can be found for are left out: they keep their own paths.
  */
-async function closeWaitsOnEndedPullRequests(
+export function tieWaitsToPullRequests(
+  open: readonly Handoff[],
+): Array<{ handoff: Handoff; target: HandoffPullTarget }> {
+  const plainShas = open
+    .filter((h) => h.status === "open" && h.kind !== "decision" && h.ref && /^[0-9a-f]{40}$/i.test(h.ref.trim()))
+    .map((h) => h.ref!.trim().toLowerCase());
+  const prsBySha = plainShas.length ? pullRequestsNamingShas(plainShas) : new Map<string, Set<string>>();
+  const tied: Array<{ handoff: Handoff; target: HandoffPullTarget }> = [];
+  for (const handoff of open) {
+    const target = handoffPullTarget(handoff, prsBySha);
+    if (target) tied.push({ handoff, target });
+  }
+  return tied;
+}
+
+/**
+ * The open waits whose PR ended, or whose PR moved to another head than the one the wait is about, closed now:
+ * an ended PR with the reason its PR event would give (`PR merged`/`PR closed`, status `acknowledged`), an old
+ * head as `superseded` (`PR head moved: <sha7>`). One read per PR, never more often than `HANDOFF_PR_CHECK_MS`;
+ * a failed read changes nothing. Returns the waits it closed.
+ */
+async function closeWaitsOnPullRequestLifecycle(
   open: readonly Handoff[],
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
   now: number,
   timeoutMs: number,
-): Promise<{ closed: Handoff[] }> {
-  const targets = new Map<string, { repo: string; pr: number }>();
-  for (const handoff of open) {
-    if (handoff.status !== "open" || (handoff.kind !== "review" && handoff.kind !== "merge")) continue;
-    const target = parsePullRequestHandoffRef(handoff.ref);
-    if (!target) continue;
-    const key = `${target.repo.toLowerCase()}#${target.pr}`;
-    if (!targets.has(key)) targets.set(key, { repo: target.repo, pr: target.pr });
+): Promise<{ closed: Handoff[]; ended: number; superseded: number }> {
+  const byPr = new Map<
+    string,
+    { repo: string; pr: number; waits: Array<{ handoff: Handoff; target: HandoffPullTarget }> }
+  >();
+  for (const entry of tieWaitsToPullRequests(open)) {
+    const key = prKey(entry.target);
+    const group = byPr.get(key) ?? { repo: entry.target.repo, pr: entry.target.pr, waits: [] };
+    group.waits.push(entry);
+    byPr.set(key, group);
   }
   const closed: Handoff[] = [];
+  let ended = 0;
+  let superseded = 0;
   // Least recently read first, so a cap per tick still reaches every PR in turn.
-  const due = [...targets]
+  const due = [...byPr]
     .filter(([key]) => {
       const last = lastPullRequestCheck.get(key);
       return last === undefined || now - last >= HANDOFF_PR_CHECK_MS;
     })
     .sort(([a], [b]) => (lastPullRequestCheck.get(a) ?? 0) - (lastPullRequestCheck.get(b) ?? 0))
     .slice(0, HANDOFF_PR_READS_PER_TICK);
-  for (const [key, target] of due) {
+  for (const [key, group] of due) {
     lastPullRequestCheck.set(key, now);
-    let state: { merged: boolean } | null;
+    let snapshot: PullRequestSnapshot;
     try {
-      state = await withTimeout(read(target), "PR state read", timeoutMs);
+      snapshot = toSnapshot(await withTimeout(read({ repo: group.repo, pr: group.pr }), "PR state read", timeoutMs));
     } catch (error) {
       log.warn("Handoff PR state not read; the wait stays open", { pr: key, error: errorMessage(error) });
       continue;
     }
-    if (!state) continue;
-    const acked = acknowledgeHandoffsForPullRequest(
-      target.repo,
-      target.pr,
-      state.merged ? "PR merged" : "PR closed",
-      now,
-    );
-    for (const handoff of acked) {
-      closed.push(handoff);
-      await publishHandoffEvent("acknowledged", handoff, now);
+    // One write per verdict: the waits of the PR that the read settles, by id, only while still open.
+    const settle = new Map<string, { status: "acknowledged" | "superseded"; reason: string; ids: string[] }>();
+    for (const { handoff, target } of group.waits) {
+      const verdict = pullRequestWaitVerdict(target, snapshot);
+      if (verdict.verdict === "live") continue;
+      const slot = settle.get(verdict.reason) ?? { status: verdict.status, reason: verdict.reason, ids: [] };
+      slot.ids.push(handoff.id);
+      settle.set(verdict.reason, slot);
+    }
+    for (const slot of settle.values()) {
+      for (const handoff of closeOpenHandoffs(slot.ids, slot.status, slot.reason, now)) {
+        closed.push(handoff);
+        if (slot.status === "superseded") superseded++;
+        else ended++;
+        await publishHandoffEvent("acknowledged", handoff, now);
+      }
     }
   }
   // A PR no open wait names any more is forgotten, so the map stays the size of the open waits.
-  for (const key of lastPullRequestCheck.keys()) if (!targets.has(key)) lastPullRequestCheck.delete(key);
-  return { closed };
+  for (const key of lastPullRequestCheck.keys()) if (!byPr.has(key)) lastPullRequestCheck.delete(key);
+  return { closed, ended, superseded };
 }
 
 /** The waits a reminder to this parent lists: the due ones and the ones opened in the reminder window. */
@@ -197,6 +245,8 @@ let ticking = false;
 type ReconcileResult = {
   /** Waits closed because their PR was found merged or closed. Present only when any was. */
   prClosed?: number;
+  /** Waits superseded because their PR is open on another head than theirs. Present only when any was. */
+  prSuperseded?: number;
   nudged: number;
   escalated: number;
   expired: number;
@@ -233,15 +283,17 @@ async function reconcileOnce(options: {
   let all = listHandoffs();
   // A wait whose PR already ended is owed nothing: close it before anyone is reminded of it.
   let prClosed = 0;
+  let prSuperseded = 0;
   if (ports.readPullRequestState) {
-    const result = await closeWaitsOnEndedPullRequests(
+    const result = await closeWaitsOnPullRequestLifecycle(
       all,
       ports.readPullRequestState,
       now,
       Math.min(timeoutMs, HANDOFF_PR_READ_TIMEOUT_MS),
     );
     // A PR read that failed is logged and retried next minute; it is not a delivery failure.
-    prClosed = result.closed.length;
+    prClosed = result.ended;
+    prSuperseded = result.superseded;
     const closedIds = new Set(result.closed.map((h) => h.id));
     all = all.filter((h) => !closedIds.has(h.id));
   }
@@ -336,7 +388,14 @@ async function reconcileOnce(options: {
     if (delivered) escalated += handoffs.length;
     else if (!maybeDelivered) releaseOwnerEscalation([...claimed], now);
   }
-  return { ...(prClosed > 0 ? { prClosed } : {}), nudged, escalated, expired, failures };
+  return {
+    ...(prClosed > 0 ? { prClosed } : {}),
+    ...(prSuperseded > 0 ? { prSuperseded } : {}),
+    nudged,
+    escalated,
+    expired,
+    failures,
+  };
 }
 
 export function formatHandoffAge(handoff: Handoff, now: number): string {
@@ -373,4 +432,67 @@ function errorMessage(error: unknown): string {
 
 export function resetUncertainParentRemindersForTest(): void {
   uncertainParentReminders.clear();
+}
+
+/** How many PRs one audit reads at most: the audit is a check, not a crawl. */
+export const HANDOFF_AUDIT_MAX_PRS = 30;
+
+export type HandoffAuditVerdict = "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+
+export interface HandoffAuditFinding {
+  handoffId: string;
+  verdict: HandoffAuditVerdict;
+  /** `owner/repo#n` when the wait is tied to a PR. */
+  pr: string | null;
+  /** Why: the reason the reconciler would close it with, or why it could not be judged. */
+  reason: string | null;
+}
+
+/**
+ * `sessions handoffs --audit`: the same verdict the reconciler acts on, reported instead of applied, so a wait
+ * that outlives its PR is seen even when the reconciler is not running or cannot read GitHub. A wait is `live`
+ * (its PR is open on its head, or open with no head to compare), `pr-ended` or `head-moved` (the reconciler
+ * closes it on its next read), `untied` (no PR can be found for it: a decision, a free-text ref, a SHA no PR or
+ * two PRs named) or `unread` (its PR could not be read now, or the audit read cap was reached). Reads only.
+ */
+export async function auditHandoffPullRequests(
+  open: readonly Handoff[],
+  read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
+  options: { maxPrs?: number; timeoutMs?: number } = {},
+): Promise<{ findings: HandoffAuditFinding[]; prsRead: number; readFailures: number }> {
+  const maxPrs = options.maxPrs ?? HANDOFF_AUDIT_MAX_PRS;
+  const timeoutMs = options.timeoutMs ?? HANDOFF_PR_READ_TIMEOUT_MS;
+  const tied = new Map(tieWaitsToPullRequests(open).map((entry) => [entry.handoff.id, entry.target]));
+  const snapshots = new Map<string, PullRequestSnapshot | Error>();
+  let prsRead = 0;
+  let readFailures = 0;
+  for (const target of tied.values()) {
+    const key = prKey(target);
+    if (snapshots.has(key) || snapshots.size >= maxPrs) continue;
+    try {
+      snapshots.set(
+        key,
+        toSnapshot(await withTimeout(read({ repo: target.repo, pr: target.pr }), "PR state read", timeoutMs)),
+      );
+      prsRead++;
+    } catch (error) {
+      readFailures++;
+      snapshots.set(key, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+  const findings = open
+    .filter((handoff) => handoff.status === "open")
+    .map((handoff): HandoffAuditFinding => {
+      const target = tied.get(handoff.id);
+      if (!target) return { handoffId: handoff.id, verdict: "untied", pr: null, reason: null };
+      const pr = prKey(target);
+      const snapshot = snapshots.get(pr);
+      if (!snapshot) return { handoffId: handoff.id, verdict: "unread", pr, reason: "audit read cap reached" };
+      if (snapshot instanceof Error) return { handoffId: handoff.id, verdict: "unread", pr, reason: snapshot.message };
+      const verdict = pullRequestWaitVerdict(target, snapshot);
+      return verdict.verdict === "live"
+        ? { handoffId: handoff.id, verdict: "live", pr, reason: null }
+        : { handoffId: handoff.id, verdict: verdict.verdict, pr, reason: verdict.reason };
+    });
+  return { findings, prsRead, readFailures };
 }

@@ -9507,6 +9507,7 @@ export class RaviClient {
     /** List what threads are waiting for their parent session to do (open handoffs) */
     handoffs: async (options?: {
       all?: boolean;
+      audit?: boolean;
       session?: string;
     }): Promise<SessionsHandoffsReturn> => {
       return this.transport.call({

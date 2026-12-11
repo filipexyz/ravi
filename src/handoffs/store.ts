@@ -334,3 +334,64 @@ export function acknowledgeHandoffsForDecision(
   for (const h of open) stmt.run(now, reason, now, h.id);
   return open.map((h) => ({ ...h, status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason }));
 }
+
+/**
+ * For each full SHA, the PRs (`owner/repo#n`, lower-cased) that some recorded wait, open or closed, named
+ * together with that SHA (`owner/repo#n@<sha>`). A wait that cites only a SHA is tied to its PR through this
+ * history: the author's `review --pr` wait (or the review the runtime dispatched) recorded the pair. Local
+ * records only, no GitHub read. A SHA two PRs named (stacked PRs) maps to both, and the caller must not pick.
+ */
+export function pullRequestsNamingShas(shas: readonly string[]): Map<string, Set<string>> {
+  const wanted = [...new Set(shas.map((sha) => sha.trim().toLowerCase()).filter((sha) => /^[0-9a-f]{40}$/.test(sha)))];
+  const found = new Map<string, Set<string>>();
+  for (let start = 0; start < wanted.length; start += 200) {
+    const chunk = wanted.slice(start, start + 200);
+    const rows = getDb()
+      .prepare(
+        `SELECT DISTINCT lower(ref) AS ref FROM session_handoffs
+         WHERE instr(ref, '#') > 0 AND substr(lower(ref), -41) IN (${chunk.map(() => "?").join(", ")})`,
+      )
+      .all(...chunk.map((sha) => `@${sha}`)) as Array<{ ref: string }>;
+    for (const { ref } of rows) {
+      const match = /^([^#\s@]+#\d+)@([0-9a-f]{40})$/.exec(ref.trim());
+      if (!match) continue;
+      const prs = found.get(match[2]!) ?? new Set<string>();
+      prs.add(match[1]!);
+      found.set(match[2]!, prs);
+    }
+  }
+  return found;
+}
+
+/**
+ * Close the waits with these ids that are still open, with this status and reason. Idempotent: a wait that
+ * another path closed first is left as it is and not returned. Never touches a decision wait (its question is
+ * answered or retired only through its own paths).
+ */
+export function closeOpenHandoffs(
+  ids: readonly string[],
+  status: "acknowledged" | "superseded",
+  reason: string,
+  now: number,
+): Handoff[] {
+  if (ids.length === 0) return [];
+  return executeWrite(
+    getDb(),
+    (db) => {
+      const read = db.prepare("SELECT * FROM session_handoffs WHERE id = ? AND status = 'open'");
+      const update = db.prepare(
+        `UPDATE session_handoffs SET status = ?, acknowledged_at = ?, ack_reason = ?, updated_at = ?
+         WHERE id = ? AND status = 'open' AND kind <> 'decision' AND decision_id IS NULL`,
+      );
+      const closed: Handoff[] = [];
+      for (const id of new Set(ids)) {
+        const row = read.get(id) as HandoffRow | undefined;
+        if (!row) continue;
+        if (update.run(status, now, reason, now, id).changes !== 1) continue;
+        closed.push({ ...fromRow(row), status, acknowledgedAt: now, ackReason: reason });
+      }
+      return closed;
+    },
+    { label: "handoff-close-pr-lifecycle" },
+  );
+}
