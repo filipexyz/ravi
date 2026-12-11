@@ -2340,7 +2340,15 @@ describe("channel outbound consumer knowledge egress", () => {
             id: "dec_a",
             revision: 1,
             question: "Ver https://acme.ravi.page/q?",
-            options: [{ id: "a", label: "Abrir https://acme.ravi.page/o", risk: "none" }],
+            options: [
+              {
+                id: "a",
+                label: "Abrir https://acme.ravi.page/o",
+                fullText: "Abrir https://acme.ravi.page/f",
+                risk: "none",
+                needsConfirmation: false,
+              },
+            ],
           },
         ],
         answered: { at: 1, label: "Usei https://acme.ravi.page/r" },
@@ -2361,7 +2369,13 @@ describe("channel outbound consumer knowledge egress", () => {
     });
     const card = (guarded.request.content as { threadCard: Record<string, any> }).threadCard;
     expect(card.decisions[0].question).toBe("Ver [link removido]");
-    expect(card.decisions[0].options[0]).toEqual({ id: "a", label: "Abrir [link removido]", risk: "none" });
+    expect(card.decisions[0].options[0]).toEqual({
+      id: "a",
+      label: "Abrir [link removido]",
+      fullText: "Abrir [link removido]",
+      risk: "none",
+      needsConfirmation: false,
+    });
     expect(card.answered.label).toBe("Usei [link removido]");
   });
 

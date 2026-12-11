@@ -700,8 +700,15 @@ describe("Slack thread lifecycle", () => {
         revision: decision.revision,
         question: "Qual modelo?",
         options: [
-          { id: "sonnet", label: "Sonnet", risk: "none", recommended: true },
-          { id: "opus", label: "Opus", risk: "irreversible" },
+          {
+            id: "sonnet",
+            label: "Sonnet",
+            fullText: "Sonnet",
+            risk: "none",
+            needsConfirmation: false,
+            recommended: true,
+          },
+          { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible", needsConfirmation: true },
         ],
       },
     ]);
@@ -720,7 +727,6 @@ describe("Slack thread lifecycle", () => {
     await updateSlackThreadCard(record, { status: "open" }, deps);
     expect(lastCard()?.decisions).toBeUndefined();
     expect(lastCard()?.answered).toMatchObject({ by: "Dona do cartão", label: "Sonnet" });
-    expect(lastCard()?.answered?.freeText).toBeUndefined();
     // Nothing changed since: the card is not rewritten again.
     const count = jobs.length;
     await updateSlackThreadCard(record, { status: "open" }, deps);

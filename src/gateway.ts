@@ -79,6 +79,7 @@ import { resolveOmniConnection } from "./omni-config.js";
 import { resolveOmniGroupMetadata } from "./omni/group-metadata-cache.js";
 import { buildRaviTtsRequest, handleRaviTtsRequest, RAVI_TTS_TOPIC, shouldAutoTtsForAgent } from "./audio/tts.js";
 import { handleSlackThreadCreationDelivery, reconcileSlackThreadLifecycle } from "./channels/slack/thread-lifecycle.js";
+import { notifySlackDecisionCardEditFailure } from "./channels/slack/decision-answer.js";
 import { reconcileHandoffs } from "./handoffs/reconcile.js";
 import { sendSlackMedia } from "./channels/slack/media.js";
 import { deliverSlackAutomaticMedia } from "./channels/slack/automatic-media-output.js";
@@ -1421,6 +1422,13 @@ export class Gateway {
   }
 
   private async handleDeliveryObservationEvent(sessionName: string, data: Record<string, unknown>): Promise<void> {
+    if (data.status === "failed") {
+      // A decision card that could not be rewritten after its owner answered: tell that person privately.
+      await notifySlackDecisionCardEditFailure(data).catch((error) => {
+        log.warn("Failed to report a decision card edit failure", { sessionName, error });
+      });
+      return;
+    }
     if (data.status !== "delivered") return;
     // Any post or edit by the app may have cleared the native status: the next renewal is never skipped.
     this.conversationPostedAt.set(sessionName, Date.now());

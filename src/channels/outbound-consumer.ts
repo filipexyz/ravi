@@ -432,7 +432,7 @@ export function guardChannelOutboundJob(
 
 interface GuardableThreadCard {
   note?: unknown;
-  decisions?: Array<{ question?: unknown; options?: Array<{ label?: unknown }> }>;
+  decisions?: Array<{ question?: unknown; options?: Array<{ label?: unknown; fullText?: unknown }> }>;
   answered?: { label?: unknown };
 }
 
@@ -450,10 +450,18 @@ function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (val
     ...decision,
     ...(decision.question !== undefined ? { question: one(decision.question) } : {}),
     ...(decision.options
-      ? { options: decision.options.map((option) => ({ ...option, label: one(option.label) })) }
+      ? {
+          options: decision.options.map((option) => ({
+            ...option,
+            label: one(option.label),
+            ...(option.fullText !== undefined ? { fullText: one(option.fullText) } : {}),
+          })),
+        }
       : {}),
   }));
-  const answered = card.answered ? { ...card.answered, label: one(card.answered.label) } : undefined;
+  const answered = card.answered
+    ? { ...card.answered, ...(card.answered.label !== undefined ? { label: one(card.answered.label) } : {}) }
+    : undefined;
   if (!changed) return card;
   return {
     ...card,

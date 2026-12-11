@@ -27,10 +27,13 @@ import {
   type OwnerCardRefusal,
 } from "../../decisions/owner-card.js";
 import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
+import { decisionCardAnswer, decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
+import { getContactById } from "../../contacts.js";
 import {
   findDecisionCardClick,
   findDecisionCardForm,
   getDecision,
+  listDecisions,
   recordDecisionCardClick,
   recordDecisionCardForm,
 } from "../../decisions/store.js";
@@ -47,6 +50,7 @@ import {
   isSlackDecisionAnswerActionId,
   isSlackDecisionOptionActionId,
   parseSlackDecisionAnswerValue,
+  parseSlackDecisionOptionActionId,
   parseSlackDecisionOptionValue,
 } from "./thread-card.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
@@ -322,6 +326,8 @@ export function isSlackDecisionAnswerOpenEnvelope(envelope: SlackSocketEnvelope)
 export interface SlackDecisionAnswerFormDependencies {
   readonly getDecision: (id: string) => Decision | null;
   readonly getThread: typeof getSlackThreadLifecycle;
+  /** The thread's open decisions, in the order the card offers them. */
+  readonly listOpenDecisions: (threadRequestId: string) => Decision[];
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
   readonly recordForm: typeof recordDecisionCardForm;
   readonly isInstallationOwner: (contactId: string) => boolean;
@@ -330,6 +336,7 @@ export interface SlackDecisionAnswerFormDependencies {
 const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
   getDecision,
   getThread: getSlackThreadLifecycle,
+  listOpenDecisions: (threadRequestId) => listDecisions({ type: "thread", id: threadRequestId }, true),
   resolveSender: resolveVerifiedSenderOwner,
   recordForm: recordDecisionCardForm,
   isInstallationOwner,
@@ -347,20 +354,25 @@ export function resolveSlackDecisionCard(
     SlackDecisionAnswerFormDependencies,
     "getDecision" | "getThread" | "resolveSender"
   > = defaultFormDependencies,
+  options: { status?: "open" | "answered" } = {},
 ): Decision | null {
   const decision = deps.getDecision(open.form.decisionId);
   if (
     !decision ||
-    decision.status !== "open" ||
-    decision.revision !== open.form.revision ||
+    decision.status !== (options.status ?? "open") ||
+    // Recording the answer bumps the revision once: an answered decision matches the card that was answered.
+    decision.revision !== open.form.revision + (options.status === "answered" ? 1 : 0) ||
     decision.ownerType !== "human" ||
     !decision.ownerId ||
     decision.origin.type !== "thread"
   )
     return null;
   const thread = deps.getThread(decision.origin.id);
+  // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
   if (
     !thread ||
+    thread.source !== "action" ||
+    !thread.initialPrompt ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -374,6 +386,39 @@ export function resolveSlackDecisionCard(
   });
   if (owner?.ownerType !== "contact" || owner.ownerId !== decision.ownerId) return null;
   return decision;
+}
+
+/** A modal that only says something: closing it changes nothing. */
+function noticeView(message: string): Record<string, unknown> {
+  return {
+    type: "modal",
+    title: { type: "plain_text", text: "Responder decisão" },
+    close: { type: "plain_text", text: "Fechar" },
+    blocks: [{ type: "section", text: { type: "plain_text", text: message.slice(0, 2900), emoji: false } }],
+  };
+}
+
+/** Local time for a notice, in the installation's Brazilian clock. */
+function noticeTime(ms: number): string {
+  return new Date(ms).toLocaleString("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** "Esta decisão já foi respondida …": who (the owner on the card, by name), when and which option. */
+export function alreadyAnsweredNotice(
+  decision: Decision,
+  nameOf: (contactId: string) => string | undefined = (id) => getContactById(id)?.name?.trim() || undefined,
+): string {
+  const view = decisionCardAnswer(decision);
+  if (!view) return "Esta decisão já foi respondida. A resposta não foi registrada de novo.";
+  const by = view.cardContactId ? nameOf(view.cardContactId) : undefined;
+  const what = view.optionLabel ?? "outra resposta";
+  return `Esta decisão já foi respondida${by ? ` por ${by}` : ""} em ${noticeTime(view.at)}: ${what}. Nada foi registrado de novo.`;
 }
 
 function unavailableView(): Record<string, unknown> {
@@ -450,6 +495,8 @@ export interface SlackDecisionOptionClick {
   readonly userId: string;
   readonly actionTs: string;
   readonly optionId: string;
+  /** The position the clicked button's action id names (0-based). */
+  readonly position: { decisionIndex: number; optionIndex: number };
   readonly form: SlackDecisionAnswerFormRef;
 }
 
@@ -460,6 +507,7 @@ export function slackDecisionOptionClickFromEnvelope(envelope: SlackSocketEnvelo
   const actions = Array.isArray(payload.actions) ? payload.actions : [];
   const action = actions.map(record).find((entry) => isSlackDecisionOptionActionId(entry?.action_id));
   if (!action) return null;
+  const position = parseSlackDecisionOptionActionId(action.action_id);
   const option = parseSlackDecisionOptionValue(action.value);
   const triggerId = text(payload.trigger_id);
   const actionTs = text(action.action_ts);
@@ -473,6 +521,7 @@ export function slackDecisionOptionClickFromEnvelope(envelope: SlackSocketEnvelo
   const userId = text(record(payload.user)?.id);
   if (
     !option ||
+    !position ||
     !triggerId ||
     !SLACK_TS.test(actionTs) ||
     !SLACK_ID.test(userId) ||
@@ -485,6 +534,7 @@ export function slackDecisionOptionClickFromEnvelope(envelope: SlackSocketEnvelo
     userId,
     actionTs,
     optionId: option.optionId,
+    position,
     form: { decisionId: option.id, revision: option.revision, channelId, threadTs },
   };
 }
@@ -499,11 +549,13 @@ export function isSlackDecisionOptionEnvelope(envelope: SlackSocketEnvelope): bo
 
 export interface SlackDecisionOptionClickDependencies extends SlackDecisionAnswerFormDependencies {
   readonly recordClick: typeof recordDecisionCardClick;
+  readonly findClick: typeof findDecisionCardClick;
 }
 
 const defaultOptionClickDependencies: SlackDecisionOptionClickDependencies = {
   ...defaultFormDependencies,
   recordClick: recordDecisionCardClick,
+  findClick: findDecisionCardClick,
 };
 
 /** The click's own identity on Slack: conversation, card, the action's timestamp and who clicked. */
@@ -511,15 +563,22 @@ export function slackDecisionOptionClickId(click: Pick<SlackDecisionOptionClick,
   return `slack:click:${click.form.channelId}:${click.form.threadTs}:${click.actionTs}:${click.userId}`;
 }
 
+const PUBLISH_FAILED_NOTICE =
+  "Não consegui registrar a resposta agora (o serviço interno não respondeu). Nada foi gravado; clique de novo em instantes.";
+
 /**
  * A click on an option button, in the runner (it holds the platform's verified envelope):
  *
- * - the card must be the decision's real card, at its current revision, and the person its owner, exactly as for
- *   Responder (`resolveSlackDecisionCard`); anything else shows the "not available" form and records nothing;
+ * - the card must be the decision's real card, posted by the Ravi as a thread root, at its current revision, and the
+ *   person its owner, exactly as for Responder (`resolveSlackDecisionCard`); the button's position must be the one the
+ *   card offers for that decision and option (the core's `decisionCardDecisions`). Anything else records nothing and
+ *   says so; a click on a card already answered says by whom, when and which option;
  * - an option whose risk is not `none` records nothing on the click: it opens the form with that option marked and the
  *   confirmation box, and the answer goes through the form (the confirmation is the person's, inside the form);
- * - any other option: the click is recorded on the decision and published for the daemon, which answers it only when
- *   it finds this recorded click. The core rechecks owner, revision and option inside its transaction.
+ * - any other option: the click is recorded once on the decision, with its complete destination (conversation, card,
+ *   account, instance, person, option), and published for the daemon, which answers only a click it finds recorded.
+ *   When the publication fails, the person is told and nothing is answered; clicking again publishes the recorded
+ *   click again. The core rechecks owner, revision and option inside its transaction.
  */
 export async function handleSlackDecisionOptionClick(input: {
   envelope: SlackSocketEnvelope;
@@ -529,22 +588,33 @@ export async function handleSlackDecisionOptionClick(input: {
   accountId: string;
   instanceId: string;
   dependencies?: SlackDecisionOptionClickDependencies;
-}): Promise<"recorded" | "form" | "unavailable" | "ignored"> {
+}): Promise<"recorded" | "form" | "unavailable" | "answered" | "publish_failed" | "ignored"> {
   const deps = input.dependencies ?? defaultOptionClickDependencies;
   const envelopeId = text(input.envelope.envelope_id);
   if (envelopeId) await input.ack(envelopeId);
   const click = slackDecisionOptionClickFromEnvelope(input.envelope);
   if (!click) return "ignored";
+  const slack = { accountId: input.accountId, instanceId: input.instanceId };
   try {
-    const decision = resolveSlackDecisionCard(
-      click,
-      { accountId: input.accountId, instanceId: input.instanceId },
-      deps,
-    );
-    const option = decision?.choice?.options.find((candidate) => candidate.id === click.optionId);
+    const decision = resolveSlackDecisionCard(click, slack, deps);
+    const shown = decision ? decisionCardDecisions(deps.listOpenDecisions(decision.origin.id)) : [];
+    const option =
+      decision &&
+      decisionCardShowsOption(shown, click.position, {
+        decisionId: decision.id,
+        revision: decision.revision,
+        optionId: click.optionId,
+      })
+        ? decision.choice?.options.find((candidate) => candidate.id === click.optionId)
+        : undefined;
     if (!decision || !option) {
-      await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
-      return "unavailable";
+      // Answered meanwhile (on this card or elsewhere): say by whom, when and what, instead of "not available".
+      const answered = resolveSlackDecisionCard(click, slack, deps, { status: "answered" });
+      await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view: answered ? noticeView(alreadyAnsweredNotice(answered)) : unavailableView(),
+      });
+      return answered ? "answered" : "unavailable";
     }
     if (decisionOptionNeedsConfirmation(option)) {
       const result = await input.client.viewsOpen({
@@ -568,31 +638,44 @@ export async function handleSlackDecisionOptionClick(input: {
       return "form";
     }
     const clickId = slackDecisionOptionClickId(click);
-    deps.recordClick(decision, {
-      clickId,
-      revision: decision.revision,
-      optionId: option.id,
-      senderId: click.userId,
-      channel: "slack",
-      chatId: click.form.channelId,
-      threadId: click.form.threadTs,
-    });
-    await input.publish({
-      provider: "slack",
-      source: "slack.socket_mode",
-      interactionType: SLACK_DECISION_OPTION_CLICK_INTERACTION,
-      accountId: input.accountId,
-      instanceId: input.instanceId,
-      userId: click.userId,
-      channelId: click.form.channelId,
-      threadTs: click.form.threadTs,
-      decisionId: decision.id,
-      revision: decision.revision,
-      optionId: option.id,
-      clickId,
-      ...(envelopeId ? { envelopeId } : {}),
-      receivedAt: Date.now(),
-    });
+    // The same click delivered twice (a redelivered envelope) is recorded once.
+    if (!deps.findClick(decision.id, clickId))
+      deps.recordClick(decision, {
+        clickId,
+        revision: decision.revision,
+        optionId: option.id,
+        senderId: click.userId,
+        channel: "slack",
+        accountId: input.accountId,
+        instanceId: input.instanceId,
+        chatId: click.form.channelId,
+        threadId: click.form.threadTs,
+      });
+    try {
+      await input.publish({
+        provider: "slack",
+        source: "slack.socket_mode",
+        interactionType: SLACK_DECISION_OPTION_CLICK_INTERACTION,
+        accountId: input.accountId,
+        instanceId: input.instanceId,
+        userId: click.userId,
+        channelId: click.form.channelId,
+        threadTs: click.form.threadTs,
+        decisionId: decision.id,
+        revision: decision.revision,
+        optionId: option.id,
+        clickId,
+        ...(envelopeId ? { envelopeId } : {}),
+        receivedAt: Date.now(),
+      });
+    } catch (error) {
+      log.warn("Could not publish a decision option click", {
+        decisionId: decision.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      await input.client.viewsOpen({ triggerId: click.triggerId, view: noticeView(PUBLISH_FAILED_NOTICE) });
+      return "publish_failed";
+    }
     return "recorded";
   } catch (error) {
     log.warn("Could not handle a decision option click", {
@@ -907,12 +990,14 @@ export interface SlackDecisionOptionAnswerDependencies {
   readonly answer: typeof answerDecisionFromOwnerCard;
   readonly requestReply: typeof runtimeRequestReply;
   readonly findClick: typeof findDecisionCardClick;
+  readonly getDecision: (id: string) => Decision | null;
 }
 
 const defaultOptionAnswerDependencies: SlackDecisionOptionAnswerDependencies = {
   answer: answerDecisionFromOwnerCard,
   requestReply: runtimeRequestReply,
   findClick: findDecisionCardClick,
+  getDecision,
 };
 
 /** The click event matches the click the runner recorded from the real card, for this person, option and revision. */
@@ -925,6 +1010,8 @@ function matchesRecordedClick(
     recorded &&
       recorded.channel === "slack" &&
       recorded.senderId === click.userId &&
+      recorded.accountId === click.accountId &&
+      recorded.instanceId === click.instanceId &&
       recorded.revision === click.revision &&
       recorded.optionId === click.optionId &&
       recorded.chatId === click.channelId &&
@@ -956,14 +1043,17 @@ export async function handleSlackDecisionOptionAnswer(
         actor: { channel: "slack", senderId: click.userId, accountId: click.accountId, instanceId: click.instanceId },
         interactionRef: click.clickId,
       });
+  // The option's label is the card's: the receipt never repeats text the decision supplied.
+  const answeredBefore =
+    outcome.kind === "refused" && outcome.reason === "stale" ? dependencies.getDecision(click.decisionId) : null;
   const notice =
     outcome.kind === "answered"
-      ? `Resposta registrada: ${
-          outcome.decision.choice?.options.find((option) => option.id === click.optionId)?.label ?? click.optionId
-        }.`
+      ? "Resposta registrada. O cartão mostra a opção escolhida."
       : outcome.reason === "not_this_form"
         ? "Este clique não veio do cartão da decisão. A resposta não foi registrada."
-        : NOTICES[outcome.reason];
+        : answeredBefore?.status === "answered"
+          ? alreadyAnsweredNotice(answeredBefore)
+          : NOTICES[outcome.reason];
   await dependencies
     .requestReply(
       "ravi.outbound.deliver",
@@ -985,6 +1075,102 @@ export async function handleSlackDecisionOptionAnswer(
       });
     });
   return outcome;
+}
+
+// ---------------------------------------------------------------------------
+// Daemon: the card could not be rewritten after an answer
+// ---------------------------------------------------------------------------
+
+const CARD_EDIT_JOB_PREFIX = "slack-thread-card:";
+/** Only an answer this recent is told about a failed card edit (the edit follows the answer within seconds). */
+const CARD_EDIT_NOTICE_WINDOW_MS = 15 * 60_000;
+const cardEditFailuresNotified = new Set<string>();
+
+const CARD_EDIT_REASONS: Record<string, string> = {
+  invalid_target: "a mensagem do cartão foi apagada ou não existe mais",
+  missing_scope: "o app do Slack não tem a permissão de editar mensagens",
+  permission_denied: "o Slack não deixou o app editar o cartão",
+  missing_connection: "o app do Slack está desconectado",
+};
+
+export interface SlackDecisionCardEditFailureDependencies {
+  readonly listDecisions: (threadRequestId: string) => Decision[];
+  readonly getThread: typeof getSlackThreadLifecycle;
+  readonly findClick: typeof findDecisionCardClick;
+  readonly findForm: typeof findDecisionCardForm;
+  readonly requestReply: typeof runtimeRequestReply;
+  readonly now: () => number;
+}
+
+const defaultCardEditFailureDependencies: SlackDecisionCardEditFailureDependencies = {
+  listDecisions: (threadRequestId) => listDecisions({ type: "thread", id: threadRequestId }),
+  getThread: getSlackThreadLifecycle,
+  findClick: findDecisionCardClick,
+  findForm: findDecisionCardForm,
+  requestReply: runtimeRequestReply,
+  now: Date.now,
+};
+
+/**
+ * A thread card's rewrite failed for good (message deleted, scope or permission missing) right after its owner
+ * answered on it: the answer is recorded and delivered once as always, and the person who answered is told privately,
+ * in Portuguese, that the card could not be updated and why. Read from the outbound delivery event of the card edit
+ * (`ravi.session.<parent>.delivery`, status `failed`, not retryable); told at most once per answer.
+ */
+export async function notifySlackDecisionCardEditFailure(
+  data: Record<string, unknown>,
+  deps: SlackDecisionCardEditFailureDependencies = defaultCardEditFailureDependencies,
+): Promise<"notified" | "ignored"> {
+  if (data.status !== "failed" || data.retryable !== false || data.actionId !== "message.edit") return "ignored";
+  const jobId = text(data.jobId);
+  if (!jobId.startsWith(CARD_EDIT_JOB_PREFIX)) return "ignored";
+  const threadRequestId = jobId.slice(CARD_EDIT_JOB_PREFIX.length, jobId.lastIndexOf(":"));
+  const thread = threadRequestId ? deps.getThread(threadRequestId) : null;
+  if (!thread) return "ignored";
+  const answered = deps
+    .listDecisions(threadRequestId)
+    .filter((decision) => decision.status === "answered" && decision.answeredAt !== null)
+    .sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0))[0];
+  if (!answered || deps.now() - (answered.answeredAt ?? 0) > CARD_EDIT_NOTICE_WINDOW_MS) return "ignored";
+  const key = `${answered.id}:${answered.revision}`;
+  if (cardEditFailuresNotified.has(key)) return "ignored";
+  // Who answered on the card, and where: the recorded click, or the form the runner opened.
+  const ref = answered.sourceMessageId ?? "";
+  const click = ref.startsWith("slack:click:") ? deps.findClick(answered.id, ref) : null;
+  const form =
+    !click && ref.startsWith("slack:view:") ? deps.findForm(answered.id, ref.slice("slack:view:".length)) : null;
+  const person = click ?? form;
+  if (!person || person.channel !== "slack") return "ignored";
+  cardEditFailuresNotified.add(key);
+  const reasonCode = text(data.unavailableReasonCode);
+  const reason = CARD_EDIT_REASONS[reasonCode] ?? "o Slack recusou a edição";
+  await deps
+    .requestReply(
+      "ravi.outbound.deliver",
+      {
+        channel: "slack",
+        accountId: click?.accountId ?? thread.accountId,
+        to: person.chatId,
+        // A deleted card has no thread to reply in.
+        ...(reasonCode === "invalid_target" ? {} : { threadId: person.threadId }),
+        text: `Sua resposta foi registrada, mas não consegui atualizar o cartão: ${reason}.`,
+        privateTo: [person.senderId],
+      },
+      15_000,
+    )
+    .catch((error: unknown) => {
+      cardEditFailuresNotified.delete(key);
+      log.warn("Could not tell the person the decision card was not updated", {
+        decisionId: answered.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  return "notified";
+}
+
+/** Test seam. */
+export function resetSlackDecisionCardEditFailuresForTests(): void {
+  cardEditFailuresNotified.clear();
 }
 
 let runnerAbort: (() => void) | null = null;

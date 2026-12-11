@@ -510,6 +510,9 @@ export interface DecisionCardClick {
   /** The platform sender who clicked. */
   senderId: string;
   channel: string;
+  /** The account and instance of the channel the click came through: part of the click's destination. */
+  accountId: string;
+  instanceId: string;
   chatId: string;
   threadId: string;
 }

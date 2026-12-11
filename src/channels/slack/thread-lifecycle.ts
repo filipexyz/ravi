@@ -4,6 +4,7 @@ import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dis
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
 import { getContactById } from "../../contacts.js";
+import { latestDecisionCardAnswer } from "../../decisions/card-view.js";
 import { resolveTriggerActivation } from "../../triggers/activation.js";
 import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
 import { dbListTriggersByReplySession } from "../../triggers/triggers-db.js";
@@ -2818,34 +2819,18 @@ export async function updateSlackThreadCard(
 }
 
 /**
- * The thread's latest answer, for the card to record once nothing else is pending: the chosen option's label (or the
- * start of a free-text answer), when, and who by name when the owner answered on the card. Null when the thread has
- * no answered decision, or when the latest decision is not an answer (a retired question records nothing).
+ * The thread's latest answer as the card records it (the core decides which one, `latestDecisionCardAnswer`): when,
+ * the chosen option's label, and the owner's name when they answered on the card.
  */
 function lastThreadDecisionAnswer(
   requestId: string,
 ): { id: string; shown: NonNullable<SlackThreadCardState["answered"]> } | null {
-  const decisions = listDecisions({ type: "thread", id: requestId });
-  const latest = decisions
-    .filter((decision) => decision.status === "answered" && decision.answeredAt !== null)
-    .sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0))[0];
-  if (!latest || !latest.answer) return null;
-  // A newer question (asked after this answer, open or retired) supersedes what the card shows.
-  if (decisions.some((decision) => decision.id !== latest.id && decision.createdAt > (latest.answeredAt ?? 0)))
-    return null;
-  const option = latest.answerChoiceId
-    ? latest.choice?.options.find((candidate) => candidate.id === latest.answerChoiceId)
-    : undefined;
-  const cardContact = /^card:([^\s]+)/.exec(latest.answeredBy ?? "")?.[1];
-  const by = cardContact ? getContactById(cardContact)?.name?.trim() || undefined : undefined;
+  const view = latestDecisionCardAnswer(listDecisions({ type: "thread", id: requestId }));
+  if (!view) return null;
+  const by = view.cardContactId ? getContactById(view.cardContactId)?.name?.trim() || undefined : undefined;
   return {
-    id: `${latest.id}:${latest.revision}`,
-    shown: {
-      at: latest.answeredAt!,
-      label: option ? option.label : latest.answer.trim().replace(/\s+/g, " ").slice(0, 150),
-      ...(option ? {} : { freeText: true }),
-      ...(by ? { by } : {}),
-    },
+    id: `${view.decisionId}:${view.revision}`,
+    shown: { at: view.at, ...(view.optionLabel ? { label: view.optionLabel } : {}), ...(by ? { by } : {}) },
   };
 }
 

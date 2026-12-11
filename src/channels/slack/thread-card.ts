@@ -20,48 +20,31 @@
 import type { SlackBlockKitBlock } from "./block-kit.js";
 import { markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
+import {
+  DECISION_CARD_MAX_DECISIONS,
+  decisionCardDecisions,
+  type DecisionCardDecisionView,
+} from "../../decisions/card-view.js";
 
 export type SlackThreadCardStatus = "open" | "closed" | "reopened" | "waiting";
 
 /** Responder on a card waiting for a decision: opens the answer form (decision-answer.ts). */
 export const SLACK_DECISION_ANSWER_ACTION_ID = "ravi_decision_answer";
 
-/** One option of a decision's structured choice, as the card shows it (the core's `DecisionChoiceOption`). */
-export interface SlackThreadCardOption {
-  readonly id: string;
-  /** The button text (up to 70 characters). */
-  readonly label: string;
-  /** Anything but `none` records only through the form, after the person confirms the full effect. */
-  readonly risk: "none" | "irreversible" | "unknown";
-  /** Only a highlight: never preselected, never recorded by itself. */
-  readonly recommended?: boolean;
-}
-
-/** An open decision with a human owner, as the card offers it. */
-export interface SlackThreadCardDecision {
-  readonly id: string;
-  readonly revision: number;
-  /** Short label for the button when the card offers more than one. */
-  readonly key?: string;
-  /** The question, shown above its buttons when the card waits on more than one decision. */
-  readonly question?: string;
-  /** The structured choice: one button per option, plus "Outra resposta…" (the form). */
-  readonly options?: readonly SlackThreadCardOption[];
-}
+/** An open decision with a human owner, as the card offers it: the core's view (`decisions/card-view.ts`). */
+export type SlackThreadCardDecision = DecisionCardDecisionView;
 
 /** The last answer recorded on this thread's card, shown once nothing else is pending. */
 export interface SlackThreadCardAnswer {
-  /** Who answered, by name; absent when the name is not known. */
+  /** Who answered on the card, by name; absent for any other answerer or an unknown name. */
   readonly by?: string;
   readonly at: number;
-  /** The chosen option's label, or the start of a free-text answer. */
-  readonly label: string;
-  /** True when the answer was free text ("outra resposta"). */
-  readonly freeText?: boolean;
+  /** The chosen option's label; absent for an answer in free text, which the card never shows. */
+  readonly label?: string;
 }
 
-/** At most this many Responder buttons on one card; Slack allows 25 elements per actions block. */
-export const SLACK_DECISION_ANSWER_MAX_BUTTONS = 5;
+/** At most this many decisions on one card (the core's limit); Slack allows 25 elements per actions block. */
+export const SLACK_DECISION_ANSWER_MAX_BUTTONS = DECISION_CARD_MAX_DECISIONS;
 
 export interface SlackThreadCardState {
   readonly status: SlackThreadCardStatus;
@@ -202,41 +185,9 @@ export function parseSlackDecisionAnswerValue(value: unknown): { id: string; rev
  * question behind an agent's is never answered from an unnamed button.
  */
 export function slackThreadCardDecisions(
-  pending: readonly {
-    id: string;
-    revision: number;
-    key: string;
-    ownerType: string;
-    choice?: {
-      question: string;
-      options: readonly { id: string; label: string; risk: SlackThreadCardOption["risk"] }[];
-      recommendation: { optionId: string | null } | null;
-    } | null;
-  }[],
+  pending: Parameters<typeof decisionCardDecisions>[0],
 ): SlackThreadCardDecision[] {
-  const named = pending.length > 1;
-  return pending
-    .filter((decision) => decision.ownerType === "human")
-    .map((decision) => {
-      const choice = decision.choice;
-      const recommended = choice?.recommendation?.optionId ?? null;
-      return {
-        id: decision.id,
-        revision: decision.revision,
-        ...(named ? { key: decision.key } : {}),
-        ...(choice
-          ? {
-              question: choice.question,
-              options: choice.options.map((option) => ({
-                id: option.id,
-                label: option.label,
-                risk: option.risk,
-                ...(option.id === recommended ? { recommended: true } : {}),
-              })),
-            }
-          : {}),
-      };
-    });
+  return decisionCardDecisions(pending);
 }
 
 /** Each Responder's action id: the first is the base id, the next ones add `_2`, `_3`… (unique within the block). */
@@ -271,22 +222,31 @@ export function slackDecisionOptionActionId(decisionIndex: number, optionIndex: 
 }
 
 export function isSlackDecisionOptionActionId(value: unknown): boolean {
-  return typeof value === "string" && /^ravi_decision_option_[1-5]_[1-6]$/.test(value);
+  return parseSlackDecisionOptionActionId(value) !== null;
+}
+
+/** The position an option button's action id names (0-based), or null for any other id. */
+export function parseSlackDecisionOptionActionId(
+  value: unknown,
+): { decisionIndex: number; optionIndex: number } | null {
+  if (typeof value !== "string") return null;
+  const match = /^ravi_decision_option_([1-5])_([1-6])$/.exec(value);
+  return match ? { decisionIndex: Number(match[1]) - 1, optionIndex: Number(match[2]) - 1 } : null;
 }
 
 const RISK_NOTES = { irreversible: "irreversível", unknown: "risco não informado" } as const;
 
 /**
- * The controls for the pending decisions a person owns, in order (up to SLACK_DECISION_ANSWER_MAX_BUTTONS):
+ * The controls for the pending decisions a person owns, in the order the core offers them (`decisionCardDecisions`):
  *
- * - a decision with a structured choice gets its own block of buttons, one per option plus "Outra resposta…" (the
- *   form). A button carries only `id:revision:option`; who may answer and whether the card is current are checked
- *   when the click comes back. An option whose risk is not `none` is red and records nothing on the click: it opens
- *   the form with the option marked and the confirmation box. The recommended option is only highlighted.
+ * - a decision with a structured choice shows its whole question and, when an option's full text says more than its
+ *   label, that text (what is recorded), then one button per option plus "Outra resposta…" (the form). A button
+ *   carries only `id:revision:option`; its action id names its position, which the click is checked against. An
+ *   option whose risk is not `none` is red and records nothing on the click: it opens the form with the option marked
+ *   and the confirmation box. The recommended option is only highlighted.
  * - decisions without a choice share one block of Responder buttons, as before.
  *
- * With more than one decision, each one names its key (and its question, for a choice) so a lone person-owned
- * question behind an agent's is never answered from an unnamed button.
+ * Everything the decision supplies (question, labels, full texts) is plain text: nothing in it formats or mentions.
  */
 function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock[] {
   const shown = decisions.slice(0, SLACK_DECISION_ANSWER_MAX_BUTTONS);
@@ -308,17 +268,28 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
       });
       return;
     }
-    if (decision.key || (shown.length > 1 && decision.question)) {
-      const heading = [decision.key, decision.question].filter(Boolean).join(": ");
+    const heading = [decision.key, decision.question].filter(Boolean).join(": ");
+    if (heading)
       blocks.push({
         type: "section",
         block_id: `ravi_decision_question_${index + 1}`,
         text: { type: "plain_text", text: heading.slice(0, 2900), emoji: false },
       });
-    }
-    // Two options with the same label are told apart by their position.
+    // Two options with the same label are told apart by their position, here and on the button.
     const labels = options.map((option) => option.label);
     const repeated = new Set(labels.filter((label, at) => labels.indexOf(label) !== at));
+    const shownLabel = (label: string, at: number) => (repeated.has(label) ? `${at + 1}. ${label}` : label);
+    const details = options
+      .map((option, at) =>
+        option.fullText.trim() !== option.label.trim() ? `${shownLabel(option.label, at)}: ${option.fullText}` : null,
+      )
+      .filter((line): line is string => line !== null);
+    if (details.length)
+      blocks.push({
+        type: "section",
+        block_id: `ravi_decision_details_${index + 1}`,
+        text: { type: "plain_text", text: details.join("\n").slice(0, 2900), emoji: false },
+      });
     blocks.push({
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
@@ -326,13 +297,9 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         ...options.map((option, optionIndex) => ({
           type: "button",
           action_id: slackDecisionOptionActionId(index, optionIndex),
-          text: {
-            type: "plain_text",
-            text: repeated.has(option.label) ? `${optionIndex + 1}. ${option.label}` : option.label,
-            emoji: false,
-          },
+          text: { type: "plain_text", text: shownLabel(option.label, optionIndex), emoji: false },
           // Risk outranks the recommendation: a recommended irreversible option is still red.
-          ...(option.risk !== "none" ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
+          ...(option.needsConfirmation ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
           value: encodeSlackDecisionOptionValue({ id: decision.id, revision: decision.revision, optionId: option.id }),
         })),
         {
@@ -345,8 +312,11 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
     });
     const notes = [
       ...options
-        .filter((option) => option.risk !== "none")
-        .map((option) => `${option.label}: ${RISK_NOTES[option.risk as "irreversible" | "unknown"]}, pede confirmação`),
+        .filter((option) => option.needsConfirmation)
+        .map(
+          (option) =>
+            `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
+        ),
       ...options.filter((option) => option.recommended).map((option) => `Recomendada: ${option.label}`),
     ];
     if (notes.length)
@@ -360,17 +330,22 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
   return blocks;
 }
 
-/** The answer the card records once nothing else is pending: who, when and what. */
+/**
+ * The answer the card records once nothing else is pending: when, who (only an owner who answered on the card, by
+ * name) and the chosen option. A free-text answer is never shown: the card is seen by the whole conversation. The
+ * name and the label are plain text, never formatting.
+ */
 function answeredBlock(answer: SlackThreadCardAnswer): SlackBlockKitBlock {
-  const what = answer.freeText ? `outra resposta: ${answer.label}` : answer.label;
-  const who = answer.by ? ` por ${escapeSlackText(answer.by)}` : "";
+  const what = answer.label ?? "outra resposta";
   return {
     type: "context",
     block_id: "ravi_decision_answered",
     elements: [
+      { type: "mrkdwn", text: `:white_check_mark: *Resposta registrada* ${slackLocalTime(answer.at)}` },
       {
-        type: "mrkdwn",
-        text: `:white_check_mark: *Resposta registrada*${who} ${slackLocalTime(answer.at)}: ${escapeSlackText(what).slice(0, 150)}`,
+        type: "plain_text",
+        text: `${answer.by ? `por ${answer.by}: ` : ""}${what}`.slice(0, 150),
+        emoji: false,
       },
     ],
   };

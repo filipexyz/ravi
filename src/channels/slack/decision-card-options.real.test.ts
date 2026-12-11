@@ -1,0 +1,337 @@
+/**
+ * Option buttons on the decision card, against the real SQLite store and the real Slack identity resolver: every
+ * check of who may click (owner, stranger, homonym, agent identity, unknown sender, conversation, card origin, button
+ * position) and the daemon's recorded-click match, each one with its own case.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
+import { runWithContext, type ToolContext } from "../../cli/context.js";
+import { dbUpsertChat, getDb } from "../../router/router-db.js";
+import { getOrCreateSession, getSession } from "../../router/index.js";
+import { createSlackThreadLifecycle, markSlackThreadRootDelivered } from "./thread-lifecycle-store.js";
+import { finalizeSlackThreadCreation } from "./thread-lifecycle.js";
+import { createContact, linkContactIdentity, upsertAgentPlatformIdentity } from "../../contacts.js";
+import { askDecision, decisionHistory, resolveDecisionOrigin } from "../../decisions/service.js";
+import { findDecisionCardClick, getDecision, recordDecisionCardClick } from "../../decisions/store.js";
+import { formatDecisionChoice, type DecisionChoice } from "../../decisions/question.js";
+import type { Decision, DecisionOrigin } from "../../decisions/types.js";
+import { setApprovalGrantorRouterConfigForTest } from "./grantors.js";
+import { runThreadMutation } from "../../threads/schema-fence.js";
+import { handleSlackDecisionOptionAnswer, handleSlackDecisionOptionClick } from "./decision-answer.js";
+
+const INSTANCE = "fixture-slack";
+const ROOT_TS = "1713000000.000100";
+const PARENT = "card-real-parent";
+const REQUEST = "card-real-thread";
+const CHOICE: DecisionChoice = {
+  kind: "single",
+  question: "Qual modelo?",
+  options: [
+    { id: "sonnet", label: "Sonnet", fullText: "Sonnet", risk: "none" },
+    { id: "opus", label: "Opus", fullText: "Opus", risk: "none" },
+  ],
+  recommendation: null,
+};
+
+let state: string | null = null;
+let OWNER = "";
+const savedEnv: Record<string, string | undefined> = {};
+
+beforeEach(async () => {
+  state = await createIsolatedRaviState("ravi-card-real-");
+  for (const key of Object.keys(process.env).filter((name) => name.startsWith("RAVI_") && name !== "RAVI_STATE_DIR")) {
+    savedEnv[key] = process.env[key];
+    delete process.env[key];
+  }
+  setApprovalGrantorRouterConfigForTest(() => null);
+  OWNER = createContact({ phone: "5511900000971", name: "Dona", status: "allowed" }).id;
+  linkContactIdentity(OWNER, { channel: "slack", platformUserId: "UOWNERA1", instanceId: INSTANCE });
+  const stranger = createContact({ phone: "5511900000972", name: "Outra pessoa", status: "allowed" }).id;
+  linkContactIdentity(stranger, { channel: "slack", platformUserId: "UOTHER01", instanceId: INSTANCE });
+  // Same name as the owner, another person.
+  const homonym = createContact({ phone: "5511900000973", name: "Dona", status: "allowed" }).id;
+  linkContactIdentity(homonym, { channel: "slack", platformUserId: "UHOMON01", instanceId: INSTANCE });
+  upsertAgentPlatformIdentity({ agentId: "main", channel: "slack", instanceId: INSTANCE, platformUserId: "UAGENT01" });
+});
+
+afterEach(async () => {
+  setApprovalGrantorRouterConfigForTest();
+  for (const [key, value] of Object.entries(savedEnv)) if (value !== undefined) process.env[key] = value;
+  await cleanupIsolatedRaviState(state);
+  state = null;
+});
+
+function caller(sessionKey: string): ToolContext {
+  const session = getSession(sessionKey);
+  return {
+    agentId: "main",
+    sessionKey,
+    sessionName: session?.name ?? sessionKey,
+    context: {
+      contextId: `ctx_${sessionKey}`,
+      contextKey: "fixture",
+      kind: "agent-runtime",
+      agentId: "main",
+      sessionKey,
+      sessionName: session?.name ?? sessionKey,
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "decisions" }],
+      createdAt: Date.now(),
+    },
+  };
+}
+
+async function thread(): Promise<DecisionOrigin> {
+  getOrCreateSession(PARENT, "main", state!, { name: PARENT, chatType: "channel" });
+  const root = dbUpsertChat({ channel: "slack", instanceId: INSTANCE, platformChatId: "C123", chatType: "channel" });
+  createSlackThreadLifecycle({
+    requestId: REQUEST,
+    parentSessionKey: PARENT,
+    parentSessionName: PARENT,
+    accountId: INSTANCE,
+    instanceId: INSTANCE,
+    platformChatId: "C123",
+    rootCanonicalChatId: root.id,
+    initialPrompt: "Decide\nA thread that waits for a decision.",
+  });
+  markSlackThreadRootDelivered({ requestId: REQUEST, providerThreadId: ROOT_TS, canonicalRootMessageId: "root-1" });
+  const result = await finalizeSlackThreadCreation(REQUEST, {
+    publishPrompt: async () => {},
+    publishEvent: async () => {},
+  });
+  return resolveDecisionOrigin(undefined, result.childSessionName!);
+}
+
+async function ask(
+  origin: DecisionOrigin,
+  key: string,
+  choice = CHOICE,
+  owner: { ownerType: "human" | "agent" | "unassigned"; ownerId?: string } = { ownerType: "human", ownerId: OWNER },
+): Promise<Decision> {
+  const { decision } = await runWithContext(caller(PARENT), () =>
+    askDecision(origin, { key, ask: formatDecisionChoice(choice), choice, ...owner } as never),
+  );
+  return decision;
+}
+
+function envelope(input: { user: string; value: string; actionId?: string; channel?: string; actionTs?: string }) {
+  const channel = input.channel ?? "C123";
+  return {
+    envelope_id: `env-${input.user}-${input.actionTs ?? "1"}`,
+    type: "interactive",
+    payload: {
+      type: "block_actions",
+      trigger_id: "trig-1",
+      user: { id: input.user },
+      channel: { id: channel },
+      container: { type: "message", channel_id: channel, message_ts: ROOT_TS },
+      message: { ts: ROOT_TS },
+      actions: [
+        {
+          action_id: input.actionId ?? "ravi_decision_option_1_1",
+          value: input.value,
+          action_ts: input.actionTs ?? "1713000100.000001",
+        },
+      ],
+    },
+  };
+}
+
+async function runnerClick(env: Record<string, unknown>) {
+  const published: Record<string, unknown>[] = [];
+  const opened: Array<{ view: Record<string, unknown> }> = [];
+  const result = await handleSlackDecisionOptionClick({
+    envelope: env as never,
+    client: {
+      viewsOpen: async (input) => {
+        opened.push(input as never);
+        return { ok: true, view: { id: "V1" } } as never;
+      },
+    },
+    ack: () => {},
+    publish: async (event) => {
+      published.push(event);
+    },
+    accountId: INSTANCE,
+    instanceId: INSTANCE,
+  });
+  return { result, published, opened };
+}
+
+function clickRows(decisionId: string): number {
+  return (
+    getDb()
+      .query("SELECT COUNT(*) AS n FROM decision_history WHERE decision_id=? AND type='card-click'")
+      .get(decisionId) as { n: number }
+  ).n;
+}
+
+const sent: Record<string, unknown>[] = [];
+const daemonDeps = async () => {
+  const { answerDecisionFromOwnerCard } = await import("../../decisions/owner-card.js");
+  return {
+    answer: answerDecisionFromOwnerCard,
+    findClick: findDecisionCardClick,
+    getDecision,
+    requestReply: (async (_subject: string, payload: Record<string, unknown>) => {
+      sent.push(payload);
+      return {};
+    }) as never,
+  };
+};
+
+describe("an option click, end to end with the real store and resolver", () => {
+  it("the owner's click on the card is recorded with its full destination and answered by the daemon", async () => {
+    const decision = await ask(await thread(), "model");
+    const { result, published } = await runnerClick(
+      envelope({ user: "UOWNERA1", value: `${decision.id}:${decision.revision}:sonnet` }),
+    );
+    expect(result).toBe("recorded");
+    expect(clickRows(decision.id)).toBe(1);
+    const outcome = await handleSlackDecisionOptionAnswer(published[0], await daemonDeps());
+    expect(outcome?.kind).toBe("answered");
+    const stored = getDecision(decision.id)!;
+    expect(stored.status).toBe("answered");
+    expect(stored.answerChoiceId).toBe("sonnet");
+    expect(stored.sourceMessageId).toBe(String(published[0]!.clickId));
+    // The click's binding is never shown in the decision's history.
+    const row = decisionHistory(decision.id).find((entry) => entry.type === "card-click")!;
+    expect(row.actor).toBeNull();
+    expect(JSON.parse(row.snapshot)).toEqual({ revision: decision.revision, channel: "slack" });
+  });
+
+  it("records nothing for another person, a homonym, an agent identity or an unknown sender", async () => {
+    const decision = await ask(await thread(), "model");
+    for (const user of ["UOTHER01", "UHOMON01", "UAGENT01", "UNOBODY1"]) {
+      const { result, published } = await runnerClick(
+        envelope({ user, value: `${decision.id}:${decision.revision}:sonnet` }),
+      );
+      expect(result).toBe("unavailable");
+      expect(published).toEqual([]);
+    }
+    expect(clickRows(decision.id)).toBe(0);
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("records nothing on a decision an agent owns or no one owns, whoever clicks", async () => {
+    const origin = await thread();
+    const byAgent = await ask(origin, "deploy", CHOICE, { ownerType: "agent", ownerId: "main" });
+    const byNobody = await ask(origin, "orfa", CHOICE, { ownerType: "unassigned" });
+    expect([byAgent.ownerType, byNobody.ownerType, byNobody.ownerId]).toEqual(["agent", "unassigned", null]);
+    for (const decision of [byAgent, byNobody]) {
+      for (const user of ["UOWNERA1", "UAGENT01"]) {
+        for (const position of ["1", "2"]) {
+          const { result, published } = await runnerClick(
+            envelope({
+              user,
+              value: `${decision.id}:${decision.revision}:sonnet`,
+              actionId: `ravi_decision_option_${position}_1`,
+            }),
+          );
+          expect(result).toBe("unavailable");
+          expect(published).toEqual([]);
+        }
+      }
+      expect(clickRows(decision.id)).toBe(0);
+    }
+  });
+
+  it("records nothing from another conversation or from a thread the Ravi did not post as a card", async () => {
+    const decision = await ask(await thread(), "model");
+    const value = `${decision.id}:${decision.revision}:sonnet`;
+    expect((await runnerClick(envelope({ user: "UOWNERA1", value, channel: "C999" }))).result).toBe("unavailable");
+    runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET source='inbound' WHERE request_id=?", REQUEST);
+    expect((await runnerClick(envelope({ user: "UOWNERA1", value }))).result).toBe("unavailable");
+    expect(clickRows(decision.id)).toBe(0);
+  });
+
+  it("a button's position must be the one the card shows: a second decision of the same root is not reached by the first's button", async () => {
+    const origin = await thread();
+    const first = await ask(origin, "model");
+    const second = await ask(origin, "prazo", { ...CHOICE, question: "Qual prazo?" });
+    // The second decision's value on the first decision's button position.
+    const misplaced = await runnerClick(
+      envelope({
+        user: "UOWNERA1",
+        value: `${second.id}:${second.revision}:sonnet`,
+        actionId: "ravi_decision_option_1_1",
+      }),
+    );
+    expect(misplaced.result).toBe("unavailable");
+    // At its own position, it is recorded.
+    const placed = await runnerClick(
+      envelope({
+        user: "UOWNERA1",
+        value: `${second.id}:${second.revision}:sonnet`,
+        actionId: "ravi_decision_option_2_1",
+      }),
+    );
+    expect(placed.result).toBe("recorded");
+    expect(clickRows(first.id)).toBe(0);
+    expect(clickRows(second.id)).toBe(1);
+  });
+
+  it("the daemon answers nothing from a click event that does not match a recorded click", async () => {
+    const decision = await ask(await thread(), "model");
+    const { published } = await runnerClick(
+      envelope({ user: "UOWNERA1", value: `${decision.id}:${decision.revision}:sonnet` }),
+    );
+    const deps = await daemonDeps();
+    for (const forged of [
+      { ...published[0], clickId: "slack:click:C123:x:y:UOWNERA1" },
+      { ...published[0], optionId: "opus" },
+      { ...published[0], instanceId: "other-instance" },
+      { ...published[0], accountId: "other-account" },
+      { ...published[0], userId: "UOTHER01" },
+      { ...published[0], revision: decision.revision + 1 },
+      { ...published[0], channelId: "C999" },
+      { ...published[0], threadTs: "1713000999.000100" },
+    ]) {
+      expect(await handleSlackDecisionOptionAnswer(forged, deps)).toEqual({ kind: "refused", reason: "not_this_form" });
+    }
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("the daemon answers nothing from a recorded click of another channel, even with the same ids", async () => {
+    const decision = await ask(await thread(), "model");
+    const { published } = await runnerClick(
+      envelope({ user: "UOWNERA1", value: `${decision.id}:${decision.revision}:sonnet` }),
+    );
+    const clickId = "slack:click:C123:9.9:9.9:UOWNERA1";
+    recordDecisionCardClick(decision, {
+      clickId,
+      revision: decision.revision,
+      optionId: "sonnet",
+      senderId: "UOWNERA1",
+      channel: "whatsapp",
+      accountId: INSTANCE,
+      instanceId: INSTANCE,
+      chatId: "C123",
+      threadId: ROOT_TS,
+    });
+    expect(await handleSlackDecisionOptionAnswer({ ...published[0], clickId }, await daemonDeps())).toEqual({
+      kind: "refused",
+      reason: "not_this_form",
+    });
+    expect(getDecision(decision.id)!.status).toBe("open");
+  });
+
+  it("finds a recorded click only by its decision and its own id", async () => {
+    const origin = await thread();
+    const decision = await ask(origin, "model");
+    const other = await ask(origin, "outra");
+    recordDecisionCardClick(decision, {
+      clickId: "slack:click:C123:1.1:2.2:UOWNERA1",
+      revision: decision.revision,
+      optionId: "sonnet",
+      senderId: "UOWNERA1",
+      channel: "slack",
+      accountId: INSTANCE,
+      instanceId: INSTANCE,
+      chatId: "C123",
+      threadId: ROOT_TS,
+    });
+    expect(findDecisionCardClick(decision.id, "slack:click:C123:1.1:2.2:UOWNERA1")?.optionId).toBe("sonnet");
+    expect(findDecisionCardClick(decision.id, "slack:click:C123:1.1:2.3:UOWNERA1")).toBeNull();
+    expect(findDecisionCardClick(other.id, "slack:click:C123:1.1:2.2:UOWNERA1")).toBeNull();
+  });
+});

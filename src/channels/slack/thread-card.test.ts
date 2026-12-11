@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { buildReviewerBrief, REVIEWER_ROLE_ANCHOR } from "../../handoffs/review-dispatch.js";
+import type { DecisionOwnerType } from "../../decisions/types.js";
 import { validateSlackBlockKitMessage } from "./block-kit.js";
 import {
   buildSlackThreadCard,
@@ -310,7 +311,12 @@ describe("Responder for each decision a person owns", () => {
 });
 
 describe("which pending decisions the card offers", () => {
-  const pending = (ownerType: string, key: string, id = `dec_${key}`) => ({ id, revision: 1, key, ownerType });
+  const pending = (ownerType: DecisionOwnerType, key: string, id = `dec_${key}`) => ({
+    id,
+    revision: 1,
+    key,
+    ownerType,
+  });
 
   it("offers a person's question behind an agent's, named so it is never an unnamed button", () => {
     expect(slackThreadCardDecisions([pending("agent", "deploy"), pending("human", "modelo")])).toEqual([

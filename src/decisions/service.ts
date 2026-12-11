@@ -906,9 +906,10 @@ export function decisionHistory(id: string) {
       "SELECT id,type,actor,snapshot_json AS snapshot,created_at AS createdAt FROM decision_history WHERE decision_id=? ORDER BY id",
     )
     .all(id) as Array<{ id: number; type: string; actor: string | null; snapshot: string; createdAt: number }>;
-  // A card form's binding (its platform id and who it was opened for) answers a submission; it is never shown.
+  // A card form's or card click's binding (its platform id and who it was opened or clicked by) answers a submission
+  // or a click; it is never shown.
   return rows.map((row) =>
-    row.type === "card-form-opened"
+    row.type === "card-form-opened" || row.type === "card-click"
       ? { ...row, actor: null, snapshot: JSON.stringify(cardFormSummary(row.snapshot)) }
       : row,
   );
