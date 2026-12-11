@@ -17,6 +17,18 @@
 - The owner's own DM is held: the owner contact is not tagged
   `permission-owner`, or the sender's platform identity is linked to another
   contact. Tag the right contact and check the identity link.
+- The owner writes to a NEW Slack app (another Slack instance) and gets no answer: Slack identities are scoped to the
+  instance that receives them, so the new app does not know the owner yet and the guard holds the DM. Ravi never links
+  it by itself; the operator does, from the terminal:
+  1. `ravi instances pending list <new-instance>` shows the held DM with the sender's Slack user id (`U…`) and chat.
+  2. Confirm out of band that this `U…` is the owner (for example in the Slack profile). Never link a sender you have
+     not confirmed: the link gives them the owner's shared session.
+  3. `ravi contacts link <owner-contact> --channel slack --id <U…> --instance <new-instance>`, then ask the owner to
+     send the message again (the held one is not replayed).
+  4. If `contacts link` refuses with `Platform identity … is owned by contact <id>`, the new instance already gave that
+     id to another contact (often one contact intake created). Look at it first with `ravi contacts get <id>`. Only if
+     it is the owner's own duplicate, merge it into the owner: `ravi contacts merge <id> <owner-contact>` (a dry-run
+     that shows the plan), then the same command with `--execute`. If it is someone else, leave the DM held.
 - Nothing is held and colleagues still reach the shared session: no contact is
   tagged `permission-owner`, so the guard is off (fail-open). Tag the owner.
 - The owner's own message was refused a private read: that is not this
