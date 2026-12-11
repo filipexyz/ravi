@@ -1,3 +1,9 @@
+import {
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+  hasUnsafeRuntimeCredentialLabelCharacter,
+  RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE,
+} from "./credential-label.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { getDb } from "../router/router-db.js";
@@ -480,6 +486,8 @@ export interface RuntimeCredentialRename {
  * and bidi characters (it lands in logs and terminals) and short enough to read.
  */
 export function normalizeRuntimeCredentialLabel(raw: string): string {
+  // The raw value first: a control at an edge must not be trimmed away before the rule sees it.
+  assertRuntimeCredentialLabelPrintable(raw);
   const label = raw.trim();
   if (!label) throw new RuntimeCredentialLabelError("invalid", "Credential label is required");
   if (label.length > RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH) {
@@ -488,11 +496,18 @@ export function normalizeRuntimeCredentialLabel(raw: string): string {
       `Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} UTF-16 code units)`,
     );
   }
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\u061c\ufeff]/.test(label)) {
-    throw new RuntimeCredentialLabelError("invalid", "Credential label must not contain control characters");
-  }
+  assertRuntimeCredentialLabelPrintable(label);
   return label;
 }
+
+/** Refuse a label with a control, separator, bidi, invisible character or lone surrogate (create, import, provider setup and rename). */
+export function assertRuntimeCredentialLabelPrintable(label: string): void {
+  if (hasUnsafeRuntimeCredentialLabelCharacter(label)) {
+    throw new RuntimeCredentialLabelError("invalid", RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE);
+  }
+}
+
+export { displayRuntimeCredentialLabel, displayRuntimeCredentialText };
 
 export function resolveRuntimeCredentialRename(
   db: ReturnType<typeof getDb>,
@@ -506,7 +521,12 @@ export function resolveRuntimeCredentialRename(
   const base = { credentialId: existing.id, runtimeProvider: existing.runtime_provider, previousLabel: existing.label };
   // The requested label is the stored one: a no-op, whatever the label rules or other rows say. Credentials
   // created by add/import may carry a duplicate or an over-long label; repeating it must never be refused.
-  if (rawLabel.trim() === existing.label) return { ...base, label: existing.label, changed: false };
+  if (
+    rawLabel === existing.label ||
+    (rawLabel.trim() === existing.label && !hasUnsafeRuntimeCredentialLabelCharacter(rawLabel))
+  ) {
+    return { ...base, label: existing.label, changed: false };
+  }
   const label = normalizeRuntimeCredentialLabel(rawLabel);
   const clash = db
     .prepare("SELECT 1 AS found FROM runtime_credentials WHERE runtime_provider = ? AND label = ? AND id <> ? LIMIT 1")
@@ -1007,6 +1027,8 @@ export function serializeRuntimeCredential(
 }
 
 function validateRuntimeCredentialInput(input: RuntimeCredentialInput): void {
+  // The raw value, first: a control at an edge must not be trimmed away before the rule sees it.
+  assertRuntimeCredentialLabelPrintable(input.label);
   if (!input.label.trim()) throw new Error("Credential label is required");
   if (!input.runtimeProvider.trim()) throw new Error("Runtime provider is required");
   if (input.authMethod === "model-broker") {

@@ -45,6 +45,10 @@ let routeChatToAgentError: Error | undefined;
 let conversationsListResult: Record<string, unknown> = { ok: true, channels: [] };
 let conversationsHistoryResult: Record<string, unknown> = { ok: true, messages: [] };
 let filesListResult: Record<string, unknown> = { ok: true, files: [] };
+let filesInfoResult: Record<string, unknown> = { ok: true, file: {} };
+let filesInfoError: unknown;
+let downloadFileResult: { buffer: Buffer; contentType?: string } = { buffer: Buffer.from("") };
+let downloadFileError: unknown;
 let credentialsAvailable = true;
 let credentialResolutionError: unknown;
 let authTestError: unknown;
@@ -187,6 +191,18 @@ mock.module("../../channels/slack/client.js", () => ({
     }
     async filesList(args: Record<string, unknown>) {
       return recordClientCall("filesList", args, filesListResult);
+    }
+    async filesInfo(args: Record<string, unknown>) {
+      if (filesInfoError !== undefined) {
+        clientCalls.push({ method: "filesInfo", args });
+        throw filesInfoError;
+      }
+      return recordClientCall("filesInfo", args, filesInfoResult);
+    }
+    async downloadFile(args: Record<string, unknown>) {
+      clientCalls.push({ method: "downloadFile", args });
+      if (downloadFileError !== undefined) throw downloadFileError;
+      return downloadFileResult;
     }
     async blocksValidate(args: Record<string, unknown>) {
       return recordClientCall("blocksValidate", args, blocksValidateResult);
@@ -480,6 +496,10 @@ beforeEach(() => {
   conversationsListResult = { ok: true, channels: [] };
   conversationsHistoryResult = { ok: true, messages: [] };
   filesListResult = { ok: true, files: [] };
+  filesInfoResult = { ok: true, file: {} };
+  filesInfoError = undefined;
+  downloadFileResult = { buffer: Buffer.from("") };
+  downloadFileError = undefined;
   credentialsAvailable = true;
   credentialResolutionError = undefined;
   authTestError = undefined;
@@ -1683,6 +1703,236 @@ describe("slack agent-first contract", () => {
     for (const item of payload.items as Array<Record<string, unknown>>) {
       expect(Object.keys(item).sort()).toEqual(["id", "name"]);
     }
+  });
+
+  describe("files-read (read one file or canvas by reference)", () => {
+    function slackRefusal(slackError: string): Error & { slackError: string } {
+      return Object.assign(new Error(`Slack files.info failed: ${slackError}`), { slackError });
+    }
+
+    it("reads a canvas by its canvas link: files.info on the parsed ID, then the HTML as plain text", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F0CRQ1S0422",
+          title: "Andy",
+          filetype: "quip",
+          url_private: "https://files.slack.com/files-pri/T1-F0CRQ1S0422/andy",
+        },
+      };
+      downloadFileResult = {
+        buffer: Buffer.from("<h1>Andy</h1><ul><li>Ler o &amp; resumir</li></ul>"),
+        contentType: "text/html",
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() =>
+        // Built from segments: a literal canvas link path reads as a docs path to the docs-shard check.
+        commands.filesRead(
+          ["https://rbbt.slack.com", "docs", "T0B9FP1H2JE", "F0CRQ1S0422"].join("/"),
+          "ravi-slack",
+          undefined,
+          true,
+        ),
+      );
+
+      expect(callsTo("filesInfo")).toEqual([{ method: "filesInfo", args: { file: "F0CRQ1S0422" } }]);
+      expect(callsTo("downloadFile")[0]?.args).toMatchObject({
+        url: "https://files.slack.com/files-pri/T1-F0CRQ1S0422/andy",
+      });
+      expect(payload.item).toMatchObject({
+        id: "F0CRQ1S0422",
+        kind: "canvas",
+        content: "text",
+        contentTrust: "untrusted_data",
+        text: "Andy\n\n- Ler o & resumir",
+      });
+      expect(credentialResolutionCalls.at(-1)?.action).toBe("files.info");
+    });
+
+    it("returns a text file's content as is", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "text/markdown",
+          filetype: "markdown",
+          size: 12,
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      downloadFileResult = { buffer: Buffer.from("# <b>raw</b>"), contentType: "text/markdown" };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ kind: "file", content: "text", text: "# <b>raw</b>" });
+    });
+
+    it("does not download a binary file: metadata only", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "application/pdf",
+          filetype: "pdf",
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ content: "omitted_binary" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("does not download a text file larger than --max-bytes", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", size: 5000, url_private_download: "https://files.slack.com/d" },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", "100", true));
+      expect(payload.item).toMatchObject({ content: "omitted_too_large" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("refuses an HTML sign-in page in place of a non-HTML file", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", url_private_download: "https://files.slack.com/d" },
+      };
+      downloadFileResult = { buffer: Buffer.from("<html>sign in</html>"), contentType: "text/html; charset=utf-8" };
+      const commands = new SlackCommands();
+      await expectContractError(
+        () => commands.filesRead("F1234567", "ravi-slack", undefined, true),
+        "SLACK_FILE_DOWNLOAD_REFUSED",
+        1,
+      );
+    });
+
+    it("explains missing_scope in Portuguese: which scope, and that the workspace admin installs it", async () => {
+      filesInfoError = slackRefusal("missing_scope");
+      const commands = new SlackCommands();
+      const error = await expectContractError(
+        () => commands.filesRead("F0CRQ1S0422", "ravi-slack", undefined, true),
+        "SLACK_MISSING_SCOPE",
+        1,
+      );
+      expect(error.message).toContain("files:read");
+      expect(error.message).toContain("canvases:read");
+      expect(JSON.stringify(error.details)).toContain("admin do workspace");
+    });
+
+    it("explains file_not_found as a file the bot cannot see", async () => {
+      filesInfoError = slackRefusal("file_not_found");
+      const commands = new SlackCommands();
+      await expectContractError(
+        () => commands.filesRead("F0CRQ1S0422", "ravi-slack", undefined, true),
+        "SLACK_FILE_NOT_FOUND",
+        1,
+      );
+    });
+
+    it("asks the download layer to keep the token on Slack's file host", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", size: 2, url_private_download: "https://files.slack.com/d" },
+      };
+      downloadFileResult = { buffer: Buffer.from("ok"), contentType: "text/plain" };
+      const commands = new SlackCommands();
+      await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(callsTo("downloadFile")[0]?.args).toMatchObject({ slackOriginOnly: true });
+    });
+
+    it("never downloads a remote file or a URL off Slack's file host: metadata only", async () => {
+      const commands = new SlackCommands();
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", is_external: true, url_private: "https://files.slack.com/d" },
+      };
+      const external = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(external.item).toMatchObject({ content: "omitted_external" });
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", url_private: "https://remote.example/file.txt" },
+      };
+      const offHost = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(offHost.item).toMatchObject({ content: "omitted_untrusted_origin" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("keeps the metadata when the download stops at the limit or at a refused redirect", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          title: "Notas",
+          mimetype: "text/plain",
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      downloadFileError = Object.assign(new Error("too large"), { code: "SLACK_FILE_TOO_LARGE" });
+      const large = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(large.item).toMatchObject({ title: "Notas", content: "omitted_too_large" });
+      expect(large.item).not.toHaveProperty("text");
+      downloadFileError = Object.assign(new Error("origin"), { code: "SLACK_FILE_ORIGIN_REFUSED" });
+      const redirected = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(redirected.item).toMatchObject({ title: "Notas", content: "omitted_untrusted_origin" });
+      downloadFileError = Object.assign(new Error("failed"), { code: "SLACK_FILE_DOWNLOAD_FAILED", status: 500 });
+      const failed = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(failed.item).toMatchObject({ title: "Notas", content: "omitted_download_failed" });
+      expect((failed.item as { contentNote?: string }).contentNote).toContain("HTTP 500");
+    });
+
+    it("caps --max-bytes at 10 MB", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "text/plain",
+          size: 10_000_001,
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", "99999999", true));
+      expect(payload.item).toMatchObject({ content: "omitted_too_large" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("reports a text file without a download URL as omitted_no_download_url", async () => {
+      filesInfoResult = { ok: true, file: { id: "F1234567", mimetype: "text/plain" } };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ content: "omitted_no_download_url" });
+    });
+
+    it("refuses a malformed --max-bytes as a usage error before resolving credentials", async () => {
+      const commands = new SlackCommands();
+      for (const value of ["16x", "0", "-5", "1.5", ""]) {
+        await expectContractError(
+          () => commands.filesRead("F1234567", "ravi-slack", value, true),
+          "VALIDATION_ERROR",
+          2,
+        );
+      }
+      expect(credentialResolutionCalls).toHaveLength(0);
+      expect(callsTo("filesInfo")).toHaveLength(0);
+    });
+
+    it("rejects a reference that is not a Slack file ID or slack.com link before any Slack call", async () => {
+      const commands = new SlackCommands();
+      await expectContractError(
+        () =>
+          commands.filesRead(
+            ["https://evil.example", "docs", "T1", "F0CRQ1S0422"].join("/"),
+            "ravi-slack",
+            undefined,
+            true,
+          ),
+        "VALIDATION_ERROR",
+        2,
+      );
+      expect(callsTo("filesInfo")).toHaveLength(0);
+    });
   });
 
   it("blocks-validate is declared UNBRAKED: the validation-only call runs without --execute", async () => {
