@@ -9676,6 +9676,12 @@ export class SessionCommands {
         'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
     })
     choiceJson?: string,
+    @Option({
+      flags: "--options-risk <risk>",
+      description:
+        "With --awaiting decision and --options: the risk of every choice (none, unknown or irreversible; default unknown). With 2 to 6 choices the owner's card shows one button per choice; none records on one click, unknown and irreversible ask the owner to confirm",
+    })
+    optionsRisk?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
@@ -9689,18 +9695,24 @@ export class SessionCommands {
       );
     }
     const options = splitDecisionOptions(optionsText);
-    if ((ask?.trim() || optionsText?.trim() || recommend?.trim()) && awaitingKind !== "decision") {
+    if (
+      (ask?.trim() || optionsText?.trim() || recommend?.trim() || optionsRisk !== undefined) &&
+      awaitingKind !== "decision"
+    ) {
       throw new CliExpectedError(
-        "--ask, --options and --recommend only apply with --awaiting decision",
+        "--ask, --options, --options-risk and --recommend only apply with --awaiting decision",
         "USAGE_ERROR",
         2,
       );
     }
     if (choiceJson !== undefined && awaitingKind !== "decision")
       throw new CliExpectedError("--choice-json only applies with --awaiting decision", "USAGE_ERROR", 2);
-    if (choiceJson !== undefined && (ask !== undefined || optionsText !== undefined || recommend !== undefined))
+    if (
+      choiceJson !== undefined &&
+      (ask !== undefined || optionsText !== undefined || recommend !== undefined || optionsRisk !== undefined)
+    )
       throw new CliExpectedError(
-        "--choice-json carries the question, the options and the recommendation; do not pass --ask, --options or --recommend with it",
+        "--choice-json carries the question, the options, their risks and the recommendation; do not pass --ask, --options, --options-risk or --recommend with it",
         "USAGE_ERROR",
         2,
       );
@@ -9712,6 +9724,7 @@ export class SessionCommands {
         ask: ask ?? null,
         options,
         recommend: recommend ?? null,
+        optionsRisk: optionsRisk ?? null,
         report: decodeLiteralLineBreaks(message),
         ...(choiceJson !== undefined ? { choiceJson } : {}),
       });

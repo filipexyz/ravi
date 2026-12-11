@@ -31870,16 +31870,18 @@ public struct SessionsReportOptions: Codable, Sendable {
   public var awaiting: String?
   public var choiceJson: String?
   public var options: String?
+  public var optionsRisk: String?
   public var pr: String?
   public var recommend: String?
   public var ref: String?
   public var session: String?
 
-  public init(ask: String? = nil, awaiting: String? = nil, choiceJson: String? = nil, options: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
+  public init(ask: String? = nil, awaiting: String? = nil, choiceJson: String? = nil, options: String? = nil, optionsRisk: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
     self.ask = ask
     self.awaiting = awaiting
     self.choiceJson = choiceJson
     self.options = options
+    self.optionsRisk = optionsRisk
     self.pr = pr
     self.recommend = recommend
     self.ref = ref
@@ -31891,6 +31893,7 @@ public struct SessionsReportOptions: Codable, Sendable {
     case awaiting = "awaiting"
     case choiceJson = "choiceJson"
     case options = "options"
+    case optionsRisk = "optionsRisk"
     case pr = "pr"
     case recommend = "recommend"
     case ref = "ref"
@@ -31909,6 +31912,9 @@ public struct SessionsReportOptions: Codable, Sendable {
     }
     if let value = self.options {
       body["options"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.optionsRisk {
+      body["optionsRisk"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.pr {
       body["pr"] = try RaviJSON.fromEncodable(value)

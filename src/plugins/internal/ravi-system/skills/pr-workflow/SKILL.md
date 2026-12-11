@@ -64,7 +64,7 @@ ravi sessions report "PR #123 pronta em <sha7>, QG verde" \
 ```
 
 - `--awaiting` aceita `review|merge|decision|dispatch|instruction`; o pai é lembrado aos 15 min; o dono só recebe um aviso aos 45 min se esse lembrete não puder ser entregue (não conte com isso para chamar uma pessoa).
-- Decisão do humano: `--awaiting decision --ask "<uma linha>" [--options "a; b"] [--recommend "<uma opção>"]`. Relatório longo sem `--ask` é recusado.
+- Decisão do humano: `--awaiting decision --ask "<uma linha>" [--options "a; b"] [--options-risk none] [--recommend "<uma opção>"]` (com 2+ opções o dono recebe um botão por opção; `--options-risk none` quando nenhuma é difícil de desfazer). Relatório longo sem `--ask` é recusado.
 - A revisão independente só é despachada pelo runtime com o `Quality Gate` verde no SHA. Se o `report` voltar `reviewDispatch: skipped` ("no quality gate check-run on this SHA" ou "thread does not follow <PR>"), espere o QG fechar e repita o `report`; se a thread não seguia a PR, o pai despacha à mão.
 - Em PR de **risco ALTO** (permissão, credencial, aprovação, contexto, hook, rede, remoção de validação, assinatura, CI) a revisão por lentes tem duas leituras no mesmo SHA: segurança e correção/spec, por modelos diferentes do autor. Nenhuma PR é mergeada sem veredito MERGEÁVEL no SHA do merge.
 - Revisão só vale **por SHA** e depois do `Quality Gate` verde nesse SHA. O revisor nunca é o autor (outro modelo). Achados vão em arquivo e o `report` aponta o caminho.

@@ -169,6 +169,46 @@ describe("decision waits are recorded decisions", () => {
     expect(deliveries()).toBe(before);
   });
 
+  it("a wait asked with --options records its choices as data: the card offers one button each, none on one click", async () => {
+    const { decisionWaitQuestion } = await import("./question.js");
+    const { decisionCardDecisions } = await import("./card-view.js");
+    const origin = await thread();
+    const settled = (optionsRisk?: string) =>
+      decisionWaitQuestion({
+        report: "relatório longo",
+        ask: "Qual cor usamos no teste?",
+        options: ["roxo", "azul", "verde"],
+        recommend: "roxo",
+        ...(optionsRisk ? { optionsRisk } : {}),
+      });
+    // An open decision from before this version: the same text, no choice. Asked again with the flags it gains it.
+    const old = await runWithContext(caller(origin.sessionKey!), () =>
+      askDecisionForWait(origin.sessionKey!, "cor", settled().text, { ownerContactIds: () => [OWNER], choice: null }),
+    );
+    expect(getDecision(old.id)?.choice).toBeNull();
+    const ask = (optionsRisk?: string) =>
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForWait(origin.sessionKey!, "cor", settled(optionsRisk).text, {
+          ownerContactIds: () => [OWNER],
+          choice: settled(optionsRisk).choice,
+        }),
+      );
+    const unknown = await ask();
+    expect(unknown.id).toBe(old.id);
+    expect(getDecision(unknown.id)?.revision).toBe(old.revision + 1);
+    expect(getDecision(unknown.id)?.ask).toBe(settled().text);
+    const card = (id: string) => decisionCardDecisions([getDecision(id)!])[0]!.options!;
+    expect(
+      card(unknown.id).map((option) => [option.id, option.label, option.needsConfirmation, option.recommended]),
+    ).toEqual([
+      ["o1", "roxo", true, true],
+      ["o2", "azul", true, undefined],
+      ["o3", "verde", true, undefined],
+    ]);
+    const safe = await ask("none");
+    expect(card(safe.id).map((option) => option.needsConfirmation)).toEqual([false, false, false]);
+  });
+
   it("a decision wait keeps the structured choice; asked again with other options it is a new revision carrying them", async () => {
     const { formatDecisionChoice } = await import("./question.js");
     type Choice = import("./question.js").DecisionChoice;

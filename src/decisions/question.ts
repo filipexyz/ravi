@@ -153,7 +153,8 @@ const IRREVERSIBLE_MARK = " (irreversível)";
 
 /**
  * `none`: nothing hard to undo. `irreversible`: choosing it leads to an effect that cannot be undone. `unknown`: the
- * asker did not say (every choice built from `--options` is unknown). Anything but `none` asks for confirmation.
+ * asker did not say (a choice built from `--options` is unknown unless `--options-risk` says otherwise). Anything but
+ * `none` asks for confirmation.
  */
 export type DecisionChoiceRisk = "none" | "irreversible" | "unknown";
 
@@ -376,10 +377,13 @@ export function decisionChoiceProblem(choice: DecisionChoice): string | null {
 
 /**
  * The question a decision wait records: from an explicit `--choice-json`, the generated text and its options as data;
- * from the old flags (`--ask/--options/--recommend`, or the report itself), the text exactly as before and no choice.
- * Options are never guessed from text.
+ * from `--ask --options` with 2 to 6 choices, the same text as before plus those choices as data (see
+ * `decisionChoiceFromFlags`); from `--ask` alone or the report itself, the text and no choice. Options are never
+ * guessed from free text.
  */
-export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson?: string }): {
+export function decisionWaitQuestion(
+  input: DecisionQuestionInput & { choiceJson?: string; optionsRisk?: string | null },
+): {
   text: string;
   choice: DecisionChoice | null;
 } {
@@ -387,5 +391,68 @@ export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson
     const choice = parseDecisionChoice(input.choiceJson);
     return { text: formatDecisionChoice(choice), choice };
   }
-  return { text: formatDecisionQuestion(resolveDecisionQuestion(input)), choice: null };
+  const question = resolveDecisionQuestion(input);
+  const choice = decisionChoiceFromFlags(question, input.optionsRisk ?? null);
+  return { text: choice ? formatDecisionChoice(choice) : formatDecisionQuestion(question), choice };
+}
+
+/** Risks `--options-risk` accepts for every choice built from `--options`. */
+export const DECISION_OPTIONS_RISKS = ["none", "unknown", "irreversible"] as const;
+
+function flagError(message: string): CliExpectedError {
+  return new CliExpectedError(message, "DECISION_QUESTION_INVALID", 2);
+}
+
+/**
+ * The structured choice the explicit flags carry: `--options` with 2 to 6 choices becomes options as data, so the card
+ * shows one button per choice. Each option's id is its position (`o1`…`o6`), its full text the choice as written, its
+ * label the start of that text (cut with "…" past 70 characters), and its risk the one `--options-risk` declares for
+ * all of them (absent = `unknown`, which asks the owner to confirm). The recommendation points at an option only when
+ * `--recommend` is exactly one choice's text. Nothing is read from free text: these are the flags the asker typed.
+ * Fewer than 2 choices keep the plain-text question.
+ */
+export function decisionChoiceFromFlags(
+  question: DecisionQuestion,
+  optionsRisk: string | null = null,
+): DecisionChoice | null {
+  const risk = (optionsRisk?.trim().toLowerCase() || "unknown") as DecisionChoiceRisk;
+  if (!(DECISION_OPTIONS_RISKS as readonly string[]).includes(risk))
+    throw flagError(
+      `--options-risk must be one of ${DECISION_OPTIONS_RISKS.join(", ")}; got ${JSON.stringify(optionsRisk)}.`,
+    );
+  if (optionsRisk != null && question.options.length < 2)
+    throw flagError("--options-risk needs --options with 2 to 6 choices.");
+  if (question.options.length < 2) return null;
+  for (const [flag, text] of [
+    ["--ask", question.question],
+    ...question.options.map((option) => ["--options", option] as const),
+    ["--recommend", question.recommendation ?? ""],
+  ] as const) {
+    const hidden = hiddenCharacter(text);
+    if (hidden)
+      throw flagError(
+        `${flag} tem um caractere invisível, de controle ou de direção (U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
+      );
+  }
+  const options: DecisionChoiceOption[] = question.options.map((fullText, index) => ({
+    id: `o${index + 1}`,
+    label:
+      fullText.length > DECISION_OPTION_LABEL_MAX
+        ? `${fullText.slice(0, DECISION_OPTION_LABEL_MAX - 1).trimEnd()}…`
+        : fullText,
+    fullText,
+    risk,
+  }));
+  const matching = options.filter((option) => option.fullText === question.recommendation);
+  const choice: DecisionChoice = {
+    kind: "single",
+    question: question.question,
+    options,
+    recommendation: question.recommendation
+      ? { text: question.recommendation, optionId: matching.length === 1 ? matching[0]!.id : null }
+      : null,
+  };
+  const problem = decisionChoiceProblem(choice);
+  if (problem) throw flagError(problem);
+  return choice;
 }

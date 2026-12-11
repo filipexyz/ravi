@@ -23130,6 +23130,7 @@ export type SessionsReportInput = {
   choiceJson?: string;
   message: string;
   options?: string;
+  optionsRisk?: string;
   pr?: string;
   recommend?: string;
   ref?: string;
