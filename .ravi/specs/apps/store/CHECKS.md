@@ -23,6 +23,7 @@ capability: store
 - A manifest's `credentials` providers MUST appear, sorted, in `grants.connections` of its classification and index entry, and the class MUST stay `compose`; a manifest without the block MUST yield `[]` (`src/apps/store/store.test.ts`).
 - An update whose only change is a provider added to `grants.connections` MUST clear exposure (`src/apps/store/store.test.ts`).
 - The owner's install card MUST name every `credential provider <id>` before operations, in Portuguese and English, with thirteen providers and fourteen operations, capping only the operations, and an update that drops the providers MUST name each under what the app loses (`src/permissions/grant-requests/app-requests.test.ts`).
+- The owner's card MUST show each provider id whole in Portuguese and English: `google_ads` with its underscore, a 70-character id uncut, and `legacy_` as inline code (`src/permissions/grant-requests/app-requests.test.ts`).
 - An install from a folder MUST fail with `APP_ENGINE_MISMATCH` when the running Ravi is outside `engines.ravi`, and pass when it is inside (`src/apps/store/store.test.ts`).
 - Agent file writes under `apps/` and `app-store/` of the state directory MUST be refused.
 

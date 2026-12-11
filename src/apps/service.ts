@@ -39,7 +39,7 @@ const APP_PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]*$/;
  * The broker's identifier rule for credential providers and connections (`normalizeCredentialIdentifier`), in its
  * canonical lowercase form.
  */
-const CREDENTIAL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+export const CREDENTIAL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const CREDENTIAL_ACTION_PATTERN = /^\S+$/;
 const CREDENTIAL_KEYS = new Set(["connection", "health", "actions"]);
 const CREDENTIAL_CONNECTION_KEYS = new Set(["flag", "default"]);

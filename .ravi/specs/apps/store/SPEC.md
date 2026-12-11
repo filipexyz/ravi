@@ -170,9 +170,11 @@ can do without the operator's explicit, per-agent decision.
 - A provider added to or dropped from `grants.connections` is a change of
   grants. The owner's card names every one, as `credential provider <id>`,
   ahead of context and operations, and caps only those other entries, so no
-  number of providers or operations hides a provider; the terminal plan prints
-  `credentials: <providers>`. The diff of providers is computed apart from
-  `grantsDiff`, whose shape the `update` and `rollback` results already
+  number of providers or operations hides a provider. Each id the broker
+  accepts is shown whole, never cut and with its `_` kept; one whose `_` could
+  pair into italics (`legacy_`) is shown as inline code. The terminal plan
+  prints `credentials: <providers>`. The diff of providers is computed apart
+  from `grantsDiff`, whose shape the `update` and `rollback` results already
   declare, and the plan carries it apart from `grantsAdded` and
   `grantsRemoved` (`credentialProviders`).
 - `engines.ravi` binds installs. Without `--version`, an official `install`
