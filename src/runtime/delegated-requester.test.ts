@@ -652,3 +652,60 @@ describe("resolveRequesterContext", () => {
     expect(resolveRequesterContextIdFor(dbGetContext(orphan.contextId))).toBeNull();
   });
 });
+
+describe("an agent relay that inherited nobody says which check failed (diagnosis only)", () => {
+  function handoffOf(turn: Turn) {
+    const decision = accessFor(turn);
+    expect(decision.kind).toBe("refused");
+    return decision.kind === "refused" && decision.reason?.kind === "agent_relay" ? decision.reason.handoff : "none";
+  }
+
+  it("another thread's return of the same parent is a sibling handoff", () => {
+    askedThread();
+    registerThread("sibling-thread");
+    const sibling = handToThread(humanTurn("5511900077009").turn, "session.bootstrap", "sibling-thread");
+    expect(handoffOf(handToThread(turnCausedBy(sibling, "session.return"), "execute"))).toBe("sibling_thread");
+  });
+
+  it("an Inform from the parent's own session was not caused by a thread", () => {
+    const { turn } = askedThread();
+    expect(handoffOf(handToThread(turnCausedBy(turn, "inform"), "execute"))).toBe("not_caused_by_thread");
+  });
+
+  it("a thread no person ever asked into has no human request", () => {
+    registerThread();
+    const { turn } = humanTurn();
+    const robot = handToThread(turnCausedBy(turn, "inform"), "session.bootstrap");
+    expect(handoffOf(handToThread(turnCausedBy(robot, "inform"), "execute"))).toBe("no_human_request");
+  });
+
+  it("a session that is not an open thread", () => {
+    const { turn } = humanTurn();
+    const first = handToThread(turn, "session.bootstrap", "not-a-thread");
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute", "not-a-thread"))).toBe("not_thread");
+  });
+
+  it("a handoff from a different parent session", () => {
+    const { first } = askedThread();
+    const elsewhere = turnCausedBy(first, "inform", "other-parent");
+    expect(handoffOf(handToThread(elsewhere, "execute"))).toBe("not_parent_handoff");
+  });
+
+  it("a requester older than 72 hours expired", () => {
+    const { turn, first } = askedThread();
+    ageContext(turn.contextId, DELEGATED_REQUESTER_MAX_AGE_MS + 60_000);
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_expired");
+  });
+
+  it("a blocked first requester no longer resolves", () => {
+    const { first } = askedThread("5511900077001");
+    blockContact("5511900077001");
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_invalid");
+  });
+
+  it("the diagnosis never changes who acts: the thread's own return still acts for the requester", () => {
+    const { contact, first } = askedThread();
+    const later = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(accessFor(later)).toEqual(expect.objectContaining({ kind: "contact", contactId: contact.id }));
+  });
+});

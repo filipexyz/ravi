@@ -1,4 +1,10 @@
-import { dbGetContext, dbGetOpenThreadHumanRequestTurns, type ContextRecord } from "../router/router-db.js";
+import {
+  dbGetContext,
+  dbGetOpenThreadHumanRequestTurns,
+  dbIsSlackThreadChildOf,
+  type ContextRecord,
+} from "../router/router-db.js";
+import { THREAD_INHERITANCE_MISSES, type ThreadInheritanceMiss } from "../cloud-auth/turn-refusal.js";
 import { isWorkHandoff, resolveHumanRequestCaller, type HumanRequestCaller } from "./human-request.js";
 import { readCronRunAuthority, type CronRunAuthority } from "../cron/authority.js";
 import { isHandoffPreservingRevocation } from "./context-revocation.js";
@@ -13,6 +19,8 @@ export interface ThreadRequesterDeps {
   getThread?: typeof dbGetOpenThreadHumanRequestTurns;
   getContextById?: (contextId: string) => ContextRecord | null;
   resolveRequester?: typeof resolveHumanRequestCaller;
+  /** Whether a session is (or was) a thread child of a parent session (diagnosis only). */
+  isThreadChildOf?: (childSessionKey: string, parentSessionKey: string) => boolean;
   now?: number;
 }
 
@@ -61,25 +69,47 @@ export function isDelegatedRequesterFresh(
  * only: it never lends the operator's personal or shared connectors.
  */
 export function resolveThreadInheritedRequester(
-  input: {
-    /** The turn's session, when its contexts agree on one. */
-    sessionKey: string | null;
-    /** The turn's own `turnOrigin` metadata. */
-    turnOrigin: unknown;
-    /** The agent the turn says relayed it (`agent:<id>`). */
-    relayAgentId: string;
-  },
+  input: ThreadInheritanceInput,
   deps: ThreadRequesterDeps = {},
 ): ThreadInheritedRequester | null {
-  if (!input.sessionKey) return null;
+  return evaluateThreadInheritance(input, deps).requester;
+}
+
+export interface ThreadInheritanceInput {
+  /** The turn's session, when its contexts agree on one. */
+  sessionKey: string | null;
+  /** The turn's own `turnOrigin` metadata. */
+  turnOrigin: unknown;
+  /** The agent the turn says relayed it (`agent:<id>`). */
+  relayAgentId: string;
+}
+
+export { THREAD_INHERITANCE_MISSES, type ThreadInheritanceMiss };
+
+export type ThreadInheritanceResult =
+  | { requester: ThreadInheritedRequester; miss: null }
+  | { requester: null; miss: ThreadInheritanceMiss };
+
+function miss(kind: ThreadInheritanceMiss): ThreadInheritanceResult {
+  return { requester: null, miss: kind };
+}
+
+/** {@link resolveThreadInheritedRequester}, with the first failed check when it inherits nobody. */
+export function evaluateThreadInheritance(
+  input: ThreadInheritanceInput,
+  deps: ThreadRequesterDeps = {},
+): ThreadInheritanceResult {
+  if (!input.sessionKey) return miss("not_thread");
   const origin = resolveRuntimeTurnOrigin(input.turnOrigin);
-  if (!origin || !isWorkHandoff(origin)) return null;
-  if (origin.principal.type !== "agent" || origin.principal.id !== input.relayAgentId) return null;
-  if (!origin.callerContextId) return null;
+  if (!origin || !isWorkHandoff(origin)) return miss("not_parent_handoff");
+  if (origin.principal.type !== "agent" || origin.principal.id !== input.relayAgentId) {
+    return miss("not_parent_handoff");
+  }
+  if (!origin.callerContextId) return miss("not_parent_handoff");
 
   const getById = deps.getContextById ?? dbGetContext;
   const thread = (deps.getThread ?? dbGetOpenThreadHumanRequestTurns)(input.sessionKey);
-  if (!thread) return null;
+  if (!thread) return miss("not_thread");
   const caller = getById(origin.callerContextId);
   if (
     !caller ||
@@ -88,17 +118,50 @@ export function resolveThreadInheritedRequester(
     !thread.parentAgentId ||
     caller.agentId !== thread.parentAgentId
   )
-    return null;
+    return miss("not_parent_handoff");
   const callerPrincipal = typeof caller.metadata?.actorPrincipal === "string" ? caller.metadata.actorPrincipal : "";
-  if (callerPrincipal !== `agent:${input.relayAgentId}`) return null;
-  if (!wasCausedByThread(caller, input.sessionKey, getById)) return null;
+  if (callerPrincipal !== `agent:${input.relayAgentId}`) return miss("not_parent_handoff");
+  if (!wasCausedByThread(caller, input.sessionKey, getById)) {
+    const isSibling = deps.isThreadChildOf ?? dbIsSlackThreadChildOf;
+    return miss(
+      wasCausedBySiblingThread(caller, input.sessionKey, thread.parentSessionKey, getById, isSibling)
+        ? "sibling_thread"
+        : "not_caused_by_thread",
+    );
+  }
 
   const resolve = deps.resolveRequester ?? resolveHumanRequestCaller;
   const threadTurn = thread.humanRequestTurns.find((turn) => turn.sessionKey === input.sessionKey);
-  if (!threadTurn) return null;
+  if (!threadTurn) return miss("no_human_request");
   const requester = resolve({ _turnOrigin: resolveRuntimeTurnOrigin(threadTurn.metadata?.turnOrigin) ?? undefined });
-  if (!requester || !isDelegatedRequesterFresh(requester, { getContextById: getById, now: deps.now })) return null;
-  return { ...requester, threadTurn };
+  if (!requester) return miss("requester_invalid");
+  if (!isDelegatedRequesterFresh(requester, { getContextById: getById, now: deps.now })) {
+    return miss("requester_expired");
+  }
+  return { requester: { ...requester, threadTurn }, miss: null };
+}
+
+/**
+ * The parent turn was started by a report of another thread of the same
+ * parent session: the same causes {@link wasCausedByThread} accepts, from a
+ * turn of a session that is (or was) that parent's thread. Diagnosis only.
+ */
+function wasCausedBySiblingThread(
+  parentTurn: ContextRecord,
+  threadSessionKey: string,
+  parentSessionKey: string,
+  getById: (contextId: string) => ContextRecord | null,
+  isThreadChildOf: (childSessionKey: string, parentSessionKey: string) => boolean,
+): boolean {
+  const cause = resolveRuntimeTurnOrigin(parentTurn.metadata?.turnOrigin);
+  if (!cause?.callerContextId) return false;
+  const fromThreadReport =
+    (cause.producer === "session-relay" && (cause.action === "inform" || cause.action === "answer")) ||
+    (cause.producer === "channel" && cause.action === "session.return");
+  if (!fromThreadReport) return false;
+  const source = getById(cause.callerContextId)?.sessionKey;
+  if (!source || source === threadSessionKey) return false;
+  return isThreadChildOf(source, parentSessionKey);
 }
 
 /**

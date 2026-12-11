@@ -10,6 +10,43 @@
 
 import { CloudAuthError } from "./errors.js";
 
+/**
+ * Why an agent's relay into a session inherited nobody. Diagnosis only: it
+ * names the first check the delegated-requester rule (`resolveThreadInheritedRequester`) failed, so a
+ * refusal can say what is missing. It never changes who acts.
+ *
+ * - `not_thread`: the session is not an open thread's child session.
+ * - `not_parent_handoff`: not a work handoff made from a turn of the thread's
+ *   own parent session by its own agent.
+ * - `sibling_thread`: the parent turn was started by another thread of the
+ *   same parent session (one thread's report handed to another).
+ * - `not_caused_by_thread`: the parent turn was started by anything else
+ *   (another session's Ask or Inform, a trigger, a cron, an automation).
+ * - `no_human_request`: no verified human request ever started a turn of
+ *   this thread (a thread an agent or an automation opened).
+ * - `requester_invalid`: the thread's first verified request no longer
+ *   resolves (the person or their turn can no longer be acted for).
+ * - `requester_expired`: that request is older than 72 hours.
+ */
+export type ThreadInheritanceMiss =
+  | "not_thread"
+  | "not_parent_handoff"
+  | "sibling_thread"
+  | "not_caused_by_thread"
+  | "no_human_request"
+  | "requester_invalid"
+  | "requester_expired";
+
+export const THREAD_INHERITANCE_MISSES: readonly ThreadInheritanceMiss[] = [
+  "not_thread",
+  "not_parent_handoff",
+  "sibling_thread",
+  "not_caused_by_thread",
+  "no_human_request",
+  "requester_invalid",
+  "requester_expired",
+];
+
 export type TurnRefusalReason =
   /**
    * A cron job or a trigger no person Ravi can act for owns (an unknown or an
@@ -29,8 +66,11 @@ export type TurnRefusalReason =
    * tell where it answers): what the call returns would be read there.
    */
   | { kind: "routine_answers_elsewhere"; routine: "trigger"; jobId: string }
-  /** Another agent's turn relaying a request. */
-  | { kind: "agent_relay" }
+  /**
+   * Another agent's turn relaying a request. `handoff` says which check the
+   * delegated-requester rule failed, when Ravi could tell (copy only).
+   */
+  | { kind: "agent_relay"; handoff?: ThreadInheritanceMiss }
   /** The turn already ended. */
   | { kind: "ended" }
   /** An unresolved speaker, or a turn the classification could not read. */
@@ -78,11 +118,7 @@ export function turnRefusalCopy(
         suggestedAction: `do not retry from this turn and do not disable the trigger; report to the operator that trigger ${reason.jobId} can do this only when its turns answer to no chat: they detach the chat from its session (\`ravi triggers show ${reason.jobId}\`)`,
       };
     case "agent_relay":
-      return {
-        message: `This turn relays another agent's request, so Ravi will not ${action} for anyone, not even as the operator.`,
-        suggestedAction:
-          "do not retry from this turn; tell the session that asked that you cannot do it for them, or the operator can run the command in the terminal",
-      };
+      return agentRelayCopy(reason.handoff, surface);
     case "ended":
       return {
         message: `The turn this command belongs to already ended, so Ravi will not ${action} for anyone, not even as the operator.`,
@@ -93,6 +129,74 @@ export function turnRefusalCopy(
         message: `Ravi could not tell who is asking in this turn, so it will not ${action} for anyone, not even as the operator.`,
         suggestedAction:
           "do not retry from this turn; the person can ask from their own chat, or the operator can run the command in the terminal",
+      };
+  }
+}
+
+const SURFACE_ACTION_PT: Record<TurnRefusalSurface, string> = {
+  bases: "ler ou gravar no Bases",
+  access: "compartilhar, convidar ou pedir acesso",
+  "cloud-runs": "decidir uma execução na nuvem",
+};
+
+/** Asking in person works: a person's own message in the conversation acts for them. */
+const ASK_DIRECTLY_IN_THREAD =
+  "a pessoa que precisa disso pede diretamente nesta thread (o pedido direto dela age em nome dela)";
+
+/**
+ * Why another agent's relay carries no person, and what actually makes it
+ * work. Every next step here is one that changes the outcome; none of them is
+ * "retry from this turn".
+ */
+function agentRelayCopy(
+  handoff: ThreadInheritanceMiss | undefined,
+  surface: TurnRefusalSurface,
+): { message: string; suggestedAction: string } {
+  const action = SURFACE_ACTION_PT[surface];
+  const refuse = `então o Ravi não vai ${action} por ninguém, nem como o operador`;
+  switch (handoff) {
+    case "not_thread":
+      return {
+        message: `Este turno chegou por um repasse de agente (\`sessions send\`, \`ask\` ou \`execute\`) a uma sessão que não é uma thread aberta, e um repasse não carrega a pessoa que pediu, ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; diga a quem repassou que não dá para fazer por ele. A pessoa que precisa disso pede diretamente na conversa dela com o agente; se o pedido é do operador, ele pode rodar o comando no terminal",
+      };
+    case "not_parent_handoff":
+      return {
+        message: `Este turno chegou a esta thread por um repasse que não veio da sessão-pai dela pelo mesmo agente, então não carrega a pessoa que pediu a thread, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_DIRECTLY_IN_THREAD}, ou a sessão-pai repassa o trabalho a partir de um turno da própria pessoa`,
+      };
+    case "sibling_thread":
+      return {
+        message: `Este repasse veio do relato de outra thread da mesma sessão-pai (por exemplo, um revisor repassando ao autor). Repasse entre threads não age em nome de ninguém, nem quando é a mesma pessoa, porque o relato de uma thread não é um pedido dela para esta ação, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_DIRECTLY_IN_THREAD}, ou a sessão-pai repassa o trabalho a partir de um turno da própria pessoa`,
+      };
+    case "not_caused_by_thread":
+      return {
+        message: `O turno da sessão-pai que repassou este trabalho não foi um pedido de pessoa nem um relato desta thread (veio de outra sessão, de um gatilho, de um cron ou de uma automação), então não carrega quem pediu a thread, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_DIRECTLY_IN_THREAD}, ou a sessão-pai repassa o trabalho a partir de um turno da própria pessoa`,
+      };
+    case "no_human_request":
+      return {
+        message: `Esta thread foi aberta por um agente ou por uma automação, sem um pedido verificado de pessoa, então nenhum repasse dela age em nome de alguém, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_DIRECTLY_IN_THREAD}, ou o trabalho é aberto de novo a partir de um turno da própria pessoa`,
+      };
+    case "requester_invalid":
+      return {
+        message: `O pedido de pessoa que abriu esta thread não pode mais ser usado para agir em nome dela (o pedido foi retirado ou a pessoa não pode mais ser representada), ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; só um pedido novo e direto da própria pessoa pode agir em nome dela. Se isso parecer errado, o operador confere a situação do contato em privado",
+      };
+    case "requester_expired":
+      return {
+        message: `O pedido de pessoa que abriu esta thread tem mais de 72 horas, e um pedido só vale para trabalho repassado por 72 horas, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_DIRECTLY_IN_THREAD}. Repasses seguintes nesta thread continuam sem a pessoa: para trabalho repassado, a thread é aberta de novo a partir do pedido dela`,
+      };
+    default:
+      return {
+        message: `Este turno repassa o pedido de outro agente e não carrega a pessoa que pediu, ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; diga a quem repassou que não dá para fazer por ele. A pessoa que precisa disso pede diretamente na conversa dela com o agente; se o pedido é do operador, ele pode rodar o comando no terminal",
       };
   }
 }
@@ -121,6 +225,9 @@ export function turnRefusalDetails(reason: TurnRefusalReason): Record<string, st
   }
   if (reason.kind === "routine_shared_session" || reason.kind === "routine_answers_elsewhere") {
     return { refusalReason: reason.kind, routine: reason.routine, jobId: reason.jobId };
+  }
+  if (reason.kind === "agent_relay" && reason.handoff) {
+    return { refusalReason: reason.kind, handoff: reason.handoff };
   }
   return { refusalReason: reason.kind };
 }

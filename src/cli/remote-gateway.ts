@@ -23,6 +23,7 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
  * structured issues) are preserved so file/project failures stay actionable.
  */
 
+import { THREAD_INHERITANCE_MISSES } from "../cloud-auth/turn-refusal.js";
 import { projectDiagnosticContext, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { request as httpRequest } from "node:http";
 import { isAbsolute, join } from "node:path";
@@ -1128,6 +1129,14 @@ function actorUnknownRemoteCopy(
   if (suggestedAction) details.suggestedAction = suggestedAction;
   switch (remote.refusalReason) {
     case "agent_relay":
+      details.refusalReason = remote.refusalReason;
+      if (
+        typeof remote.handoff === "string" &&
+        (THREAD_INHERITANCE_MISSES as readonly string[]).includes(remote.handoff)
+      ) {
+        details.handoff = remote.handoff;
+      }
+      break;
     case "ended":
     case "unknown":
       details.refusalReason = remote.refusalReason;

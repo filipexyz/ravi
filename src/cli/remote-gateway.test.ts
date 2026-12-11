@@ -2108,6 +2108,31 @@ describe("ACTOR_UNKNOWN refusals over the gateway", () => {
     },
   );
 
+  it("keeps an agent relay's cause across the gateway, and drops a cause it does not know", async () => {
+    const { local, remote } = await relay(
+      new TurnRefusalError({ kind: "agent_relay", handoff: "sibling_thread" }, "bases"),
+    );
+    expect(remote).toMatchObject({
+      message: local.message,
+      details: {
+        refusalReason: "agent_relay",
+        handoff: "sibling_thread",
+        suggestedAction: local.details.suggestedAction,
+      },
+    });
+    expect(remote?.message).toContain("relato de outra thread");
+
+    const response = contractErrorResponse(local);
+    const body = JSON.parse(await response.text());
+    body.error.handoff = "operator_override <script>";
+    const parsed = remoteGatewayErrorToContractError(
+      "bases list",
+      result({ status: response.status, body: JSON.stringify(body) }),
+    );
+    expect(parsed?.details).toMatchObject({ refusalReason: "agent_relay" });
+    expect(parsed?.details).not.toHaveProperty("handoff");
+  });
+
   it("keeps the refused routine's identity and guidance without telling a scheduled run to ask in a chat", async () => {
     const { local, remote } = await relay(
       new TurnRefusalError(

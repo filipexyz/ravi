@@ -149,9 +149,21 @@ writes only through a view, via the `ravi.bases.*` Pages connector actions
    audit. Work delegated from a verified request (a Slack thread's later
    handoffs from its own parent session, a task's dispatch turns) MUST act for
    that requester under "Delegated Work Keeps Its Requester" in the same spec.
-   An agent-only relay remains refused. Remote transport MUST preserve
+   An agent-only relay remains refused. When the refusal is an agent relay
+   that inherited nobody and Ravi can tell why, `error.handoff` names the
+   first check the delegated-requester rule failed: `not_thread`,
+   `not_parent_handoff`, `sibling_thread` (another thread's report of the
+   same parent handed this work over), `not_caused_by_thread`,
+   `no_human_request`, `requester_invalid` or `requester_expired`. The
+   diagnosis MUST NOT change who acts. The agent-relay copy is in Portuguese,
+   names the missing proof without naming the person or why a person can no
+   longer be represented, and its `suggestedAction` is a step that changes
+   the outcome (the person asks directly in the conversation, or the work is
+   handed over again from the person's own turn), never a retry from the
+   refused turn. Remote transport MUST preserve
    the bounded public `ACTOR_UNKNOWN` message, suggested action, typed refusal
-   reason and request correlation, never replace them with generic
+   reason (with `handoff` only when it is one of those values) and request
+   correlation, never replace them with generic
    "Remote command was blocked by policy." Raw Console errors still pass
    through the local catalog mapper before remote projection.
 6b. An agent turn a trigger fired (`automation:trigger:<id>`) MUST act in

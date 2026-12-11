@@ -97,6 +97,20 @@
   (`src/cli/commands/bases.test.ts`, `src/access/actor.test.ts`). A remote
   `ACTOR_UNKNOWN` MUST keep the catalog copy even with a `reason` in its
   details (`src/cloud-auth/errors.test.ts`).
+- An agent relay that inherited nobody MUST carry `refusalReason: agent_relay`
+  and, when Ravi can tell why, `handoff`: another thread's report of the same
+  parent is `sibling_thread`, the parent's own Inform is
+  `not_caused_by_thread`, a thread no person asked into is
+  `no_human_request`, a session that is not an open thread is `not_thread`, a
+  handoff from another parent session is `not_parent_handoff`, a blocked
+  requester is `requester_invalid` and one older than 72 hours is
+  `requester_expired`; the thread's own return still acts for the requester
+  (`src/runtime/delegated-requester.test.ts`). Each cause has its own
+  Portuguese copy whose next step is not a retry, and the expired copy does
+  not promise that asking again renews later handoffs
+  (`src/cloud-auth/turn-refusal.test.ts`). Over the gateway `handoff` is kept
+  when it is one of those values and dropped otherwise
+  (`src/cli/remote-gateway.test.ts`).
 - A shell cron process (`RAVI_AUTOMATION_PRINCIPAL=automation:cron:<id>`, no
   context key) MUST count as a runtime turn: an operator-owned one sends no
   actor, and the classification of a marker naming a contact-owned job sends

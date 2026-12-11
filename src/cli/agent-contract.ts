@@ -17,6 +17,7 @@
  * adapters own exit/status/audit translation so they can flush one consistent
  * outcome before the process ends.
  */
+import { THREAD_INHERITANCE_MISSES } from "../cloud-auth/turn-refusal.js";
 import { stripVTControlCharacters } from "node:util";
 import type { Command as CommanderCommand, CommanderError } from "commander";
 import { isStateNotReadyError, PREPARE_STATE_COMMAND } from "../db/state-readiness.js";
@@ -438,6 +439,9 @@ function projectOperationalControls(details: unknown, op: string): Record<string
     controls.proposalStatus = proposalStatus;
   const routine = read("routine");
   if (routine === "cron" || routine === "trigger") controls.routine = routine;
+  const handoff = read("handoff");
+  if (typeof handoff === "string" && (THREAD_INHERITANCE_MISSES as readonly string[]).includes(handoff))
+    controls.handoff = handoff;
   if (read("reason") === "admin_context_exists") controls.reason = "admin_context_exists";
   for (const key of ["expectedSha", "actualSha"] as const) {
     const value = read(key);

@@ -49,7 +49,12 @@ import {
 import { carriesRaviRuntimeEnvMarker, readSpawnedAutomationPrincipal } from "../runtime/turn-origin.js";
 import { readTurnReplyTarget } from "../runtime/turn-reply-target.js";
 import { resolveHumanRequestCaller } from "../runtime/human-request.js";
-import { resolveThreadCronRequester, resolveThreadInheritedRequester } from "../runtime/thread-requester.js";
+import {
+  evaluateThreadInheritance,
+  resolveThreadCronRequester,
+  resolveThreadInheritedRequester,
+  type ThreadInheritanceMiss,
+} from "../runtime/thread-requester.js";
 import { resolveTaskTurnRequester } from "../runtime/delegated-requester.js";
 import { resolveRuntimeTurnOrigin } from "../runtime/turn-origin.js";
 import { parseTriggerSessionKey, readTriggerRunAuthority } from "../triggers/authority.js";
@@ -120,6 +125,12 @@ export type ConnectorTurnResult =
       triggerOwner?: TriggerTurnOwner;
       /** The turn (or the turn it was projected from) already ended. */
       ended?: boolean;
+      /**
+       * An agent's relay that inherited nobody: the first check the thread
+       * requester rule failed. Diagnosis for the refusal copy only; it never
+       * changes who acts.
+       */
+      handoffMiss?: ThreadInheritanceMiss;
     };
 
 export interface TriggerTurnOwner {
@@ -195,6 +206,8 @@ export interface ConnectorTurnDeps {
   getThreadCronRequester?: typeof resolveThreadCronRequester;
   /** The requester a task dispatch turn carries (default: `resolveTaskTurnRequester`). */
   getTaskRequester?: typeof resolveTaskTurnRequester;
+  /** Why a relay into a thread inherited nobody (default: `evaluateThreadInheritance`). Diagnosis only. */
+  explainThreadRequester?: typeof evaluateThreadInheritance;
 }
 
 export interface PrivateDirectSessionInput {
@@ -851,7 +864,7 @@ function withDelegatedRequester(
     turnOrigin: metadata.turnOrigin,
     relayAgentId: input.relayAgentId,
   });
-  if (!cron) return refusal;
+  if (!cron) return withHandoffMiss(refusal, input);
   const ownerContactId = cron.ownerPrincipal.startsWith("contact:")
     ? cron.ownerPrincipal.slice("contact:".length).trim()
     : "";
@@ -863,6 +876,35 @@ function withDelegatedRequester(
     return delegated(refusal, input, { kind: "owner" });
   }
   return ownerContactId ? delegated(refusal, input, { kind: "contact", contactId: ownerContactId }) : refusal;
+}
+
+/**
+ * Adds why an agent's relay inherited nobody. Not for a task dispatch turn
+ * (its own rule applies), and a failed diagnosis leaves the refusal as it is.
+ */
+function withHandoffMiss(
+  refusal: Extract<ConnectorTurnResult, { ok: false }>,
+  input: {
+    deps: ConnectorTurnDeps;
+    metadata: Record<string, unknown> | null;
+    turnSession: TurnSession;
+    relayAgentId: string | null;
+  },
+): ConnectorTurnResult {
+  if (!input.relayAgentId) return refusal;
+  const thread = input.metadata?.raviThread as { scope?: { type?: unknown } } | undefined;
+  if (thread?.scope?.type === "task") return refusal;
+  try {
+    const result = (input.deps.explainThreadRequester ?? evaluateThreadInheritance)({
+      sessionKey: input.turnSession.key,
+      turnOrigin: input.metadata?.turnOrigin,
+      relayAgentId: input.relayAgentId,
+    });
+    return result.miss ? { ...refusal, handoffMiss: result.miss } : refusal;
+  } catch {
+    // no-cause: the diagnosis only picks the refusal copy; the refusal itself stands unchanged when it cannot be read
+    return refusal;
+  }
 }
 
 function delegated(
