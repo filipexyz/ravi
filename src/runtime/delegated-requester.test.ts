@@ -10,12 +10,13 @@ import "../permissions/source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { accessActorFromTurn } from "../access/actor.js";
+import { turnRefusalCopy } from "../cloud-auth/turn-refusal.js";
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
 import { runWithContext } from "../cli/context.js";
 import { blockContact, createContact } from "../contacts.js";
 import { resolveConnectorTurn, resolveCronOwnerPrincipalForCurrentTurn } from "../link/connector-turn.js";
 import { resolvePageReader } from "../pages/read.js";
-import { dbCreateAgent, dbGetContext, getDb, type ContextRecord } from "../router/router-db.js";
+import { dbCreateAgent, dbGetContext, dbPruneContexts, getDb, type ContextRecord } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { prepareTaskDispatch } from "../tasks/dispatch-admission.js";
 import { createTask } from "../tasks/service.js";
@@ -660,6 +661,12 @@ describe("a refused agent relay names only the evidence it verified was missing 
     return decision.kind === "refused" && decision.reason?.kind === "agent_relay" ? decision.reason.handoff : "none";
   }
 
+  function copyOf(turn: Turn) {
+    const decision = accessFor(turn);
+    if (decision.kind !== "refused" || !decision.reason) throw new Error("expected a refusal with a reason");
+    return turnRefusalCopy(decision.reason, "bases");
+  }
+
   it.each(["session.return", "inform", "answer"] as const)(
     "a parent turn set off by another thread's %s of the same parent is a sibling handoff",
     (cause) => {
@@ -702,10 +709,14 @@ describe("a refused agent relay names only the evidence it verified was missing 
     expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_expired");
   });
 
-  it("after it expired, the parent forwarding the person's new request acts for them in the same thread", () => {
+  it("after it expired, the automatic return is refused and the parent forwarding the person's new request acts in the same thread", () => {
     const { turn, contact, first } = askedThread();
     ageContext(turn.contextId, DELEGATED_REQUESTER_MAX_AGE_MS + 60_000);
-    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_expired");
+    const automaticReturn = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(handoffOf(automaticReturn)).toBe("requester_expired");
+    const copy = copyOf(automaticReturn);
+    expect(copy.message).toContain("este retorno automático já não pode herdá-lo");
+    expect(copy.message).not.toContain("encaminha");
     const again = turnIn(promptFrom(contact.id, "do it now"), mainAgent, PARENT_NAME);
     expect(accessFor(handToThread(again, "execute"))).toMatchObject({ kind: "contact", contactId: contact.id });
   });
@@ -714,6 +725,23 @@ describe("a refused agent relay names only the evidence it verified was missing 
     const { first } = askedThread("5511900077001");
     blockContact("5511900077001");
     expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_invalid");
+  });
+
+  it("a request whose origin row was pruned cannot be confirmed, and says only that", () => {
+    const { turn, contact, first } = askedThread();
+    getDb()
+      .prepare("UPDATE contexts SET expires_at = ? WHERE context_id = ?")
+      .run(Date.now() - 1, turn.contextId);
+    expect(dbPruneContexts({ apply: true }).pruned).toBeGreaterThanOrEqual(1);
+    expect(dbGetContext(turn.contextId)).toBeNull();
+    const later = handToThread(turnCausedBy(first, "inform"), "execute");
+    expect(handoffOf(later)).toBe("requester_invalid");
+    const copy = copyOf(later);
+    expect(copy.message).toContain("O Ravi não conseguiu confirmar o pedido de pessoa que este repasse herdaria");
+    expect(copy.message).not.toContain("retirado");
+    expect(copy.suggestedAction).toContain("se ela puder ser representada");
+    const again = turnIn(promptFrom(contact.id, "do it now"), mainAgent, PARENT_NAME);
+    expect(accessFor(handToThread(again, "execute"))).toMatchObject({ kind: "contact", contactId: contact.id });
   });
 
   it("a task dispatch turn with no requester keeps its own refusal, without a relay diagnosis", () => {

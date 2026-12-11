@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ContextRecord } from "../router/router-db.js";
 import { explainRelayHandoff } from "./handoff-diagnosis.js";
+import { DELEGATED_REQUESTER_MAX_AGE_MS } from "./thread-requester.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 
 const PARENT = "agent:main:parent";
@@ -36,8 +37,29 @@ describe("explainRelayHandoff", () => {
     now: 2_000,
   };
 
-  it("an unreadable request age is not called expired: it says nothing", () => {
-    expect(explainRelayHandoff({ sessionKey: THREAD, turnOrigin: origin, relayAgentId: "main" }, deps)).toBeNull();
+  it.each([
+    ["NaN", Number.NaN],
+    ["empty text", ""],
+    ["blank text", "   "],
+    ["-Infinity text", "-Infinity"],
+    ["-Infinity", Number.NEGATIVE_INFINITY],
+    ["non-numeric text", "unreadable"],
+    ["missing", undefined],
+  ] as const)("an unreadable request age (%s) is not called expired: it says nothing", (_label, createdAt) => {
+    contexts.set("origin", { ...ctx("origin", PARENT), createdAt } as unknown as ContextRecord);
+    // Far enough from 0 that a blank read as 0 (or -Infinity) would look expired.
+    const now = DELEGATED_REQUESTER_MAX_AGE_MS + 10_000;
+    expect(
+      explainRelayHandoff({ sessionKey: THREAD, turnOrigin: origin, relayAgentId: "main" }, { ...deps, now }),
+    ).toBeNull();
+  });
+
+  it("a known request age over 72 hours expired; a known recent one names nothing", () => {
+    contexts.set("origin", ctx("origin", PARENT, {}, 1_000));
+    const at = (now: number) =>
+      explainRelayHandoff({ sessionKey: THREAD, turnOrigin: origin, relayAgentId: "main" }, { ...deps, now });
+    expect(at(1_000 + DELEGATED_REQUESTER_MAX_AGE_MS + 1)).toBe("requester_expired");
+    expect(at(1_000 + DELEGATED_REQUESTER_MAX_AGE_MS)).toBeNull();
   });
 
   it("a cause from a session that is not a thread of the same parent is unproven, not a sibling", () => {

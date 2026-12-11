@@ -154,9 +154,12 @@ writes only through a view, via the `ravi.bases.*` Pages connector actions
    evidence Ravi verified: `origin_unconfirmed` (no record of where the
    handoff came from in this channel), `sibling_thread` (the parent turn
    that handed it over was set off by another thread of the same parent),
-   `handoff_unproven`, `no_inheritable_request`, `requester_invalid` or
-   `requester_expired` (a known age over 72 hours; an unreadable age names
-   nothing). The diagnosis MUST NOT change who acts, and a failure while
+   `handoff_unproven`, `no_inheritable_request`, `requester_invalid` (the
+   request could not be confirmed; the copy says only that) or
+   `requester_expired` (a known, finite age over 72 hours, read as the
+   authority reads it; an unreadable age, such as blank text, text or an
+   infinite value, names nothing). The expired copy speaks of the automatic
+   return only and MUST NOT say a direct forwarding expires. The diagnosis MUST NOT change who acts, and a failure while
    reading it MUST leave the plain relay refusal. The agent-relay copy is in
    Portuguese, MUST NOT state who opened a thread, who wrote a report or that
    a session is not a thread, and MUST NOT name the person or why someone can

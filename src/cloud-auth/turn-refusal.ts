@@ -21,8 +21,9 @@ import { CloudAuthError } from "./errors.js";
  * - `handoff_unproven`: no proof that this handoff carries a person's request.
  * - `no_inheritable_request`: the thread holds no verified person's request
  *   this handoff could inherit.
- * - `requester_invalid`: the request it would inherit no longer resolves.
- * - `requester_expired`: that request has a known age over 72 hours.
+ * - `requester_invalid`: the request it would inherit could not be confirmed.
+ * - `requester_expired`: that request has a known age over 72 hours (the
+ *   automatic return cannot inherit it; a new request forwarded directly still acts).
  */
 export type RelayHandoffMiss =
   | "origin_unconfirmed"
@@ -172,13 +173,13 @@ function agentRelayCopy(
       };
     case "requester_invalid":
       return {
-        message: `O pedido de pessoa que este repasse herdaria não vale mais (foi retirado ou a pessoa não pode mais ser representada), ${refuse}.`,
+        message: `O Ravi não conseguiu confirmar o pedido de pessoa que este repasse herdaria, ${refuse}.`,
         suggestedAction:
           "não repita deste turno; um pedido novo da própria pessoa, direto nesta conversa ou encaminhado pela sessão-pai a partir de um turno dela, age em nome dela se ela puder ser representada; se isso parecer errado, o operador confere o contato em privado",
       };
     case "requester_expired":
       return {
-        message: `O pedido de pessoa que este repasse herdaria tem mais de 72 horas, e um pedido só vale para trabalho repassado por 72 horas, ${refuse}.`,
+        message: `O pedido tem mais de 72 horas e este retorno automático já não pode herdá-lo, ${refuse}.`,
         suggestedAction:
           "não repita deste turno; a pessoa pede de novo diretamente nesta conversa, ou a sessão-pai encaminha o novo pedido dela para esta mesma thread; retornos automáticos que dependem do pedido antigo continuam vencidos, e abrir outra thread a partir do novo pedido é uma opção para eles",
       };

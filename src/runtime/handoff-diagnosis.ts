@@ -70,7 +70,10 @@ export function explainRelayHandoff(
   const resolve = deps.resolveRequester ?? resolveHumanRequestCaller;
   const requester = resolve({ _turnOrigin: resolveRuntimeTurnOrigin(threadTurn.metadata?.turnOrigin) ?? undefined });
   if (!requester) return "requester_invalid";
-  // An unreadable age (missing or not a number) compares false: it names nothing.
-  const createdAt = Number(getById(requester.originContextId)?.createdAt);
+  // The same age read as isDelegatedRequesterFresh. Only a finite number is an
+  // age: an unreadable one (text, blank, infinite, missing) names nothing.
+  const requestOrigin = getById(requester.originContextId) ?? requester.caller;
+  const createdAt = typeof requestOrigin.createdAt === "number" ? requestOrigin.createdAt : Number.NaN;
+  if (!Number.isFinite(createdAt)) return null;
   return (deps.now ?? Date.now()) - createdAt > DELEGATED_REQUESTER_MAX_AGE_MS ? "requester_expired" : null;
 }

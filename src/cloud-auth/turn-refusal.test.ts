@@ -15,8 +15,14 @@ const EXPECTED: Record<RelayHandoffMiss, { message: string; action: string }> = 
   sibling_thread: { message: "acionado por um evento de outra thread da mesma sessão-pai", action: SAME_THREAD },
   handoff_unproven: { message: "não encontrou a prova de que este repasse carrega o pedido", action: SAME_THREAD },
   no_inheritable_request: { message: "não encontrou nesta thread um pedido verificado", action: SAME_THREAD },
-  requester_invalid: { message: "não vale mais", action: "se ela puder ser representada" },
-  requester_expired: { message: "mais de 72 horas", action: "para esta mesma thread" },
+  requester_invalid: {
+    message: "O Ravi não conseguiu confirmar o pedido de pessoa que este repasse herdaria",
+    action: "se ela puder ser representada",
+  },
+  requester_expired: {
+    message: "O pedido tem mais de 72 horas e este retorno automático já não pode herdá-lo",
+    action: "para esta mesma thread",
+  },
 };
 
 /** Claims the classification cannot verify, which no copy may make. */
@@ -27,6 +33,10 @@ const UNVERIFIED_CLAIMS = [
   "não é uma thread",
   "revisor",
   "continuam sem a pessoa",
+  "foi retirado",
+  "não vale mais",
+  "trabalho repassado por 72 horas",
+  "o encaminhamento expira",
 ];
 
 describe("agent relay refusal copy", () => {

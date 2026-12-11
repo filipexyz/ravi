@@ -103,13 +103,17 @@
   `sibling_thread`; the parent's own Inform or a handoff from another parent
   is `handoff_unproven`; a thread with no verified person's request is
   `no_inheritable_request`; a session with no thread record is
-  `origin_unconfirmed`; a blocked requester is `requester_invalid`; a known
-  age over 72 hours is `requester_expired`; after that, the parent
-  forwarding the person's new request acts for them in the same thread; a
+  `origin_unconfirmed`; a blocked requester, and a request whose origin row
+  was pruned (`dbPruneContexts`), is `requester_invalid`, with copy that says
+  only it could not be confirmed; a known age over 72 hours is
+  `requester_expired`, with copy about the automatic return only; after
+  that, the parent forwarding the person's new request acts for them in the
+  same thread; a
   failing diagnostic read keeps the plain relay refusal without throwing;
   the thread's own return still acts for the requester
-  (`src/runtime/delegated-requester.test.ts`). An unreadable age names
-  nothing, and a cause from a session that is not a thread of the same
+  (`src/runtime/delegated-requester.test.ts`). An unreadable age (NaN,
+  empty or blank text, `-Infinity` as text or number, non-numeric text,
+  missing) names nothing, and a cause from a session that is not a thread of the same
   parent is not a sibling (`src/runtime/handoff-diagnosis.test.ts`). Each
   cause has its own Portuguese copy whose next step is not a retry and which
   makes none of the unverified claims listed in the test
