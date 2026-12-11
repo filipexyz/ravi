@@ -191,6 +191,8 @@ describe("source sweep: credential label interpolations go through the display f
 
 // The forged provider a review used: stored as runtime_provider, it printed a Claude credential line.
 const FORGED_IDENTIFIER = "codex\n  status=healthy provider=claude auth=claude-oauth";
+const SHOWN_IDENTIFIER =
+  "codex\\u000a\\u0020\\u0020status\\u003dhealthy\\u0020provider\\u003dclaude\\u0020auth\\u003dclaude-oauth";
 
 describe("credential identifier fields (provider, upstream, auth method)", () => {
   it("accepts the lowercase identifiers the product writes", () => {
@@ -207,6 +209,7 @@ describe("credential identifier fields (provider, upstream, auth method)", () =>
       "provider-profile",
       "a",
       "x.y_z-1",
+      "9lives",
     ]) {
       expect(isRuntimeCredentialIdentifier(ok)).toBe(true);
     }
@@ -252,9 +255,8 @@ describe("credential identifier fields (provider, upstream, auth method)", () =>
       Date.UTC(2026, 11, 1),
     );
     expect(check.status).toBe("ok");
-    assertOneLogicalLine(check.summary);
-    expect(check.summary).toContain("codex\\u000a");
-    expect(check.summary).not.toContain("status=healthy");
+    expect(check.summary).toBe(`every provider pool has a usable credential (${SHOWN_IDENTIFIER})`);
+    expect(check.details).toEqual([`${SHOWN_IDENTIFIER}: 1 of 1 usable`]);
   });
 
   it("doctor runtime.credential_pools summary of ended usage windows prints a legacy forged provider as one token", () => {
@@ -271,10 +273,7 @@ describe("credential identifier fields (provider, upstream, auth method)", () =>
       now,
     );
     expect(check.status).toBe("warn");
-    expect(check.summary).toContain("usage windows ended");
-    assertOneLogicalLine(check.summary);
-    expect(check.summary).toContain("codex\\u000a");
-    expect(check.summary).not.toContain("status=healthy");
+    expect(check.summary).toBe(`${SHOWN_IDENTIFIER}: usage windows ended; the pool recovers on the next start`);
   });
 
   it("doctor runtime.credential_pools prints a legacy forged provider as one token", () => {
@@ -282,9 +281,8 @@ describe("credential identifier fields (provider, upstream, auth method)", () =>
       [{ runtimeProvider: FORGED_IDENTIFIER, total: 1, usable: 0, rejected: [] }],
       Date.UTC(2026, 11, 1),
     );
-    for (const line of [check.summary, ...(check.details ?? [])]) {
-      assertOneLogicalLine(line);
-      expect(line).not.toContain("status=healthy");
-    }
+    expect(check.status).toBe("fail");
+    expect(check.summary).toStartWith(`${SHOWN_IDENTIFIER}: no usable credential`);
+    expect(check.details).toEqual([`${SHOWN_IDENTIFIER}: 0 of 1 usable`]);
   });
 });

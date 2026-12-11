@@ -471,10 +471,11 @@ export class RuntimeCredentialsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
     refuseUnsafeLabel("runtime credentials add", label, asJson);
-    if (provider?.trim()) {
+    // An omitted option is "absent"; any value given, empty or blank included, is checked as given.
+    if (provider !== undefined) {
       refuseUnsafeIdentifiers(
         "runtime credentials add",
-        { runtimeProvider: provider, upstreamProvider: upstream || undefined, authMethod: authMethod || undefined },
+        { runtimeProvider: provider, upstreamProvider: upstream, authMethod },
         asJson,
       );
     }
@@ -523,7 +524,7 @@ export class RuntimeCredentialsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
     refuseUnsafeLabel("runtime credentials import", label, asJson);
-    if (!provider?.trim()) fail("--provider is required.");
+    if (provider === undefined) fail("--provider is required.");
     refuseUnsafeIdentifiers("runtime credentials import", { runtimeProvider: provider }, asJson);
     if (!label?.trim()) fail("--label is required.");
     const authProfile = codexHome?.trim() || (fromClaudeCode ? "~/.claude" : undefined);

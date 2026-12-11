@@ -137,8 +137,10 @@ not put secrets in them.
 follow one grammar: a lowercase letter or digit, then up to 63 lowercase letters, digits, `.`, `_`
 or `-` (`isRuntimeCredentialIdentifier` in `src/runtime/credential-label.ts`). The store refuses a
 value outside it on create (`RuntimeCredentialIdentifierError`). `runtime credentials add` checks
-`--provider`, `--upstream` and `--auth-method`, and `import` checks `--provider`, as given before any
-trim, and answers `USAGE_ERROR` (exit 2) with `details.field`, writing nothing; the refusal never
+`--provider`, `--upstream` and `--auth-method`, and `import` checks `--provider`, whenever the option is
+given (an empty or blank value is refused, not treated as omitted), as given before any
+trim, and answers `USAGE_ERROR` (exit 2) with the field name in `error.field` of the JSON envelope
+(`runtimeProvider`, `upstreamProvider` or `authMethod`), writing nothing; the refusal never
 echoes the value. A value stored before this rule is shown in the `provider=`, `upstream=` and
 `auth=` fields of `runtime credentials status` and `list` and the `doctor` credential-pool lines through `displayRuntimeCredentialIdentifier`: a value inside the
 grammar is printed as is; otherwise controls, whitespace (the listed space class included) and `=`
@@ -174,7 +176,7 @@ action name, no new capability group). Unknown credential ids still use the comm
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
 | rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
 | add / import / provider setup: label with a control, separator, bidi or zero-width character | `USAGE_ERROR` | 2 |
-| add / import: `--provider`, `--upstream` or `--auth-method` outside the identifier grammar | `USAGE_ERROR` (`details.field`) | 2 |
+| add: `--provider`, `--upstream` or `--auth-method`, import: `--provider`, given and outside the identifier grammar (empty or blank included) | `USAGE_ERROR` (`error.field`) | 2 |
 | rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
 | rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 

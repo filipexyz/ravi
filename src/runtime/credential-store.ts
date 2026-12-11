@@ -470,7 +470,7 @@ export class RuntimeCredentialIdentifierError extends Error {
   }
 }
 
-/** Refuse an identifier field outside the grammar (raw value; an absent optional field passes). */
+/** Refuse an identifier field outside the grammar (raw value; undefined or null is absent, any string is checked, empty included). */
 export function assertRuntimeCredentialIdentifiers(input: {
   runtimeProvider?: string | null;
   upstreamProvider?: string | null;
@@ -479,7 +479,6 @@ export function assertRuntimeCredentialIdentifiers(input: {
   for (const field of RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS) {
     const value = input[field];
     if (value === undefined || value === null) continue;
-    if (field !== "runtimeProvider" && value === "") continue;
     if (!isRuntimeCredentialIdentifier(value)) throw new RuntimeCredentialIdentifierError(field);
   }
 }
@@ -1057,7 +1056,7 @@ function validateRuntimeCredentialInput(input: RuntimeCredentialInput): void {
   // The raw value, first: a control at an edge must not be trimmed away before the rule sees it.
   assertRuntimeCredentialLabelPrintable(input.label);
   if (!input.label.trim()) throw new Error("Credential label is required");
-  if (!input.runtimeProvider.trim()) throw new Error("Runtime provider is required");
+  if (typeof input.runtimeProvider !== "string") throw new Error("Runtime provider is required");
   assertRuntimeCredentialIdentifiers(input);
   if (input.authMethod === "model-broker") {
     throw new Error("Model-broker routes must be leased by a registered broker, not stored as local credentials");

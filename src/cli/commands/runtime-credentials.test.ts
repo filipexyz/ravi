@@ -631,16 +631,19 @@ describe("runtime credentials agent-first contract", () => {
 
   // The forged identifier a review used: as --provider/--upstream/--auth-method it printed a Claude line.
   const FORGED_IDENTIFIER = "codex\n  status=healthy provider=claude auth=claude-oauth";
+  // A benign marker: a refusal must never echo the refused value.
+  const MARKER = "zzmarker";
 
   function addWith(
     commands: InstanceType<typeof RuntimeCredentialsCommands>,
     fields: { provider?: string; upstream?: string; authMethod?: string },
+    omit: { upstream?: boolean; authMethod?: boolean } = {},
   ): void {
     commands.add(
       fields.provider ?? "codex",
       "identifier probe",
-      fields.upstream ?? "openai",
-      fields.authMethod ?? "api-key",
+      omit.upstream ? undefined : (fields.upstream ?? "openai"),
+      omit.authMethod ? undefined : (fields.authMethod ?? "api-key"),
       "RAVI_TEST_OPENAI_KEY",
       "OPENAI_API_KEY",
       undefined,
@@ -655,148 +658,153 @@ describe("runtime credentials agent-first contract", () => {
     );
   }
 
-  it("refuses --provider, --upstream and --auth-method outside the identifier grammar on add, writing nothing", () => {
-    const commands = new RuntimeCredentialsCommands();
-    const cases: Array<[keyof Parameters<typeof addWith>[1], string, string]> = [];
-    for (const bad of [
-      FORGED_IDENTIFIER,
-      "codex\n",
-      "\ncodex",
-      "a\rb",
-      "a\u2028b",
-      "a\u0001b",
-      "a b",
-      "auth=claude-oauth",
-      "Claude",
-    ]) {
-      cases.push(
-        ["provider", bad, "runtimeProvider"],
-        ["upstream", bad, "upstreamProvider"],
-        ["authMethod", bad, "authMethod"],
-      );
-    }
-    for (const [flag, bad, field] of cases) {
-      let thrown: unknown;
-      captureConsole(() => {
-        try {
-          addWith(commands, { [flag]: bad });
-        } catch (error) {
-          thrown = error;
-        }
-      });
-      expect(thrown).toBeInstanceOf(ContractError);
-      const contractError = thrown as InstanceType<typeof ContractError>;
-      expect(contractError.exitCode).toBe(2);
-      const envelope = contractError.envelope();
-      expect(envelope.error.code).toBe("USAGE_ERROR");
-      expect(envelope.op).toBe("runtime credentials add");
-      expect(
-        (envelope.error as { details?: { field?: string } }).details?.field ??
-          (envelope.error as { field?: string }).field,
-      ).toBe(field);
-      // The refusal never echoes the refused value.
-      expect(JSON.stringify(envelope)).not.toContain("status=healthy");
-    }
-    const listed = captureConsole(() => commands.list(undefined, undefined, undefined, true, true, "10", "0"));
-    expect((JSON.parse(listed.output) as { total: number }).total).toBe(0);
-  });
-
-  it("refuses a --provider outside the identifier grammar on import, writing nothing", () => {
-    const commands = new RuntimeCredentialsCommands();
+  function refusal(action: () => void): { exitCode: number; code: string; field: unknown; output: string } {
     let thrown: unknown;
-    captureConsole(() => {
+    const captured = captureConsole(() => {
       try {
-        commands.importCredential(FORGED_IDENTIFIER, "imported", "/nonexistent/codex-home", false, false, true);
+        action();
       } catch (error) {
         thrown = error;
       }
     });
     expect(thrown).toBeInstanceOf(ContractError);
-    expect((thrown as InstanceType<typeof ContractError>).envelope().error.code).toBe("USAGE_ERROR");
-    const listed = captureConsole(() => commands.list(undefined, undefined, undefined, true, true, "10", "0"));
-    expect((JSON.parse(listed.output) as { total: number }).total).toBe(0);
-  });
+    const contractError = thrown as InstanceType<typeof ContractError>;
+    const envelope = contractError.envelope();
+    return {
+      exitCode: contractError.exitCode,
+      code: envelope.error.code,
+      // The public JSON envelope carries the field name at error.field.
+      field: (envelope.error as { field?: unknown }).field,
+      output: `${captured.output}${JSON.stringify(envelope)}`,
+    };
+  }
 
-  it("refuses an import --provider with a control or blank at an edge as given, before the trim", () => {
+  function credentialCount(commands: InstanceType<typeof RuntimeCredentialsCommands>): number {
+    const listed = captureConsole(() => commands.list(undefined, undefined, undefined, true, true, "10", "0"));
+    return (JSON.parse(listed.output) as { total: number }).total;
+  }
+
+  it("refuses --provider, --upstream and --auth-method outside the identifier grammar on add, writing nothing", () => {
     const commands = new RuntimeCredentialsCommands();
-    for (const bad of ["\ncodex", "codex\n", " codex", "codex "]) {
-      let thrown: unknown;
-      captureConsole(() => {
-        try {
-          commands.importCredential(bad, `edge ${JSON.stringify(bad)}`, "/nonexistent/codex-home", false, false, true);
-        } catch (error) {
-          thrown = error;
-        }
-      });
-      expect(thrown).toBeInstanceOf(ContractError);
-      const envelope = (thrown as InstanceType<typeof ContractError>).envelope();
-      expect(envelope.error.code).toBe("USAGE_ERROR");
-      expect(
-        (envelope.error as { details?: { field?: string } }).details?.field ??
-          (envelope.error as { field?: string }).field,
-      ).toBe("runtimeProvider");
+    const flags = [
+      ["provider", "runtimeProvider"],
+      ["upstream", "upstreamProvider"],
+      ["authMethod", "authMethod"],
+    ] as const;
+    for (const bad of [
+      FORGED_IDENTIFIER,
+      `${MARKER}\n`,
+      `\n${MARKER}`,
+      ` ${MARKER}`,
+      `${MARKER} `,
+      "",
+      " ",
+      "a\rb",
+      "a b",
+      "a\u0001b",
+      "a b",
+      "auth=claude-oauth",
+      "Claude",
+    ]) {
+      for (const [flag, field] of flags) {
+        const result = refusal(() => addWith(commands, { [flag]: bad }));
+        expect(result.exitCode).toBe(2);
+        expect(result.code).toBe("USAGE_ERROR");
+        expect(result.field).toBe(field);
+        expect(result.output).not.toContain(MARKER);
+        expect(result.output).not.toContain("status=healthy");
+      }
     }
-    const listed = captureConsole(() => commands.list(undefined, undefined, undefined, true, true, "10", "0"));
-    expect((JSON.parse(listed.output) as { total: number }).total).toBe(0);
+    expect(credentialCount(commands)).toBe(0);
   });
 
-  it("refuses a forged identifier at the store, so no caller can insert it", async () => {
+  it("accepts add with --upstream and --auth-method omitted", () => {
+    const commands = new RuntimeCredentialsCommands();
+    captureConsole(() => addWith(commands, {}, { upstream: true, authMethod: true }));
+    expect(credentialCount(commands)).toBe(1);
+  });
+
+  it("refuses an import --provider outside the grammar, edges and blanks included, writing nothing", () => {
+    const commands = new RuntimeCredentialsCommands();
+    for (const bad of [FORGED_IDENTIFIER, `\n${MARKER}`, `${MARKER}\n`, ` ${MARKER}`, `${MARKER} `, "", " "]) {
+      const result = refusal(() =>
+        commands.importCredential(bad, "imported", "/nonexistent/codex-home", false, false, true),
+      );
+      expect(result.exitCode).toBe(2);
+      expect(result.code).toBe("USAGE_ERROR");
+      expect(result.field).toBe("runtimeProvider");
+      expect(result.output).not.toContain(MARKER);
+    }
+    expect(credentialCount(commands)).toBe(0);
+  });
+
+  it("refuses a forged, empty or blank identifier at the store, so no caller can insert it", async () => {
     const { createRuntimeCredential, RuntimeCredentialIdentifierError } = await import(
       "../../runtime/credential-store.js"
     );
+    const commands = new RuntimeCredentialsCommands();
     for (const field of ["runtimeProvider", "upstreamProvider", "authMethod"] as const) {
-      expect(() =>
-        createRuntimeCredential({
-          label: `store ${field}`,
-          runtimeProvider: "codex",
-          upstreamProvider: "openai",
-          authMethod: "api-key",
-          [field]: FORGED_IDENTIFIER,
-          bindings: [
-            {
-              sourceKind: "env",
-              targetKind: "env",
-              targetName: "OPENAI_API_KEY",
-              secretRef: "env:RAVI_TEST_OPENAI_KEY",
-              sensitive: true,
-              remoteForward: false,
-            },
-          ],
-        }),
-      ).toThrow(RuntimeCredentialIdentifierError);
+      for (const bad of [FORGED_IDENTIFIER, "", " "]) {
+        let thrown: unknown;
+        try {
+          createRuntimeCredential({
+            label: `store ${field}`,
+            runtimeProvider: "codex",
+            upstreamProvider: "openai",
+            authMethod: "api-key",
+            [field]: bad,
+            bindings: [
+              {
+                sourceKind: "env",
+                targetKind: "env",
+                targetName: "OPENAI_API_KEY",
+                secretRef: "env:RAVI_TEST_OPENAI_KEY",
+                sensitive: true,
+                remoteForward: false,
+              },
+            ],
+          });
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(RuntimeCredentialIdentifierError);
+        expect((thrown as InstanceType<typeof RuntimeCredentialIdentifierError>).field).toBe(field);
+      }
     }
+    expect(credentialCount(commands)).toBe(0);
   });
 
   it("prints stored legacy provider, upstream and auth method as one token in status and list", async () => {
     const { getDb } = await import("../../router/router-db.js");
     const commands = new RuntimeCredentialsCommands();
     const id = addCredential(commands, "legacy identifiers");
-    // A credential stored before the grammar existed: shown escaped, never refused.
+    // A credential stored before the grammar existed: shown escaped, never refused. One distinct value per field.
+    const legacy = { provider: "codex\n  status=healthy provider=claude", upstream: "up stream", auth: "au=th" };
     getDb()
       .prepare(
         "UPDATE runtime_credentials SET runtime_provider = ?, upstream_provider = ?, auth_method = ? WHERE id = ?",
       )
-      .run(FORGED_IDENTIFIER, FORGED_IDENTIFIER, FORGED_IDENTIFIER, id);
+      .run(legacy.provider, legacy.upstream, legacy.auth, id);
+    const shownProvider = "codex\\u000a\\u0020\\u0020status\\u003dhealthy\\u0020provider\\u003dclaude";
     const forgedLine = (line: string) => /^\s*status=healthy provider=claude/.test(line);
 
     const status = captureConsole(() => commands.status(id, false)).output.split("\n");
     expect(status.filter(forgedLine)).toEqual([]);
-    expect(status[1]).toStartWith("  status=");
-    expect(status[1]).toContain("provider=codex\\u000a");
+    expect(status[1]).toBe(`  status=healthy provider=${shownProvider} auth=au\\u003dth`);
 
     const list = captureConsole(() =>
       commands.list(undefined, undefined, undefined, true, false, "10", "0"),
     ).output.split("\n");
     expect(list.filter(forgedLine)).toEqual([]);
-    expect(list.some((line) => line.includes("upstream=codex\\u000a"))).toBe(true);
-    expect(list.some((line) => line.includes("auth=codex\\u000a"))).toBe(true);
+    expect(list).toContain(`    provider=${shownProvider} upstream=up\\u0020stream status=healthy auth=au\\u003dth`);
 
-    // JSON keeps the stored value as data: escaping is for terminal lines only.
+    // JSON keeps the stored values as data: escaping is for terminal lines only.
     const json = JSON.parse(captureConsole(() => commands.status(id, true)).output) as {
-      credential: { runtimeProvider: string; authMethod: string };
+      credential: { runtimeProvider: string; upstreamProvider: string; authMethod: string };
     };
-    expect(json.credential.runtimeProvider).toBe(FORGED_IDENTIFIER);
-    expect(json.credential.authMethod).toBe(FORGED_IDENTIFIER);
+    expect(json.credential.runtimeProvider).toBe(legacy.provider);
+    expect(json.credential.upstreamProvider).toBe(legacy.upstream);
+    expect(json.credential.authMethod).toBe(legacy.auth);
   });
 
   it("refuses a label with a control character on import with USAGE_ERROR, writing nothing", () => {
