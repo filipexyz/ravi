@@ -289,6 +289,7 @@ export class ConsoleApiClient {
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());
     }
     if (response.status === 304) return null;
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
     const payload = await readJsonBody(response);
     if (!response.ok) throw mapConsoleError(response.status, payload, response.headers, AUTHORITY_DOCUMENT_PATH);
     const jws = stringValue(objectValue(payload)?.document);
@@ -331,6 +332,7 @@ export class ConsoleApiClient {
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());
     }
 
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
     const payload = await readJsonBody(response);
     if (!response.ok) {
       const error = mapConsoleError(response.status, payload, response.headers, path);
@@ -358,6 +360,7 @@ export class ConsoleApiClient {
     } catch (error) {
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());
     }
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
     if (!response.ok) {
       throw mapConsoleError(response.status, await readJsonBody(response), response.headers, path);
     }
@@ -392,6 +395,7 @@ export class ConsoleApiClient {
       });
     }
 
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
     const payload = await readJsonBody(response);
     if (!response.ok) {
       throw mapOAuthDeviceError(response.status, payload, response.headers);
@@ -824,6 +828,42 @@ function parseOptionalActorBinding(payload: unknown): ActorBinding | null {
   }
 }
 
+/**
+ * A Console HTTP 402 (a plan, payment or project limit) is decided by the status, BEFORE the body is read, and built from
+ * local data only: its code, message and exit are the catalog's. Of the body, at most one TOKEN is kept, and only when it
+ * equals an entry of this fixed local list (exact equality: no trim, no case change, no normalization): it keeps the Console's own typed refusal (`ravi cloud` reads it as
+ * `consoleCode`). Prose, `message`, `issues`, `error_description`, a `requestId` and the `Retry-After` header are never
+ * copied, and a body that cannot be read (cut, empty, not JSON) changes nothing.
+ */
+const PAYMENT_REQUIRED_CONSOLE_CODES: ReadonlyMap<string, string> = new Map([
+  ["cloud_credits_insufficient", "CLOUD_CREDITS_INSUFFICIENT"],
+]);
+
+function paymentRequiredToken(payload: unknown): string | undefined {
+  const data = objectValue(payload);
+  const raw = objectValue(data?.error)?.code ?? data?.code ?? data?.error;
+  return typeof raw === "string" ? PAYMENT_REQUIRED_CONSOLE_CODES.get(raw) : undefined;
+}
+
+/** Best effort: a body that cannot be read or parsed gives no token and never throws. */
+async function readPaymentRequiredToken(response: Response): Promise<string | undefined> {
+  try {
+    const text = await response.text();
+    return text.trim() ? paymentRequiredToken(JSON.parse(text)) : undefined;
+  } catch {
+    // no-cause: a body that cannot be read or parsed gives no token, and the 402 does not depend on it.
+    return undefined;
+  }
+}
+
+async function consolePaymentRequiredError(response: Response): Promise<CloudAuthError> {
+  const consoleCode = await readPaymentRequiredToken(response);
+  return new CloudAuthError("CONSOLE_PAYMENT_REQUIRED", defaultErrorMessage("CONSOLE_PAYMENT_REQUIRED"), {
+    status: 402,
+    ...(consoleCode ? { consoleCode } : {}),
+  });
+}
+
 function mapConsoleError(status: number, payload: unknown, headers: Headers | undefined, path: string): CloudAuthError {
   const data = objectValue(payload);
   const nested = objectValue(data?.error);
@@ -1004,6 +1044,8 @@ function defaultErrorMessage(code: string): string {
       return "This local Ravi installation was revoked. Run `ravi login` again.";
     case "RATE_LIMITED":
       return "Console rate limit reached. Try again later.";
+    case "CONSOLE_PAYMENT_REQUIRED":
+      return "The Console refused the request with HTTP 402 (a plan, payment or project limit).";
     case "SERVER_UNAVAILABLE":
       return "Console is unavailable. Try again later.";
     case "KNOWLEDGE_TURN_NOT_OPERATOR":

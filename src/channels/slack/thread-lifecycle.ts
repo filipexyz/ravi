@@ -1,11 +1,11 @@
 import { threadAgentBeyondSnapshot } from "../../permissions/source/thread-agent.js";
 import { decisionHeadline } from "../../decisions/question.js";
-import { reviewGithubRead } from "../../handoffs/review-dispatch.js";
+import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dispatch.js";
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
 import { resolveTriggerActivation } from "../../triggers/activation.js";
 import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
-import { dbListTriggers } from "../../triggers/triggers-db.js";
+import { dbListTriggersByReplySession } from "../../triggers/triggers-db.js";
 import { dbGetContext, getDb } from "../../router/router-db.js";
 import { createHash, randomUUID } from "node:crypto";
 import { CliExpectedError } from "../../cli/expected-error.js";
@@ -72,6 +72,14 @@ import { applyProviderModelRule } from "../../runtime/model-catalog.js";
 import { resolveEffectiveSessionRuntime } from "../../runtime/runtime-selection.js";
 import { logger } from "../../utils/logger.js";
 import { describeHandoff, type HandoffDeliveryPorts } from "../../handoffs/reconcile.js";
+import {
+  auditPullTargets,
+  type HandoffAuditVerdict,
+  type PullRequestReader,
+  tieCommand,
+  tieWaitsToPullRequests,
+} from "../../handoffs/audit.js";
+import { type HandoffPullTarget, isPlainShaWait, prKey } from "../../handoffs/pr-lifecycle.js";
 import { acknowledgeChildHandoffs, sessionDisplayName } from "../../handoffs/service.js";
 import {
   claimSlackThreadCreation,
@@ -88,6 +96,8 @@ import {
   listLiveReviewThreadLifecycles,
   listPendingSlackThreadCreations,
   listPendingSlackThreadParentReturns,
+  countSlackThreadLifecyclesByParent,
+  listAllSlackThreadLifecyclesByParent,
   listSlackThreadLifecyclesByParent,
   registerInboundSlackThread,
   releaseSlackThreadCreationClaim,
@@ -95,6 +105,7 @@ import {
   reopenSlackThreadLifecycle,
   type CloseSlackThreadLifecycleResult,
   type SlackThreadLifecycleRecord,
+  type SlackThreadListState,
 } from "./thread-lifecycle-store.js";
 import { slackThreadCardDecisions, type SlackThreadCardState } from "./thread-card.js";
 import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "../../session-trace/session-trace-db.js";
@@ -105,6 +116,7 @@ import { listHandoffs } from "../../handoffs/store.js";
 import {
   fallbackOrigin,
   isRuntimeReviewRecord,
+  reviewBriefTarget,
   reconcileReviewLiveness,
   reviewFallbackKey,
   reviewThreadKind,
@@ -988,7 +1000,7 @@ async function reconcileThreadAutoClose(
 
 /** An active trigger that replies to the thread and is not a PR follow (a follow is a CI wait, read by `readThreadWait`). */
 function threadHasOtherActiveTrigger(childSessionKey: string, childSessionName: string | undefined): boolean {
-  return dbListTriggers().some(
+  return dbListTriggersByReplySession([childSessionKey, childSessionName]).some(
     (trigger) =>
       !!trigger.replySession &&
       (trigger.replySession === childSessionKey || (!!childSessionName && trigger.replySession === childSessionName)) &&
@@ -2279,16 +2291,172 @@ export function slackThreadRuntimeLabel(input: {
 /** Threads owned by the channel-root session of `session` (itself, or the parent of a thread child). */
 export function listSlackThreadsForSession(
   session: SessionEntry,
-  options: { includeClosed?: boolean } = {},
-): { parentSessionKey: string; parentSessionName: string; threads: SlackThreadSummary[] } {
+  options: {
+    includeClosed?: boolean;
+    state?: SlackThreadListState;
+    limit?: number;
+    offset?: number;
+    /** Also capture what `sessions threads --audit` judges, in the same read. */
+    withAudit?: boolean;
+  } = {},
+): {
+  parentSessionKey: string;
+  parentSessionName: string;
+  threads: SlackThreadSummary[];
+  /** Threads in the requested state, all pages: the listing shows at most one page of them. */
+  total: number;
+  /** Open threads of the parent, all pages, whatever state was listed. */
+  openTotal: number;
+  /** Present with `withAudit`: every open thread and its local tie, read with the page and the totals. */
+  auditSnapshot?: SlackThreadAuditSnapshot;
+} {
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
   const parent = parentSessionKey === session.sessionKey ? session : getSession(parentSessionKey);
+  const filter = { includeClosed: options.includeClosed, state: options.state };
+  // The page, both counts and the audit's local entries come from one read transaction, so they describe the same
+  // moment; the queue and GitHub are read after it (review of #1435, B6).
+  // The summaries (each thread's shown wait included) are built inside it too: a wait closed by another connection
+  // between the audit's entries and the page would otherwise show `wait: null` beside an audit finding by that wait
+  // (round 9, B6).
+  const read = getDb().transaction(() => ({
+    auditSnapshot: options.withAudit ? snapshotSlackThreadAudit(parentSessionKey) : undefined,
+    threads: listSlackThreadLifecyclesByParent(parentSessionKey, {
+      ...filter,
+      limit: options.limit,
+      offset: options.offset,
+    }).map(summarizeSlackThread),
+    total: countSlackThreadLifecyclesByParent(parentSessionKey, filter),
+    openTotal: countSlackThreadLifecyclesByParent(parentSessionKey, { state: "open" }),
+  }))();
   return {
     parentSessionKey,
     parentSessionName: parent?.name ?? parentSessionKey,
-    threads: listSlackThreadLifecyclesByParent(parentSessionKey, { includeClosed: options.includeClosed }).map(
-      summarizeSlackThread,
-    ),
+    threads: read.threads,
+    total: read.total,
+    openTotal: read.openTotal,
+    ...(read.auditSnapshot ? { auditSnapshot: read.auditSnapshot } : {}),
+  };
+}
+
+/**
+ * The PR an open thread is about, for the audit. A review the runtime itself opened (identity from the record, never
+ * the title alone) is judged by the PR and SHA its brief pins, never by what its wait names: when its open wait names
+ * another PR, that is a conflict and the thread gets no PR verdict (review of #1435, round 8, B13). Any other thread
+ * is judged by the PR its open wait names by its own ref.
+ */
+export function slackThreadPullTarget(record: SlackThreadLifecycleRecord): {
+  target: HandoffPullTarget | null;
+  via: "wait" | "review" | null;
+  /** When the tying wait was declared (the head-moved verdict waits a few minutes on a fresh wait). */
+  since?: number;
+  /** The review's wait names another PR than the review is of. */
+  conflict?: string;
+} {
+  const open = record.childSessionKey ? listHandoffs({ childSessionKey: record.childSessionKey }) : [];
+  const [tied] = tieWaitsToPullRequests(open);
+  if (isRuntimeReviewRecord(record, slackThreadRequestIdForKey)) {
+    const brief = reviewBriefTarget(record.initialPrompt ?? "");
+    // The repository name passes the same guard as a PR ref (no `..`): only a valid GitHub name is read.
+    const pull = brief ? parsePullRequestRef(`${brief.repo}#${brief.pr}`) : null;
+    if (brief && pull) {
+      const target = { repo: pull.repo, pr: pull.pr, sha: brief.sha };
+      const other = tied && prKey(tied.target) !== prKey(target) ? prKey(tied.target) : null;
+      return {
+        target,
+        via: "review",
+        ...(other ? { conflict: `the review is of ${prKey(target)} but its wait names ${other}` } : {}),
+      };
+    }
+  }
+  if (tied) return { target: tied.target, via: "wait", since: tied.handoff.createdAt };
+  return { target: null, via: null };
+}
+
+export type SlackThreadAuditSnapshot = Array<
+  ReturnType<typeof slackThreadPullTarget> & { record: SlackThreadLifecycleRecord; untiedReason?: string }
+>;
+
+/** Every open thread of the parent with its local tie (no GitHub read): what the thread audit judges. */
+export function snapshotSlackThreadAudit(parentSessionKey: string): SlackThreadAuditSnapshot {
+  return listAllSlackThreadLifecyclesByParent(parentSessionKey, "open").map((record) => {
+    const pull = slackThreadPullTarget(record);
+    // A thread whose open wait names only a SHA gets the command that ties it, like the waits audit.
+    const plain =
+      pull.target || !record.childSessionKey
+        ? undefined
+        : listHandoffs({ childSessionKey: record.childSessionKey }).find((h) => isPlainShaWait(h));
+    return {
+      record,
+      ...pull,
+      ...(plain
+        ? {
+            untiedReason: `no PR tied to its wait; tie it from the thread with ${tieCommand(plain.kind, plain.ref!.trim())}`,
+          }
+        : {}),
+    };
+  });
+}
+
+/**
+ * `sessions threads --audit`: every open thread of the parent, all pages, each judged against its PR like a wait
+ * (`live`, `pr-ended`, `head-moved`, `untied`, `unread`). Reads only; at most `HANDOFF_AUDIT_MAX_PRS` PRs. Before
+ * it a thread older than the newest page of the listing could hold a wait on a merged PR and nobody could see it.
+ */
+export async function auditSlackThreadsForSession(
+  session: SessionEntry,
+  read: PullRequestReader,
+  options: {
+    now?: number;
+    budgetMs?: number;
+    followedRepositories?: () => ReadonlySet<string>;
+    /** The entries read with the listing (`listSlackThreadsForSession` with `withAudit`); read now when absent. */
+    snapshot?: SlackThreadAuditSnapshot;
+  } = {},
+): Promise<{
+  openTotal: number;
+  prsRead: number;
+  readFailures: number;
+  findings: Array<{
+    requestId: string;
+    childSessionName: string | null;
+    title: string | null;
+    via: "wait" | "review" | null;
+    verdict: HandoffAuditVerdict;
+    pr: string | null;
+    reason: string | null;
+  }>;
+}> {
+  const tied = options.snapshot ?? snapshotSlackThreadAudit(slackThreadParentSessionKey(session.sessionKey));
+  const now = options.now ?? Date.now();
+  const result = await auditPullTargets(
+    tied.map(({ record, target, since, untiedReason, conflict }) => ({
+      id: record.requestId,
+      target,
+      ...(untiedReason ? { untiedReason } : {}),
+      ...(conflict ? { conflict } : {}),
+      ...(since === undefined ? {} : { age: now - since }),
+    })),
+    read,
+    {
+      ...(options.budgetMs === undefined ? {} : { budgetMs: options.budgetMs }),
+      ...(options.followedRepositories ? { followedRepositories: options.followedRepositories } : {}),
+    },
+  );
+  const byId = new Map(tied.map((entry) => [entry.record.requestId, entry]));
+  return {
+    openTotal: tied.length,
+    prsRead: result.prsRead,
+    readFailures: result.readFailures,
+    findings: result.findings.map(({ id, ...finding }) => {
+      const { since: _since, untiedReason: _untiedReason, conflict: _conflict, ...entry } = byId.get(id)!;
+      return {
+        requestId: id,
+        childSessionName: entry.record.childSessionName ?? null,
+        title: slackThreadTitle(entry.record) ?? null,
+        via: entry.via,
+        ...finding,
+      };
+    }),
   };
 }
 
@@ -2595,7 +2763,7 @@ export async function updateSlackThreadCard(
     status,
     ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
     ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
-    decisionIds: pending.map((decision) => decision.id),
+    decisionIds: pending.map((decision) => `${decision.id}:${decision.revision}`),
     humanDecision,
     pendingAnswer: Boolean(pendingAnswer),
     ...(status === "closed" && note?.trim() ? { closeResult: note.trim() } : {}),
@@ -3026,7 +3194,17 @@ export function createSlackThreadHandoffParentNotifier(
     const record = findSlackThreadLifecycleByChildSession(handoff.childSessionKey);
     const parent = getSession(parentSessionKey);
     if (!record?.providerThreadId || !parent) return false;
-    const lines = open.map((h) => describeHandoff(h, sessionDisplayName(h.childSessionKey), now));
+    // A reminder names what is new to the parent: the waits due now and the ones it was never reminded of. The
+    // waits it was already reminded of, unchanged, are only counted: repeating them every time is what made a list
+    // of ~60 waits come back with every reminder (11/12).
+    const dueIds = new Set(due.map((h) => h.id));
+    const fresh = open.filter((h) => dueIds.has(h.id) || h.parentNudgedAt === null);
+    const alreadyTold = open.length - fresh.length;
+    const lines = fresh.map((h) => describeHandoff(h, sessionDisplayName(h.childSessionKey), now));
+    if (alreadyTold > 0)
+      lines.push(
+        `(+${alreadyTold} ${alreadyTold === 1 ? "espera aberta já lembrada, sem mudança" : "esperas abertas já lembradas, sem mudança"}: ravi sessions handoffs)`,
+      );
     const messageId = `handoff-reminder:${handoff.id}`;
     await publishChannelSessionPrompt(
       {

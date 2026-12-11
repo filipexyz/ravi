@@ -50,6 +50,8 @@ import { carriesRaviRuntimeEnvMarker, readSpawnedAutomationPrincipal } from "../
 import { readTurnReplyTarget } from "../runtime/turn-reply-target.js";
 import { resolveHumanRequestCaller } from "../runtime/human-request.js";
 import { resolveThreadCronRequester, resolveThreadInheritedRequester } from "../runtime/thread-requester.js";
+import { explainRelayHandoff } from "../runtime/handoff-diagnosis.js";
+import type { RelayHandoffMiss } from "../cloud-auth/turn-refusal.js";
 import { resolveTaskTurnRequester } from "../runtime/delegated-requester.js";
 import { resolveRuntimeTurnOrigin } from "../runtime/turn-origin.js";
 import { parseTriggerSessionKey, readTriggerRunAuthority } from "../triggers/authority.js";
@@ -120,6 +122,12 @@ export type ConnectorTurnResult =
       triggerOwner?: TriggerTurnOwner;
       /** The turn (or the turn it was projected from) already ended. */
       ended?: boolean;
+      /**
+       * An agent's relay that inherited nobody: the first check the thread
+       * requester rule failed. Diagnosis for the refusal copy only; it never
+       * changes who acts.
+       */
+      handoffMiss?: RelayHandoffMiss;
     };
 
 export interface TriggerTurnOwner {
@@ -195,6 +203,8 @@ export interface ConnectorTurnDeps {
   getThreadCronRequester?: typeof resolveThreadCronRequester;
   /** The requester a task dispatch turn carries (default: `resolveTaskTurnRequester`). */
   getTaskRequester?: typeof resolveTaskTurnRequester;
+  /** Which evidence a refused relay was missing (default: `explainRelayHandoff`). Copy only. */
+  explainRelayHandoff?: typeof explainRelayHandoff;
 }
 
 export interface PrivateDirectSessionInput {
@@ -851,7 +861,7 @@ function withDelegatedRequester(
     turnOrigin: metadata.turnOrigin,
     relayAgentId: input.relayAgentId,
   });
-  if (!cron) return refusal;
+  if (!cron) return withHandoffMiss(refusal, input, input.relayAgentId);
   const ownerContactId = cron.ownerPrincipal.startsWith("contact:")
     ? cron.ownerPrincipal.slice("contact:".length).trim()
     : "";
@@ -863,6 +873,32 @@ function withDelegatedRequester(
     return delegated(refusal, input, { kind: "owner" });
   }
   return ownerContactId ? delegated(refusal, input, { kind: "contact", contactId: ownerContactId }) : refusal;
+}
+
+/**
+ * Adds which evidence an agent's relay was missing, after the refusal is
+ * final. A failed diagnosis leaves the refusal exactly as it is.
+ */
+function withHandoffMiss(
+  refusal: Extract<ConnectorTurnResult, { ok: false }>,
+  input: {
+    deps: ConnectorTurnDeps;
+    metadata: Record<string, unknown> | null;
+    turnSession: TurnSession;
+  },
+  relayAgentId: string,
+): ConnectorTurnResult {
+  try {
+    const handoffMiss = (input.deps.explainRelayHandoff ?? explainRelayHandoff)({
+      sessionKey: input.turnSession.key,
+      turnOrigin: input.metadata?.turnOrigin,
+      relayAgentId,
+    });
+    return handoffMiss ? { ...refusal, handoffMiss } : refusal;
+  } catch {
+    // no-cause: the diagnosis only picks the refusal copy; the refusal itself stands unchanged when it cannot be read
+    return refusal;
+  }
 }
 
 function delegated(

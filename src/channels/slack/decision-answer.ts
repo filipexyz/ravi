@@ -27,8 +27,18 @@ import {
   type OwnerCardRefusal,
 } from "../../decisions/owner-card.js";
 import { WIDE_DECISION_ANSWER_MAX } from "../../decisions/service.js";
-import { findDecisionCardForm, getDecision, recordDecisionCardForm } from "../../decisions/store.js";
+import { decisionCardDecisions, decisionCardShowsOption } from "../../decisions/card-view.js";
+import {
+  findDecisionCardClick,
+  findDecisionCardForm,
+  getDecision,
+  listDecisions,
+  recordDecisionCardClick,
+  recordDecisionCardForm,
+  type DecisionCardClick,
+} from "../../decisions/store.js";
 import type { Decision } from "../../decisions/types.js";
+import { decisionOptionNeedsConfirmation, type DecisionChoice } from "../../decisions/question.js";
 import { nats as runtimeNats } from "../../nats.js";
 import { logger } from "../../utils/logger.js";
 import { requestReply as runtimeRequestReply } from "../../utils/request-reply.js";
@@ -36,7 +46,13 @@ import type { SlackWebApiClient } from "./client.js";
 import { createEnvelopeDedupe } from "./envelope-dedupe.js";
 import "./grantors.js";
 import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
-import { isSlackDecisionAnswerActionId, parseSlackDecisionAnswerValue } from "./thread-card.js";
+import {
+  isSlackDecisionAnswerActionId,
+  isSlackDecisionOptionActionId,
+  parseSlackDecisionAnswerValue,
+  parseSlackDecisionOptionActionId,
+  parseSlackDecisionOptionValue,
+} from "./thread-card.js";
 import { isInstallationOwner } from "../../decisions/org-tag.js";
 import type { SlackSocketEnvelope } from "./types.js";
 
@@ -47,6 +63,17 @@ export const SLACK_DECISION_ANSWER_TEXT_BLOCK = "ravi_decision_answer_text";
 export const SLACK_DECISION_ANSWER_TEXT_ACTION = "answer";
 export const SLACK_DECISION_ANSWER_SCOPE_BLOCK = "ravi_decision_answer_scope";
 export const SLACK_DECISION_ANSWER_SCOPE_ACTION = "scope";
+export const SLACK_DECISION_ANSWER_CHOICE_BLOCK = "ravi_decision_answer_choice";
+export const SLACK_DECISION_ANSWER_CHOICE_ACTION = "choice";
+export const SLACK_DECISION_ANSWER_CONFIRM_BLOCK = "ravi_decision_answer_confirm";
+export const SLACK_DECISION_ANSWER_CONFIRM_ACTION = "confirm";
+const CONFIRM_VALUE = "confirmed";
+/**
+ * A radio option's value: the option id, prefixed `c:` when recording it needs the confirmation box and `n:` when it
+ * does not. The prefix only lets the form keep the draft; the core rechecks the option's risk itself.
+ */
+const CHOICE_VALUE = /^([cn]):([a-z0-9][a-z0-9_-]{0,31})$/;
+const CHOICE_OTHER = "other";
 const SLACK_ID = /^[A-Z0-9]{2,32}$/;
 const SLACK_TS = /^[0-9]{6,12}\.[0-9]{1,9}$/;
 /** Slack's plain_text_input caps at 3000; an org answer is held to the core's lower wide limit before submission. */
@@ -99,12 +126,13 @@ export function parseSlackDecisionAnswerForm(value: unknown): SlackDecisionAnswe
 export function buildSlackDecisionAnswerModal(
   ref: SlackDecisionAnswerFormRef,
   question: string,
-  options: { offerOrg: boolean } = { offerOrg: true },
+  options: { offerOrg: boolean; choice?: DecisionChoice | null; preselect?: string } = { offerOrg: true },
 ): Record<string, unknown> {
-  const shown =
-    question.trim().length > QUESTION_MAX_LENGTH
-      ? `${question.trim().slice(0, QUESTION_MAX_LENGTH - 1)}…`
-      : question.trim();
+  const choice = options.choice ?? null;
+  // With a choice, the stored text repeats the options: the heading is only the question (at most 280), and each
+  // option comes whole in its own block below, so nothing is cut.
+  const heading = choice ? choice.question.trim() : question.trim();
+  const shown = heading.length > QUESTION_MAX_LENGTH ? `${heading.slice(0, QUESTION_MAX_LENGTH - 1)}…` : heading;
   return {
     type: "modal",
     callback_id: SLACK_DECISION_ANSWER_SUBMIT_CALLBACK_ID,
@@ -114,10 +142,13 @@ export function buildSlackDecisionAnswerModal(
     close: { type: "plain_text", text: "Cancelar" },
     blocks: [
       { type: "section", text: { type: "plain_text", text: shown || "(sem texto)", emoji: false } },
+      ...(choice ? choiceBlocks(choice, options.preselect) : []),
       {
         type: "input",
         block_id: SLACK_DECISION_ANSWER_TEXT_BLOCK,
-        label: { type: "plain_text", text: "Resposta" },
+        // With options, free text is the "another answer" path: one or the other, checked on submit.
+        ...(choice ? { optional: true } : {}),
+        label: { type: "plain_text", text: choice ? "Outra resposta" : "Resposta" },
         element: {
           type: "plain_text_input",
           action_id: SLACK_DECISION_ANSWER_TEXT_ACTION,
@@ -147,6 +178,101 @@ export function buildSlackDecisionAnswerModal(
             },
           ]),
     ],
+  };
+}
+
+/**
+ * The options as radio buttons (the short label), and the full text of each one above them: what is recorded is the
+ * full text, so it is shown whole before anything is submitted. The recommendation is only text: nothing is
+ * preselected. A confirmation box appears when some option's risk is not `none`.
+ */
+function choiceBlocks(choice: DecisionChoice, preselect?: string): Record<string, unknown>[] {
+  const riskNote = (risk: string) =>
+    risk === "irreversible" ? " (irreversível)" : risk === "unknown" ? " (risco não informado)" : "";
+  // One block per option, never cut: label (70) + full text (500) + risk note fit one block's 3000 characters, and
+  // at most 6 options + the recommendation stay far under Slack's 100 blocks.
+  // Numbered, so two options with the same label are told apart; the recommended one is marked, never preselected.
+  const recommended = choice.recommendation?.optionId ?? null;
+  const details = choice.options.map(
+    (option, index) =>
+      `${index + 1}. ${option.label}: ${option.fullText}${riskNote(option.risk)}${option.id === recommended ? " · recomendada" : ""}`,
+  );
+  if (choice.recommendation) details.push(`Recomendação: ${choice.recommendation.text}`);
+  const needsConfirmation = choice.options.some(decisionOptionNeedsConfirmation);
+  return [
+    ...details.map((text) => ({ type: "section", text: { type: "plain_text", text, emoji: false } })),
+    {
+      type: "input",
+      block_id: SLACK_DECISION_ANSWER_CHOICE_BLOCK,
+      optional: true,
+      label: { type: "plain_text", text: "Escolha" },
+      element: {
+        type: "radio_buttons",
+        action_id: SLACK_DECISION_ANSWER_CHOICE_ACTION,
+        // Opened from an option's own button (a risky one): that option comes marked; the confirmation stays empty.
+        ...(preselectedOption(choice, preselect) ? { initial_option: preselectedOption(choice, preselect) } : {}),
+        options: [
+          ...choice.options.map((option, index) => ({
+            text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
+            value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
+            ...(option.risk !== "none"
+              ? {
+                  description: {
+                    type: "plain_text",
+                    text:
+                      option.risk === "irreversible"
+                        ? "Irreversível: confirme abaixo"
+                        : "Risco não informado: confirme abaixo",
+                  },
+                }
+              : {}),
+          })),
+          // A radio cannot be cleared once picked: this one goes back to the free-text answer.
+          { text: { type: "plain_text", text: "Outra resposta (escreva abaixo)" }, value: CHOICE_OTHER },
+        ],
+      },
+    },
+    ...(needsConfirmation
+      ? [
+          {
+            type: "input",
+            block_id: SLACK_DECISION_ANSWER_CONFIRM_BLOCK,
+            optional: true,
+            label: { type: "plain_text", text: "Confirmação" },
+            element: {
+              type: "checkboxes",
+              action_id: SLACK_DECISION_ANSWER_CONFIRM_ACTION,
+              options: [
+                {
+                  text: { type: "plain_text", text: "Li o efeito completo da opção escolhida" },
+                  value: CONFIRM_VALUE,
+                },
+              ],
+            },
+          },
+        ]
+      : []),
+  ];
+}
+
+/** The radio entry for the option the card's button named, exactly as the radio lists it; null for any other id. */
+function preselectedOption(choice: DecisionChoice, optionId?: string): Record<string, unknown> | null {
+  if (!optionId) return null;
+  const index = choice.options.findIndex((option) => option.id === optionId);
+  if (index < 0) return null;
+  const option = choice.options[index]!;
+  return {
+    text: { type: "plain_text", text: `${index + 1}. ${option.label}` },
+    value: `${decisionOptionNeedsConfirmation(option) ? "c" : "n"}:${option.id}`,
+    ...(option.risk !== "none"
+      ? {
+          description: {
+            type: "plain_text",
+            text:
+              option.risk === "irreversible" ? "Irreversível: confirme abaixo" : "Risco não informado: confirme abaixo",
+          },
+        }
+      : {}),
   };
 }
 
@@ -200,6 +326,8 @@ export function isSlackDecisionAnswerOpenEnvelope(envelope: SlackSocketEnvelope)
 export interface SlackDecisionAnswerFormDependencies {
   readonly getDecision: (id: string) => Decision | null;
   readonly getThread: typeof getSlackThreadLifecycle;
+  /** The thread's open decisions, in the order the card offers them. */
+  readonly listOpenDecisions: (threadRequestId: string) => Decision[];
   readonly resolveSender: typeof resolveVerifiedSenderOwner;
   readonly recordForm: typeof recordDecisionCardForm;
   readonly isInstallationOwner: (contactId: string) => boolean;
@@ -208,6 +336,7 @@ export interface SlackDecisionAnswerFormDependencies {
 const defaultFormDependencies: SlackDecisionAnswerFormDependencies = {
   getDecision,
   getThread: getSlackThreadLifecycle,
+  listOpenDecisions: (threadRequestId) => listDecisions({ type: "thread", id: threadRequestId }, true),
   resolveSender: resolveVerifiedSenderOwner,
   recordForm: recordDecisionCardForm,
   isInstallationOwner,
@@ -232,13 +361,15 @@ export function resolveSlackDecisionCard(
     decision.status !== "open" ||
     decision.revision !== open.form.revision ||
     decision.ownerType !== "human" ||
-    !decision.ownerId ||
     decision.origin.type !== "thread"
   )
     return null;
   const thread = deps.getThread(decision.origin.id);
+  // Only a root the Ravi posted as a card (`action`): a thread a person started has no card to click.
   if (
     !thread ||
+    thread.source !== "action" ||
+    !thread.initialPrompt ||
     thread.platformChatId !== open.form.channelId ||
     thread.providerThreadId !== open.form.threadTs ||
     thread.instanceId !== slack.instanceId
@@ -250,8 +381,19 @@ export function resolveSlackDecisionCard(
     accountId: slack.accountId,
     instanceId: slack.instanceId,
   });
+  // Also refuses a decision without an owner: the resolver never returns an identity without an id (grantor.ts).
   if (owner?.ownerType !== "contact" || owner.ownerId !== decision.ownerId) return null;
   return decision;
+}
+
+/** A modal that only says something: closing it changes nothing. */
+function noticeView(message: string): Record<string, unknown> {
+  return {
+    type: "modal",
+    title: { type: "plain_text", text: "Responder decisão" },
+    close: { type: "plain_text", text: "Fechar" },
+    blocks: [{ type: "section", text: { type: "plain_text", text: message.slice(0, 2900), emoji: false } }],
+  };
 }
 
 function unavailableView(): Record<string, unknown> {
@@ -294,6 +436,7 @@ export async function openSlackDecisionAnswerForm(input: {
       triggerId: open.triggerId,
       view: buildSlackDecisionAnswerModal(open.form, decision.ask, {
         offerOrg: deps.isInstallationOwner(decision.ownerId!),
+        choice: decision.choice,
       }),
     });
     const viewId = text(record(result?.view)?.id);
@@ -315,6 +458,204 @@ export async function openSlackDecisionAnswerForm(input: {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Socket Mode runner: a click on one of the card's option buttons
+// ---------------------------------------------------------------------------
+
+/** The event the runner publishes for a recorded option click; the daemon answers only a click it finds recorded. */
+export const SLACK_DECISION_OPTION_CLICK_INTERACTION = "decision_option_click";
+
+export interface SlackDecisionOptionClick {
+  readonly triggerId: string;
+  readonly userId: string;
+  readonly actionTs: string;
+  readonly optionId: string;
+  /** The position the clicked button's action id names (0-based). */
+  readonly position: { decisionIndex: number; optionIndex: number };
+  readonly form: SlackDecisionAnswerFormRef;
+}
+
+/** A click on an option button: what it names and where it came from, or null for any other envelope. */
+export function slackDecisionOptionClickFromEnvelope(envelope: SlackSocketEnvelope): SlackDecisionOptionClick | null {
+  const payload = record(envelope.payload);
+  if (!payload || payload.type !== "block_actions") return null;
+  const actions = Array.isArray(payload.actions) ? payload.actions : [];
+  const action = actions.map(record).find((entry) => isSlackDecisionOptionActionId(entry?.action_id));
+  if (!action) return null;
+  const position = parseSlackDecisionOptionActionId(action.action_id);
+  const option = parseSlackDecisionOptionValue(action.value);
+  const triggerId = text(payload.trigger_id);
+  const actionTs = text(action.action_ts);
+  const container = record(payload.container);
+  const message = record(payload.message);
+  const channelId = text(record(payload.channel)?.id) || text(container?.channel_id);
+  // As for Responder: only the card at the root of the thread, never a button posted as a reply inside it.
+  const threadTs = text(message?.ts) || text(container?.message_ts);
+  const repliedTo = text(message?.thread_ts) || text(container?.thread_ts);
+  if (repliedTo && repliedTo !== threadTs) return null;
+  const userId = text(record(payload.user)?.id);
+  if (
+    !option ||
+    !position ||
+    !triggerId ||
+    !SLACK_TS.test(actionTs) ||
+    !SLACK_ID.test(userId) ||
+    !SLACK_ID.test(channelId) ||
+    !SLACK_TS.test(threadTs)
+  )
+    return null;
+  return {
+    triggerId,
+    userId,
+    actionTs,
+    optionId: option.optionId,
+    position,
+    form: { decisionId: option.id, revision: option.revision, channelId, threadTs },
+  };
+}
+
+/** True when the envelope is a click on an option button; the runner handles it instead of publishing it raw. */
+export function isSlackDecisionOptionEnvelope(envelope: SlackSocketEnvelope): boolean {
+  const payload = record(envelope.payload);
+  if (!payload || payload.type !== "block_actions") return false;
+  const actions = Array.isArray(payload.actions) ? payload.actions : [];
+  return actions.some((entry) => isSlackDecisionOptionActionId(record(entry)?.action_id));
+}
+
+export interface SlackDecisionOptionClickDependencies extends SlackDecisionAnswerFormDependencies {
+  readonly recordClick: typeof recordDecisionCardClick;
+}
+
+const defaultOptionClickDependencies: SlackDecisionOptionClickDependencies = {
+  ...defaultFormDependencies,
+  recordClick: recordDecisionCardClick,
+};
+
+/** The click's own identity on Slack: conversation, card, the action's timestamp and who clicked. */
+export function slackDecisionOptionClickId(click: Pick<SlackDecisionOptionClick, "form" | "actionTs" | "userId">) {
+  return `slack:click:${click.form.channelId}:${click.form.threadTs}:${click.actionTs}:${click.userId}`;
+}
+
+const PUBLISH_FAILED_NOTICE =
+  "Não consegui registrar a resposta agora (o serviço interno não respondeu). Nada foi gravado; clique de novo em instantes.";
+
+/**
+ * A click on an option button, in the runner (it holds the platform's verified envelope):
+ *
+ * - the card must be the decision's real card, posted by the Ravi as a thread root, at its current revision, and the
+ *   person its owner, exactly as for Responder (`resolveSlackDecisionCard`); the button's position must be the one the
+ *   card offers for that decision and option (the core's `decisionCardDecisions`). Anything else records nothing and
+ *   says so;
+ * - an option whose risk is not `none` records nothing on the click: it opens the form with that option marked and the
+ *   confirmation box, and the answer goes through the form (the confirmation is the person's, inside the form);
+ * - any other option: the click is recorded once on the decision, with its complete destination (conversation, card,
+ *   account, instance, person, option), and published for the daemon, which answers only a click it finds recorded.
+ *   When the publication fails, the person is told and nothing is answered; clicking again publishes the recorded
+ *   click again. The core rechecks owner, revision and option inside its transaction.
+ */
+export async function handleSlackDecisionOptionClick(input: {
+  envelope: SlackSocketEnvelope;
+  client: Pick<SlackWebApiClient, "viewsOpen">;
+  ack: (envelopeId: string, payload?: Record<string, unknown>) => Promise<void> | void;
+  publish: (event: Record<string, unknown>) => Promise<void>;
+  accountId: string;
+  instanceId: string;
+  dependencies?: SlackDecisionOptionClickDependencies;
+}): Promise<"recorded" | "form" | "unavailable" | "publish_failed" | "ignored"> {
+  const deps = input.dependencies ?? defaultOptionClickDependencies;
+  const envelopeId = text(input.envelope.envelope_id);
+  if (envelopeId) await input.ack(envelopeId);
+  const click = slackDecisionOptionClickFromEnvelope(input.envelope);
+  if (!click) return "ignored";
+  const slack = { accountId: input.accountId, instanceId: input.instanceId };
+  try {
+    const decision = resolveSlackDecisionCard(click, slack, deps);
+    const shown = decision ? decisionCardDecisions(deps.listOpenDecisions(decision.origin.id)) : [];
+    const option =
+      decision &&
+      decisionCardShowsOption(shown, click.position, {
+        decisionId: decision.id,
+        revision: decision.revision,
+        optionId: click.optionId,
+      })
+        ? decision.choice?.options.find((candidate) => candidate.id === click.optionId)
+        : undefined;
+    if (!decision || !option) {
+      await input.client.viewsOpen({ triggerId: click.triggerId, view: unavailableView() });
+      return "unavailable";
+    }
+    if (decisionOptionNeedsConfirmation(option)) {
+      const result = await input.client.viewsOpen({
+        triggerId: click.triggerId,
+        view: buildSlackDecisionAnswerModal(click.form, decision.ask, {
+          offerOrg: deps.isInstallationOwner(decision.ownerId!),
+          choice: decision.choice,
+          preselect: option.id,
+        }),
+      });
+      const viewId = text(record(result?.view)?.id);
+      if (!result?.ok || !viewId) return "form";
+      // Recorded only once Slack gave the form its id. If this record fails, the form is already open but bound to
+      // nothing: its submission matches no recorded form and answers nothing (fail closed); the person opens it again.
+      deps.recordForm(decision, {
+        formId: viewId,
+        revision: decision.revision,
+        senderId: click.userId,
+        channel: "slack",
+        chatId: click.form.channelId,
+        threadId: click.form.threadTs,
+      });
+      return "form";
+    }
+    const clickId = slackDecisionOptionClickId(click);
+    // The same click delivered twice (a redelivered envelope, or after a failed publication) is recorded once and
+    // published again: the daemon answers it once.
+    deps.recordClick(decision, {
+      clickId,
+      revision: decision.revision,
+      optionId: option.id,
+      senderId: click.userId,
+      channel: "slack",
+      accountId: input.accountId,
+      instanceId: input.instanceId,
+      chatId: click.form.channelId,
+      threadId: click.form.threadTs,
+    });
+    try {
+      await input.publish({
+        provider: "slack",
+        source: "slack.socket_mode",
+        interactionType: SLACK_DECISION_OPTION_CLICK_INTERACTION,
+        accountId: input.accountId,
+        instanceId: input.instanceId,
+        userId: click.userId,
+        channelId: click.form.channelId,
+        threadTs: click.form.threadTs,
+        decisionId: decision.id,
+        revision: decision.revision,
+        optionId: option.id,
+        clickId,
+        ...(envelopeId ? { envelopeId } : {}),
+        receivedAt: Date.now(),
+      });
+    } catch (error) {
+      log.warn("Could not publish a decision option click", {
+        decisionId: decision.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      await input.client.viewsOpen({ triggerId: click.triggerId, view: noticeView(PUBLISH_FAILED_NOTICE) });
+      return "publish_failed";
+    }
+    return "recorded";
+  } catch (error) {
+    log.warn("Could not handle a decision option click", {
+      decisionId: click.form.decisionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return "ignored";
+  }
+}
+
 /**
  * Inside the form, before Slack closes it: an empty answer, or an org answer over the core's wide limit, is refused
  * on the answer field so the person keeps the draft. The core checks both again; this only spares the draft.
@@ -327,7 +668,22 @@ export function slackDecisionAnswerFormErrors(envelope: SlackSocketEnvelope): Re
   const values = record(record(view?.state)?.values);
   const answer = answerValue(values);
   const scope = scopeValue(values);
-  if (!answer.trim()) return { [SLACK_DECISION_ANSWER_TEXT_BLOCK]: "Escreva a resposta." };
+  const choice = choiceValue(values);
+  if (choice.kind === "invalid")
+    return { [SLACK_DECISION_ANSWER_CHOICE_BLOCK]: "Escolha uma das opções do formulário." };
+  if (choice.kind === "option" && answer.trim())
+    return {
+      [SLACK_DECISION_ANSWER_TEXT_BLOCK]:
+        "Escolha uma opção ou escreva outra resposta, não as duas (para escrever, marque Outra resposta).",
+    };
+  if (choice.kind === "option" && choice.needsConfirmation && !confirmValue(values))
+    return { [SLACK_DECISION_ANSWER_CONFIRM_BLOCK]: "Confirme que leu o efeito completo da opção escolhida." };
+  if (choice.kind !== "option" && !answer.trim())
+    return {
+      [SLACK_DECISION_ANSWER_TEXT_BLOCK]: hasChoiceBlock(values)
+        ? "Escolha uma opção ou escreva a resposta."
+        : "Escreva a resposta.",
+    };
   if (scope === "org" && answer.trim().length > WIDE_DECISION_ANSWER_MAX)
     return {
       [SLACK_DECISION_ANSWER_TEXT_BLOCK]: `Para valer na org, a resposta cabe em ${WIDE_DECISION_ANSWER_MAX} caracteres (tem ${answer.trim().length}).`,
@@ -349,6 +705,37 @@ function answerValue(values: Record<string, unknown> | null): string {
   return typeof entry?.value === "string" ? entry.value : "";
 }
 
+type ChoiceValue =
+  | { kind: "none" }
+  | { kind: "other" }
+  | { kind: "invalid" }
+  | { kind: "option"; id: string; needsConfirmation: boolean };
+
+/**
+ * What the radio holds: nothing or "another answer" (free text), an option by id (and whether it needs the
+ * confirmation box), or `invalid` for a value the form never offers. A separate state, so an option id that happens
+ * to be "invalid" is still an option.
+ */
+function choiceValue(values: Record<string, unknown> | null): ChoiceValue {
+  const entry = record(record(values?.[SLACK_DECISION_ANSWER_CHOICE_BLOCK])?.[SLACK_DECISION_ANSWER_CHOICE_ACTION]);
+  const option = record(entry?.selected_option);
+  if (!option) return { kind: "none" };
+  if (option.value === CHOICE_OTHER) return { kind: "other" };
+  const match = typeof option.value === "string" ? CHOICE_VALUE.exec(option.value) : null;
+  if (!match) return { kind: "invalid" };
+  return { kind: "option", id: match[2]!, needsConfirmation: match[1] === "c" };
+}
+
+function hasChoiceBlock(values: Record<string, unknown> | null): boolean {
+  return Boolean(values && SLACK_DECISION_ANSWER_CHOICE_BLOCK in values);
+}
+
+function confirmValue(values: Record<string, unknown> | null): boolean {
+  const entry = record(record(values?.[SLACK_DECISION_ANSWER_CONFIRM_BLOCK])?.[SLACK_DECISION_ANSWER_CONFIRM_ACTION]);
+  const selected = Array.isArray(entry?.selected_options) ? entry.selected_options : [];
+  return selected.some((option) => record(option)?.value === CONFIRM_VALUE);
+}
+
 /** `origin` (nothing chosen counts as the default), `org`, or `invalid` for anything the form never offers. */
 function scopeValue(values: Record<string, unknown> | null): "origin" | "org" | "invalid" {
   const entry = record(record(values?.[SLACK_DECISION_ANSWER_SCOPE_BLOCK])?.[SLACK_DECISION_ANSWER_SCOPE_ACTION]);
@@ -365,6 +752,11 @@ function scopeValue(values: Record<string, unknown> | null): "origin" | "org" | 
 export interface SlackDecisionAnswerSubmission {
   readonly form: SlackDecisionAnswerFormRef;
   readonly answer: string;
+  /** The option chosen, by id; null for none or "another answer". */
+  readonly chosen: string | null;
+  /** The radio held a value the form never offers: refused, never read as an option. */
+  readonly choiceInvalid: boolean;
+  readonly riskConfirmed: boolean;
   /** `invalid` is a value the form never offers: refused, never read as either audience. */
   readonly scope: "origin" | "org" | "invalid";
   readonly accountId: string;
@@ -389,10 +781,14 @@ export function parseSlackDecisionAnswerSubmission(data: unknown): SlackDecision
   const values = record(event.stateValues);
   const answer = answerValue(values);
   const scope = scopeValue(values);
+  const choice = choiceValue(values);
   const envelopeId = text(event.envelopeId);
   return {
     form,
     answer,
+    chosen: choice.kind === "option" ? choice.id : null,
+    choiceInvalid: choice.kind === "invalid",
+    riskConfirmed: confirmValue(values),
     scope,
     accountId,
     instanceId,
@@ -415,7 +811,7 @@ const defaultDependencies: SlackDecisionAnswerDependencies = {
 };
 
 /** Refusals the adapter makes before the core: a form it never opened, or an audience the form never offers. */
-type SlackFormRefusal = "not_this_form" | "invalid_scope";
+type SlackFormRefusal = "not_this_form" | "invalid_scope" | "invalid_choice";
 
 export type SlackDecisionAnswerOutcome = OwnerCardAnswerOutcome | { kind: "refused"; reason: SlackFormRefusal };
 
@@ -435,6 +831,9 @@ function matchesOpenedForm(submission: SlackDecisionAnswerSubmission, deps: Slac
 const NOTICES: Record<OwnerCardRefusal | SlackFormRefusal, string> = {
   not_this_form: "Este formulário não veio do cartão da decisão. A resposta não foi registrada.",
   invalid_scope: "Escolha só esta thread ou toda a org. A resposta não foi registrada.",
+  invalid_choice: "Esta opção não estava no formulário. A resposta não foi registrada.",
+  risk_not_confirmed:
+    "A opção escolhida pede que você confirme o efeito completo antes. A resposta não foi registrada.",
   unknown_actor: "Não reconheci quem respondeu. A resposta não foi registrada.",
   not_owner: "Só a pessoa responsável por esta decisão pode respondê-la. A resposta não foi registrada.",
   stale: "Esta pergunta mudou ou já foi respondida. A resposta não foi registrada.",
@@ -456,19 +855,22 @@ export async function handleSlackDecisionAnswerSubmission(
     ? { kind: "refused", reason: "not_this_form" }
     : scope === "invalid"
       ? { kind: "refused", reason: "invalid_scope" }
-      : await dependencies.answer({
-          decisionId: submission.form.decisionId,
-          revision: submission.form.revision,
-          answer: submission.answer,
-          scope,
-          actor: {
-            channel: "slack",
-            senderId: submission.userId,
-            accountId: submission.accountId,
-            instanceId: submission.instanceId,
-          },
-          interactionRef: `slack:view:${submission.viewId}`,
-        });
+      : submission.choiceInvalid
+        ? { kind: "refused", reason: "invalid_choice" }
+        : await dependencies.answer({
+            decisionId: submission.form.decisionId,
+            revision: submission.form.revision,
+            answer: submission.answer,
+            ...(submission.chosen ? { chosen: submission.chosen, riskConfirmed: submission.riskConfirmed } : {}),
+            scope,
+            actor: {
+              channel: "slack",
+              senderId: submission.userId,
+              accountId: submission.accountId,
+              instanceId: submission.instanceId,
+            },
+            interactionRef: `slack:view:${submission.viewId}`,
+          });
   const notice =
     outcome.kind === "answered"
       ? outcome.decision.scope.type === "org"
@@ -498,6 +900,166 @@ export async function handleSlackDecisionAnswerSubmission(
   return outcome;
 }
 
+// ---------------------------------------------------------------------------
+// Daemon: record the answer of a recorded option click
+// ---------------------------------------------------------------------------
+
+export interface SlackDecisionOptionClickEvent {
+  readonly decisionId: string;
+  readonly revision: number;
+  readonly optionId: string;
+  readonly clickId: string;
+  readonly accountId: string;
+  readonly instanceId: string;
+  readonly userId: string;
+  readonly channelId: string;
+  readonly threadTs: string;
+  readonly envelopeId?: string;
+}
+
+/** The option click the runner published, or null for any other interaction. Only the event's own fields are read. */
+export function parseSlackDecisionOptionClick(data: unknown): SlackDecisionOptionClickEvent | null {
+  const event = record(data);
+  if (!event || event.provider !== "slack" || event.source !== "slack.socket_mode") return null;
+  if (event.interactionType !== SLACK_DECISION_OPTION_CLICK_INTERACTION) return null;
+  const option = parseSlackDecisionOptionValue(
+    `${text(event.decisionId)}:${String(event.revision ?? "")}:${text(event.optionId)}`,
+  );
+  const clickId = text(event.clickId);
+  const accountId = text(event.accountId);
+  const instanceId = text(event.instanceId);
+  const userId = text(event.userId);
+  const channelId = text(event.channelId);
+  const threadTs = text(event.threadTs);
+  if (
+    !option ||
+    !clickId ||
+    !accountId ||
+    !instanceId ||
+    !SLACK_ID.test(userId) ||
+    !SLACK_ID.test(channelId) ||
+    !SLACK_TS.test(threadTs)
+  )
+    return null;
+  const envelopeId = text(event.envelopeId);
+  return {
+    decisionId: option.id,
+    revision: option.revision,
+    optionId: option.optionId,
+    clickId,
+    accountId,
+    instanceId,
+    userId,
+    channelId,
+    threadTs,
+    ...(envelopeId ? { envelopeId } : {}),
+  };
+}
+
+export interface SlackDecisionOptionAnswerDependencies {
+  readonly answer: typeof answerDecisionFromOwnerCard;
+  readonly requestReply: typeof runtimeRequestReply;
+  readonly findClick: typeof findDecisionCardClick;
+  readonly getDecision: (id: string) => Decision | null;
+}
+
+const defaultOptionAnswerDependencies: SlackDecisionOptionAnswerDependencies = {
+  answer: answerDecisionFromOwnerCard,
+  requestReply: runtimeRequestReply,
+  findClick: findDecisionCardClick,
+  getDecision,
+};
+
+/**
+ * The click the runner recorded from the real card, when the event matches it on its whole destination (channel,
+ * person, account, instance, revision, option, conversation and card); null otherwise.
+ */
+function matchingRecordedClick(
+  click: SlackDecisionOptionClickEvent,
+  deps: Pick<SlackDecisionOptionAnswerDependencies, "findClick">,
+): DecisionCardClick | null {
+  const recorded = deps.findClick(click.decisionId, click.clickId);
+  return recorded &&
+    recorded.channel === "slack" &&
+    recorded.senderId === click.userId &&
+    recorded.accountId === click.accountId &&
+    recorded.instanceId === click.instanceId &&
+    recorded.revision === click.revision &&
+    recorded.optionId === click.optionId &&
+    recorded.chatId === click.channelId &&
+    recorded.threadId === click.threadTs
+    ? recorded
+    : null;
+}
+
+/**
+ * The daemon's half of an option click: it answers only a click the runner recorded (`card-click`), as the option
+ * named, at the revision the card showed, with the Slack user id as the verified sender. The core decides again who
+ * that is, whether they own the decision, whether the card is current and whether the option needs a confirmation
+ * (a risky option never records from a click: it goes through the form). The person is told privately how it went.
+ * Null for an event that is not an option click, or for a click that already answered (silent: no second receipt).
+ */
+export async function handleSlackDecisionOptionAnswer(
+  data: unknown,
+  dependencies: SlackDecisionOptionAnswerDependencies = defaultOptionAnswerDependencies,
+): Promise<SlackDecisionAnswerOutcome | null> {
+  const click = parseSlackDecisionOptionClick(data);
+  if (!click) return null;
+  const recorded = matchingRecordedClick(click, dependencies);
+  // The same click delivered again (a republished event, a restarted consumer, two consumers at once): when the
+  // decision already records this click's reference, nothing is recorded or said again, so the first receipt is never
+  // contradicted. Checked before answering, and again after a refusal, for a delivery that lost the race to itself.
+  const answeredByThisClick = () => {
+    const current = recorded ? dependencies.getDecision(click.decisionId) : null;
+    return current?.status === "answered" && current.sourceMessageId === recorded?.ref;
+  };
+  if (answeredByThisClick()) return null;
+  const outcome: SlackDecisionAnswerOutcome = !recorded
+    ? { kind: "refused", reason: "not_this_form" }
+    : await dependencies.answer({
+        decisionId: click.decisionId,
+        revision: click.revision,
+        answer: "",
+        chosen: click.optionId,
+        riskConfirmed: false,
+        scope: "origin",
+        actor: { channel: "slack", senderId: click.userId, accountId: click.accountId, instanceId: click.instanceId },
+        // The click's opaque local reference: the decision never carries the click's conversation, card or person.
+        interactionRef: recorded.ref,
+      });
+  // Another delivery of this same click won meanwhile: its receipt is the one that counts. A different click that won
+  // (or a changed question) still hears that the question changed.
+  if (outcome.kind === "refused" && outcome.reason === "stale" && answeredByThisClick()) return null;
+  // Fixed texts: the receipt never repeats text the decision supplied (a label, a question).
+  const notice =
+    outcome.kind === "answered"
+      ? "Resposta registrada."
+      : outcome.reason === "not_this_form"
+        ? "Este clique não veio do cartão da decisão. A resposta não foi registrada."
+        : NOTICES[outcome.reason];
+  await dependencies
+    .requestReply(
+      "ravi.outbound.deliver",
+      {
+        channel: "slack",
+        accountId: click.accountId,
+        to: click.channelId,
+        threadId: click.threadTs,
+        text: notice,
+        privateTo: [click.userId],
+      },
+      15_000,
+    )
+    .catch((error: unknown) => {
+      log.warn("Could not tell the person how their option click went", {
+        decisionId: click.decisionId,
+        outcome: outcome.kind === "answered" ? "answered" : outcome.reason,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  return outcome;
+}
+
 let runnerAbort: (() => void) | null = null;
 
 export async function startSlackDecisionAnswers(
@@ -516,6 +1078,12 @@ export async function startSlackDecisionAnswers(
       for await (const event of stream) {
         if (stopped) return;
         try {
+          const click = parseSlackDecisionOptionClick(event.data);
+          if (click) {
+            if (click.envelopeId && !dedupe(click.envelopeId)) continue;
+            await handleSlackDecisionOptionAnswer(event.data);
+            continue;
+          }
           const submission = parseSlackDecisionAnswerSubmission(event.data);
           if (!submission) continue;
           if (submission.envelopeId && !dedupe(submission.envelopeId)) continue;

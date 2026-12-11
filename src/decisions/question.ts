@@ -134,3 +134,258 @@ export function splitDecisionOptions(text: string | null | undefined): string[] 
     .map((choice) => choice.trim())
     .filter(Boolean);
 }
+
+// ---------------------------------------------------------------------------
+// Structured choice (card v2, PR1): one canonical representation that generates the question text.
+// ---------------------------------------------------------------------------
+
+/**
+ * What a button or a radio option shows (the full text is what is recorded): it fits a Slack radio (75 characters)
+ * with its number in front ("6. "), so it is never cut where the owner confirms it.
+ */
+export const DECISION_OPTION_LABEL_MAX = 70;
+/** The full text of a choice: an irreversible one must say the action, the target and the consequence. */
+export const DECISION_OPTION_FULL_TEXT_MAX = 500;
+/** The whole question a choice generates: what fits the owner's form without cutting anything. */
+export const DECISION_CHOICE_TEXT_MAX = 2900;
+const OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const IRREVERSIBLE_MARK = " (irreversível)";
+
+/**
+ * `none`: nothing hard to undo. `irreversible`: choosing it leads to an effect that cannot be undone. `unknown`: the
+ * asker did not say (every choice built from `--options` is unknown). Anything but `none` asks for confirmation.
+ */
+export type DecisionChoiceRisk = "none" | "irreversible" | "unknown";
+
+export interface DecisionChoiceOption {
+  /** Unique and stable within the revision; what an answer names. */
+  id: string;
+  /** What a button or radio shows (up to 70 characters, the start of the full text). */
+  label: string;
+  /** What is shown in full before recording, and what the answer records. */
+  fullText: string;
+  risk: DecisionChoiceRisk;
+}
+
+export interface DecisionChoice {
+  /** `single`: one of the options; `yes_no`: exactly two. "Another answer" in free text is always available. */
+  kind: "single" | "yes_no";
+  question: string;
+  options: DecisionChoiceOption[];
+  /**
+   * Only a visual highlight: never preselected, never executed. Kept whole; it points at an option only when the
+   * asker said so (equal text marks nothing).
+   */
+  recommendation: { text: string; optionId: string | null } | null;
+}
+
+const CHOICE_KEYS = new Set(["kind", "question", "options", "recommendation"]);
+const OPTION_KEYS = new Set(["id", "label", "fullText", "risk"]);
+const RECOMMENDATION_KEYS = new Set(["text", "optionId"]);
+
+function choiceError(message: string): CliExpectedError {
+  return new CliExpectedError(`--choice-json: ${message}`, "DECISION_CHOICE_INVALID", 2);
+}
+
+function plainRecord(value: unknown, what: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw choiceError(`${what} must be an object.`);
+  return value as Record<string, unknown>;
+}
+
+function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: string): void {
+  // A field this version does not know (multi, date, number, expiration, ...) is refused, never ignored.
+  const unknown = Object.keys(value).filter((key) => !allowed.has(key));
+  if (unknown.length) throw choiceError(`${what} has fields this version does not accept: ${unknown.join(", ")}.`);
+}
+
+/**
+ * Characters the owner cannot see but that are recorded: by Unicode property, not by list. Controls (Cc), format
+ * characters (Cf: bidi controls and isolates, zero-width marks, tags), lone surrogates (Cs: the database joins one
+ * with the next character into a tag), default-ignorable code points (variation
+ * selectors, Hangul fillers, invisible operators), line and paragraph separators (Zl, Zp) and the blank braille
+ * pattern U+2800. Tab and line breaks are plain whitespace. Narrow exceptions inside emoji, which are visible shapes:
+ * the zero-width joiner right after a pictograph (and its modifier or selector) and right before another, the
+ * variation selector right after a pictograph (its immediate neighbour, not a modifier), and the keycap sequence digit/#/* + selector + U+20E3. Tag characters
+ * (U+E0000–E007F) have no exception: subdivision flags are not accepted.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/u;
+const PICTOGRAPH = /^\p{Extended_Pictographic}$/u;
+const EMOJI_MODIFIER = /^\p{Emoji_Modifier}$/u;
+
+function hiddenCharacter(value: string): string | null {
+  const chars = [...value];
+  for (let index = 0; index < chars.length; index++) {
+    const char = chars[index]!;
+    if (char === "\t" || char === "\n" || char === "\r" || !HIDDEN.test(char)) continue;
+    // Walk back over a skin-tone modifier and a variation selector to the pictograph this joiner or selector follows.
+    let back = index - 1;
+    if (char === "\u200D" && chars[back] === "\uFE0F") back--;
+    if (back >= 0 && EMOJI_MODIFIER.test(chars[back]!)) back--;
+    const afterPictograph = back >= 0 && PICTOGRAPH.test(chars[back]!);
+    // The variation selector counts only right after the pictograph itself, never after a skin-tone modifier.
+    if (char === "\uFE0F" && PICTOGRAPH.test(chars[index - 1] ?? "")) continue;
+    // A keycap: a digit, "#" or "*", then the selector, then the enclosing keycap mark (1️⃣).
+    if (char === "\uFE0F" && /^[0-9#*]$/.test(chars[index - 1] ?? "") && chars[index + 1] === "\u20E3") continue;
+    if (char === "\u200D" && afterPictograph && PICTOGRAPH.test(chars[index + 1] ?? "")) continue;
+    return char;
+  }
+  return null;
+}
+
+function boundedText(value: unknown, max: number, what: string, required = true): string {
+  if (value === undefined || value === null) {
+    if (required) throw choiceError(`${what} is required.`);
+    return "";
+  }
+  if (typeof value !== "string") throw choiceError(`${what} must be text.`);
+  const hidden = hiddenCharacter(value);
+  if (hidden)
+    throw choiceError(
+      `${what} tem um caractere invisível, de controle ou de direção (U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
+    );
+  const text = oneLine(value);
+  if (required && !text) throw choiceError(`${what} is empty.`);
+  if (text.length > max) throw choiceError(`${what} tem ${text.length} caracteres; o máximo é ${max}.`);
+  return text;
+}
+
+/**
+ * Validates a structured choice: the JSON a thread passes with `--choice-json`. Every field is checked and every
+ * unknown one refused; nothing is guessed from text.
+ */
+export function parseDecisionChoice(raw: string): DecisionChoice {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    const invalid = new CliExpectedError(
+      `--choice-json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      "DECISION_CHOICE_INVALID",
+      2,
+    );
+    invalid.cause = error;
+    throw invalid;
+  }
+  const input = plainRecord(value, "the choice");
+  onlyKeys(input, CHOICE_KEYS, "the choice");
+  const kind = input.kind ?? "single";
+  if (kind !== "single" && kind !== "yes_no")
+    throw choiceError(`kind ${JSON.stringify(kind)} is not accepted in this version; use "single" or "yes_no".`);
+  const question = boundedText(input.question, DECISION_QUESTION_MAX, "question");
+  if (!Array.isArray(input.options) || input.options.length < 2 || input.options.length > DECISION_OPTIONS_MAX)
+    throw choiceError(`options must list 2 to ${DECISION_OPTIONS_MAX} choices.`);
+  if (kind === "yes_no" && input.options.length !== 2) throw choiceError('a "yes_no" choice has exactly 2 options.');
+  const seen = new Set<string>();
+  const options = input.options.map((entry, index) => {
+    const what = `options[${index}]`;
+    const option = plainRecord(entry, what);
+    onlyKeys(option, OPTION_KEYS, what);
+    if (typeof option.id !== "string" || !OPTION_ID.test(option.id))
+      throw choiceError(
+        `${what}.id must be 1 to 32 lowercase letters, digits, "_" or "-", starting with a letter or digit.`,
+      );
+    if (seen.has(option.id)) throw choiceError(`${what}.id ${JSON.stringify(option.id)} is repeated.`);
+    seen.add(option.id);
+    const label = boundedText(option.label, Number.MAX_SAFE_INTEGER, `${what}.label`);
+    if (label.length > DECISION_OPTION_LABEL_MAX)
+      throw choiceError(
+        `o rótulo da opção ${JSON.stringify(option.id)} tem ${label.length} caracteres; o máximo é ${DECISION_OPTION_LABEL_MAX}, para caber inteiro no botão que o dono clica. Encurte o label (o fullText guarda o resto).`,
+      );
+    const fullText = boundedText(option.fullText ?? option.label, DECISION_OPTION_FULL_TEXT_MAX, `${what}.fullText`);
+    const risk = option.risk ?? "unknown";
+    if (risk !== "none" && risk !== "irreversible" && risk !== "unknown")
+      throw choiceError(`${what}.risk must be "none", "irreversible" or "unknown".`);
+    return { id: option.id, label, fullText, risk } satisfies DecisionChoiceOption;
+  });
+  let recommendation: DecisionChoice["recommendation"] = null;
+  if (input.recommendation !== undefined && input.recommendation !== null) {
+    const rec = plainRecord(input.recommendation, "recommendation");
+    onlyKeys(rec, RECOMMENDATION_KEYS, "recommendation");
+    const text = boundedText(rec.text, DECISION_RECOMMENDATION_MAX, "recommendation.text");
+    const optionId = rec.optionId ?? null;
+    if (optionId !== null && (typeof optionId !== "string" || !seen.has(optionId)))
+      throw choiceError("recommendation.optionId must name one of the options.");
+    recommendation = { text, optionId };
+  }
+  const parsed: DecisionChoice = { kind, question, options, recommendation };
+  const problem = decisionChoiceProblem(parsed);
+  if (problem) throw choiceError(problem);
+  return parsed;
+}
+
+/** The stored question text a choice generates: what every reader without structure sees. */
+export function formatDecisionChoice(choice: DecisionChoice): string {
+  return formatDecisionQuestion({
+    question: choice.question,
+    options: choice.options.map((option) =>
+      option.risk === "irreversible" ? `${option.fullText}${IRREVERSIBLE_MARK}` : option.fullText,
+    ),
+    recommendation: choice.recommendation?.text ?? null,
+  });
+}
+
+/** The canonical serialization: field order fixed, so two equal choices compare equal as text. */
+export function serializeDecisionChoice(choice: DecisionChoice): string {
+  return JSON.stringify({
+    kind: choice.kind,
+    question: choice.question,
+    options: choice.options.map((option) => ({
+      id: option.id,
+      label: option.label,
+      fullText: option.fullText,
+      risk: option.risk,
+    })),
+    recommendation: choice.recommendation
+      ? { text: choice.recommendation.text, optionId: choice.recommendation.optionId }
+      : null,
+  });
+}
+
+/** A stored choice read back; null for a row without one or with one this version cannot read. */
+export function readStoredDecisionChoice(raw: string | null | undefined): DecisionChoice | null {
+  if (!raw) return null;
+  try {
+    return parseDecisionChoice(raw);
+  } catch {
+    // no-cause: A stored choice this version cannot read leaves the question as plain text, never a guessed choice.
+    return null;
+  }
+}
+
+/** Whether recording this option needs the person to confirm its full effect first. */
+export function decisionOptionNeedsConfirmation(option: DecisionChoiceOption): boolean {
+  return option.risk !== "none";
+}
+
+/**
+ * Why a choice cannot be shown whole to the person who confirms it, or null. The owner clicks the label and the full
+ * text is what is recorded, so each label MUST be the start of its full text (a cut label ends in "…"), and the
+ * whole generated question MUST fit the form without cutting. In Portuguese: it reaches the agent that asked.
+ */
+export function decisionChoiceProblem(choice: DecisionChoice): string | null {
+  for (const option of choice.options) {
+    const start = option.label.endsWith("…") ? option.label.slice(0, -1) : option.label;
+    if (!start.trim() || !option.fullText.startsWith(start))
+      return `a opção ${JSON.stringify(option.id)} tem rótulo que não é o começo do texto completo: quem clica lê o rótulo e o texto completo é o que fica gravado. Comece o fullText pelo label.`;
+  }
+  const length = formatDecisionChoice(choice).length;
+  if (length > DECISION_CHOICE_TEXT_MAX)
+    return `a pergunta com as opções tem ${length} caracteres e não cabe inteira no formulário (máximo ${DECISION_CHOICE_TEXT_MAX}). Encurte as opções ou a recomendação.`;
+  return null;
+}
+
+/**
+ * The question a decision wait records: from an explicit `--choice-json`, the generated text and its options as data;
+ * from the old flags (`--ask/--options/--recommend`, or the report itself), the text exactly as before and no choice.
+ * Options are never guessed from text.
+ */
+export function decisionWaitQuestion(input: DecisionQuestionInput & { choiceJson?: string }): {
+  text: string;
+  choice: DecisionChoice | null;
+} {
+  if (input.choiceJson !== undefined) {
+    const choice = parseDecisionChoice(input.choiceJson);
+    return { text: formatDecisionChoice(choice), choice };
+  }
+  return { text: formatDecisionQuestion(resolveDecisionQuestion(input)), choice: null };
+}

@@ -10,6 +10,38 @@
 
 import { CloudAuthError } from "./errors.js";
 
+/**
+ * Which piece of evidence an agent's relay was missing (`explainRelayHandoff`).
+ * Copy only: it never changes who acts, and it names only what was verified.
+ *
+ * - `origin_unconfirmed`: Ravi could not confirm where this handoff came from
+ *   in this channel (no open thread whose parent it records).
+ * - `sibling_thread`: the parent session's turn that handed this over was set
+ *   off by an event of another thread of the same parent session.
+ * - `handoff_unproven`: no proof that this handoff carries a person's request.
+ * - `no_inheritable_request`: the thread holds no verified person's request
+ *   this handoff could inherit.
+ * - `requester_invalid`: the request it would inherit could not be confirmed.
+ * - `requester_expired`: that request has a known age over 72 hours (the
+ *   automatic return cannot inherit it; a new request forwarded directly still acts).
+ */
+export type RelayHandoffMiss =
+  | "origin_unconfirmed"
+  | "sibling_thread"
+  | "handoff_unproven"
+  | "no_inheritable_request"
+  | "requester_invalid"
+  | "requester_expired";
+
+export const RELAY_HANDOFF_MISSES: readonly RelayHandoffMiss[] = [
+  "origin_unconfirmed",
+  "sibling_thread",
+  "handoff_unproven",
+  "no_inheritable_request",
+  "requester_invalid",
+  "requester_expired",
+];
+
 export type TurnRefusalReason =
   /**
    * A cron job or a trigger no person Ravi can act for owns (an unknown or an
@@ -29,8 +61,11 @@ export type TurnRefusalReason =
    * tell where it answers): what the call returns would be read there.
    */
   | { kind: "routine_answers_elsewhere"; routine: "trigger"; jobId: string }
-  /** Another agent's turn relaying a request. */
-  | { kind: "agent_relay" }
+  /**
+   * Another agent's turn relaying a request. `handoff` says which check the
+   * delegated-requester rule failed, when Ravi could tell (copy only).
+   */
+  | { kind: "agent_relay"; handoff?: RelayHandoffMiss }
   /** The turn already ended. */
   | { kind: "ended" }
   /** An unresolved speaker, or a turn the classification could not read. */
@@ -78,11 +113,7 @@ export function turnRefusalCopy(
         suggestedAction: `do not retry from this turn and do not disable the trigger; report to the operator that trigger ${reason.jobId} can do this only when its turns answer to no chat: they detach the chat from its session (\`ravi triggers show ${reason.jobId}\`)`,
       };
     case "agent_relay":
-      return {
-        message: `This turn relays another agent's request, so Ravi will not ${action} for anyone, not even as the operator.`,
-        suggestedAction:
-          "do not retry from this turn; tell the session that asked that you cannot do it for them, or the operator can run the command in the terminal",
-      };
+      return agentRelayCopy(reason.handoff, surface);
     case "ended":
       return {
         message: `The turn this command belongs to already ended, so Ravi will not ${action} for anyone, not even as the operator.`,
@@ -97,13 +128,78 @@ export function turnRefusalCopy(
   }
 }
 
+const SURFACE_ACTION_PT: Record<TurnRefusalSurface, string> = {
+  bases: "ler ou gravar no Bases",
+  access: "compartilhar, convidar ou pedir acesso",
+  "cloud-runs": "decidir uma execução na nuvem",
+};
+
+/** Steps that change the outcome; a person's own new request works in the same thread. */
+const ASK_AGAIN =
+  "a pessoa que precisa disso pede diretamente nesta conversa, ou a sessão-pai encaminha um pedido novo dela a partir de um turno dela (isso vale nesta mesma thread)";
+
+/**
+ * Why another agent's relay carries no person, and steps that actually make
+ * it work. The message states only the evidence that was missing; none of the
+ * next steps is "retry from this turn".
+ */
+function agentRelayCopy(
+  handoff: RelayHandoffMiss | undefined,
+  surface: TurnRefusalSurface,
+): { message: string; suggestedAction: string } {
+  const action = SURFACE_ACTION_PT[surface];
+  const refuse = `então o Ravi não vai ${action} por ninguém, nem como o operador`;
+  switch (handoff) {
+    case "origin_unconfirmed":
+      return {
+        message: `Este turno é um repasse de agente e o Ravi não conseguiu confirmar, neste canal, de onde veio nem se carrega o pedido de uma pessoa, ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; a pessoa que precisa disso pede diretamente na conversa dela com o agente, ou a sessão que repassou encaminha a partir de um turno da própria pessoa; se o pedido é do operador, ele pode rodar o comando no terminal",
+      };
+    case "sibling_thread":
+      return {
+        message: `O turno da sessão-pai que repassou este trabalho foi acionado por um evento de outra thread da mesma sessão-pai. Um repasse acionado por outra thread não carrega o pedido de ninguém, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_AGAIN}`,
+      };
+    case "handoff_unproven":
+      return {
+        message: `O Ravi não encontrou a prova de que este repasse carrega o pedido de uma pessoa, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_AGAIN}`,
+      };
+    case "no_inheritable_request":
+      return {
+        message: `O Ravi não encontrou nesta thread um pedido verificado de pessoa que este repasse possa herdar, ${refuse}.`,
+        suggestedAction: `não repita deste turno; ${ASK_AGAIN}`,
+      };
+    case "requester_invalid":
+      return {
+        message: `O Ravi não conseguiu confirmar o pedido de pessoa que este repasse herdaria, ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; um pedido novo da própria pessoa, direto nesta conversa ou encaminhado pela sessão-pai a partir de um turno dela, age em nome dela se ela puder ser representada; se isso parecer errado, o operador confere o contato em privado",
+      };
+    case "requester_expired":
+      return {
+        message: `O pedido tem mais de 72 horas e este retorno automático já não pode herdá-lo, ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; a pessoa pede de novo diretamente nesta conversa, ou a sessão-pai encaminha o novo pedido dela para esta mesma thread; retornos automáticos que dependem do pedido antigo continuam vencidos, e abrir outra thread a partir do novo pedido é uma opção para eles",
+      };
+    default:
+      return {
+        message: `Este turno repassa o pedido de outro agente e não carrega a pessoa que pediu, ${refuse}.`,
+        suggestedAction:
+          "não repita deste turno; diga a quem repassou que não dá para fazer por ele. A pessoa que precisa disso pede diretamente na conversa dela com o agente; se o pedido é do operador, ele pode rodar o comando no terminal",
+      };
+  }
+}
+
 /**
  * The message with its next step, for surfaces whose text output prints only
  * the message (Pages access, cloud runs). Bases prints `Next:` itself.
  */
 export function turnRefusalMessageWithNext(reason: TurnRefusalReason, surface: TurnRefusalSurface): string {
   const copy = turnRefusalCopy(reason, surface);
-  return `${copy.message} Next: ${copy.suggestedAction}.`;
+  const next = reason.kind === "agent_relay" ? "Próximo passo" : "Next";
+  return `${copy.message} ${next}: ${copy.suggestedAction}.`;
 }
 
 /**
@@ -121,6 +217,9 @@ export function turnRefusalDetails(reason: TurnRefusalReason): Record<string, st
   }
   if (reason.kind === "routine_shared_session" || reason.kind === "routine_answers_elsewhere") {
     return { refusalReason: reason.kind, routine: reason.routine, jobId: reason.jobId };
+  }
+  if (reason.kind === "agent_relay" && reason.handoff) {
+    return { refusalReason: reason.kind, handoff: reason.handoff };
   }
   return { refusalReason: reason.kind };
 }

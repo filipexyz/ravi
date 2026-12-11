@@ -21,7 +21,10 @@ const REQUIRED_COMPANIONS = ["WHY.md", "RUNBOOK.md", "CHECKS.md"] as const;
 export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   "src/channels/health.ts": ["src/channels/health.test.ts", "src/cli/commands/channels.test.ts"],
   "src/channels/runner.ts": ["src/channels/runner.test.ts", "src/db/schema-owner.test.ts"],
-  "src/channels/slack/socket-mode.ts": ["src/channels/slack/socket-mode.test.ts"],
+  "src/channels/slack/socket-mode.ts": [
+    "src/channels/slack/socket-mode.test.ts",
+    "src/channels/slack/agent-command-invocation.test.ts",
+  ],
   // The full loop of a native WhatsApp line (real components, fake WhatsApp server): its harness changes with it.
   "src/whatsapp-native-loop/": [
     "src/whatsapp-native-loop/full-loop.test.ts",
@@ -66,6 +69,13 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Grant requests: the Slack adapter (reach approvers, private card, click handled by the core).
     "src/channels/slack/grant-request-adapter.test.ts",
     "src/channels/whatsapp/grant-request-adapter.test.ts",
+    // Decision answers on the card: the Slack form (options, confirmation, free text) and its hand-off to the core.
+    "src/channels/slack/decision-answer.test.ts",
+    // Option buttons on the decision card: one per option, the click checked and recorded, answered only when recorded.
+    "src/channels/slack/decision-card-options.test.ts",
+    "src/channels/slack/decision-card-options.real.test.ts",
+    // A parent's threads: one page of a state with its totals, the full sweep, and the audit of every open thread.
+    "src/channels/slack/thread-list-audit.test.ts",
     // WhatsApp sidecar protocol: the schema, its golden frames and the TypeScript mirror cannot drift apart.
     "src/channels/whatsapp/protocol/transport.v1.test.ts",
     "src/channels/whatsapp/protocol/sidecar-binary.test.ts",
@@ -126,6 +136,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Automatic media receipts: durable suppression recovery and no-resend ambiguity fences.
     "src/channels/slack/automatic-media-output.test.ts",
     "src/channels/slack/socket-mode.test.ts",
+    // A command of the agent reached from Slack, as `#name` or as `/ravi name`: authority, one turn, no private leak.
+    "src/channels/slack/agent-command-invocation.test.ts",
     // `channels start` liveness: PM2-online runner probed on its PID health subject, stale ones bounced.
     "src/channels/runner-liveness.test.ts",
     // Runner left on the previous release after a daemon restart: refused by the state guard, relaunches once.
@@ -360,6 +372,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/agent-env-policy.test.ts",
     // Credential pool: the liveness probe, the select preview and a real turn ask the same question (derived upstream, secret checks).
     "src/runtime/credential-probe-parity.test.ts",
+    "src/runtime/credential-store.test.ts",
     // Codex stored-session control spawns through the same env filter.
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.
@@ -370,6 +383,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-event-loop.reset-failure.test.ts",
     // Exhausted credential cooldown ends at the provider's real reset (event, header or notice), not 24 h later.
     "src/runtime/credential-reset-time.test.ts",
+    // Live account status reads each provider without spending quota; a failed read is an error state, never zero usage.
+    "src/runtime/credential-live-status.test.ts",
     // An empty credential pool holds the session and resumes it when a credential is usable, without a restart.
     "src/runtime/credential-unavailable.test.ts",
     "src/runtime/credential-wait.test.ts",
@@ -410,6 +425,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/runtime-request-context-lifetime.test.ts",
     // Slack thread and task turns keep the verified requester for Bases.
     "src/runtime/delegated-requester.test.ts",
+    // A refused relay names only the evidence it verified was missing.
+    "src/runtime/handoff-diagnosis.test.ts",
     "src/runtime/runtime-request-builder.context-key.test.ts",
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
@@ -483,6 +500,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/host-hooks.test.ts",
     // Executable approval per command: a flag line is refused without a card.
     "src/runtime/host-services.approval.test.ts",
+    // A confined person's file tools through the runtime host services (Codex, Pi, Grok).
+    "src/runtime/host-services.confined-files.test.ts",
+    // Codex features a confined person does not get, reviewed against the installed Codex.
+    "src/runtime/codex-confined-features.test.ts",
     // Empty-join mash split: initials such as "R.M." stay inside one reply.
     "src/runtime/assistant-transcript.test.ts",
     // Runtime tree marks: a Bash call's leftovers end with the runtime that started them.

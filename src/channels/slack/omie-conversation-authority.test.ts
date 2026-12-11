@@ -157,3 +157,97 @@ test("the adapter names its own per-call capabilities and conversation shape", (
   expect(authority.isValidConversation("GEXAMPLE01")).toBe(true);
   expect(authority.isValidConversation("room-1")).toBe(false);
 });
+
+const DM_SCOPE: OmieScope = Object.freeze({ ...SCOPE, channel: "DEXAMPLE01", canonicalChat: "chat_example_dm" });
+const DM_THREAD_CHAT = "chat_example_dm_thread";
+
+function dmLookups(): SlackOmieLookups & { platformRecord: Record<string, unknown> } {
+  const base = lookups();
+  return {
+    ...base,
+    chat: (id) =>
+      ({
+        id,
+        channel: "slack",
+        instanceId: DM_SCOPE.account,
+        platformChatId: id === DM_SCOPE.canonicalChat ? DM_SCOPE.channel : `${DM_SCOPE.channel}#123.400`,
+        chatType: id === DM_SCOPE.canonicalChat ? "dm" : "thread",
+        rawProvenance: { threadTs: id === DM_SCOPE.canonicalChat ? null : "123.400" },
+      }) as any,
+    message: (chatId, providerMessageId) =>
+      ({ ...(base.message(chatId, providerMessageId) as any), rawChatId: DM_SCOPE.channel }) as any,
+  };
+}
+const dmSource = (canonicalChatId = DM_SCOPE.canonicalChat) => ({
+  channel: "slack",
+  accountId: DM_SCOPE.account,
+  chatId: DM_SCOPE.channel,
+  canonicalChatId,
+});
+
+test("a direct message is a valid conversation: its persisted human turns, root or thread, are accepted", () => {
+  const authority = createSlackOmieConversationAuthority(dmLookups());
+  expect(authority.isValidConversation("DEXAMPLE01")).toBe(true);
+  expect(authority.verifyTurn({ scope: DM_SCOPE, source: dmSource(), actor: ACTOR })).toEqual({
+    ok: true,
+    platformUserId: "USYNTHETIC1",
+  });
+  expect(authority.verifyTurn({ scope: DM_SCOPE, source: dmSource(DM_THREAD_CHAT), actor: ACTOR })).toEqual({
+    ok: true,
+    platformUserId: "USYNTHETIC1",
+  });
+  // Another person's direct message is a different conversation and never the configured one.
+  expect(
+    authority.verifyTurn({ scope: DM_SCOPE, source: { ...dmSource(), chatId: "DOTHER01" }, actor: ACTOR }),
+  ).toEqual({ ok: false, reason: "channel" });
+  // A turn from the bot in the direct message is not a human turn.
+  const bot = dmLookups();
+  bot.message = (chatId, id) => ({ ...(dmLookups().message(chatId, id) as any), rawProvenance: { senderKind: "bot" } });
+  expect(
+    createSlackOmieConversationAuthority(bot).verifyTurn({ scope: DM_SCOPE, source: dmSource(), actor: ACTOR }),
+  ).toEqual({ ok: false, reason: "identity" });
+});
+
+test("in a direct message the user is a member only as one of exactly two participants", async () => {
+  let pages: Array<{ members: unknown; next?: string }> = [{ members: ["UBOTSELF1", "USYNTHETIC1"] }];
+  const client: MemberClient = {
+    conversationsMembers: async ({ cursor }) => {
+      const index = cursor ? Number(cursor.replace("c", "")) : 0;
+      const page = pages[index];
+      return {
+        members: page.members,
+        ...(page.next ? { response_metadata: { next_cursor: page.next } } : {}),
+      };
+    },
+  };
+  const authority = createSlackOmieConversationAuthority(dmLookups(), async () => client);
+  const ask = (platformUserId: string) => authority.isCurrentMember({ scope: DM_SCOPE, platformUserId, fetch });
+  expect(await ask("USYNTHETIC1")).toBe(true);
+  // Not one of the pair.
+  expect(await ask("UOTHER0001")).toBe(false);
+  // Slack answering more than a pair for a direct message is not a direct message: fail closed, even across pages.
+  pages = [{ members: ["UBOTSELF1", "USYNTHETIC1"], next: "c1" }, { members: ["UTHIRD0001"] }];
+  expect(await ask("USYNTHETIC1")).toBe(false);
+  pages = [{ members: ["USYNTHETIC1", "USYNTHETIC1"] }];
+  expect(await ask("USYNTHETIC1")).toBe(false);
+  // Repeated entries never pad a list into a pair.
+  pages = [{ members: ["UBOTSELF1", "USYNTHETIC1", "UBOTSELF1"] }];
+  expect(await ask("USYNTHETIC1")).toBe(false);
+  pages = [{ members: "malformed" }];
+  expect(await ask("USYNTHETIC1")).toBe(false);
+});
+
+test("a multi-person conversation and an unavailable membership read keep failing closed", async () => {
+  const authority = createSlackOmieConversationAuthority(lookups(), async () => ({
+    conversationsMembers: async () => ({ members: undefined }),
+  }));
+  expect(
+    await authority.isCurrentMember({
+      scope: { ...SCOPE, channel: "GEXAMPLE02" },
+      platformUserId: "USYNTHETIC1",
+      fetch,
+    }),
+  ).toBe(false);
+  expect(authority.isValidConversation("dEXAMPLE01")).toBe(false);
+  expect(authority.isValidConversation("XEXAMPLE01")).toBe(false);
+});

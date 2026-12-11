@@ -29,6 +29,7 @@ import {
   type ProcessCompletionEvidence,
   type RuntimeMaintenance,
 } from "../runtime-maintenance.js";
+import { FENCE_ADOPTION_WAYPOINT_RELEASE } from "../update-preflight.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import {
   withExitedThreadBootstrapAuthorization,
@@ -1174,7 +1175,7 @@ async function adoptAtBoot(host: BootAdoptionHost): Promise<BootAdoptionResult> 
       !/^[a-f0-9]{64}$/.test(identity.bundleSha256)
     )
       upgradeBlocked(
-        `the previous ${name} left no boot record (releases before 3.261104.2 write none); upgrade through 3.261113.2 first`,
+        `the previous ${name} left no boot record (releases before 3.261104.2 write none). From a terminal, run \`ravi update --version ${FENCE_ADOPTION_WAYPOINT_RELEASE}\`, confirm with \`ravi daemon status\` that ravi and ravi-channels are online on it (\`ravi channels restart\` if the runner is not), then update to this release again`,
       );
     return { ...identity };
   });
@@ -1250,7 +1251,7 @@ async function adoptAtBoot(host: BootAdoptionHost): Promise<BootAdoptionResult> 
       upgradeBlocked("durable residue could not be read; Ravi retries on the next start");
     if (residue.unknown.length > 0)
       upgradeBlocked(
-        `accepted work with unknown outcome blocks the upgrade: ${residue.unknown.slice(0, 5).join(", ")}${residue.unknown.length > 5 ? ` (+${residue.unknown.length - 5})` : ""}. The legacy runtime is stopped; settle these rows (spec quality/state-boundary, RUNBOOK "Settle step") and the next start retries, or reinstall 3.261113.2 to go back`,
+        `accepted work with unknown outcome blocks the upgrade: ${residue.unknown.slice(0, 5).join(", ")}${residue.unknown.length > 5 ? ` (+${residue.unknown.length - 5})` : ""}. The legacy runtime is stopped; settle these rows (spec quality/state-boundary, RUNBOOK "Settle step") and the next start retries, or reinstall ${FENCE_ADOPTION_WAYPOINT_RELEASE} to go back`,
       );
     const evidenceDirectory = join(maintenanceDirectory(host.stateDir), "evidence", maintenanceId, randomUUID());
     const observedAt = (host.now ?? Date.now)();

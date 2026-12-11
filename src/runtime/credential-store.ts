@@ -88,6 +88,12 @@ interface RuntimeProviderHealthRow {
 export interface ListRuntimeCredentialsOptions {
   runtimeProvider?: string;
   upstreamProvider?: string;
+  /** Exact label match (used by provider setup, which looks credentials up by label across ALL pages). */
+  label?: string;
+  /** Exact auth method / auth profile / source kind matches, applied in SQL before the page limit. */
+  authMethod?: string | null;
+  authProfileRef?: string;
+  sourceKind?: string | null;
   status?: RuntimeCredentialStatus;
   includeDisabled?: boolean;
   limit?: number | string | null;
@@ -340,6 +346,24 @@ export function listRuntimeCredentials(options: ListRuntimeCredentialsOptions = 
     where.push("upstream_provider = ?");
     params.push(options.upstreamProvider);
   }
+  if (options.label !== undefined) {
+    where.push("label = ?");
+    params.push(options.label);
+  }
+  if (options.authMethod === null) where.push("auth_method IS NULL");
+  else if (options.authMethod !== undefined) {
+    where.push("auth_method = ?");
+    params.push(options.authMethod);
+  }
+  if (options.authProfileRef !== undefined) {
+    where.push("auth_profile_ref = ?");
+    params.push(options.authProfileRef);
+  }
+  if (options.sourceKind === null) where.push("source_kind IS NULL");
+  else if (options.sourceKind !== undefined) {
+    where.push("source_kind = ?");
+    params.push(options.sourceKind);
+  }
   if (options.status) {
     where.push("status = ?");
     params.push(options.status);
@@ -423,6 +447,77 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
     { label: "runtime-credential-enabled" },
   );
   return getRuntimeCredential(id) ?? failMissingCredential(id);
+}
+
+export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
+
+/** A rename was refused for the label itself: `invalid` (usage error) or `conflict` (already used). */
+export class RuntimeCredentialLabelError extends Error {
+  constructor(
+    readonly kind: "invalid" | "conflict",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RuntimeCredentialLabelError";
+  }
+}
+
+export interface RuntimeCredentialRename {
+  credentialId: string;
+  runtimeProvider: string;
+  previousLabel: string;
+  label: string;
+  changed: boolean;
+}
+
+/**
+ * Validate a new credential label. The label never takes part in pool selection
+ * or session compatibility, and the stored fingerprint is not recomputed from it
+ * (the fingerprint is frozen at creation and still encodes the original label).
+ * It is, however, the lookup key of the provider setup commands
+ * (`runtime providers claude|codex|grok configure|login`), so a rename must be
+ * followed by `--label <new>` on the next reconfigure. It must stay free of control
+ * and bidi characters (it lands in logs and terminals) and short enough to read.
+ */
+export function normalizeRuntimeCredentialLabel(raw: string): string {
+  const label = raw.trim();
+  if (!label) throw new RuntimeCredentialLabelError("invalid", "Credential label is required");
+  if (label.length > RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH) {
+    throw new RuntimeCredentialLabelError(
+      "invalid",
+      `Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} UTF-16 code units)`,
+    );
+  }
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\u061c\ufeff]/.test(label)) {
+    throw new RuntimeCredentialLabelError("invalid", "Credential label must not contain control characters");
+  }
+  return label;
+}
+
+export function resolveRuntimeCredentialRename(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  rawLabel: string,
+): RuntimeCredentialRename {
+  const existing = db.prepare("SELECT id, label, runtime_provider FROM runtime_credentials WHERE id = ?").get(id) as
+    | { id: string; label: string; runtime_provider: string }
+    | undefined;
+  if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+  const base = { credentialId: existing.id, runtimeProvider: existing.runtime_provider, previousLabel: existing.label };
+  // The requested label is the stored one: a no-op, whatever the label rules or other rows say. Credentials
+  // created by add/import may carry a duplicate or an over-long label; repeating it must never be refused.
+  if (rawLabel.trim() === existing.label) return { ...base, label: existing.label, changed: false };
+  const label = normalizeRuntimeCredentialLabel(rawLabel);
+  const clash = db
+    .prepare("SELECT 1 AS found FROM runtime_credentials WHERE runtime_provider = ? AND label = ? AND id <> ? LIMIT 1")
+    .get(existing.runtime_provider, label, id) as { found: number } | undefined;
+  if (clash) {
+    throw new RuntimeCredentialLabelError(
+      "conflict",
+      `Credential label "${label}" is already used by another credential of runtime provider ${existing.runtime_provider}`,
+    );
+  }
+  return { ...base, label, changed: existing.label !== label };
 }
 
 export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealthTransition {

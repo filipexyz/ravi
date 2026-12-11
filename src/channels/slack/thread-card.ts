@@ -13,29 +13,32 @@
  * result.
  *
  * Everything shown comes from text that passes the outbound Knowledge guard:
- * the brief (`text`) and the card note (`threadCard.note`), plus the name of
- * the person who asked (`requestedBy`), resolved from the turn's contact.
+ * the brief (`text`), the card note (`threadCard.note`) and each decision's
+ * question, option labels and full texts, plus the name of the person who
+ * asked (`requestedBy`), resolved from the turn's contact. An option whose text
+ * the guard changed gets no direct button (`contentWithheld`), and neither does
+ * any option of a decision whose question or key it changed (`questionWithheld`).
  */
 
 import type { SlackBlockKitBlock } from "./block-kit.js";
 import { markdownToSlackMrkdwn } from "./mrkdwn.js";
 import { decodeLiteralLineBreaks } from "./thread-text.js";
+import {
+  DECISION_CARD_MAX_DECISIONS,
+  decisionCardDecisions,
+  type DecisionCardDecisionView,
+} from "../../decisions/card-view.js";
 
 export type SlackThreadCardStatus = "open" | "closed" | "reopened" | "waiting";
 
 /** Responder on a card waiting for a decision: opens the answer form (decision-answer.ts). */
 export const SLACK_DECISION_ANSWER_ACTION_ID = "ravi_decision_answer";
 
-/** An open decision with a human owner, as the card offers it. */
-export interface SlackThreadCardDecision {
-  readonly id: string;
-  readonly revision: number;
-  /** Short label for the button when the card offers more than one. */
-  readonly key?: string;
-}
+/** An open decision with a human owner, as the card offers it: the core's view (`decisions/card-view.ts`). */
+export type SlackThreadCardDecision = DecisionCardDecisionView;
 
-/** At most this many Responder buttons on one card; Slack allows 25 elements per actions block. */
-export const SLACK_DECISION_ANSWER_MAX_BUTTONS = 5;
+/** At most this many decisions on one card (the core's limit); Slack allows 25 elements per actions block. */
+export const SLACK_DECISION_ANSWER_MAX_BUTTONS = DECISION_CARD_MAX_DECISIONS;
 
 export interface SlackThreadCardState {
   readonly status: SlackThreadCardStatus;
@@ -141,9 +144,7 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
 
   // The only control on a card is Responder, for the decisions a person owns. Closing and stopping a thread
   // are typed commands (`/ravi close <thread>`, `/ravi stop <thread>`), not buttons.
-  const controls = [
-    ...(state.status === "waiting" && state.decisions?.length ? [decisionAnswerBlock(state.decisions)] : []),
-  ];
+  const controls = [...(state.status === "waiting" && state.decisions?.length ? decisionBlocks(state.decisions) : [])];
 
   return {
     text:
@@ -173,12 +174,9 @@ export function parseSlackDecisionAnswerValue(value: unknown): { id: string; rev
  * question behind an agent's is never answered from an unnamed button.
  */
 export function slackThreadCardDecisions(
-  pending: readonly { id: string; revision: number; key: string; ownerType: string }[],
+  pending: Parameters<typeof decisionCardDecisions>[0],
 ): SlackThreadCardDecision[] {
-  const named = pending.length > 1;
-  return pending
-    .filter((decision) => decision.ownerType === "human")
-    .map((decision) => ({ id: decision.id, revision: decision.revision, ...(named ? { key: decision.key } : {}) }));
+  return decisionCardDecisions(pending);
 }
 
 /** Each Responder's action id: the first is the base id, the next ones add `_2`, `_3`… (unique within the block). */
@@ -190,27 +188,216 @@ export function isSlackDecisionAnswerActionId(value: unknown): boolean {
   return typeof value === "string" && /^ravi_decision_answer(?:_[2-9])?$/.test(value);
 }
 
+/** `<decision id>:<revision>:<option id>`, the only thing an option button carries. */
+export function encodeSlackDecisionOptionValue(decision: {
+  readonly id: string;
+  readonly revision: number;
+  readonly optionId: string;
+}): string {
+  return `${decision.id}:${decision.revision}:${decision.optionId}`;
+}
+
+export function parseSlackDecisionOptionValue(
+  value: unknown,
+): { id: string; revision: number; optionId: string } | null {
+  if (typeof value !== "string") return null;
+  const match = /^(dec_[A-Za-z0-9_-]{1,64}):([1-9][0-9]{0,8}):([a-z0-9][a-z0-9_-]{0,31})$/.exec(value.trim());
+  return match ? { id: match[1]!, revision: Number(match[2]), optionId: match[3]! } : null;
+}
+
+/** An option button's action id: decision index and option index (unique within the message). */
+export function slackDecisionOptionActionId(decisionIndex: number, optionIndex: number): string {
+  return `ravi_decision_option_${decisionIndex + 1}_${optionIndex + 1}`;
+}
+
+export function isSlackDecisionOptionActionId(value: unknown): boolean {
+  return parseSlackDecisionOptionActionId(value) !== null;
+}
+
+/** The position an option button's action id names (0-based), or null for any other id. */
+export function parseSlackDecisionOptionActionId(
+  value: unknown,
+): { decisionIndex: number; optionIndex: number } | null {
+  if (typeof value !== "string") return null;
+  const match = /^ravi_decision_option_([1-5])_([1-6])$/.exec(value);
+  return match ? { decisionIndex: Number(match[1]) - 1, optionIndex: Number(match[2]) - 1 } : null;
+}
+
+const RISK_NOTES = { irreversible: "irreversível", unknown: "risco não informado" } as const;
+
 /**
- * Responder for each pending decision a person owns; nothing to type but the answer itself. A button names its
- * decision's key when one is given (the thread waits on more than one decision), else says Responder.
+ * The controls for the pending decisions a person owns, in the order the core offers them (`decisionCardDecisions`):
+ *
+ * - a decision with a structured choice shows its whole question and, when an option's full text says more than its
+ *   label, that text (what is recorded), then one button per option plus "Outra resposta…" (the form). A button
+ *   carries only `id:revision:option`; its action id names its position, which the click is checked against. An
+ *   option whose risk is not `none` is red and records nothing on the click: it opens the form with the option marked
+ *   and the confirmation box. The recommended option is only highlighted.
+ * - decisions without a choice share one block of Responder buttons, as before.
+ *
+ * Everything the decision supplies (question, labels, full texts) is plain text: nothing in it formats or mentions.
  */
-function decisionAnswerBlock(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock {
+function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock[] {
   const shown = decisions.slice(0, SLACK_DECISION_ANSWER_MAX_BUTTONS);
-  return {
-    type: "actions",
-    block_id: "ravi_decision_actions",
-    elements: shown.map((decision, index) => ({
-      type: "button",
-      action_id: slackDecisionAnswerActionId(index),
-      text: {
-        type: "plain_text",
-        text: decision.key ? `Responder: ${decision.key.slice(0, 40)}` : "Responder",
-        emoji: true,
-      },
-      ...(index === 0 ? { style: "primary" } : {}),
-      value: encodeSlackDecisionAnswerValue(decision),
-    })),
-  };
+  const blocks: SlackBlockKitBlock[] = [];
+  const responders: Record<string, unknown>[] = [];
+  shown.forEach((decision, index) => {
+    const options = decision.options ?? [];
+    if (!options.length) {
+      responders.push({
+        type: "button",
+        action_id: slackDecisionAnswerActionId(index),
+        text: {
+          type: "plain_text",
+          text: decision.key ? `Responder: ${decision.key.slice(0, 40)}` : "Responder",
+          emoji: true,
+        },
+        ...(index === 0 ? { style: "primary" } : {}),
+        value: encodeSlackDecisionAnswerValue(decision),
+      });
+      return;
+    }
+    const heading = [decision.key, decision.question].filter(Boolean).join(": ");
+    if (heading)
+      blocks.push({
+        type: "section",
+        block_id: `ravi_decision_question_${index + 1}`,
+        text: { type: "plain_text", text: heading.slice(0, 2900), emoji: false },
+      });
+    // Two options with the same label are told apart by their position, here and on the button.
+    const labels = options.map((option) => option.label);
+    const repeated = new Set(labels.filter((label, at) => labels.indexOf(label) !== at));
+    const shownLabel = (label: string, at: number) => (repeated.has(label) ? `${at + 1}. ${label}` : label);
+    // A full text that says more than its label, and a button text (with its number) long enough for the client to
+    // abbreviate, are written out whole here: the person sees every option's effect before the click, whatever the button shows.
+    const details = options
+      .map((option, at) =>
+        option.fullText.trim() !== option.label.trim()
+          ? `${shownLabel(option.label, at)}: ${option.fullText}`
+          : shownLabel(option.label, at).length > SLACK_BUTTON_VISIBLE_CHARS
+            ? shownLabel(option.label, at)
+            : null,
+      )
+      .filter((line): line is string => line !== null);
+    // Every option's full text is shown whole before the click: the lines are spread over as many sections as needed,
+    // never cut (a line is at most "6. " + 70 + ": " + 500 characters, well under a section's limit).
+    packSlackSectionLines(details).forEach((text, part) => {
+      blocks.push({
+        type: "section",
+        block_id: part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
+        text: { type: "plain_text", text, emoji: false },
+      });
+    });
+    // Two buttons that would read the same once the client abbreviates them (the target only at the end of long labels)
+    // let a click record an option the person could not tell apart: then no option of this decision gets a button.
+    // The permanent "Outra resposta…" button counts too: an option with that label would close the decision from a
+    // button that reads like the form's.
+    const lookAlike = slackButtonsLookAlike([
+      ...options.flatMap((option, at) => (option.contentWithheld ? [] : [shownLabel(option.label, at)])),
+      SLACK_DECISION_OTHER_ANSWER_LABEL,
+    ]);
+    const noDirectButtons = decision.questionWithheld || lookAlike;
+    blocks.push({
+      type: "actions",
+      block_id: `ravi_decision_options_${index + 1}`,
+      elements: [
+        // An option whose text the outbound guard changed here gets no button: the click would record text the person
+        // did not see. It stays answerable through the form ("Outra resposta…"). The action id keeps the option's
+        // position among all options, so the other buttons still name theirs.
+        ...options.flatMap((option, optionIndex) =>
+          noDirectButtons || option.contentWithheld
+            ? []
+            : [
+                {
+                  type: "button",
+                  action_id: slackDecisionOptionActionId(index, optionIndex),
+                  text: { type: "plain_text", text: shownLabel(option.label, optionIndex), emoji: false },
+                  // Risk outranks the recommendation: a recommended irreversible option is still red.
+                  ...(option.needsConfirmation ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
+                  value: encodeSlackDecisionOptionValue({
+                    id: decision.id,
+                    revision: decision.revision,
+                    optionId: option.id,
+                  }),
+                },
+              ],
+        ),
+        {
+          type: "button",
+          action_id: slackDecisionAnswerActionId(index),
+          text: { type: "plain_text", text: SLACK_DECISION_OTHER_ANSWER_LABEL, emoji: false },
+          value: encodeSlackDecisionAnswerValue(decision),
+        },
+      ],
+    });
+    const notes = [
+      ...(decision.questionWithheld
+        ? ["O texto da pergunta foi alterado pelo filtro de saída neste canal; responda em “Outra resposta…”"]
+        : lookAlike
+          ? ["Alguns botões ficariam iguais no Slack; responda em “Outra resposta…”"]
+          : []),
+      ...options
+        .map((option, at) => (option.contentWithheld && !noDirectButtons ? shownLabel(option.label, at) : null))
+        .filter((label): label is string => label !== null)
+        .map((label) => `${label}: conteúdo omitido neste canal; responda em “Outra resposta…”`),
+      ...options
+        .filter((option) => option.needsConfirmation)
+        .map(
+          (option) =>
+            `${option.label}: ${RISK_NOTES[option.risk === "irreversible" ? "irreversible" : "unknown"]}, pede confirmação`,
+        ),
+      ...options.filter((option) => option.recommended).map((option) => `Recomendada: ${option.label}`),
+    ];
+    if (notes.length)
+      blocks.push({
+        type: "context",
+        block_id: `ravi_decision_notes_${index + 1}`,
+        elements: [{ type: "plain_text", text: notes.join(" · ").slice(0, 2900), emoji: false }],
+      });
+  });
+  if (responders.length) blocks.push({ type: "actions", block_id: "ravi_decision_actions", elements: responders });
+  return blocks;
+}
+
+/** The label of the button that opens the form, next to a decision's option buttons. */
+export const SLACK_DECISION_OTHER_ANSWER_LABEL = "Outra resposta…";
+
+/**
+ * Where a Slack client may start abbreviating a button's text: the field takes 75 characters, and the Block Kit button
+ * reference says the client may abbreviate the label from about 30. No visible width is guaranteed.
+ */
+export const SLACK_BUTTON_VISIBLE_CHARS = 30;
+
+/**
+ * Whether two of these button texts may read the same: compared in canonical Unicode form (NFC), whitespace collapsed,
+ * cut where the client may abbreviate. Only the comparison is normalized; the text shown stays the original.
+ */
+export function slackButtonsLookAlike(texts: readonly string[]): boolean {
+  const seen = new Set<string>();
+  for (const text of texts) {
+    const visible = text.normalize("NFC").replace(/\s+/g, " ").trim().slice(0, SLACK_BUTTON_VISIBLE_CHARS);
+    if (seen.has(visible)) return true;
+    seen.add(visible);
+  }
+  return false;
+}
+
+/** The most text one card section carries (Slack allows 3000). */
+const SLACK_SECTION_TEXT_MAX = 2900;
+
+/** Lines joined into as few section texts as fit, each under SLACK_SECTION_TEXT_MAX, no line ever split or cut. */
+export function packSlackSectionLines(lines: readonly string[]): string[] {
+  const parts: string[] = [];
+  let current = "";
+  for (const line of lines) {
+    const next = current ? `${current}\n${line}` : line;
+    if (current && next.length > SLACK_SECTION_TEXT_MAX) {
+      parts.push(current);
+      current = line;
+    } else current = next;
+  }
+  if (current) parts.push(current);
+  return parts;
 }
 
 /** True when Slack refused the blocks themselves (a block type it does not know, a bad field). */

@@ -2278,13 +2278,6 @@
       "count": 1
     },
     {
-      "id": "src/identity-link/link-dm.ts:5aeea13971ce6c0df5292cf0",
-      "file": "src/identity-link/link-dm.ts",
-      "boundary": "identity-link",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/identity-link/link-service.ts:360b81d7ad2465229ea76503",
       "file": "src/identity-link/link-service.ts",
       "boundary": "identity-link",
@@ -2304,13 +2297,6 @@
       "boundary": "identity-link",
       "rule": "rejection-without-binding",
       "count": 2
-    },
-    {
-      "id": "src/identity-link/link-service.ts:c77befee309f8b1e4af72cc7",
-      "file": "src/identity-link/link-service.ts",
-      "boundary": "identity-link",
-      "rule": "cause-not-forwarded-at-surface",
-      "count": 1
     },
     {
       "id": "src/identity-link/link-service.ts:f3261ede542493ea84ffa76a",
@@ -5618,7 +5604,7 @@
     }
   ],
   "totals": {
-    "violations": 840,
+    "violations": 838,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5653,7 +5639,7 @@
       "src/events": 1,
       "src/hooks-runtime": 1,
       "src/hooks": 11,
-      "src/identity-link": 9,
+      "src/identity-link": 7,
       "src/identity": 2,
       "src/image": 1,
       "src/inbox": 3,

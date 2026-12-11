@@ -1,0 +1,6 @@
+{
+  "description": "The expression the terminal-only guard used before the linear matcher, kept as data so the differential test can compare against it without a regex literal in the source.",
+  "words": ["ravi", "whatsapp", "pair"],
+  "source": "(?:^|[\\s;&|()`'\"=])(?:\\S*\\/)?ravi\\s+whatsapp\\s+pair(?![\\w-])",
+  "flags": ""
+}

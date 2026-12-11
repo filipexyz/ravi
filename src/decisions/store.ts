@@ -3,6 +3,12 @@ import { randomUUID } from "node:crypto";
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import { DecisionError, normalizeDecisionKey, parseDecisionOwner, sameDecisionScope } from "./model.js";
+import {
+  parseDecisionChoice,
+  formatDecisionChoice,
+  readStoredDecisionChoice,
+  serializeDecisionChoice,
+} from "./question.js";
 import type { Decision, DecisionAsk, DecisionOrigin, DecisionScope } from "./types.js";
 
 export interface DecisionRow {
@@ -28,6 +34,8 @@ export interface DecisionRow {
   source_message_id: string | null;
   source_excerpt: string | null;
   superseded_by: string | null;
+  choice_json: string | null;
+  answer_choice_id: string | null;
   revision: number;
   created_at: number;
   updated_at: number;
@@ -43,11 +51,13 @@ export function decisionFromRow(row: DecisionRow): Decision {
     ownerType: row.owner_type,
     ownerId: row.owner_id,
     ask: row.ask,
+    choice: readStoredDecisionChoice(row.choice_json),
     askedBy: row.asked_by,
     askedAt: row.asked_at,
     // Rows from before `revised_at` existed: a re-asked one (revision > 1) takes its last change as the cutoff.
     revisedAt: row.revised_at ?? (row.revision > 1 ? row.updated_at : row.asked_at),
     answer: row.answer,
+    answerChoiceId: row.answer_choice_id ?? null,
     answeredBy: row.answered_by,
     answeredAt: row.answered_at,
     blocks: row.blocks === 1,
@@ -112,7 +122,33 @@ export function validateDecisionAsk(input: DecisionAsk): DecisionAsk {
   const owner = parseDecisionOwner(
     input.ownerType && input.ownerType !== "unassigned" ? `${input.ownerType}:${input.ownerId ?? ""}` : "unassigned",
   );
-  return { ...input, ...owner, key, ask, scope: input.scope ?? { type: "origin", id: null } };
+  const choice = input.choice ?? null;
+  // The text every reader sees is generated from the choice; a different text would show one thing and accept another.
+  // Whoever built the choice (CLI, card, a future adapter), it is written only in its canonical, valid form: the same
+  // rules as --choice-json, so what is stored always reads back as written.
+  if (choice) {
+    let canonical: string;
+    try {
+      canonical = serializeDecisionChoice(parseDecisionChoice(serializeDecisionChoice(choice)));
+    } catch (error) {
+      const invalid = new DecisionError(
+        "DECISION_INVALID_ASK",
+        error instanceof Error ? error.message : String(error),
+        { exitCode: 2 },
+      );
+      invalid.cause = error;
+      throw invalid;
+    }
+    if (canonical !== serializeDecisionChoice(choice))
+      throw new DecisionError("DECISION_INVALID_ASK", "The choice is not in its canonical form (one-line texts).", {
+        exitCode: 2,
+      });
+  }
+  if (choice && formatDecisionChoice(choice) !== ask)
+    throw new DecisionError("DECISION_INVALID_ASK", "The question text must be the one its choice generates.", {
+      exitCode: 2,
+    });
+  return { ...input, ...owner, key, ask, choice, scope: input.scope ?? { type: "origin", id: null } };
 }
 
 export function validateDecisionAnswer(answer: string): string {
@@ -132,6 +168,8 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     if (
       existing &&
       existing.ask === input.ask &&
+      // Same text, different choices (ids, risk, recommended option) is a new revision: the card would differ.
+      choiceText(existing.choice) === choiceText(input.choice ?? null) &&
       existing.ownerType === input.ownerType &&
       existing.ownerId === (input.ownerId ?? null) &&
       existing.blocks === Boolean(input.blocks) &&
@@ -142,8 +180,9 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     if (existing) {
       runThreadMutation(
         db,
-        "UPDATE decisions SET ask=?,owner_type=?,owner_id=?,blocks=?,scope_type=?,scope_id=?,revised_at=?,updated_at=?,revision=revision+1 WHERE id=?",
+        "UPDATE decisions SET ask=?,choice_json=?,owner_type=?,owner_id=?,blocks=?,scope_type=?,scope_id=?,revised_at=?,updated_at=?,revision=revision+1 WHERE id=?",
         input.ask,
+        choiceText(input.choice ?? null),
         input.ownerType!,
         input.ownerId ?? null,
         input.blocks ? 1 : 0,
@@ -156,8 +195,8 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
     } else {
       runThreadMutation(
         db,
-        `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO decisions(id,origin_type,origin_id,chat_id,session_key,key,status,owner_type,owner_id,ask,choice_json,asked_by,asked_at,revised_at,blocks,scope_type,scope_id,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?,?,?,?)`,
         id,
         origin.type,
         origin.id,
@@ -167,6 +206,7 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
         input.ownerType!,
         input.ownerId ?? null,
         input.ask,
+        choiceText(input.choice ?? null),
         input.actor ?? null,
         now,
         now,
@@ -186,6 +226,11 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
 
 const ORIGIN_SCOPE: DecisionScope = { type: "origin", id: null };
 
+/** The stored form of a choice: canonical text, or null for a free-text question. */
+function choiceText(choice: Decision["choice"] | null | undefined): string | null {
+  return choice ? serializeDecisionChoice(choice) : null;
+}
+
 /**
  * Record the answer. The scope it settles is explicit: a caller that does not pass one leaves the decision in its
  * origin, so a proposed wide scope never takes effect without the path that checked its authority.
@@ -195,6 +240,7 @@ export function answerDecisionRecord(
   raw: string,
   actor?: string,
   scope: DecisionScope = ORIGIN_SCOPE,
+  choiceId: string | null = null,
 ): Decision {
   const answer = validateDecisionAnswer(raw);
   return decisionWrite((db) => {
@@ -204,8 +250,9 @@ export function answerDecisionRecord(
     const now = Date.now();
     runThreadMutation(
       db,
-      "UPDATE decisions SET status='answered',answer=?,answered_by=?,answered_at=?,scope_type=?,scope_id=?,updated_at=?,revision=revision+1 WHERE id=? AND status='open'",
+      "UPDATE decisions SET status='answered',answer=?,answer_choice_id=?,answered_by=?,answered_at=?,scope_type=?,scope_id=?,updated_at=?,revision=revision+1 WHERE id=? AND status='open'",
       answer,
+      choiceId,
       actor ?? null,
       now,
       scope.type,
@@ -222,7 +269,7 @@ export function answerDecisionRecord(
 
 function appendHistory(
   decision: Decision,
-  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened",
+  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened" | "card-click",
   actor?: string,
   snapshot: unknown = decision,
 ): void {
@@ -447,4 +494,72 @@ export function findDecisionCardForm(decisionId: string, formId: string): Decisi
     if (form.formId === formId) return form as DecisionCardForm;
   }
   return null;
+}
+
+/**
+ * A click on one of the card's option buttons, recorded by the channel adapter that received it from the platform
+ * (after checking the clicked message is the decision's real card, the revision is current and the person is its
+ * owner). The process that records the answer accepts a click only when it matches one of these
+ * (`findDecisionCardClick`), so a click event published on the local bus by anyone else never answers.
+ */
+export interface DecisionCardClick {
+  /** The platform's identity of this click (Slack: channel, message ts, action ts and user). Never leaves the record. */
+  clickId: string;
+  /**
+   * The local, opaque reference of this click (`card-click:<uuid>`): the only one the answer carries, so reading the
+   * decision never shows the conversation, the card, the moment or the person of the click.
+   */
+  ref: string;
+  revision: number;
+  optionId: string;
+  /** The platform sender who clicked. */
+  senderId: string;
+  channel: string;
+  /** The account and instance of the channel the click came through: part of the click's destination. */
+  accountId: string;
+  instanceId: string;
+  chatId: string;
+  threadId: string;
+}
+
+/**
+ * Records a click once per click id, in one statement (a redelivered click, or the same click handled twice at the
+ * same time, never adds a second row), and returns the stored click: the new one, or the one already recorded with
+ * its original reference.
+ */
+export function recordDecisionCardClick(decision: Decision, click: Omit<DecisionCardClick, "ref">): DecisionCardClick {
+  const stored: DecisionCardClick = { ...click, ref: `card-click:${randomUUID()}` };
+  runThreadMutation(
+    getDb(),
+    `INSERT INTO decision_history(decision_id,type,actor,snapshot_json,created_at)
+     SELECT ?,'card-click',?,?,? WHERE NOT EXISTS (
+       SELECT 1 FROM decision_history WHERE decision_id=? AND type='card-click' AND json_extract(snapshot_json,'$.clickId')=?
+     )`,
+    decision.id,
+    `${click.channel}:${click.senderId}`,
+    JSON.stringify(stored),
+    Date.now(),
+    decision.id,
+    click.clickId,
+  );
+  const found = findDecisionCardClick(decision.id, click.clickId);
+  if (!found) throw new Error("The card click was not recorded.");
+  return found;
+}
+
+/** The click recorded for this decision under this click id, however many other clicks the decision has. */
+export function findDecisionCardClick(decisionId: string, clickId: string): DecisionCardClick | null {
+  const row = getDb()
+    .query(
+      "SELECT snapshot_json AS snapshot FROM decision_history WHERE decision_id=? AND type='card-click' AND json_extract(snapshot_json,'$.clickId')=? ORDER BY id LIMIT 1",
+    )
+    .get(decisionId, clickId) as { snapshot: string } | null;
+  if (!row) return null;
+  try {
+    const click = JSON.parse(row.snapshot) as Partial<DecisionCardClick>;
+    return typeof click.ref === "string" ? (click as DecisionCardClick) : null;
+  } catch {
+    // no-cause: A history row that is not a card click never binds an answer.
+    return null;
+  }
 }

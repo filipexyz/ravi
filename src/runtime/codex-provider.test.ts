@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGeneratedAgentsBridge } from "./agent-instructions.js";
+import { CODEX_FEATURES_KEPT_FOR_CONFINED, CONFINED_CODEX_FEATURES_OFF } from "./codex-confined-features.js";
 import { logger } from "../utils/logger.js";
 import {
   buildCodexDisabledSkillConfig,
@@ -17,6 +18,7 @@ import {
   isCodexRestrictedRuntimeProfile,
   quotedNames,
   resolveCodexHeldBelowAgent,
+  confinedCodexToolConfig,
   resolveCodexThreadSecurity,
   resolveCodexTurnSandbox,
   resolveCodexTurnSecurity,
@@ -110,6 +112,11 @@ function makeReplayPromptGenerator(
     };
   })();
 }
+
+/** What a fake app-server answers to `experimentalFeature/list`: the reviewed Codex features (a confined turn checks them). */
+const REVIEWED_CODEX_FEATURES_JSON = JSON.stringify(
+  [...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED].map((name) => ({ name })),
+);
 
 function makeStartRequest(messages: string[], overrides: Partial<RuntimeStartRequest> = {}): RuntimeStartRequest {
   return {
@@ -1193,42 +1200,143 @@ rl.on("line", (line) => {
     expect(requests.slice(1).map((request) => request.params.model)).toEqual([null, "gpt-5.4-mini", null, "gpt-5.5"]);
   }, 20_000);
 
-  const writeSandboxRecordingServer = (cwd: string, requestsPath: string): string => {
+  /** How the fake app-server answers `experimentalFeature/list`, and which turns (1-based, across respawns) fail. */
+  type SandboxServerOptions = {
+    features?:
+      | "reviewed"
+      | "unknown"
+      | "empty"
+      | "error"
+      | "paged"
+      | "endless"
+      | "nameless"
+      | "nolist"
+      | "badcursor"
+      | "emptycursor"
+      | "emptycursor";
+    failTurns?: number[];
+    interruptTurns?: number[];
+    /** `thread/fork` calls (1-based) the app-server rejects: no thread exists for that turn. */
+    failForks?: number[];
+    /** `thread/start` calls (1-based) the app-server rejects. */
+    failStarts?: number[];
+    /** App-server processes (1-based, across respawns) whose `initialize` fails, before any thread request. */
+    failInitialize?: number[];
+    /** `turn/start` calls (1-based) the app-server rejects after the turn's thread opened. */
+    rejectTurnStarts?: number[];
+    /** `thread_source` holds an interrupted turn of the first prompt's delivery, which a replay forks around. */
+    replaySource?: boolean;
+    /** `thread_sub_agent` refuses direct input: the turn recovers into a fresh top-level thread. */
+    subAgent?: boolean;
+  };
+  const writeSandboxRecordingServer = (
+    cwd: string,
+    requestsPath: string,
+    options: SandboxServerOptions = {},
+  ): string => {
     const command = join(cwd, "fake-codex-app-server.mjs");
     writeFileSync(
       command,
       `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const requestsPath = ${JSON.stringify(requestsPath)};
+const options = ${JSON.stringify(options)};
+const reviewed = ${REVIEWED_CODEX_FEATURES_JSON};
+const unknown = [{ name: "brand_new_agent_tool" }];
+const recorded = (method) => readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"' + method + '"')).length;
 const rl = createInterface({ input: process.stdin });
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 let turns = 0;
+let thread = "";
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "experimentalFeature/list") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    const mode = options.features ?? "reviewed";
+    if (mode === "error") { send({ id: message.id, error: { code: -32601, message: "method not found" } }); return; }
+    if (mode === "empty") { send({ id: message.id, result: { data: [], nextCursor: null } }); return; }
+    if (mode === "unknown") { send({ id: message.id, result: { data: [...reviewed, ...unknown], nextCursor: null } }); return; }
+    if (mode === "nameless") { send({ id: message.id, result: { data: [...reviewed, { enabled: true }], nextCursor: null } }); return; }
+    if (mode === "nolist") { send({ id: message.id, result: { nextCursor: null } }); return; }
+    if (mode === "badcursor") { send({ id: message.id, result: { data: reviewed, nextCursor: 2 } }); return; }
+    if (mode === "emptycursor") { send({ id: message.id, result: { data: reviewed, nextCursor: "" } }); return; }
+    if (mode === "endless") { send({ id: message.id, result: { data: reviewed, nextCursor: "page_" + recorded("experimentalFeature/list") } }); return; }
+    if (mode === "paged") {
+      send({ id: message.id, result: message.params.cursor ? { data: unknown, nextCursor: null } : { data: reviewed, nextCursor: "page_2" } });
+      return;
+    }
+    send({ id: message.id, result: { data: reviewed, nextCursor: null } });
+    return;
+  }
+  if (message.id && message.method === "thread/fork") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    if ((options.failForks ?? []).includes(recorded("thread/fork"))) {
+      send({ id: message.id, error: { code: -32000, message: "fork unavailable" } });
+      return;
+    }
+    thread = options.replaySource && message.params.threadId === "thread_source" ? "thread_recovered" : "fork_" + recorded("thread/fork");
+    send({ id: message.id, result: { thread: { id: thread, turns: [] }, model: "gpt-5", modelProvider: "openai" } });
+    return;
+  }
   if (message.id && message.method === "initialize") {
+    appendFileSync(requestsPath + ".init", "x\\n");
+    const spawned = readFileSync(requestsPath + ".init", "utf8").split("\\n").filter(Boolean).length;
+    if ((options.failInitialize ?? []).includes(spawned)) {
+      send({ id: message.id, error: { code: -32000, message: "initialize failed" } });
+      return;
+    }
     send({ id: message.id, result: {} });
     return;
   }
   if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/goal/get") { send({ id: message.id, result: { goal: null } }); return; }
   if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
     appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
-    send({ id: message.id, result: { thread: { id: "thread_sandbox", turns: [] }, model: message.params.model, modelProvider: "openai" } });
+    // Numbered across app-server respawns (each respawn is a new process): count the starts already recorded.
+    const starts = readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"thread/start"')).length;
+    if (message.method === "thread/start" && (options.failStarts ?? []).includes(starts)) {
+      send({ id: message.id, error: { code: -32000, message: "thread unavailable" } });
+      return;
+    }
+    thread = message.params.threadId ?? "thread_" + starts;
+    const history = options.replaySource && thread === "thread_source"
+      ? [{ id: "turn_interrupted", status: "interrupted", items: [{ id: "user_interrupted", type: "userMessage", clientId: "ravi:delivery-3", content: [{ type: "text", text: "retry safely" }] }] }]
+      : [];
+    send({ id: message.id, result: { thread: { id: thread, turns: history }, model: message.params.model, modelProvider: "openai" } });
     return;
   }
   if (message.id && message.method === "turn/start") {
     appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    if (options.subAgent && message.params.threadId === "thread_sub_agent") {
+      send({ id: message.id, error: { code: -32600, message: "direct app-server input is not allowed for multi-agent v2 sub-agents" } });
+      return;
+    }
+    if ((options.rejectTurnStarts ?? []).includes(recorded("turn/start"))) {
+      send({ id: message.id, error: { code: -32000, message: "turn rejected" } });
+      return;
+    }
+    thread = message.params.threadId ?? thread;
     turns += 1;
     const turn = { id: "turn_" + turns, status: "inProgress" };
     send({ id: message.id, result: { turn } });
-    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_sandbox", turn } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: thread, turn } });
+    const failed = (options.failTurns ?? []).includes(recorded("turn/start"));
+    const interrupted = (options.interruptTurns ?? []).includes(recorded("turn/start"));
     send({
       jsonrpc: "2.0",
       method: "turn/completed",
-      params: { threadId: "thread_sandbox", turn: { id: turn.id, status: "completed" } },
+      params: {
+        threadId: thread,
+        turn: failed
+          ? { id: turn.id, status: "failed", error: { message: "provider overloaded" } }
+          : interrupted
+            ? { id: turn.id, status: "interrupted" }
+            : { id: turn.id, status: "completed" },
+      },
     });
   }
 });
@@ -1238,10 +1346,17 @@ rl.on("line", (line) => {
     return command;
   };
 
-  const runSandboxTurns = async (heldPerTurn: boolean[]) => {
+  let lastSandboxEvents: RuntimeEvent[] = [];
+  let lastSandboxError: unknown;
+  const runSandboxTurns = async (
+    heldPerTurn: boolean[],
+    agentId?: string,
+    options: SandboxServerOptions & { forkFrom?: string; resume?: string } = {},
+  ) => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-sandbox-"));
     const requestsPath = join(cwd, "requests.jsonl");
-    const command = writeSandboxRecordingServer(cwd, requestsPath);
+    writeFileSync(requestsPath, "");
+    const command = writeSandboxRecordingServer(cwd, requestsPath, options);
     // The daemon refreshes this env object before each turn (runtime-request-context).
     const env: Record<string, string> = { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" };
     const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
@@ -1249,31 +1364,54 @@ rl.on("line", (line) => {
       makeStartRequest([], {
         cwd,
         env,
+        ...(agentId ? { agentId } : {}),
+        ...(options.forkFrom ? { resume: options.forkFrom, forkSession: true } : {}),
+        ...(options.resume ? { resume: options.resume } : {}),
         prompt: (async function* () {
           for (const [index, held] of heldPerTurn.entries()) {
             if (held) env.RAVI_TURN_HELD_BELOW_AGENT = "1";
             else delete env.RAVI_TURN_HELD_BELOW_AGENT;
+            // With a replay source, the first prompt is the redelivery of the turn `thread_source` holds interrupted.
+            const replay = options.replaySource && index === 0;
             yield {
               type: "user",
-              message: { role: "user", content: `turn ${index}` },
+              message: { role: "user", content: replay ? "retry safely" : `turn ${index}` },
               session_id: "",
               parent_tool_use_id: null,
+              ...(replay ? { clientMessageId: "ravi:delivery-3", replay: true } : {}),
             } satisfies RuntimePromptMessage;
           }
         })(),
       }),
     );
-    await collectEvents(session.events);
+    lastSandboxError = undefined;
+    try {
+      lastSandboxEvents = await collectEvents(session.events);
+    } catch (error) {
+      lastSandboxError = error;
+    }
     return readFileSync(requestsPath, "utf8")
       .trim()
       .split("\n")
+      .filter(Boolean)
       .map((line) => JSON.parse(line));
   };
 
   it("runs a turn of a person held below the agent in the read-only sandbox, per turn", async () => {
     const requests = await runSandboxTurns([false, true, false]);
+    // The confined turn reads the running Codex's features before opening its thread (and refuses unreviewed ones).
+    expect(requests.map((request) => request.method)).toEqual([
+      "thread/start",
+      "turn/start",
+      "experimentalFeature/list",
+      "thread/start",
+      "turn/start",
+      "thread/resume",
+      "turn/start",
+    ]);
     const turnStarts = requests.filter((request) => request.method === "turn/start");
-    const threadOpens = requests.filter((request) => request.method !== "turn/start");
+    const threadOpens = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(turnStarts.map((request) => request.params.threadId)).toEqual(["thread_1", "thread_2", "thread_1"]);
 
     // Sent on every turn: an app-server override sticks to later turns.
     expect(turnStarts.map((request) => request.params.sandboxPolicy)).toEqual([
@@ -1281,11 +1419,15 @@ rl.on("line", (line) => {
       { type: "readOnly" },
       { type: "dangerFullAccess" },
     ]);
-    // A changed turn env respawns the app-server; the thread reopens in the turn's sandbox.
-    expect(threadOpens.map((request) => [request.method, request.params.sandbox])).toEqual([
-      ["thread/start", "danger-full-access"],
-      ["thread/resume", "read-only"],
-      ["thread/resume", "danger-full-access"],
+    // A confined turn never reopens a thread (Codex keeps the native tools of the config a thread was opened with):
+    // it starts a fresh one. The next turn of other power goes back to the thread opened without the mark, never the
+    // confined one.
+    expect(
+      threadOpens.map((request) => [request.method, request.params.sandbox, request.params.threadId ?? null]),
+    ).toEqual([
+      ["thread/start", "danger-full-access", null],
+      ["thread/start", "read-only", null],
+      ["thread/resume", "danger-full-access", "thread_1"],
     ]);
     // web_search and view_image run outside the sandbox: off for the held turn only.
     expect(
@@ -1300,8 +1442,344 @@ rl.on("line", (line) => {
     ]);
   }, 20_000);
 
+  it("switches view_image off for a confined person even in the agent's own sandbox", async () => {
+    // The default agent keeps contact turns in its own sandbox: only the confined switch closes view_image.
+    const requests = await runSandboxTurns([false, true], "main");
+    const threadOpens = requests.filter((request) => request.method.startsWith("thread/"));
+    const turnStarts = requests.filter((request) => request.method === "turn/start");
+    expect(threadOpens.map((request) => request.params.sandbox)).toEqual(["danger-full-access", "danger-full-access"]);
+    expect(threadOpens.map((request) => request.params.config?.["tools.view_image"] ?? null)).toEqual([null, false]);
+    // Native features that outlive the turn (goals, subagents...) are off for the confined person.
+    for (const feature of ["multi_agent", "goals"]) {
+      expect(threadOpens.map((request) => request.params.config?.[`features.${feature}`] ?? null)).toEqual([
+        null,
+        false,
+      ]);
+    }
+    // In the agent's own sandbox every apply_patch and command of the confined turn asks the host first.
+    expect(threadOpens.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
+    expect(turnStarts.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
+  }, 20_000);
+
+  it("never keeps a confined turn's thread as the session's thread to resume", async () => {
+    await runSandboxTurns([false, true]);
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete");
+    // The confined turn ran on its own thread, but the session keeps resuming the one opened without the mark.
+    expect(completed.map((event) => (event as { providerSessionId?: string }).providerSessionId)).toEqual([
+      "thread_1",
+      "thread_1",
+    ]);
+    expect(
+      completed.map((event) => (event as { metadata?: { thread?: { id?: string } } }).metadata?.thread?.id),
+    ).toEqual(["thread_1", "thread_2"]);
+  }, 20_000);
+
+  for (const [features, expected] of [
+    ["unknown", "brand_new_agent_tool"],
+    ["paged", "brand_new_agent_tool"],
+    ["empty", "não foi possível ler"],
+    ["error", "não foi possível ler"],
+    // Still unfinished after the last page the check reads: an incomplete list is one that could not be read.
+    ["endless", "não foi possível ler"],
+    // A page mixing reviewed features with an item without a name, a page without its list, a cursor not text.
+    ["nameless", "não foi possível ler"],
+    ["nolist", "não foi possível ler"],
+    ["badcursor", "não foi possível ler"],
+    // Only an absent cursor ends the list: an empty one does not confirm the end.
+    ["emptycursor", "não foi possível ler"],
+  ] as const) {
+    it(`refuses a confined turn on a Codex whose features are not all reviewed (${features}), before any thread opens`, async () => {
+      const requests = await runSandboxTurns([true], "main", { features });
+      const failure = String((lastSandboxError as Error | undefined)?.message ?? "");
+      expect(failure).toStartWith("Permissão negada");
+      expect(failure).toContain(expected);
+      // The turn is refused before any thread opens for it.
+      expect(
+        requests.filter((request) => request.method.startsWith("thread/") || request.method === "turn/start"),
+      ).toEqual([]);
+      const listed = requests.filter((request) => request.method === "experimentalFeature/list");
+      if (features === "paged") expect(listed).toHaveLength(2);
+      if (features === "endless") expect(listed).toHaveLength(50);
+    }, 30_000);
+  }
+
+  it("a confined turn never forks; the fork waits for the next turn of other power", async () => {
+    const requests = await runSandboxTurns([true, false], "main", { forkFrom: "parent_thread" });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+    ]);
+    // The forked session gets a thread of its own, never the parent's. While the fork waits, the confined turn
+    // reports no thread at all: the host persists what a terminal reports, and a parent's id stored as the session's
+    // would make the next stream resume the parent's thread instead of forking (runtime-session-continuity).
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete") as Array<{
+      providerSessionId?: string;
+      session?: unknown;
+    }>;
+    expect(completed[0]?.providerSessionId).toBeUndefined();
+    expect(completed[0]?.session).toBeUndefined();
+    expect(completed[1]?.providerSessionId).toBe("fork_1");
+  }, 30_000);
+
+  it("a forked session's confined turns, completed or failed, never report the parent's thread as the session's", async () => {
+    await runSandboxTurns([true, true], "main", { forkFrom: "parent_thread", failTurns: [2] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.complete" || event.type === "turn.failed",
+    ) as Array<{ type: string; providerSessionId?: string; session?: unknown }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null, event.session ?? null])).toEqual([
+      ["turn.complete", null, null],
+      ["turn.failed", null, null],
+    ]);
+  }, 30_000);
+
+  it("a turn of other power after a confined one goes back to the last unmarked thread, even an interrupted one's", async () => {
+    // The unmarked first turn opens thread_1 and is interrupted (no terminal names its thread); the confined turn
+    // opens its own; the next unmarked turn resumes thread_1, never the confined thread nor a new one.
+    const requests = await runSandboxTurns([false, true, false], "main", { interruptTurns: [1] });
+    expect(lastSandboxEvents.filter((event) => event.type === "turn.interrupted")).toHaveLength(1);
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/start", null],
+      ["thread/start", null],
+      ["thread/resume", "thread_1"],
+    ]);
+  }, 30_000);
+
+  it("after an interrupted turn of other power, a confined turn's terminal reports that turn's thread to the host", async () => {
+    // The host stores what a terminal reports (host-event-loop): the interrupted turn's thread is the session's own.
+    await runSandboxTurns([false, true], "main", { interruptTurns: [1] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.interrupted" || event.type === "turn.complete",
+    ) as Array<{ type: string; providerSessionId?: string; metadata?: { thread?: { id?: string } } }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null, event.metadata?.thread?.id])).toEqual(
+      [
+        ["turn.interrupted", null, "thread_1"],
+        ["turn.complete", "thread_1", "thread_2"],
+      ],
+    );
+  }, 30_000);
+
+  it("a forked session's fork, once named by an interrupted turn, is what later terminals report and resume", async () => {
+    // The fork's origin and the session's own thread are apart: after the interrupted first turn forks, neither the
+    // confined terminal nor the next turn of other power goes back to the parent's thread.
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      forkFrom: "parent_thread",
+      interruptTurns: [1],
+    });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/start", null],
+      ["thread/resume", "fork_1"],
+    ]);
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete") as Array<{
+      providerSessionId?: string;
+    }>;
+    expect(completed.map((event) => event.providerSessionId)).toEqual(["fork_1", "fork_1"]);
+  }, 30_000);
+
+  it("a forked session's terminals, completed or failed, report its fork", async () => {
+    await runSandboxTurns([false, true], "main", { forkFrom: "parent_thread", failTurns: [2] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.complete" || event.type === "turn.failed",
+    ) as Array<{ type: string; providerSessionId?: string }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null])).toEqual([
+      ["turn.complete", "fork_1"],
+      ["turn.failed", "fork_1"],
+    ]);
+  }, 30_000);
+
+  it("a fork that fails before any thread exists stays pending: the next turn forks again, never resumes the parent", async () => {
+    const requests = await runSandboxTurns([false, false], "main", { forkFrom: "parent_thread", failForks: [1] });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/fork", "parent_thread"],
+    ]);
+    const reported = lastSandboxEvents
+      .filter((event) => event.type === "turn.complete" || event.type === "turn.failed")
+      .map((event) => (event as { providerSessionId?: string }).providerSessionId ?? null);
+    expect(reported).not.toContain("parent_thread");
+    expect(reported.at(-1)).toBe("fork_2");
+  }, 30_000);
+
+  /** Each terminal's reported thread (`null` when none), in order. */
+  const reportedThreads = () =>
+    lastSandboxEvents
+      .filter((event) => event.type === "turn.complete" || event.type === "turn.failed")
+      .map((event) => [event.type, (event as { providerSessionId?: string }).providerSessionId ?? null]);
+  const openedThreads = (requests: Array<{ method: string; params: Record<string, unknown> }>) =>
+    requests
+      .filter((request) => request.method.startsWith("thread/"))
+      .map((request) => [request.method, (request.params.threadId as string | undefined) ?? null]);
+
+  // A fork failing at each point of its life: the failure never names a thread this turn did not open, the fork stays
+  // pending until one is named, and every later terminal and resume uses the one identity the session confirmed.
+  it("a fork that fails after a confined turn names no thread: never the confined one, and the fork stays pending", async () => {
+    const requests = await runSandboxTurns([true, false, false], "main", { forkFrom: "parent_thread", failForks: [1] });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+      ["thread/fork", "parent_thread"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", null],
+      ["turn.failed", null],
+      ["turn.complete", "fork_2"],
+    ]);
+  }, 30_000);
+
+  it("a turn of other power that fails before its thread request names no thread: never the confined one", async () => {
+    // The app-server of the third turn fails `initialize`: the transport still holds the confined turn's thread.
+    const requests = await runSandboxTurns([false, true, false, false], "main", { failInitialize: [3] });
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+      ["turn.failed", "thread_1"],
+      ["turn.complete", "thread_1"],
+    ]);
+    expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_1"]);
+    // The failed attempt's event names no thread; the session's own identity (thread_1) is reported apart from it.
+    const failedRaw = lastSandboxEvents
+      .filter((event) => event.type === "provider.raw")
+      .map((event) => event.rawEvent as { type?: string; thread_id?: string })
+      .filter((raw) => raw.type === "turn.failed");
+    expect(failedRaw.map((raw) => raw.thread_id ?? null)).toEqual([null]);
+  }, 30_000);
+
+  it("a pending fork survives a failure before its thread request: the event names no thread and the fork stays", async () => {
+    // A confined turn first (its thread stays in the transport), then a turn of other power whose app-server fails
+    // `initialize`: that failure confirms nothing, so the fork is still pending for the next turn.
+    const requests = await runSandboxTurns([true, false, false], "main", {
+      forkFrom: "parent_thread",
+      failInitialize: [2],
+    });
+    const failedRaw = lastSandboxEvents
+      .filter((event) => event.type === "provider.raw")
+      .map((event) => event.rawEvent as { type?: string; thread_id?: string })
+      .filter((raw) => raw.type === "turn.failed");
+    // The event: the failed attempt opened no thread, so it names none.
+    expect(failedRaw).toHaveLength(1);
+    expect(failedRaw[0]?.thread_id).toBeUndefined();
+    // The session's resumable identity: none yet (the fork is pending), never the confined thread.
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", null],
+      ["turn.failed", null],
+      ["turn.complete", "fork_1"],
+    ]);
+    // The fork: still pending, so the next turn of other power forks the parent, never resumes anything else.
+    expect(openedThreads(requests)).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+    ]);
+  }, 30_000);
+
+  it("a fork named and then refused its turn is the session's own: the confined turn reports it, the next resumes it", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      forkFrom: "parent_thread",
+      rejectTurnStarts: [1],
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/start", null],
+      ["thread/resume", "fork_1"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.failed", "fork_1"],
+      ["turn.complete", "fork_1"],
+      ["turn.complete", "fork_1"],
+    ]);
+  }, 30_000);
+
+  it("after a replay forks around an interrupted turn, the next turn of other power resumes the recovered thread", async () => {
+    // The recovered thread excludes the interrupted turn: going back to its source would bring that turn back.
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_source",
+      replaySource: true,
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/resume", "thread_source"],
+      ["thread/fork", "thread_source"],
+      ["thread/start", null],
+      ["thread/resume", "thread_recovered"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_recovered"],
+      ["turn.complete", "thread_recovered"],
+      ["turn.complete", "thread_recovered"],
+    ]);
+  }, 30_000);
+
+  it("a replay whose fork fails keeps the session's thread: no terminal reports another", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_source",
+      replaySource: true,
+      failForks: [1],
+    });
+    expect(openedThreads(requests).slice(0, 2)).toEqual([
+      ["thread/resume", "thread_source"],
+      ["thread/fork", "thread_source"],
+    ]);
+    expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_source"]);
+    expect(reportedThreads()).toEqual([
+      ["turn.failed", "thread_source"],
+      ["turn.complete", "thread_source"],
+      ["turn.complete", "thread_source"],
+    ]);
+  }, 30_000);
+
+  it("after a sub-agent thread recovers into a top-level one, the next turn of other power resumes the top-level thread", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_sub_agent",
+      subAgent: true,
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/resume", "thread_sub_agent"],
+      ["thread/start", null],
+      ["thread/start", null],
+      ["thread/resume", "thread_1"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+    ]);
+  }, 30_000);
+
+  it("a sub-agent recovery that fails reports only the thread the session already had", async () => {
+    const requests = await runSandboxTurns([true, false, false], "main", {
+      resume: "thread_sub_agent",
+      subAgent: true,
+      failStarts: [2],
+    });
+    expect(openedThreads(requests).slice(0, 3)).toEqual([
+      ["thread/start", null],
+      ["thread/resume", "thread_sub_agent"],
+      ["thread/start", null],
+    ]);
+    const reported = reportedThreads();
+    expect(reported.slice(0, 2)).toEqual([
+      ["turn.complete", "thread_sub_agent"],
+      ["turn.failed", "thread_sub_agent"],
+    ]);
+    // The confined turn's thread is never reported nor resumed.
+    expect(reported.map(([, thread]) => thread)).not.toContain("thread_1");
+    expect(openedThreads(requests)).not.toContainEqual(["thread/resume", "thread_1"]);
+  }, 30_000);
+
+  it("a confined turn that fails is not kept as the session's thread either", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", { failTurns: [2] });
+    const failed = lastSandboxEvents.filter((event) => event.type === "turn.failed");
+    expect(failed.map((event) => (event as { providerSessionId?: string }).providerSessionId)).toEqual(["thread_1"]);
+    const resumed = requests.filter((request) => request.method === "thread/resume");
+    expect(resumed.map((request) => request.params.threadId)).toEqual(["thread_1"]);
+  }, 30_000);
+
   it("opens the thread read-only when its first turn is held below the agent", async () => {
-    const requests = await runSandboxTurns([true]);
+    // The first request is the confined turn's check of the running Codex's features.
+    const [featureCheck, ...requests] = await runSandboxTurns([true]);
+    expect(featureCheck?.method).toBe("experimentalFeature/list");
 
     expect(requests[0]?.params.sandbox).toBe("read-only");
     expect(requests[0]?.params.config).toMatchObject({
@@ -1886,6 +2364,23 @@ process.on("SIGTERM", () => {
         recoverable: true,
         failureKind: "transport",
       }),
+    ]);
+  });
+
+  it("an exit without a terminal event still reports the session's own thread, the one Codex named", async () => {
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "thread.started", thread_id: "thread_named" };
+          yield { type: "turn.started", thread_id: "thread_named", turn_id: "turn_1" };
+        })(),
+        result: Promise.resolve({ exitCode: 1, signal: null, stderr: "" }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const events = await collectEvents(provider.startSession(makeStartRequest(["named then lost"])).events);
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({ providerSessionId: "thread_named", failureKind: "transport" }),
     ]);
   });
 
@@ -3666,6 +4161,138 @@ rl.on("line", (line) => {
     expect(approvalResponses.input_req.answers).toEqual({ choice: "A" });
   }, 20_000);
 
+  it("refuses a confined person's apply_patch outright: Codex's file-change approval names no path", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-approval-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+const rl = createInterface({ input: process.stdin });
+const responses = {};
+const expected = ["file_req"];
+const send = (message) => {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+};
+const finishIfReady = () => {
+  if (!expected.every((id) => responses[id])) return;
+  send({
+    jsonrpc: "2.0",
+    method: "item/completed",
+    params: {
+      item: {
+        id: "msg_approval",
+        type: "agentMessage",
+        text: JSON.stringify(responses),
+        status: "completed",
+        parentItemId: "turn_approval",
+      },
+    },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "thread/tokenUsage/updated",
+    params: { tokenUsage: { last: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 } } },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "turn/completed",
+    params: { threadId: "thread_approval", turn: { id: "turn_approval", status: "completed" } },
+  });
+};
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "experimentalFeature/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: ${REVIEWED_CODEX_FEATURES_JSON}, nextCursor: null } }) + "\\n"); return; }
+  if (message.id && !message.method) {
+    responses[message.id] = message.result;
+    finishIfReady();
+    return;
+  }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === "initialized") {
+    return;
+  }
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    send({
+      id: message.id,
+      result: {
+        thread: { id: "thread_approval", title: "Approval thread" },
+        model: "gpt-5.4",
+        modelProvider: "openai",
+      },
+    });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "thread/started",
+      params: { thread: { id: "thread_approval", title: "Approval thread" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/started",
+      params: { threadId: "thread_approval", turn: { id: "turn_approval", status: "inProgress" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: "file_req",
+      method: "item/fileChange/requestApproval",
+      // The shape Codex 0.174 sends (FileChangeRequestApprovalParams): no path.
+      params: {
+        threadId: "thread_approval",
+        turnId: "turn_approval",
+        itemId: "file_approval",
+        reason: null,
+        grantRoot: null,
+        startedAtMs: 1765170000000,
+      },
+    });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const approvalRequests: Array<Parameters<NonNullable<RuntimeStartRequest["approveRuntimeRequest"]>>[0]> = [];
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["approval"], {
+        cwd,
+        agentId: "main",
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", RAVI_TURN_HELD_BELOW_AGENT: "1" },
+        approveRuntimeRequest: async (request) => {
+          approvalRequests.push(request);
+          if (request.kind === "file_change") {
+            return { approved: false, reason: "file changes require review" };
+          }
+          if (request.kind === "permission") {
+            return { approved: true, inherited: false, permissions: { Bash: true } };
+          }
+          if (request.kind === "user_input") {
+            return { approved: true, answers: { choice: "A" } };
+          }
+          return { approved: true, inherited: true };
+        },
+      }),
+    );
+
+    const events = await collectEvents(session.events);
+    const assistantText = findEventsByType(events, "assistant.message")[0]?.text ?? "{}";
+    const approvalResponses = JSON.parse(assistantText);
+    // Never handed to the host's approval: nothing there could check a write with no path.
+    expect(approvalRequests.map((request) => request.kind)).toEqual([]);
+    expect(approvalResponses.file_req.decision).toBe("deny");
+    expect(approvalResponses.file_req.reason).toContain("apply_patch");
+  }, 20_000);
+
   it("rejects unexpected app-server dynamic tool calls without native CLI execution", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-tool-call-"));
     const command = join(cwd, "fake-codex-app-server.mjs");
@@ -4197,7 +4824,8 @@ rl.on("line", (line) => {
     expect(assistantMessages).toContain("partial");
     expect(assistantMessages).toContain("second turn done");
     expect(calls[0]?.resume).toBeUndefined();
-    expect(calls[1]?.resume).toBeUndefined();
+    // The interrupted turn's thread is the session's own once Codex named it: the next turn goes back to it.
+    expect(calls[1]?.resume).toBe("thread_interrupt");
   });
 
   it("maps failed CLI turns into turn.failed", async () => {
@@ -4436,6 +5064,27 @@ describe("Codex thread security (Knowledge parity)", () => {
       config: {},
       restricted: false,
     });
+  });
+
+  it("switches view_image off for a confined person whatever sandbox the agent picks", () => {
+    // view_image opens any path the agent's user can read without asking the host.
+    const confined = confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" });
+    expect(confined["tools.view_image"]).toBe(false);
+    for (const feature of [
+      "goals",
+      "memories",
+      "multi_agent",
+      "plugins",
+      "apps",
+      "in_app_local_automation",
+      "computer_use",
+    ]) {
+      expect(confined[`features.${feature}`], feature).toBe(false);
+    }
+    // The hooks Ravi itself relies on stay on.
+    expect(confined["features.hooks"]).toBeUndefined();
+    expect(confinedCodexToolConfig({})).toEqual({});
+    expect(confinedCodexToolConfig(undefined)).toEqual({});
   });
 
   it("runs a contact turn in the agent's own sandbox unless the agent sets contactSandbox restricted", () => {

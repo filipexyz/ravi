@@ -86,6 +86,10 @@ The script refuses symlinks and scope files inside the source, then creates a
 candidate excluding known state/env/database and VCS paths. It connects
 `bridge.ts` and `api/cli.ts`, and requests exact capabilities for the configured
 connections. It neither installs the candidate nor grants those capabilities.
+Access to `apps run` is requested as `mutate:apps:run`, the narrow form the
+router passes on; grant callers that same form. `execute:group:apps` also opens
+`apps delete`, `scaffold` and `import-cli`, and a caller who holds only
+`mutate:apps:run` cannot receive a delegation that asks for it.
 The source app's policy/executor binding must agree with the private scope.
 Review that private candidate separately; it is not an artifact for publication.
 

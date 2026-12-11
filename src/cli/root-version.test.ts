@@ -1,6 +1,7 @@
+import { serve, spawn } from "bun";
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -185,4 +186,93 @@ describe("CLI root version", () => {
       expect(result.stdout, command).toContain(usage);
     }
   }, 20_000);
+});
+
+// These reads use the selective command loader. Exercise the process CLI, not a
+// second implementation of context commands, against an isolated gateway fixture.
+describe("selective context command startup", () => {
+  it("preserves context gateway requests and denial without local state", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ravi-context-startup-"));
+    const stateDir = join(home, "state");
+    const key = ["rctx", "fixture", crypto.randomUUID()].join("_");
+    const calls: Array<{ path: string; authenticated: boolean; body: unknown }> = [];
+    const server = serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        calls.push({
+          path,
+          authenticated: request.headers.get("authorization") === `Bearer ${key}`,
+          body: await request.json(),
+        });
+        if (path.endsWith("/whoami")) {
+          return Response.json({ contextId: "ctx_fixture", kind: "runtime", capabilities: [] });
+        }
+        if (path.endsWith("/check")) {
+          return Response.json({ contextId: "ctx_fixture", allowed: false });
+        }
+        return Response.json(
+          {
+            success: false,
+            op: "context info",
+            exitCode: 1,
+            outcome: "denied",
+            error: { code: "PERMISSION_DENIED", message: "Denied", retryable: false },
+          },
+          { status: 403 },
+        );
+      },
+    });
+    try {
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        RAVI_STATE_DIR: stateDir,
+        RAVI_CONTEXT_KEY: key,
+        RAVI_GATEWAY_URL: server.url.origin,
+      };
+      const run = async (args: string[], childEnv = env) => {
+        const child = spawn(["bun", "--no-env-file", "--config=/dev/null", "src/cli/index.ts", ...args], {
+          env: childEnv,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [exitCode, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+        return { exitCode, json: JSON.parse(stdout) };
+      };
+      const whoami = await run(["context", "whoami", "--json"]);
+      expect(whoami.exitCode).toBe(0);
+      expect(whoami.json.contextId).toBe("ctx_fixture");
+      const check = await run(["context", "check", "use", "tool", "fixture", "--json"]);
+      expect(check.exitCode).toBe(0);
+      expect(check.json.allowed).toBe(false);
+      const info = await run(["context", "info", "ctx_fixture", "--json"]);
+      expect(info.exitCode).toBe(1);
+      expect(info.json.error.code).toBe("PERMISSION_DENIED");
+      expect(calls.map(({ path, authenticated }) => ({ path, authenticated }))).toEqual([
+        { path: "/api/v1/context/whoami", authenticated: true },
+        { path: "/api/v1/context/check", authenticated: true },
+        { path: "/api/v1/context/info", authenticated: true },
+      ]);
+      expect(calls[1]?.body).toEqual({ permission: "use", objectType: "tool", objectId: "fixture" });
+      expect(calls[2]?.body).toEqual({ contextId: "ctx_fixture" });
+      expect(existsSync(join(stateDir, "ravi.db"))).toBe(false);
+      // Parser and transport failures retain their own audit behavior. They
+      // must not retry the authorization request or run the local handler.
+      const missingArgument = await run(["context", "check", "use", "tool", "--json"]);
+      expect(missingArgument.exitCode).toBe(2);
+      expect(missingArgument.json.error.code).toBe("USAGE_ERROR");
+      const unavailable = await run(["context", "whoami", "--json"], {
+        ...env,
+        RAVI_GATEWAY_URL: `unix://${join(home, "missing.sock")}`,
+      });
+      expect(unavailable.exitCode).toBe(1);
+      expect(unavailable.json.error.code).toBe("SERVER_UNAVAILABLE");
+      expect(calls).toHaveLength(3);
+    } finally {
+      server.stop(true);
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

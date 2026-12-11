@@ -23,7 +23,8 @@ import {
   triggersRefreshPending,
 } from "../../triggers/refresh-intent.js";
 import { runGhFollowMaintenance } from "../../hooks/gh-follow-sweep.js";
-import { askDecisionRecord } from "../../decisions/store.js";
+import { answerDecisionRecord, askDecisionRecord } from "../../decisions/store.js";
+import { formatDecisionChoice } from "../../decisions/question.js";
 import { dbCreateAgent } from "../../router/router-db.js";
 import { dbGetChat, dbSetSetting, dbUpsertChat, getDb } from "../../router/router-db.js";
 import { INBOX_THREAD_NOTICES_SETTING } from "../../session-inbox/policy.js";
@@ -474,6 +475,36 @@ describe("Slack thread lifecycle", () => {
     },
   );
 
+  it("still refuses close for the thread's own trigger among many triggers that reply elsewhere", async () => {
+    const fixture = seedPendingCreation();
+    const deps = { publishPrompt: mock(async () => {}), publishEvent: mock(async () => {}) };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    dbCreateAgent({ id: "ravi", cwd: "/tmp/ravi" });
+    for (let index = 0; index < 40; index += 1) {
+      dbCreateTrigger({
+        name: `page-comment:/p/${index}`,
+        topic: "ravi.watch.github.ci",
+        message: "comment",
+        agentId: "ravi",
+        session: "main",
+        replySession: `other-thread-${index}`,
+      });
+    }
+    const own = dbCreateTrigger({
+      name: "CI follow",
+      topic: "ravi.watch.github.ci",
+      message: "CI completed",
+      agentId: "ravi",
+      session: "main",
+      replySession: record.childSessionName,
+    });
+    await expect(closeSlackThreadRecord(record, "done", deps)).rejects.toMatchObject({
+      code: "THREAD_TRIGGERS_PENDING",
+      details: { triggerIds: [own.id] },
+    });
+  });
+
   it.each(["human", "cron", "agent", "observer", "unknown"])(
     "uses the initiating %s turn for bootstrap admission without changing actor provenance",
     async (origin) => {
@@ -620,6 +651,85 @@ describe("Slack thread lifecycle", () => {
       status: "waiting",
       note: "Qual modo é o padrão?",
     });
+  });
+
+  it("the card of a question with options carries its buttons, a re-ask rewrites them, and an answer removes them", async () => {
+    const fixture = seedPendingCreation();
+    const jobs: ChannelOutboundJob[] = [];
+    const deps = {
+      publishPrompt: mock(async () => {}),
+      publishEvent: mock(async () => {}),
+      publishOutbound: mock(async (job: ChannelOutboundJob) => {
+        jobs.push(job);
+      }),
+    };
+    await finalizeSlackThreadCreation(fixture.requestId, deps);
+    const record = getSlackThreadLifecycle(fixture.requestId)!;
+    const owner = createContact({ phone: "5511900000098", name: "Dona do cartão" });
+    const origin = {
+      type: "thread" as const,
+      id: fixture.requestId,
+      chatId: record.threadCanonicalChatId!,
+      sessionKey: record.childSessionKey!,
+    };
+    const choice = {
+      kind: "single" as const,
+      question: "Qual modelo?",
+      options: [
+        { id: "sonnet", label: "Sonnet", fullText: "Sonnet", risk: "none" as const },
+        { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible" as const },
+      ],
+      recommendation: { text: "Sonnet", optionId: "sonnet" },
+    };
+    const lastCard = () => {
+      const content = jobs.at(-1)?.request.content;
+      return content?.type === "chat_action" && content.actionId === "message.edit" ? content.threadCard : undefined;
+    };
+    const { decision } = askDecisionRecord(origin, {
+      key: "modelo",
+      ask: formatDecisionChoice(choice),
+      choice,
+      ownerType: "human",
+      ownerId: owner.id,
+    });
+    jobs.length = 0;
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(lastCard()?.decisions).toEqual([
+      {
+        id: decision.id,
+        revision: decision.revision,
+        question: "Qual modelo?",
+        options: [
+          {
+            id: "sonnet",
+            label: "Sonnet",
+            fullText: "Sonnet",
+            risk: "none",
+            needsConfirmation: false,
+            recommended: true,
+          },
+          { id: "opus", label: "Opus", fullText: "Opus", risk: "irreversible", needsConfirmation: true },
+        ],
+      },
+    ]);
+    // A re-ask keeps the id but bumps the revision: the buttons must carry the new one.
+    const reasked = askDecisionRecord(origin, {
+      key: "modelo",
+      ask: formatDecisionChoice({ ...choice, question: "Qual modelo, de novo?" }),
+      choice: { ...choice, question: "Qual modelo, de novo?" },
+      ownerType: "human",
+      ownerId: owner.id,
+    }).decision;
+    expect(reasked.revision).toBe(decision.revision + 1);
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(lastCard()?.decisions?.[0]?.revision).toBe(reasked.revision);
+    answerDecisionRecord(reasked.id, "Sonnet", `card:${owner.id} [answerer:owner_card]`, undefined, "sonnet");
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(lastCard()?.decisions).toBeUndefined();
+    // Nothing changed since: the card is not rewritten again.
+    const count = jobs.length;
+    await updateSlackThreadCard(record, { status: "open" }, deps);
+    expect(jobs).toHaveLength(count);
   });
 
   it("materializes one child turn after durable root delivery and applies its model first", async () => {
@@ -1871,6 +1981,27 @@ describe("Slack thread orchestration", () => {
     const stranger = { ...handoff, childSessionKey: "agent:main:not-a-thread" };
     expect(await notify({ parentSessionKey: parent.sessionKey, due: [stranger], open: [stranger], now })).toBe(false);
     expect(prompts).toHaveLength(1);
+
+    // The next reminder names what is new to the parent; the waits it was already reminded of, unchanged, are only
+    // counted (11/12: a list of ~60 waits came back with every reminder).
+    const told = { ...handoff, id: "hof_told-1", parentNudgedAt: now - 60_000 };
+    const toldToo = { ...handoff, id: "hof_told-2", parentNudgedAt: now - 120_000 };
+    const neverTold = { ...handoff, id: "hof_new-1", parentNudgedAt: null };
+    prompts.length = 0;
+    expect(
+      await notify({
+        parentSessionKey: parent.sessionKey,
+        due: [handoff],
+        open: [handoff, told, toldToo, neverTold],
+        now,
+      }),
+    ).toBe(true);
+    const text = prompts[0]!.payload.prompt as string;
+    expect(text).toContain(handoff.id);
+    expect(text).toContain("hof_new-1");
+    expect(text).not.toContain("hof_told-1");
+    expect(text).not.toContain("hof_told-2");
+    expect(text).toContain("(+2 esperas abertas já lembradas, sem mudança: ravi sessions handoffs)");
   });
 
   it("closing a waiting thread through the shared close path ends its handoff", async () => {

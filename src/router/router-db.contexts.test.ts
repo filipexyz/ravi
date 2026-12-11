@@ -6,6 +6,7 @@ import {
   dbCreateContext,
   dbGetContext,
   dbGetOpenThreadHumanRequestTurns,
+  dbIsSlackThreadChildOf,
   ensureCronOwnerExplicitMigration,
   CRON_OWNER_EXPLICIT_MIGRATION_KEY,
   dbListContexts,
@@ -424,6 +425,15 @@ describe("dbGetOpenThreadHumanRequestTurns", () => {
     expect(dbGetOpenThreadHumanRequestTurns("  ")).toBeNull();
     closeSlackThreadLifecycle({ childSessionKey: CHILD_KEY });
     expect(dbGetOpenThreadHumanRequestTurns(CHILD_KEY)).toBeNull();
+  });
+
+  it("dbIsSlackThreadChildOf matches only that parent's thread, open or closed", () => {
+    expect(dbIsSlackThreadChildOf(CHILD_KEY, PARENT_KEY)).toBe(true);
+    expect(dbIsSlackThreadChildOf(CHILD_KEY, `${PARENT_KEY}-other`)).toBe(false);
+    expect(dbIsSlackThreadChildOf(PARENT_KEY, CHILD_KEY)).toBe(false);
+    expect(dbIsSlackThreadChildOf(" ", PARENT_KEY)).toBe(false);
+    closeSlackThreadLifecycle({ childSessionKey: CHILD_KEY });
+    expect(dbIsSlackThreadChildOf(CHILD_KEY, PARENT_KEY)).toBe(true);
   });
 });
 

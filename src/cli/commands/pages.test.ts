@@ -293,6 +293,28 @@ describe("pages CLI commands", () => {
     expect(output).not.toContain("https://www.example.com");
   });
 
+  it("keeps a Console 402 typed even when its text looks like a missing site", async () => {
+    const client = makeClient(async () => {
+      throw new CloudAuthError("CONSOLE_PAYMENT_REQUIRED", "Billing site not found for review fixture", {
+        status: 402,
+      });
+    });
+    const command = new PagesCommands({ client, readCredentials: makeReadCredentials() });
+
+    let caught: unknown;
+    await captureConsole(async () => {
+      try {
+        await runWithContext({}, () => command.published("proj", undefined, undefined, undefined, undefined, true));
+      } catch (error) {
+        caught = error;
+      }
+    });
+
+    expect(caught).toBeInstanceOf(CloudAuthError);
+    expect(caught).not.toBeInstanceOf(ContractError);
+    expect((caught as CloudAuthError).code).toBe("CONSOLE_PAYMENT_REQUIRED");
+  });
+
   it("lists published Pages through the versioned Console CLI API", async () => {
     const calls: Array<{ method: string; path: string; body: unknown; accessToken: string }> = [];
     const client = makeClient(async (method, path, body, accessToken) => {

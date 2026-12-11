@@ -41,5 +41,43 @@
   the envelope or stop the runner.
 - Each `views.publish` MUST be bounded by a timeout that aborts the request,
   so an unanswered publish settles its envelope and never blocks the drain.
+- The operations panel MUST be published only to the installation owner
+  (platform identity of this instance resolving to an allowed contact tagged
+  `permission-owner`); anyone else, a blocked owner-tagged contact, an
+  unresolved identity or a lookup error MUST get the default Home.
+- The panel MUST be denied to an event from another workspace, to a legacy
+  identity with no instance and when the bot's workspace is unknown.
+- A user who held the panel and is no longer the owner MUST get the default
+  Home on the next refresh tick; a burst from one user MUST cost at most two
+  publishes.
+- The panel's queue MUST count only resumable saved refusals: a claimed
+  (`assigned`) request is neither waiting nor part of the queue age alert
+  (`src/ops/health-snapshot-queue.test.ts`).
+- The panel's queue and threads MUST leave out the reserved human bridge
+  namespace, and its threads MUST be those of this account and instance only.
+- A failed reading MUST show a fixed reason, never a path or a raw message.
+- A section of the panel that could not be measured MUST say so and MUST NOT
+  render as empty or zero.
+- The runner MUST republish the operations panel on a timer (default 60 s)
+  for every Slack user of the instance that is the installation owner, and
+  for nobody else, without needing `app_home_opened`, on both transports: the
+  Hub gateway (`hub_gateway_v1`) arms the timer when it starts and disarms it
+  when it stops, with no Slack event ("arms the owner Home refresh on the Hub
+  gateway transport").
+- When the gateway answers `Unsupported Slack method` to `views.publish`, the
+  Home does not update and the runner MUST NOT change behaviour: the timer
+  stays armed, the next interval and a manual open still call the method, the
+  event polling keeps going, and the warning appears at most once per run
+  ("keeps publishing the Home and polling when the gateway refuses
+  views.publish, warning once per run"); a refusal answered after a restart
+  MUST leave the next run publishing ("a views.publish refusal answered after
+  a restart leaves the next run publishing"). Not part of this contract: a
+  Home on a gateway that does not support the method.
+- A thread MUST appear in the panel by its thread session name (or request id),
+  never by its initial prompt, not even a one-line prompt ("lists the owner's
+  open threads of this app only, by session name and never by prompt").
+- A `ravi_home_refresh` tap on a Home view MUST republish the Home for the
+  tapping user (owner check again) and MUST NOT start a turn.
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/ops/ src/channels/slack/ops-home.test.ts src/channels/slack/ops-home-refresher.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/app-home.test.ts src/channels/slack/client.test.ts`
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/channels/slack/socket-mode.test.ts -t "Slack App Home"`

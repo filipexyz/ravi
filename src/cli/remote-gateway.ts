@@ -23,6 +23,7 @@ import { errorDiagnostic } from "../utils/error-diagnostic.js";
  * structured issues) are preserved so file/project failures stay actionable.
  */
 
+import { RELAY_HANDOFF_MISSES } from "../cloud-auth/turn-refusal.js";
 import { projectDiagnosticContext, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { request as httpRequest } from "node:http";
 import { isAbsolute, join } from "node:path";
@@ -79,7 +80,7 @@ const REMOTE_SUGGESTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REMOTE_PROFILE_VALUE_PATTERN = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const REMOTE_PROFILE_CHOICES_MAX = 512;
 const REMOTE_PROFILE_INSPECTION_MESSAGE =
-  /^Unknown or empty permission profile: [a-z0-9][a-z0-9._:-]{0,159}\. Available profiles: [a-z0-9._:-]+(?:, (?:[a-z0-9._:-]+|\.\.\.))*\. Inspect built-ins with 'ravi skills show permissions' and stored profiles with 'ravi tags list --kind system --source permissions --json'\. Provide --capabilities <permission>:<objectType>:<objectId> to bootstrap a custom profile\.$/;
+  /^Unknown or empty permission profile: [a-z0-9][a-z0-9._:-]{0,159}\. Available profiles: [a-z0-9._:-]+(?:, [a-z0-9._:-]+)*\. Inspect built-ins with 'ravi skills show permissions' and stored profiles with 'ravi tags list --kind system --source permissions --json'\. Provide --capabilities <permission>:<objectType>:<objectId> to bootstrap a custom profile\.$/;
 // Canonical capability (`read:pages:list`, `admin:system:*`) and denial
 // metadata from the gateway envelope. Bounded so a hostile message cannot
 // smuggle free-form content through the denial projection.
@@ -523,6 +524,14 @@ export interface RemoteDispatchInput {
   contextKey: string;
   /** Caller's working directory; sent as `x-ravi-cwd` so relative file args resolve. */
   cwd?: string;
+  /**
+   * Reads what this CLI process spent so far and returns it as the three declared headers (the registry passes
+   * `callerProcessCostHeaders` over a fresh reading). It is called once, after the body was serialized and as the
+   * request is handed to the transport, so the reading covers everything this process did before the sending. The
+   * caller owns the reading so that this module, which the hook entry loads too, imports nothing for it. Only the
+   * three names of `CALLER_PROCESS_COST_HEADER_NAMES` are copied from what it returns.
+   */
+  declareProcessCost?: () => Readonly<Record<string, string>>;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -1120,6 +1129,11 @@ function actorUnknownRemoteCopy(
   if (suggestedAction) details.suggestedAction = suggestedAction;
   switch (remote.refusalReason) {
     case "agent_relay":
+      details.refusalReason = remote.refusalReason;
+      if (typeof remote.handoff === "string" && (RELAY_HANDOFF_MISSES as readonly string[]).includes(remote.handoff)) {
+        details.handoff = remote.handoff;
+      }
+      break;
     case "ended":
     case "unknown":
       details.refusalReason = remote.refusalReason;
@@ -1862,7 +1876,14 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   const timeoutMs = input.timeoutMs ?? REMOTE_GATEWAY_DEFAULT_TIMEOUT_MS;
 
   if (socketPath && !input.fetchImpl) {
-    return fetchViaUnixSocket({ socketPath, path, headers, body, timeoutMs });
+    return fetchViaUnixSocket({
+      socketPath,
+      path,
+      // Read here, as the last thing before the transport gets the request.
+      headers: withDeclaredProcessCost(headers, input.declareProcessCost),
+      body,
+      timeoutMs,
+    });
   }
 
   const controller = new AbortController();
@@ -1875,7 +1896,8 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
     const fetchFn = input.fetchImpl ?? fetch;
     const response = await fetchFn(url, {
       method: "POST",
-      headers,
+      // Read here, as the last thing before the transport gets the request.
+      headers: withDeclaredProcessCost(headers, input.declareProcessCost),
       body,
       signal: controller.signal,
       ...(socketPath ? { unix: socketPath } : {}),
@@ -1887,6 +1909,31 @@ export async function dispatchRemote(input: RemoteDispatchInput): Promise<Remote
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * The names of the three headers in which a CLI process declares its cost to the gateway. They repeat the ones the
+ * header writer of `./audit.js` writes, so that this module does not import it; a test holds the two lists equal.
+ */
+export const CALLER_PROCESS_COST_HEADER_NAMES = [
+  "x-ravi-cli-startup-ms",
+  "x-ravi-cli-cpu-user-ms",
+  "x-ravi-cli-cpu-system-ms",
+] as const;
+
+// Copies the three named headers and nothing else: whatever else the reader returns cannot add or replace a header.
+function withDeclaredProcessCost(
+  headers: Record<string, string>,
+  declare: RemoteDispatchInput["declareProcessCost"],
+): Record<string, string> {
+  if (!declare) return headers;
+  const declared = declare();
+  const withCost = { ...headers };
+  for (const name of CALLER_PROCESS_COST_HEADER_NAMES) {
+    const value = declared[name];
+    if (typeof value === "string") withCost[name] = value;
+  }
+  return withCost;
 }
 
 async function fetchViaUnixSocket(input: {

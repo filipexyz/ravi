@@ -1,7 +1,10 @@
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { PUBLICATION_RECOVERY_CODES, publicationFailureHeadline } from "../pr/contracts.js";
+import { serve } from "bun";
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { CALLER_PROCESS_COST_HEADERS } from "./audit.js";
 import { enforceRaviAppRunResult } from "../apps/error-contract.js";
 import { AUTOMATION_HOLD_CAUSES, AUTOMATION_HOLD_SUGGESTED_ACTION } from "../permissions/source/hold.js";
 import { projectAppCliFailure } from "../apps/failure.js";
@@ -40,6 +43,7 @@ import {
 } from "./media-send-auth.js";
 import {
   CALLER_CWD_HEADER,
+  CALLER_PROCESS_COST_HEADER_NAMES,
   cliOnlyCommandError,
   gatewayTransportFailureError,
   dispatchRemote,
@@ -932,6 +936,27 @@ describe("remote gateway exit taxonomy", () => {
       }),
     );
     expect(error?.message).toBe(message);
+  });
+
+  // The list check reads each "..." once: an earlier form accepted it two
+  // ways and took exponential time on a list that does not end well.
+  it("checks a long profile list with elided items in linear time", () => {
+    const tail =
+      ". Inspect built-ins with 'ravi skills show permissions' and stored profiles with 'ravi tags list --kind system --source permissions --json'. Provide --capabilities <permission>:<objectType>:<objectId> to bootstrap a custom profile.";
+    const head = "Unknown or empty permission profile: permission-missing. Available profiles: bootstrap";
+    const send = (message: string) =>
+      remoteGatewayErrorToContractError(
+        "permissions allow",
+        result({ status: 400, body: JSON.stringify({ error: "ValidationError", message }) }),
+      );
+
+    const elidedLast = `${head}, chat-only, ...${tail}`;
+    expect(send(elidedLast)?.message).toBe(elidedLast);
+
+    // "Bad" is not a profile name, so the list check fails after reading every "...".
+    const started = performance.now();
+    send(`${head}${", ...".repeat(28)}, Bad${tail}`);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it("redacts secret-bearing unknown keys while retaining ordinary field names", () => {
@@ -2082,6 +2107,31 @@ describe("ACTOR_UNKNOWN refusals over the gateway", () => {
       expect(remoteNextStepLine(remote!)).toContain(`Next: ${local.details.suggestedAction}`);
     },
   );
+
+  it("keeps an agent relay's cause across the gateway, and drops a cause it does not know", async () => {
+    const { local, remote } = await relay(
+      new TurnRefusalError({ kind: "agent_relay", handoff: "sibling_thread" }, "bases"),
+    );
+    expect(remote).toMatchObject({
+      message: local.message,
+      details: {
+        refusalReason: "agent_relay",
+        handoff: "sibling_thread",
+        suggestedAction: local.details.suggestedAction,
+      },
+    });
+    expect(remote?.message).toContain("evento de outra thread");
+
+    const response = contractErrorResponse(local);
+    const body = JSON.parse(await response.text());
+    body.error.handoff = "operator_override <script>";
+    const parsed = remoteGatewayErrorToContractError(
+      "bases list",
+      result({ status: response.status, body: JSON.stringify(body) }),
+    );
+    expect(parsed?.details).toMatchObject({ refusalReason: "agent_relay" });
+    expect(parsed?.details).not.toHaveProperty("handoff");
+  });
 
   it("keeps the refused routine's identity and guidance without telling a scheduled run to ask in a chat", async () => {
     const { local, remote } = await relay(
@@ -3901,5 +3951,123 @@ describe("any command whose session prompt was not confirmed in time", () => {
     expect(envelope.error.mayHaveRun).toBe(false);
     expect(envelope.error.retryable).toBe(true);
     expect(envelope.error.suggestedAction).toContain("Nothing was queued");
+  });
+});
+
+describe("process cost the gateway client declares", () => {
+  const declared = {
+    "x-ravi-cli-startup-ms": "412",
+    "x-ravi-cli-cpu-user-ms": "903",
+    "x-ravi-cli-cpu-system-ms": "127",
+  };
+
+  /** A request whose body says when it was serialized and whose cost reader says when it was called. */
+  function probedRequest(order: string[], returned: Record<string, string>) {
+    return {
+      groupSegments: ["demo"],
+      command: "echo",
+      body: {
+        name: {
+          toJSON() {
+            order.push("body serialized");
+            return "luis";
+          },
+        },
+      },
+      contextKey: "rctx_test",
+      cwd: "/tmp/agent-workspace",
+      declareProcessCost: () => {
+        order.push("cost read");
+        return returned;
+      },
+    };
+  }
+
+  it("reads the cost after it serialized the body and before it hands the request to fetch, and sends only the three named headers", async () => {
+    expect([...CALLER_PROCESS_COST_HEADER_NAMES].sort()).toEqual(Object.values(CALLER_PROCESS_COST_HEADERS).sort());
+
+    const order: string[] = [];
+    const sent: Array<{ headers: Headers; body: unknown }> = [];
+    const result = await dispatchRemote({
+      ...probedRequest(order, {
+        ...declared,
+        "x-ravi-cli-extra": "1",
+        "x-ravi-cwd": "/tmp/forged",
+        authorization: "Bearer rctx_forged",
+        "content-type": "text/plain",
+      }),
+      config: { url: "https://gateway.example", source: "env" },
+      fetchImpl: ((_input: string, init?: { headers?: Record<string, string>; body?: string }) => {
+        order.push("handed to fetch");
+        sent.push({ headers: new Headers(init?.headers), body: JSON.parse(init?.body ?? "null") });
+        return Promise.resolve(Response.json({ ok: true }));
+      }) as unknown as typeof fetch,
+    });
+
+    expect(result.status).toBe(200);
+    expect(order).toEqual(["body serialized", "cost read", "handed to fetch"]);
+    expect(sent).toHaveLength(1);
+    const headers = sent[0]?.headers ?? new Headers();
+    expect(sent[0]?.body).toEqual({ name: "luis" });
+    expect([...headers.keys()].sort()).toEqual(
+      ["authorization", "content-type", CALLER_CWD_HEADER, ...Object.keys(declared)].sort(),
+    );
+    for (const [name, value] of Object.entries(declared)) expect(headers.get(name)).toBe(value);
+    expect(headers.get("authorization")).toBe("Bearer rctx_test");
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get(CALLER_CWD_HEADER)).toBe("/tmp/agent-workspace");
+  });
+
+  it("reads the cost after it serialized the body and before the gateway gets the request over a unix socket", async () => {
+    // A short path: a unix socket path has a small length limit, and the temporary directory of a test can pass it.
+    const dir = mkdtempSync("/tmp/rg-");
+    const socketPath = join(dir, "g.sock");
+    const order: string[] = [];
+    const received: Headers[] = [];
+    const server = serve({
+      unix: socketPath,
+      fetch(request) {
+        order.push("request received");
+        received.push(request.headers);
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      const result = await dispatchRemote({
+        ...probedRequest(order, { ...declared, "x-ravi-cli-extra": "1", authorization: "Bearer rctx_forged" }),
+        config: { url: `unix://${socketPath}`, source: "host-socket", socketPath },
+      });
+      expect(result.status).toBe(200);
+    } finally {
+      await server.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(order).toEqual(["body serialized", "cost read", "request received"]);
+    expect(received).toHaveLength(1);
+    const headers = received[0] ?? new Headers();
+    for (const [name, value] of Object.entries(declared)) expect(headers.get(name)).toBe(value);
+    expect(headers.has("x-ravi-cli-extra")).toBe(false);
+    expect(headers.get("authorization")).toBe("Bearer rctx_test");
+  });
+
+  it("sends none of the three headers when it was given no cost reader", async () => {
+    const sent: Headers[] = [];
+    const result = await dispatchRemote({
+      groupSegments: ["demo"],
+      command: "echo",
+      body: { name: "luis" },
+      config: { url: "https://gateway.example", source: "env" },
+      contextKey: "rctx_test",
+      cwd: "/tmp/agent-workspace",
+      fetchImpl: ((_input: string, init?: { headers?: Record<string, string> }) => {
+        sent.push(new Headers(init?.headers));
+        return Promise.resolve(Response.json({ ok: true }));
+      }) as unknown as typeof fetch,
+    });
+
+    expect(result.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect([...(sent[0]?.keys() ?? [])].sort()).toEqual(["authorization", "content-type", CALLER_CWD_HEADER].sort());
   });
 });

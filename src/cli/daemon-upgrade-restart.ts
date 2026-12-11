@@ -84,10 +84,14 @@ export async function performUpgradeRestart(host: UpgradeRestartHost): Promise<U
     }
   }
 
-  // A registration on another bundle would start the legacy again, which never adopts.
+  // A registration on another bundle would start the legacy again, which never adopts; one an earlier release
+  // wrote with another launcher cannot start this bundle as the daemon.
   const registered = daemons[0];
   if (registered && !registered.onTarget && host.remove("ravi") !== 0)
-    return fail("PM2_FAILED", "the 'ravi' registration starts another bundle and could not be removed");
+    return fail(
+      "PM2_FAILED",
+      "the 'ravi' registration cannot start this bundle (another bundle, or a launcher an earlier release wrote) and could not be removed",
+    );
   // This restart's runner, or one an earlier refused attempt stopped: the ready daemon brings it back.
   const runnerExpected = readChannelsStoppedForUpgrade(host.stateDir) !== null;
   // Notes older than this start belong to earlier attempts (a refusing predecessor writes one until it is stopped).

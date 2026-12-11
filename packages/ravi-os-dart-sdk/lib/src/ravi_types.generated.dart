@@ -12086,19 +12086,23 @@ class CredentialsRequestOptions {
 }
 
 class CredentialsRequestReturn {
-  const CredentialsRequestReturn({required this.delivery, required this.expiresAt, required this.requestId, required this.target});
+  const CredentialsRequestReturn({required this.delivery, required this.expiresAt, this.keyFingerprint, required this.requestId, required this.target, this.url});
 
   final String delivery;
   final double expiresAt;
+  final String? keyFingerprint;
   final String requestId;
   final String target;
+  final String? url;
 
   factory CredentialsRequestReturn.fromJson(Map<String, Object?> json) {
     return CredentialsRequestReturn(
       delivery: raviJsonAsString(json["delivery"]),
       expiresAt: raviJsonAsDouble(json["expiresAt"]),
+      keyFingerprint: json["keyFingerprint"] == null ? null : raviJsonAsString(json["keyFingerprint"]),
       requestId: raviJsonAsString(json["requestId"]),
       target: raviJsonAsString(json["target"]),
+      url: json["url"] == null ? null : raviJsonAsString(json["url"]),
     );
   }
 
@@ -14590,10 +14594,13 @@ typedef DbPruneReturn = RaviJson;
 DbPruneReturn dbPruneReturnFromJson(Object? json) => RaviJson.from(json);
 
 class DecisionsAnswerOptions {
-  const DecisionsAnswerOptions({this.by, this.execute, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
+  const DecisionsAnswerOptions({this.by, this.chosen, this.confirmRisk, this.execute, this.revision, this.scope, this.sourceMessage, this.sourceQuote, this.supersedes, this.text});
 
   final String? by;
+  final String? chosen;
+  final bool? confirmRisk;
   final bool? execute;
+  final String? revision;
   final String? scope;
   final String? sourceMessage;
   final String? sourceQuote;
@@ -14604,8 +14611,17 @@ class DecisionsAnswerOptions {
     if (by != null) {
       into["by"] = RaviJson.from(by);
     }
+    if (chosen != null) {
+      into["chosen"] = RaviJson.from(chosen);
+    }
+    if (confirmRisk != null) {
+      into["confirmRisk"] = RaviJson.from(confirmRisk);
+    }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
+    }
+    if (revision != null) {
+      into["revision"] = RaviJson.from(revision);
     }
     if (scope != null) {
       into["scope"] = RaviJson.from(scope);
@@ -14648,10 +14664,11 @@ class DecisionsAnswerReturn {
 DecisionsAnswerReturn decisionsAnswerReturnFromJson(Object? json) => DecisionsAnswerReturn.fromJsonValue(json);
 
 class DecisionsAskOptions {
-  const DecisionsAskOptions({this.ask, this.blocks, this.execute, this.key, this.owner, this.scope, this.task, this.thread});
+  const DecisionsAskOptions({this.ask, this.blocks, this.choiceJson, this.execute, this.key, this.owner, this.scope, this.task, this.thread});
 
   final String? ask;
   final bool? blocks;
+  final String? choiceJson;
   final bool? execute;
   final String? key;
   final String? owner;
@@ -14665,6 +14682,9 @@ class DecisionsAskOptions {
     }
     if (blocks != null) {
       into["blocks"] = RaviJson.from(blocks);
+    }
+    if (choiceJson != null) {
+      into["choiceJson"] = RaviJson.from(choiceJson);
     }
     if (execute != null) {
       into["execute"] = RaviJson.from(execute);
@@ -24481,6 +24501,42 @@ class RuntimeCredentialsRefreshReturn {
 
 RuntimeCredentialsRefreshReturn runtimeCredentialsRefreshReturnFromJson(Object? json) => RuntimeCredentialsRefreshReturn.fromJsonValue(json);
 
+class RuntimeCredentialsRenameOptions {
+  const RuntimeCredentialsRenameOptions({this.execute});
+
+  final bool? execute;
+
+  void encodeBody(Map<String, RaviJson> into) {
+    if (execute != null) {
+      into["execute"] = RaviJson.from(execute);
+    }
+  }
+}
+
+class RuntimeCredentialsRenameReturn {
+  const RuntimeCredentialsRenameReturn({required this.credential, required this.executed, required this.notices, required this.rename});
+
+  final RaviJson credential;
+  final bool executed;
+  final List<String> notices;
+  final RaviJson rename;
+
+  factory RuntimeCredentialsRenameReturn.fromJson(Map<String, Object?> json) {
+    return RuntimeCredentialsRenameReturn(
+      credential: RaviJson.from(json["credential"]),
+      executed: raviJsonAsBool(json["executed"]),
+      notices: raviJsonAsList(json["notices"], raviJsonAsString),
+      rename: RaviJson.from(json["rename"]),
+    );
+  }
+
+  static RuntimeCredentialsRenameReturn fromJsonValue(Object? json) {
+    return RuntimeCredentialsRenameReturn.fromJson(raviJsonObject(json, "RuntimeCredentialsRenameReturn"));
+  }
+}
+
+RuntimeCredentialsRenameReturn runtimeCredentialsRenameReturnFromJson(Object? json) => RuntimeCredentialsRenameReturn.fromJsonValue(json);
+
 class RuntimeCredentialsResetHealthReturn {
   const RuntimeCredentialsResetHealthReturn({required this.credential, required this.health});
 
@@ -24578,6 +24634,28 @@ class RuntimeCredentialsStatusReturn {
 }
 
 RuntimeCredentialsStatusReturn runtimeCredentialsStatusReturnFromJson(Object? json) => RuntimeCredentialsStatusReturn.fromJsonValue(json);
+
+class RuntimeCredentialsUsageReturn {
+  const RuntimeCredentialsUsageReturn({required this.total, required this.truncated, required this.usage});
+
+  final double total;
+  final bool truncated;
+  final List<RaviJson> usage;
+
+  factory RuntimeCredentialsUsageReturn.fromJson(Map<String, Object?> json) {
+    return RuntimeCredentialsUsageReturn(
+      total: raviJsonAsDouble(json["total"]),
+      truncated: raviJsonAsBool(json["truncated"]),
+      usage: raviJsonAsList(json["usage"], RaviJson.from),
+    );
+  }
+
+  static RuntimeCredentialsUsageReturn fromJsonValue(Object? json) {
+    return RuntimeCredentialsUsageReturn.fromJson(raviJsonObject(json, "RuntimeCredentialsUsageReturn"));
+  }
+}
+
+RuntimeCredentialsUsageReturn runtimeCredentialsUsageReturnFromJson(Object? json) => RuntimeCredentialsUsageReturn.fromJsonValue(json);
 
 class RuntimeEnvGetReturn {
   const RuntimeEnvGetReturn({required this.key, required this.origin, required this.path, required this.present, required this.processPresent, required this.redacted, required this.secret, required this.value});
@@ -26782,14 +26860,18 @@ class SessionsHandoffAckReturn {
 SessionsHandoffAckReturn sessionsHandoffAckReturnFromJson(Object? json) => SessionsHandoffAckReturn.fromJsonValue(json);
 
 class SessionsHandoffsOptions {
-  const SessionsHandoffsOptions({this.all, this.session});
+  const SessionsHandoffsOptions({this.all, this.audit, this.session});
 
   final bool? all;
+  final bool? audit;
   final String? session;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (all != null) {
       into["all"] = RaviJson.from(all);
+    }
+    if (audit != null) {
+      into["audit"] = RaviJson.from(audit);
     }
     if (session != null) {
       into["session"] = RaviJson.from(session);
@@ -26798,12 +26880,14 @@ class SessionsHandoffsOptions {
 }
 
 class SessionsHandoffsReturn {
-  const SessionsHandoffsReturn({required this.handoffs});
+  const SessionsHandoffsReturn({this.audit, required this.handoffs});
 
+  final RaviJson? audit;
   final List<RaviJson> handoffs;
 
   factory SessionsHandoffsReturn.fromJson(Map<String, Object?> json) {
     return SessionsHandoffsReturn(
+      audit: json["audit"] == null ? null : RaviJson.from(json["audit"]),
       handoffs: raviJsonAsList(json["handoffs"], RaviJson.from),
     );
   }
@@ -27122,10 +27206,11 @@ typedef SessionsRenameReturn = Map<String, RaviJson>;
 SessionsRenameReturn sessionsRenameReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
 class SessionsReportOptions {
-  const SessionsReportOptions({this.ask, this.awaiting, this.options, this.pr, this.recommend, this.ref, this.session});
+  const SessionsReportOptions({this.ask, this.awaiting, this.choiceJson, this.options, this.pr, this.recommend, this.ref, this.session});
 
   final String? ask;
   final String? awaiting;
+  final String? choiceJson;
   final String? options;
   final String? pr;
   final String? recommend;
@@ -27138,6 +27223,9 @@ class SessionsReportOptions {
     }
     if (awaiting != null) {
       into["awaiting"] = RaviJson.from(awaiting);
+    }
+    if (choiceJson != null) {
+      into["choiceJson"] = RaviJson.from(choiceJson);
     }
     if (options != null) {
       into["options"] = RaviJson.from(options);
@@ -27970,33 +28058,61 @@ class SessionsThreadSendReturn {
 SessionsThreadSendReturn sessionsThreadSendReturnFromJson(Object? json) => SessionsThreadSendReturn.fromJsonValue(json);
 
 class SessionsThreadsOptions {
-  const SessionsThreadsOptions({this.all, this.session});
+  const SessionsThreadsOptions({this.all, this.audit, this.limit, this.offset, this.session, this.state});
 
   final bool? all;
+  final bool? audit;
+  final String? limit;
+  final String? offset;
   final String? session;
+  final String? state;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (all != null) {
       into["all"] = RaviJson.from(all);
     }
+    if (audit != null) {
+      into["audit"] = RaviJson.from(audit);
+    }
+    if (limit != null) {
+      into["limit"] = RaviJson.from(limit);
+    }
+    if (offset != null) {
+      into["offset"] = RaviJson.from(offset);
+    }
     if (session != null) {
       into["session"] = RaviJson.from(session);
+    }
+    if (state != null) {
+      into["state"] = RaviJson.from(state);
     }
   }
 }
 
 class SessionsThreadsReturn {
-  const SessionsThreadsReturn({required this.includeClosed, required this.parentSession, required this.threads});
+  const SessionsThreadsReturn({this.audit, required this.includeClosed, required this.limit, required this.offset, required this.openTotal, required this.parentSession, required this.state, required this.threads, required this.total});
 
+  final RaviJson? audit;
   final bool includeClosed;
+  final double limit;
+  final double offset;
+  final double openTotal;
   final RaviJson parentSession;
+  final String state;
   final List<RaviJson> threads;
+  final double total;
 
   factory SessionsThreadsReturn.fromJson(Map<String, Object?> json) {
     return SessionsThreadsReturn(
+      audit: json["audit"] == null ? null : RaviJson.from(json["audit"]),
       includeClosed: raviJsonAsBool(json["includeClosed"]),
+      limit: raviJsonAsDouble(json["limit"]),
+      offset: raviJsonAsDouble(json["offset"]),
+      openTotal: raviJsonAsDouble(json["openTotal"]),
       parentSession: RaviJson.from(json["parentSession"]),
+      state: raviJsonAsString(json["state"]),
       threads: raviJsonAsList(json["threads"], RaviJson.from),
+      total: raviJsonAsDouble(json["total"]),
     );
   }
 

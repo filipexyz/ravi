@@ -174,6 +174,21 @@ describe("classifyConsoleNetworkError", () => {
 });
 
 describe("cloudErrorToContractError", () => {
+  it("does not tell the reader to correct the input when the Console answered 402", () => {
+    const contract = cloudErrorToContractError(
+      "pages ship",
+      new CloudAuthError("CONSOLE_PAYMENT_REQUIRED", "PRIVATE_PROVIDER_BODY_402", { status: 402 }),
+    );
+
+    expect(contract.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(contract.details.retryable).toBe(false);
+    expect(contract.details.status).toBe(402);
+    expect(String(contract.details.suggestedAction)).not.toContain("correct the command input");
+    expect(String(contract.details.suggestedAction)).toContain("operator");
+    expect(String(contract.details.suggestedAction)).toContain("Console");
+    expect(contract.message).not.toContain("PRIVATE_PROVIDER_BODY_402");
+  });
+
   it.each([
     ["AUTH_REQUIRED", "Console authentication is required.", false],
     ["AUTH_PENDING", "Console authentication is still pending.", true],
@@ -183,6 +198,11 @@ describe("cloudErrorToContractError", () => {
     ["PROJECT_ACCESS_DENIED", "Console project access was denied.", false],
     ["PUBLISH_NOT_ALLOWED", "Console publishing is not allowed.", false],
     ["PAYLOAD_INVALID", "Console request input was invalid.", false],
+    [
+      "CONSOLE_PAYMENT_REQUIRED",
+      "The Console refused the request with HTTP 402: a plan, payment or project limit, not the command input. The operator resolves it in the Console.",
+      false,
+    ],
     ["RATE_LIMITED", "Console request was rate limited.", true],
     ["SERVER_UNAVAILABLE", "Console service is unavailable.", true],
     ["HOST_UNREACHABLE", "Console is unreachable from this provider sandbox. The host CLI can reach Console.", false],
@@ -512,7 +532,7 @@ describe("ACTOR_NOT_LINKED after the person's link started", () => {
       );
     expect(contract("awaiting_dm")).toMatchObject({ exitCode: 3, details: { linkFlow: "awaiting_dm" } });
     expect(String(contract("awaiting_dm").details.chatLinePt)).toContain("Me chama na DM");
-    expect(contract("dm_sent").message).toContain("sent them a private approval link");
+    expect(contract("dm_sent").message).toContain("sent them, and only them, the approval link");
     expect(contract("already_linked").details.suggestedAction).toBe("retry the same command once");
     // A cron run acting for its creator: nobody to talk to, so no chat line.
     expect(contract("routine").message).toContain("person who created the cron job");

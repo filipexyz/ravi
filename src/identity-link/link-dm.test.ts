@@ -3,7 +3,7 @@ import type { OutboundAccountResolution } from "../channels/account-resolution.j
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { LinkRequester } from "../cloud-auth/link-identity.js";
 import { slackNative } from "./fake-console.fixture.js";
-import { linkRequestDmText, resolveLinkDmRoute } from "./link-dm.js";
+import { linkRequestCopy, linkRequestDmText, resolveLinkDmRoute } from "./link-dm.js";
 
 const omni = (accountId: string | undefined): OutboundAccountResolution => ({
   kind: "omni",
@@ -33,12 +33,17 @@ function unsupported(fn: () => unknown): string | undefined {
 }
 
 describe("resolveLinkDmRoute", () => {
-  it("messages the Slack author's user id, never the channel", () => {
+  it("reaches the Slack author privately: in place for them alone, never the channel publicly", () => {
     const route = resolveLinkDmRoute(
       requester({ channel: "slack", accountId: "acme", chatId: "C0CHANNEL", threadId: "1.2" }, "U0LUIS"),
       slackNative,
     );
-    expect(route).toEqual({ channel: "slack", accountId: "acme", recipient: "U0LUIS", slackUserId: "U0LUIS" });
+    expect(route).toEqual({
+      channel: "slack",
+      accountId: "acme",
+      recipient: "U0LUIS",
+      origin: { chatId: "C0CHANNEL", threadId: "1.2" },
+    });
   });
 
   it("refuses Slack without the native adapter or without a person as sender", () => {
@@ -57,6 +62,7 @@ describe("resolveLinkDmRoute", () => {
       channel: "whatsapp",
       accountId: "wa-main",
       recipient: "5511999999999",
+      origin: { chatId: "group:120363000000000000" },
       startsConversation: true,
     });
 
@@ -83,13 +89,22 @@ describe("resolveLinkDmRoute", () => {
 });
 
 describe("linkRequestDmText", () => {
-  it("hides the URL behind a label on Slack and shows it bare on WhatsApp", () => {
+  it("is the channel-free copy with the link bare on its own line", () => {
     const input = { approveUrl: "https://console.example/link/t", displayName: "Luís Filipe", expiresInMinutes: 10 };
-    const slack = linkRequestDmText({ ...input, channel: "slack" });
-    const whatsapp = linkRequestDmText({ ...input, channel: "whatsapp" });
-    expect(slack).toStartWith("Oi, Luís!");
-    expect(slack).toContain("[Abrir e aprovar o vínculo](https://console.example/link/t)");
-    expect(whatsapp).toContain("\n\nhttps://console.example/link/t\n\n");
-    expect(whatsapp).toContain("vale por 10 minutos e funciona uma vez");
+    const text = linkRequestDmText(input);
+    const copy = linkRequestCopy(input);
+    expect(text).toStartWith("Oi, Luís!");
+    expect(text).toBe(`${copy.lead}\n\nhttps://console.example/link/t\n\n${copy.note}`);
+    expect(text).toContain("vale por 10 minutos e funciona uma vez");
+  });
+});
+
+describe("resolveLinkDmRoute on Slack", () => {
+  it("passes where the person asked to the adapter as is, whatever kind of chat it is", () => {
+    const fromDm = resolveLinkDmRoute(
+      requester({ channel: "slack", accountId: "acme", chatId: "D0LUIS" }, "U0LUIS"),
+      slackNative,
+    );
+    expect(fromDm.origin).toEqual({ chatId: "D0LUIS" });
   });
 });
