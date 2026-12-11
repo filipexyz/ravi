@@ -71,8 +71,13 @@ export function explainRelayHandoff(
   const requester = resolve({ _turnOrigin: resolveRuntimeTurnOrigin(threadTurn.metadata?.turnOrigin) ?? undefined });
   if (!requester) return "requester_invalid";
   // The same age read as isDelegatedRequesterFresh. Only a finite number is an
-  // age: an unreadable one (text, blank, infinite, missing) names nothing.
-  const requestOrigin = getById(requester.originContextId) ?? requester.caller;
+  // age: an unreadable one (text, blank, infinite, missing) names nothing. The
+  // caller in memory stands in only when it is the origin itself: in a chain
+  // it is the first hop, whose age is not the request's.
+  const requestOrigin =
+    getById(requester.originContextId) ??
+    (requester.caller.contextId === requester.originContextId ? requester.caller : null);
+  if (!requestOrigin) return null;
   const createdAt = typeof requestOrigin.createdAt === "number" ? requestOrigin.createdAt : Number.NaN;
   if (!Number.isFinite(createdAt)) return null;
   return (deps.now ?? Date.now()) - createdAt > DELEGATED_REQUESTER_MAX_AGE_MS ? "requester_expired" : null;

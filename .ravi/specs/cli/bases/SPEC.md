@@ -158,7 +158,9 @@ writes only through a view, via the `ravi.bases.*` Pages connector actions
    request could not be confirmed; the copy says only that) or
    `requester_expired` (a known, finite age over 72 hours, read as the
    authority reads it; an unreadable age, such as blank text, text or an
-   infinite value, names nothing). The expired copy speaks of the automatic
+   infinite value, names nothing; the age read is the origin's own, so when
+   its row is gone only a caller that is the origin itself stands in, never
+   an intermediate hop of a chain). The expired copy speaks of the automatic
    return only and MUST NOT say a direct forwarding expires. The diagnosis MUST NOT change who acts, and a failure while
    reading it MUST leave the plain relay refusal. The agent-relay copy is in
    Portuguese, MUST NOT state who opened a thread, who wrote a report or that

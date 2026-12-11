@@ -106,6 +106,29 @@ describe("explainRelayHandoff", () => {
     });
   });
 
+  describe("when the origin row is gone by the time its age is read", () => {
+    const now = 1_000 + DELEGATED_REQUESTER_MAX_AGE_MS + 60_000;
+    const old = ctx("chain-hop", PARENT, {}, 1_000);
+    const withRequester = (caller: ContextRecord, originContextId: string) =>
+      explainRelayHandoff(
+        { sessionKey: THREAD, turnOrigin: origin, relayAgentId: "main" },
+        {
+          ...deps,
+          now,
+          getContextById: (id: string) => (id === originContextId ? null : (contexts.get(id) ?? null)),
+          resolveRequester: () => ({ caller, contactId: "c1", originContextId }),
+        },
+      );
+
+    it("in a chain (person, intermediate hop, thread) the hop's age is not the request's: it names nothing", () => {
+      expect(withRequester(old, "pruned-origin")).toBeNull();
+    });
+
+    it("with one hop the caller is the origin, and its known age still says expired", () => {
+      expect(withRequester(old, old.contextId)).toBe("requester_expired");
+    });
+  });
+
   it("a cause from a session that is not a thread of the same parent is unproven, not a sibling", () => {
     const other = ctx("other-report", "agent:main:elsewhere");
     contexts.set(other.contextId, other);

@@ -113,7 +113,9 @@
   the thread's own return still acts for the requester
   (`src/runtime/delegated-requester.test.ts`). An unreadable age (NaN,
   empty or blank text, `-Infinity` as text or number, non-numeric text,
-  missing) names nothing; no session is `origin_unconfirmed`; a turn that is
+  missing) names nothing; with the origin row gone, an intermediate hop's
+  age names nothing while a one-hop caller that is the origin still says
+  `requester_expired`; no session is `origin_unconfirmed`; a turn that is
   not a work handoff, a handoff by another agent and a caller turn of another
   agent are each `handoff_unproven`, and a cause from a session that is not a thread of the same
   parent is not a sibling (`src/runtime/handoff-diagnosis.test.ts`). Each
