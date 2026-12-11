@@ -4201,7 +4201,7 @@ describe("SessionCommands attach hints", () => {
     expect(listOpenHandoffs(parentKey).find((h) => h.id === decisionWait.handoff.id)?.note).toBe(
       "Qual modo é o padrão?",
     );
-    // --options-risk is checked before anything is published.
+    // Choices the owner cannot read as recorded are refused before anything is published (raw, before normalizing).
     await expect(
       new SessionCommands().report(
         "x",
@@ -4211,10 +4211,7 @@ describe("SessionCommands attach hints", () => {
         undefined,
         undefined,
         "Qual modo?",
-        "vinculado; conversa",
-        undefined,
-        undefined,
-        "talvez",
+        "vin\u2028culado; conversa",
       ),
     ).rejects.toMatchObject({ code: "DECISION_QUESTION_INVALID" });
     // --choice-json goes only with a decision wait and never with the text flags.

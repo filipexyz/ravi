@@ -484,7 +484,7 @@ describe("a decision wait's question", () => {
     expect(explicit).toEqual({ text: formatDecisionChoice(CHOICE), choice: CHOICE });
   });
 
-  it("--options: ids by position, the recommendation marks only an exact single match, --options-risk sets every risk", () => {
+  it("--options: ids by position, every risk unknown, the recommendation marks only an exact single match", () => {
     const settled = decisionWaitQuestion({
       report: "x",
       ask: "Qual cor usamos no teste?",
@@ -513,44 +513,77 @@ describe("a decision wait's question", () => {
     expect(loose.choice?.recommendation).toEqual({ text: "roxo escuro", optionId: null });
     const twice = decisionWaitQuestion({ report: "x", ask: "Cor?", options: ["roxo", "roxo"], recommend: "roxo" });
     expect(twice.choice?.recommendation).toEqual({ text: "roxo", optionId: null });
-    const safe = decisionWaitQuestion({ report: "x", ask: "Cor?", options: ["roxo", "azul"], optionsRisk: "none" });
-    expect(safe.choice?.options.map((option) => option.risk)).toEqual(["none", "none"]);
-    expect(safe.text).toBe("Cor?\nOpções:\n- roxo\n- azul");
-    const hard = decisionWaitQuestion({
-      report: "x",
-      ask: "Apago?",
-      options: ["sim", "não"],
-      optionsRisk: "irreversible",
-    });
-    expect(hard.choice?.options.map((option) => option.risk)).toEqual(["irreversible", "irreversible"]);
-    expect(hard.text).toBe("Apago?\nOpções:\n- sim (irreversível)\n- não (irreversível)");
+    // No flag gives a one-click choice: whatever the asker types, every option asks the owner to confirm.
+    for (const options of [
+      ["sim", "não"],
+      ["none", "risk: none"],
+      ["a", "b", "c", "d", "e", "f"],
+    ]) {
+      const choice = decisionWaitQuestion({ report: "x", ask: "Faço?", options }).choice!;
+      expect(choice.options.map((option) => option.risk)).toEqual(options.map(() => "unknown"));
+    }
   });
 
-  it("--options: a long choice is cut on the button and kept whole; invisible characters and a bad risk are refused", () => {
-    const long = `Sim, ${"a".repeat(150)}`;
-    const settled = decisionWaitQuestion({ report: "x", ask: "Faço?", options: [long, "Não"] });
-    const label = settled.choice!.options[0]!.label;
-    expect(label.length).toBeLessThanOrEqual(DECISION_OPTION_LABEL_MAX);
-    expect(label.endsWith("…")).toBe(true);
-    expect(long.startsWith(label.slice(0, -1))).toBe(true);
-    expect(settled.choice!.options[0]!.fullText).toBe(long);
+  it("--options: a long choice is cut at a whole grapheme on the button and kept whole", () => {
+    const cut = (prefix: string, tail: string) => {
+      const full = `${prefix}${tail}`;
+      const choice = decisionWaitQuestion({ report: "x", ask: "Faço?", options: [full, "curta"] }).choice!;
+      const label = choice.options[0]!.label;
+      expect(label.length).toBeLessThanOrEqual(DECISION_OPTION_LABEL_MAX);
+      expect(label.endsWith("…")).toBe(true);
+      expect(full.startsWith(label.slice(0, -1))).toBe(true);
+      expect(choice.options[0]!.fullText).toBe(full);
+      // No lone surrogate: what the store would refuse after the report was already published.
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(label)).toBe(false);
+      return label;
+    };
+    // An emoji (a surrogate pair) right on the limit: it leaves whole, never half.
+    expect(cut("a".repeat(68), "🟢xx")).toBe(`${"a".repeat(68)}…`);
+    // A joined sequence (woman technologist: pictograph + ZWJ + pictograph) across the limit: all or nothing.
+    expect(cut("a".repeat(66), "👩\u200D💻xx")).toBe(`${"a".repeat(66)}…`);
+    expect(cut("a".repeat(60), "👩\u200D💻xxxxxxxxx")).toBe(`${"a".repeat(60)}👩\u200D💻xxxx…`);
+    expect(cut("a".repeat(71), "")).toBe(`${"a".repeat(69)}…`);
+  });
+
+  it("--options: a choice that is only an ellipsis keeps the plain-text question", () => {
+    expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: ["…", "sim"] })).toEqual({
+      text: "Faço?\nOpções:\n- …\n- sim",
+      choice: null,
+    });
+    expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: ["talvez…", "sim"] }).choice?.options[0]).toEqual(
+      {
+        id: "o1",
+        label: "talvez…",
+        fullText: "talvez…",
+        risk: "unknown",
+      },
+    );
+  });
+
+  it("--options: invisible characters are refused raw, before the flags are normalized", () => {
     const refused = (input: Parameters<typeof decisionWaitQuestion>[0]) => {
       try {
         decisionWaitQuestion(input);
       } catch (error) {
-        return (error as { code?: string; message?: string }) ?? null;
+        return error as { code?: string; message?: string };
       }
       return null;
     };
-    const hidden = refused({ report: "x", ask: "Cor?", options: ["ro\u200Bxo", "azul"] });
-    expect(hidden?.code).toBe("DECISION_QUESTION_INVALID");
-    expect(hidden?.message).toContain("--options tem um caractere invisível");
-    expect(refused({ report: "x", ask: "Cor?", options: ["roxo", "azul"], optionsRisk: "talvez" })?.code).toBe(
-      "DECISION_QUESTION_INVALID",
-    );
-    expect(refused({ report: "x", ask: "Cor?", options: ["roxo"], optionsRisk: "none" })?.code).toBe(
-      "DECISION_QUESTION_INVALID",
-    );
+    for (const hidden of ["\u200B", "\u2028", "\u2029", "\uFEFF", "\u000B", "\u000C"]) {
+      const option = refused({ report: "x", ask: "Cor?", options: [`ro${hidden}xo`, "azul"] });
+      expect(option?.code).toBe("DECISION_QUESTION_INVALID");
+      expect(option?.message).toContain("--options tem um caractere invisível");
+      expect(refused({ report: "x", ask: `Co${hidden}r?`, options: ["roxo", "azul"] })?.message).toContain(
+        "--ask tem um caractere invisível",
+      );
+      expect(
+        refused({ report: "x", ask: "Cor?", options: ["roxo", "azul"], recommend: `ro${hidden}xo` })?.message,
+      ).toContain("--recommend tem um caractere invisível");
+    }
+    // Plain whitespace the contract allows still passes (and is folded to one line, as before).
+    expect(
+      decisionWaitQuestion({ report: "x", ask: "Cor?", options: ["ro\txo", "azul"] }).choice?.options[0]?.fullText,
+    ).toBe("ro xo");
   });
 });
 

@@ -144,7 +144,7 @@ import {
   splitDecisionOptions,
   type DecisionChoice,
 } from "../../decisions/question.js";
-import { askDecisionForWait } from "../../decisions/service.js";
+import { askDecisionForSettledWait } from "../../decisions/service.js";
 import { retireDecisionIfWaitFails } from "../../decisions/store.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
 import { CliExpectedError } from "../expected-error.js";
@@ -9676,12 +9676,6 @@ export class SessionCommands {
         'With --awaiting decision, instead of --ask/--options/--recommend: the structured choice (same rules as decisions ask --choice-json). Example: {"kind":"single","question":"Faço o deploy hoje?","options":[{"id":"hoje","label":"Sim, hoje","fullText":"Sim, hoje às 22h","risk":"irreversible"},{"id":"esperar","label":"Esperar","risk":"none"}],"recommendation":{"text":"Esperar a revisão","optionId":"esperar"}}',
     })
     choiceJson?: string,
-    @Option({
-      flags: "--options-risk <risk>",
-      description:
-        "With --awaiting decision and --options: the risk of every choice (none, unknown or irreversible; default unknown). With 2 to 6 choices the owner's card shows one button per choice; none records on one click, unknown and irreversible ask the owner to confirm",
-    })
-    optionsRisk?: string,
   ) {
     if (!message.trim()) {
       throw new CliExpectedError("Report message is required", "USAGE_ERROR", 2);
@@ -9695,41 +9689,31 @@ export class SessionCommands {
       );
     }
     const options = splitDecisionOptions(optionsText);
-    if (
-      (ask?.trim() || optionsText?.trim() || recommend?.trim() || optionsRisk !== undefined) &&
-      awaitingKind !== "decision"
-    ) {
+    if ((ask?.trim() || optionsText?.trim() || recommend?.trim()) && awaitingKind !== "decision") {
       throw new CliExpectedError(
-        "--ask, --options, --options-risk and --recommend only apply with --awaiting decision",
+        "--ask, --options and --recommend only apply with --awaiting decision",
         "USAGE_ERROR",
         2,
       );
     }
     if (choiceJson !== undefined && awaitingKind !== "decision")
       throw new CliExpectedError("--choice-json only applies with --awaiting decision", "USAGE_ERROR", 2);
-    if (
-      choiceJson !== undefined &&
-      (ask !== undefined || optionsText !== undefined || recommend !== undefined || optionsRisk !== undefined)
-    )
+    if (choiceJson !== undefined && (ask !== undefined || optionsText !== undefined || recommend !== undefined))
       throw new CliExpectedError(
-        "--choice-json carries the question, the options, their risks and the recommendation; do not pass --ask, --options, --options-risk or --recommend with it",
+        "--choice-json carries the question, the options and the recommendation; do not pass --ask, --options or --recommend with it",
         "USAGE_ERROR",
         2,
       );
     // The question is settled before anything is published: a refused question sends no report and opens no wait.
-    let decisionQuestion: string | null = null;
-    let decisionChoice: DecisionChoice | null = null;
+    let decisionSettled: { text: string; choice: DecisionChoice | null } | null = null;
     if (awaitingKind === "decision") {
-      const settled = decisionWaitQuestion({
+      decisionSettled = decisionWaitQuestion({
         ask: ask ?? null,
         options,
         recommend: recommend ?? null,
-        optionsRisk: optionsRisk ?? null,
         report: decodeLiteralLineBreaks(message),
         ...(choiceJson !== undefined ? { choiceJson } : {}),
       });
-      decisionQuestion = settled.text;
-      decisionChoice = settled.choice;
     }
     if (ref?.trim() && awaitingKind === undefined) {
       throw new CliExpectedError("--ref only applies with --awaiting", "USAGE_ERROR", 2);
@@ -9817,7 +9801,7 @@ export class SessionCommands {
         // With --pr the ref names the PR too, so the wait closes when the PR is merged or closed.
         ref: reviewTarget ? formatPullRequestHandoffRef(reviewTarget) : ref?.trim() || null,
         // A decision wait's reminder to the owner shows the question, not the report the parent reads.
-        note: decisionQuestion ? decisionHeadline(decisionQuestion) : reportText.split("\n")[0]?.trim() || null,
+        note: decisionSettled ? decisionHeadline(decisionSettled.text) : reportText.split("\n")[0]?.trim() || null,
         callerContextId: getContext({ localOnly: true })?.contextId ?? null,
         now,
       };
@@ -9894,9 +9878,7 @@ export class SessionCommands {
       try {
         // The question is the short one resolved above, never the report: the report is the parent's context.
         pendingHandoff.decisionId = (
-          await askDecisionForWait(session.sessionKey, pendingHandoff.ref, decisionQuestion!, {
-            choice: decisionChoice,
-          })
+          await askDecisionForSettledWait(session.sessionKey, pendingHandoff.ref, decisionSettled!)
         ).id;
       } catch (error) {
         logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {

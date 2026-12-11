@@ -169,44 +169,42 @@ describe("decision waits are recorded decisions", () => {
     expect(deliveries()).toBe(before);
   });
 
-  it("a wait asked with --options records its choices as data: the card offers one button each, none on one click", async () => {
+  it("a wait asked with --options records its choices as data: the card offers one button each, all confirmed by the owner", async () => {
     const { decisionWaitQuestion } = await import("./question.js");
     const { decisionCardDecisions } = await import("./card-view.js");
+    const { askDecisionForSettledWait } = await import("./service.js");
     const origin = await thread();
-    const settled = (optionsRisk?: string) =>
-      decisionWaitQuestion({
-        report: "relatório longo",
-        ask: "Qual cor usamos no teste?",
-        options: ["roxo", "azul", "verde"],
-        recommend: "roxo",
-        ...(optionsRisk ? { optionsRisk } : {}),
-      });
-    // An open decision from before this version: the same text, no choice. Asked again with the flags it gains it.
-    const old = await runWithContext(caller(origin.sessionKey!), () =>
-      askDecisionForWait(origin.sessionKey!, "cor", settled().text, { ownerContactIds: () => [OWNER], choice: null }),
-    );
-    expect(getDecision(old.id)?.choice).toBeNull();
-    const ask = (optionsRisk?: string) =>
+    const settled = (options: string[]) =>
+      decisionWaitQuestion({ report: "relatório longo", ask: "Qual cor usamos no teste?", options, recommend: "roxo" });
+    const record = (options: string[]) =>
       runWithContext(caller(origin.sessionKey!), () =>
-        askDecisionForWait(origin.sessionKey!, "cor", settled(optionsRisk).text, {
-          ownerContactIds: () => [OWNER],
-          choice: settled(optionsRisk).choice,
-        }),
+        askDecisionForSettledWait(origin.sessionKey!, "cor", settled(options), { ownerContactIds: () => [OWNER] }),
       );
-    const unknown = await ask();
-    expect(unknown.id).toBe(old.id);
-    expect(getDecision(unknown.id)?.revision).toBe(old.revision + 1);
-    expect(getDecision(unknown.id)?.ask).toBe(settled().text);
-    const card = (id: string) => decisionCardDecisions([getDecision(id)!])[0]!.options!;
+    const card = (id: string) => decisionCardDecisions([getDecision(id)!])[0]!;
+    // One choice: plain text, as before; the card offers the form only.
+    const text = await record(["roxo"]);
+    expect(getDecision(text.id)?.ask).toBe("Qual cor usamos no teste?\nOpções:\n- roxo\nRecomendação: roxo");
+    expect(getDecision(text.id)?.choice).toBeNull();
+    expect(card(text.id).options).toBeUndefined();
+    // Asked again with three choices: the same decision gains them as a new revision, one button each.
+    const buttons = await record(["roxo", "azul", "verde"]);
+    expect(buttons.id).toBe(text.id);
+    expect(getDecision(buttons.id)?.revision).toBe(text.revision + 1);
+    expect(getDecision(buttons.id)?.ask).toBe(
+      "Qual cor usamos no teste?\nOpções:\n- roxo\n- azul\n- verde\nRecomendação: roxo",
+    );
     expect(
-      card(unknown.id).map((option) => [option.id, option.label, option.needsConfirmation, option.recommended]),
+      card(buttons.id).options!.map((option) => [
+        option.id,
+        option.label,
+        option.needsConfirmation,
+        option.recommended,
+      ]),
     ).toEqual([
       ["o1", "roxo", true, true],
       ["o2", "azul", true, undefined],
       ["o3", "verde", true, undefined],
     ]);
-    const safe = await ask("none");
-    expect(card(safe.id).map((option) => option.needsConfirmation)).toEqual([false, false, false]);
   });
 
   it("a decision wait keeps the structured choice; asked again with other options it is a new revision carrying them", async () => {

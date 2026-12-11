@@ -964,6 +964,19 @@ export async function askDecisionForWait(
   return decision;
 }
 
+/**
+ * Records the question a decision wait settled before publishing (`decisionWaitQuestion`): its text and, when the
+ * asker gave choices, those choices as data, kept together so the owner's card offers one button per choice.
+ */
+export async function askDecisionForSettledWait(
+  childSessionKey: string,
+  ref: string | null | undefined,
+  settled: { text: string; choice: DecisionChoice | null },
+  deps: { ownerContactIds?: () => string[] } = {},
+): Promise<Decision> {
+  return askDecisionForWait(childSessionKey, ref, settled.text, { ...deps, choice: settled.choice });
+}
+
 function defaultOwnerContactIds(): string[] {
   return findContactsByTag(OWNER_CONTACT_TAG).map((contact) => contact.id);
 }

@@ -27206,13 +27206,12 @@ typedef SessionsRenameReturn = Map<String, RaviJson>;
 SessionsRenameReturn sessionsRenameReturnFromJson(Object? json) => raviJsonAsRaviJsonMap(json);
 
 class SessionsReportOptions {
-  const SessionsReportOptions({this.ask, this.awaiting, this.choiceJson, this.options, this.optionsRisk, this.pr, this.recommend, this.ref, this.session});
+  const SessionsReportOptions({this.ask, this.awaiting, this.choiceJson, this.options, this.pr, this.recommend, this.ref, this.session});
 
   final String? ask;
   final String? awaiting;
   final String? choiceJson;
   final String? options;
-  final String? optionsRisk;
   final String? pr;
   final String? recommend;
   final String? ref;
@@ -27230,9 +27229,6 @@ class SessionsReportOptions {
     }
     if (options != null) {
       into["options"] = RaviJson.from(options);
-    }
-    if (optionsRisk != null) {
-      into["optionsRisk"] = RaviJson.from(optionsRisk);
     }
     if (pr != null) {
       into["pr"] = RaviJson.from(pr);

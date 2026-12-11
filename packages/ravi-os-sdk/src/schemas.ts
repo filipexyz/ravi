@@ -119620,10 +119620,6 @@ export const SessionsReportInputSchema = {
       "description": "With --awaiting decision and --ask: the choices the owner picks from, separated by \";\" (up to 6), e.g. --options \"vinculado; conversa\"",
       "type": "string"
     },
-    "optionsRisk": {
-      "description": "With --awaiting decision and --options: the risk of every choice (none, unknown or irreversible; default unknown). With 2 to 6 choices the owner's card shows one button per choice; none records on one click, unknown and irreversible ask the owner to confirm",
-      "type": "string"
-    },
     "pr": {
       "description": "With --awaiting review and --ref <full SHA>: the PR to review. When that SHA is the PR head and its quality gate passed, the runtime opens the independent review itself (reviewer on another model)",
       "type": "string"
