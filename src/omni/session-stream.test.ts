@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import {
+  assertSessionPromptPublishBudget,
   ensureSessionConsumer,
   ensureSessionPromptInfrastructure,
   ensureSessionPromptsStream,
@@ -470,6 +471,52 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(timeout.mayHaveRun).toBe(true);
     expect(timeout.idempotent).toBe(false);
     expect(isSessionPromptPublishAckTimeout(timeout.cause)).toBe(true);
+  });
+
+  it("a publish without a message id waits only what is left of the deadline", async () => {
+    const seen: Array<{ timeout?: number } | undefined> = [];
+    const clock = 10_000;
+    await publishSessionPromptWithRetry(
+      async (publishOptions) => {
+        seen.push(publishOptions);
+        return {};
+      },
+      { deadlineAt: 13_000 },
+      { delay: noDelay, now: () => clock },
+    );
+    expect(seen).toEqual([{ timeout: 3_000 }]);
+  });
+
+  it("a publish without a message id never starts past its deadline", async () => {
+    let attempts = 0;
+    const clock = 50_000;
+    const failure = await publishSessionPromptWithRetry(
+      async () => {
+        attempts++;
+        return {};
+      },
+      { deadlineAt: 45_000 },
+      { delay: noDelay, now: () => clock },
+    ).catch((error: unknown) => error);
+    expect(attempts).toBe(0);
+    expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
+    expect((failure as SessionPromptPublishTimeoutError).phase).toBe("budget");
+    expect((failure as SessionPromptPublishTimeoutError).mayHaveRun).toBe(false);
+  });
+
+  it("assertSessionPromptPublishBudget stops a publish once the deadline has no minimum slot left", () => {
+    expect(() => assertSessionPromptPublishBudget({}, 0, () => 99_999)).not.toThrow();
+    expect(() => assertSessionPromptPublishBudget({ deadlineAt: 45_000 }, 0, () => 10_000)).not.toThrow();
+    // A connect or setup check that took 46 s leaves nothing: the publish is refused, nothing was sent.
+    let caught: unknown;
+    try {
+      assertSessionPromptPublishBudget({ deadlineAt: 45_000, messageId: "m" }, 0, () => 46_000);
+    } catch (error) {
+      caught = error;
+    }
+    expect(isSessionPromptPublishTimeoutError(caught)).toBe(true);
+    expect((caught as SessionPromptPublishTimeoutError).phase).toBe("budget");
+    expect((caught as SessionPromptPublishTimeoutError).waitedMs).toBe(46_000);
   });
 
   it("does not retry a failure that is not an ack timeout", async () => {

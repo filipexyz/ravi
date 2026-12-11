@@ -10602,7 +10602,8 @@
         [
           "instance-1",
           "5511999990001@s.whatsapp.net",
-          "Não consegui processar sua última mensagem agora porque o sistema está sobrecarregado. Pode reenviar daqui a alguns minutos?"
+          "Não consegui processar sua mensagem agora. Pode reenviar?",
+          null
         ]
       ],
       "sendTyping": [
@@ -10615,6 +10616,206 @@
         ["instance-1", "5511999990001@s.whatsapp.net", ["d-p1"]],
         ["instance-1", "5511999990001@s.whatsapp.net", ["d-p1"]]
       ]
+    },
+    "abort": []
+  },
+  "a publication failure in a thread sends the notice to that thread": {
+    "prompts": [],
+    "commitRoute": [
+      {
+        "matched": {
+          "agentId": "main",
+          "agent": {
+            "id": "main",
+            "cwd": "<state>/agent",
+            "dmScope": "main",
+            "mode": "active"
+          },
+          "dmScope": "main",
+          "sessionKey": "agent:main:whatsapp:main:group:120363000000000001:thread:topic-7"
+        },
+        "params": {
+          "phone": "120363000000000001@g.us",
+          "isGroup": true,
+          "groupId": "120363000000000001",
+          "threadId": "topic-7"
+        }
+      }
+    ],
+    "pendingSaves": [],
+    "contactScope": [["120363000000000001@g.us", "main"]],
+    "routeRejected": [],
+    "routeResolved": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:group:120363000000000001",
+        "sessionName": "grupo-teste",
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "120363000000000001@g.us",
+          "threadId": "topic-7",
+          "messageId": "d-p5",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-d-p5",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "sessionKey": "agent:main:whatsapp:main:group:120363000000000001",
+          "sessionName": "grupo-teste",
+          "agentId": "main",
+          "dmScope": "main",
+          "route": {
+            "pattern": "group:120363000000000001",
+            "priority": 0,
+            "policy": null,
+            "dmScope": null,
+            "session": "grupo-teste"
+          },
+          "peerKind": "group",
+          "groupId": "120363000000000001",
+          "threadId": "topic-7"
+        }
+      }
+    ],
+    "runtimeTrace": [],
+    "channelTrace": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:group:120363000000000001:thread:topic-7",
+        "sessionName": null,
+        "agentId": "main",
+        "timestamp": 1790000000000,
+        "source": {
+          "channel": "whatsapp",
+          "accountId": "main",
+          "instanceId": "instance-1",
+          "chatId": "120363000000000001@g.us",
+          "threadId": "topic-7",
+          "messageId": "d-p5",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityConfidence": null,
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-d-p5",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        },
+        "payloadJson": {
+          "eventId": "evt-d-p5",
+          "subject": "message.received.whatsapp-baileys.instance-1",
+          "omniType": "message.received",
+          "instanceId": "instance-1",
+          "channelType": "whatsapp-baileys",
+          "contentType": "text",
+          "isGroup": true,
+          "senderId": "5511999990001",
+          "resolvedSenderPhone": "5511999990001",
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "contactId": null,
+          "actorAgentId": null,
+          "platformIdentityId": null,
+          "pluginReceivedAtMs": null,
+          "consumerHandlerStartedAt": "<time>",
+          "consumerLagMs": null,
+          "chatName": "Grupo Teste",
+          "routePhone": "120363000000000001@g.us"
+        },
+        "preview": "no topico"
+      }
+    ],
+    "natsEmits": [],
+    "typingStarts": [
+      [
+        "grupo-teste",
+        {
+          "instanceId": "instance-1",
+          "to": "120363000000000001@g.us"
+        }
+      ]
+    ],
+    "sessionParticipants": [
+      {
+        "sessionKey": "agent:main:whatsapp:main:group:120363000000000001",
+        "ownerType": "unknown",
+        "ownerId": null,
+        "platformIdentityId": null,
+        "role": "unknown",
+        "metadata": {
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "canonicalChatId": "<chat-id>"
+        },
+        "seenAt": "<time>"
+      }
+    ],
+    "messageMeta": [
+      [
+        "d-p5",
+        "120363000000000001@g.us",
+        {
+          "canonicalChatId": "<chat-id>",
+          "actorType": "contact",
+          "rawSenderId": "5511999990001",
+          "normalizedSenderId": "5511999990001",
+          "identityProvenance": {
+            "source": "omni.message.received",
+            "eventId": "evt-d-p5",
+            "instanceId": "instance-1",
+            "accountId": "main"
+          }
+        }
+      ]
+    ],
+    "subscriptions": {
+      "agent:main:whatsapp:main:group:120363000000000001": [
+        {
+          "chatId": "<chat-id>",
+          "role": "primary",
+          "attachedByType": "system",
+          "attachedReason": "inbound-route",
+          "outputTarget": true
+        }
+      ]
+    },
+    "activeTargets": [],
+    "clearedTargets": ["grupo-teste"],
+    "slash": [],
+    "sender": {
+      "send": [
+        [
+          "instance-1",
+          "120363000000000001@g.us",
+          "Não consegui processar sua mensagem agora. Pode reenviar?",
+          "topic-7"
+        ]
+      ],
+      "sendTyping": [
+        ["instance-1", "120363000000000001@g.us", true],
+        ["instance-1", "120363000000000001@g.us", false],
+        ["instance-1", "120363000000000001@g.us", false]
+      ],
+      "markRead": [["instance-1", "120363000000000001@g.us", ["d-p5"]]]
     },
     "abort": []
   },

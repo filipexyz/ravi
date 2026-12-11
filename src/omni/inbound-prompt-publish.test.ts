@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
+  INBOUND_FAILURE_NOTICE_COOLDOWN_MS,
   INBOUND_PROMPT_PUBLISH_BUDGET_MS,
   INBOUND_PROMPT_RETRY_DELAYS_MS,
+  InboundFailureNoticeGate,
+  InboundPromptPublishError,
   inboundPromptMessageId,
   publishInboundPromptWithRetry,
 } from "./inbound-prompt-publish.js";
@@ -22,7 +25,6 @@ function harness(failures: Array<(options: PublishSessionPromptOptions) => Error
   let clock = 1_000_000;
   const calls: PublishSessionPromptOptions[] = [];
   const waits: number[] = [];
-  const retries: Array<{ attempt: number; phase: string; waitMs: number }> = [];
   const run = (dedupKey: string | undefined) =>
     publishInboundPromptWithRetry({
       dedupKey,
@@ -31,7 +33,6 @@ function harness(failures: Array<(options: PublishSessionPromptOptions) => Error
         waits.push(ms);
         clock += ms;
       },
-      onRetry: (attempt, error, waitMs) => retries.push({ attempt, phase: error.phase, waitMs }),
       publish: async (options) => {
         calls.push(options);
         clock += clockStepMs;
@@ -39,7 +40,17 @@ function harness(failures: Array<(options: PublishSessionPromptOptions) => Error
         if (failure) throw failure(options);
       },
     });
-  return { run, calls, waits, retries };
+  return { run, calls, waits };
+}
+
+async function failureOf(promise: Promise<void>): Promise<InboundPromptPublishError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(InboundPromptPublishError);
+    return error as InboundPromptPublishError;
+  }
+  throw new Error("expected the publish to fail");
 }
 
 describe("publishInboundPromptWithRetry", () => {
@@ -48,26 +59,62 @@ describe("publishInboundPromptWithRetry", () => {
     await h.run("inst:chat@g.us:MSG1");
     expect(h.calls).toHaveLength(3);
     expect(h.waits).toEqual([2_000, 8_000]);
-    expect(h.retries.map((retry) => retry.phase)).toEqual(["infrastructure", "connect"]);
     for (const call of h.calls) {
       expect(call.messageId).toBe(inboundPromptMessageId("inst:chat@g.us:MSG1"));
       expect(call.repeatable).toBe(true);
     }
-    // One budget for the whole call: every attempt shares the same deadline.
+    // One hard budget for the whole call: every attempt shares the same deadline.
     expect(new Set(h.calls.map((call) => call.deadlineAt)).size).toBe(1);
     expect(h.calls[0]?.deadlineAt).toBe(1_000_000 + INBOUND_PROMPT_PUBLISH_BUDGET_MS);
   });
 
-  it("retries a publish that may have reached the stream only when the message id makes it idempotent", async () => {
-    const withKey = harness([(options) => timeout("publish", options)]);
-    await withKey.run("inst:chat@g.us:MSG2");
-    expect(withKey.calls).toHaveLength(2);
+  it("a lost ack after the stream stored the prompt still leaves exactly one prompt", async () => {
+    // A stream that deduplicates by message id, like SESSION_PROMPTS inside its duplicate window.
+    const stored = new Set<string>();
+    let acks = 0;
+    let clock = 1_000_000;
+    await publishInboundPromptWithRetry({
+      dedupKey: "inst:chat@g.us:MSG-ACK",
+      now: () => clock,
+      delay: async (ms) => {
+        clock += ms;
+      },
+      publish: async (options) => {
+        const id = options.messageId ?? `random-${Math.random()}`;
+        stored.add(id);
+        // The first two acks are lost after the store; the third comes back.
+        acks++;
+        if (acks < 3) throw timeout("publish", options);
+      },
+    });
+    expect(acks).toBe(3);
+    expect(stored.size).toBe(1);
+  });
 
-    const withoutKey = harness([(options) => timeout("publish", options)]);
-    await expect(withoutKey.run(undefined)).rejects.toBeInstanceOf(SessionPromptPublishTimeoutError);
-    expect(withoutKey.calls).toHaveLength(1);
-    expect(withoutKey.calls[0]?.messageId).toBeUndefined();
-    expect(withoutKey.waits).toEqual([]);
+  it("reports an unconfirmed failure when a publish may have reached the stream", async () => {
+    const h = harness(
+      Array.from({ length: 10 }, () => (options: PublishSessionPromptOptions) => timeout("publish", options)),
+    );
+    const failure = await failureOf(h.run("inst:chat@g.us:MSG2"));
+    expect(failure.unconfirmed).toBe(true);
+  });
+
+  it("reports a confirmed failure when no attempt sent anything", async () => {
+    const h = harness(Array.from({ length: 10 }, () => () => timeout("infrastructure")));
+    const failure = await failureOf(h.run("inst:chat@g.us:MSG3"));
+    expect(failure.unconfirmed).toBe(false);
+    expect(h.calls).toHaveLength(INBOUND_PROMPT_RETRY_DELAYS_MS.length + 1);
+    expect(h.waits).toEqual([...INBOUND_PROMPT_RETRY_DELAYS_MS]);
+  });
+
+  it("does not repeat a publish that may have reached the stream without a message id", async () => {
+    const h = harness([(options) => timeout("publish", options)]);
+    const failure = await failureOf(h.run(undefined));
+    expect(failure.unconfirmed).toBe(true);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.messageId).toBeUndefined();
+    // Without a key the publish still carries the hard deadline.
+    expect(h.calls[0]?.deadlineAt).toBe(1_000_000 + INBOUND_PROMPT_PUBLISH_BUDGET_MS);
   });
 
   it("still retries a timeout that sent nothing when there is no message key", async () => {
@@ -76,28 +123,64 @@ describe("publishInboundPromptWithRetry", () => {
     expect(h.calls).toHaveLength(2);
   });
 
-  it("throws any other error at once", async () => {
+  it("wraps any other error at once, keeping it as the cause", async () => {
     const h = harness([() => new Error("nats unavailable")]);
-    await expect(h.run("inst:chat@g.us:MSG3")).rejects.toThrow("nats unavailable");
+    const failure = await failureOf(h.run("inst:chat@g.us:MSG4"));
+    expect(failure.unconfirmed).toBe(false);
+    expect((failure.cause as Error).message).toBe("nats unavailable");
     expect(h.calls).toHaveLength(1);
-    expect(h.waits).toEqual([]);
   });
 
-  it("gives up after the last wait and rethrows the last timeout", async () => {
-    const h = harness(Array.from({ length: 10 }, () => () => timeout("infrastructure")));
-    await expect(h.run("inst:chat@g.us:MSG4")).rejects.toBeInstanceOf(SessionPromptPublishTimeoutError);
-    expect(h.calls).toHaveLength(INBOUND_PROMPT_RETRY_DELAYS_MS.length + 1);
-    expect(h.waits).toEqual([...INBOUND_PROMPT_RETRY_DELAYS_MS]);
-  });
-
-  it("does not wait past the budget, so a repeat stays inside the stream's duplicate window", async () => {
-    // Each attempt takes 12 s: 12 + 2 + 12 + 8 = 34 s, then the next 20 s wait would end at 66 s > 45 s.
+  it("starts no attempt that would not have a minimum slot before the deadline", async () => {
+    // Each attempt takes 12 s: the third ends at 46 s, so a 20 s wait plus a 1 s slot would pass the 45 s deadline.
     const h = harness(
       Array.from({ length: 10 }, () => () => timeout("infrastructure")),
       12_000,
     );
-    await expect(h.run("inst:chat@g.us:MSG5")).rejects.toBeInstanceOf(SessionPromptPublishTimeoutError);
+    await failureOf(h.run("inst:chat@g.us:MSG5"));
     expect(h.waits).toEqual([2_000, 8_000]);
     expect(h.calls).toHaveLength(3);
+  });
+
+  it("keeps a minimum attempt slot: a wait that would end 0.5 s before the deadline is not taken", async () => {
+    // The first attempt takes 42.5 s; waiting 2 s would leave 0.5 s, less than the 1 s minimum attempt.
+    const h = harness(
+      Array.from({ length: 10 }, () => () => timeout("infrastructure")),
+      42_500,
+    );
+    await failureOf(h.run("inst:chat@g.us:MSG6"));
+    expect(h.calls).toHaveLength(1);
+    expect(h.waits).toEqual([]);
+  });
+});
+
+describe("InboundFailureNoticeGate", () => {
+  it("notices an envelope once, however often it is redelivered", () => {
+    let clock = 0;
+    const gate = new InboundFailureNoticeGate(() => clock);
+    const input = { envelopeKey: "inst:g@g.us:M1", conversationKey: "inst:g@g.us:" };
+    expect(gate.claim(input)).toBe(true);
+    clock += INBOUND_FAILURE_NOTICE_COOLDOWN_MS * 2;
+    expect(gate.claim(input)).toBe(false);
+    expect(gate.claim(input)).toBe(false);
+  });
+
+  it("sends one notice per conversation inside the cooldown, and again after it", () => {
+    let clock = 0;
+    const gate = new InboundFailureNoticeGate(() => clock);
+    expect(gate.claim({ envelopeKey: "k1", conversationKey: "c" })).toBe(true);
+    expect(gate.claim({ envelopeKey: "k2", conversationKey: "c" })).toBe(false);
+    expect(gate.claim({ envelopeKey: "k3", conversationKey: "other" })).toBe(true);
+    clock += INBOUND_FAILURE_NOTICE_COOLDOWN_MS;
+    expect(gate.claim({ envelopeKey: "k4", conversationKey: "c" })).toBe(true);
+  });
+
+  it("a message without an envelope key is limited by the conversation cooldown only", () => {
+    let clock = 0;
+    const gate = new InboundFailureNoticeGate(() => clock);
+    expect(gate.claim({ envelopeKey: undefined, conversationKey: "c" })).toBe(true);
+    expect(gate.claim({ envelopeKey: undefined, conversationKey: "c" })).toBe(false);
+    clock += INBOUND_FAILURE_NOTICE_COOLDOWN_MS;
+    expect(gate.claim({ envelopeKey: undefined, conversationKey: "c" })).toBe(true);
   });
 });

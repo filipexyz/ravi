@@ -313,7 +313,9 @@ const loggerChildSpy = spyOn(logger, "child").mockImplementation(
 );
 
 const { OmniConsumer: BaseOmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
-const { INBOUND_PROMPT_FAILURE_NOTICE } = await import("./inbound-prompt-publish.js");
+const { INBOUND_PROMPT_NOT_QUEUED_NOTICE, INBOUND_PROMPT_UNCONFIRMED_NOTICE } = await import(
+  "./inbound-prompt-publish.js"
+);
 const { SessionPromptPublishTimeoutError } = actualSessionStreamModule;
 
 /** Every consumer a test builds, so a typing heartbeat it left running cannot emit into a later test file. */
@@ -1505,7 +1507,7 @@ describe("OmniConsumer channel context", () => {
     });
     contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
     const failingSender = {
-      send: mock(async (_instanceId: string, _chatId: string, _text: string) => {}),
+      send: mock(async (_instanceId: string, _chatId: string, _text: string, _threadId?: string) => {}),
       sendTyping: mock(async () => {}),
       markRead: mock(async () => {}),
     };
@@ -1539,7 +1541,8 @@ describe("OmniConsumer channel context", () => {
     expect(failingSender.send.mock.calls[0]).toEqual([
       "instance-1",
       "120363424772797713@g.us",
-      INBOUND_PROMPT_FAILURE_NOTICE,
+      INBOUND_PROMPT_NOT_QUEUED_NOTICE,
+      undefined,
     ]);
 
     publishSessionPromptError = null;
@@ -1604,6 +1607,118 @@ describe("OmniConsumer channel context", () => {
     });
     expect(retrySender.send).not.toHaveBeenCalled();
     expect(consumer["processedInboundMessages"].has("instance-1:120363424772797713@g.us:msg-publish-retry")).toBe(true);
+  });
+
+  describe("failure notices", () => {
+    const allowLuis = () => {
+      platformIdentityByUser.set("5511947879044", {
+        id: "pi_luis_human",
+        ownerType: "contact",
+        ownerId: "contact_luis",
+        channel: "whatsapp",
+        platformUserId: "5511947879044",
+        confidence: 1,
+      });
+      contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    };
+    const noticeConsumer = (sendImpl?: () => Promise<unknown>) => {
+      const noticeSender = {
+        send: mock(async (_instanceId: string, _chatId: string, _text: string, _threadId?: string) => {
+          if (sendImpl) await sendImpl();
+        }),
+        sendTyping: mock(async () => {}),
+        markRead: mock(async () => {}),
+      };
+      const consumer = new OmniConsumer(noticeSender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+      });
+      consumer["delay"] = async () => {};
+      return { consumer, noticeSender };
+    };
+    const groupEvent = (externalId: string, rawPayload: Record<string, unknown> = {}) => ({
+      id: `evt-${externalId}`,
+      type: "message.received" as const,
+      payload: {
+        externalId,
+        chatId: "120363424772797713@g.us",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: true, ...rawPayload },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" as const },
+      timestamp: Date.now(),
+    });
+
+    it("sends the notice to the thread the message came from", async () => {
+      allowLuis();
+      const { consumer, noticeSender } = noticeConsumer();
+      publishSessionPromptError = new Error("nats down");
+      await consumer["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        groupEvent("msg-thread-fail", { threadId: "topic-7" }),
+      );
+      expect(noticeSender.send).toHaveBeenCalledTimes(1);
+      expect(noticeSender.send.mock.calls[0]).toEqual([
+        "instance-1",
+        "120363424772797713@g.us",
+        INBOUND_PROMPT_NOT_QUEUED_NOTICE,
+        "topic-7",
+      ]);
+    });
+
+    it("notices a redelivered envelope only once", async () => {
+      allowLuis();
+      const { consumer, noticeSender } = noticeConsumer();
+      publishSessionPromptError = new Error("nats down");
+      const event = groupEvent("msg-redelivered");
+      for (let i = 0; i < 3; i++) {
+        await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
+      }
+      expect(noticeSender.send).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends one notice for several failed messages in the same conversation", async () => {
+      allowLuis();
+      const { consumer, noticeSender } = noticeConsumer();
+      publishSessionPromptError = new Error("nats down");
+      for (const id of ["msg-burst-1", "msg-burst-2", "msg-burst-3"]) {
+        await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", groupEvent(id));
+      }
+      expect(noticeSender.send).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not ask for a resend when the prompt may already be queued", async () => {
+      allowLuis();
+      const { consumer, noticeSender } = noticeConsumer();
+      const lostAck = () =>
+        new SessionPromptPublishTimeoutError({
+          phase: "publish",
+          attempts: 3,
+          messageId: "omni-inbound:x",
+          repeatable: true,
+          waitedMs: 21_000,
+          cause: new Error("TIMEOUT"),
+        });
+      publishSessionPromptErrorQueue.push(lostAck(), lostAck(), lostAck(), lostAck());
+      await consumer["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        groupEvent("msg-unconfirmed"),
+      );
+      expect(noticeSender.send).toHaveBeenCalledTimes(1);
+      expect(noticeSender.send.mock.calls[0]?.[2]).toBe(INBOUND_PROMPT_UNCONFIRMED_NOTICE);
+    });
+
+    it("a notice that cannot be sent does not break the handler", async () => {
+      allowLuis();
+      const { consumer, noticeSender } = noticeConsumer(async () => {
+        throw new Error("omni send failed");
+      });
+      publishSessionPromptError = new Error("nats down");
+      await expect(
+        consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", groupEvent("msg-notice-fails")),
+      ).resolves.toBeUndefined();
+      expect(noticeSender.send).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("routes WhatsApp LID DMs through the resolved sender phone", async () => {

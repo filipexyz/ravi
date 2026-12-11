@@ -1080,6 +1080,22 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "a publication failure in a thread sends the notice to that thread",
+    setup: () => {
+      routeResult = groupRouteResult();
+    },
+    run: async (consumer) => {
+      publishSessionPromptError = new Error("nats down");
+      await deliverMessage(
+        consumer,
+        groupPayload("d-p5", "no topico", {
+          rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, threadId: "topic-7" },
+        }),
+      );
+      publishSessionPromptError = null;
+    },
+  },
+  {
     name: "a publication failure on a no-turn message leaves the active target alone",
     setup: () => {
       routeResult = dmRoute(PHONE_A);

@@ -170,6 +170,27 @@ export async function runSessionPromptPrePublishStep<T>(
 }
 
 /**
+ * @internal Stops a publish whose caller's deadline has passed before anything is sent: a slow connect or setup
+ * check must not lead to a publish after the caller has already given up.
+ */
+export function assertSessionPromptPublishBudget(
+  options: Pick<PublishSessionPromptOptions, "messageId" | "repeatable" | "deadlineAt">,
+  startedAt: number,
+  now: () => number = Date.now,
+): void {
+  if (options.deadlineAt === undefined) return;
+  if (options.deadlineAt - now() >= SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) return;
+  throw new SessionPromptPublishTimeoutError({
+    phase: "budget",
+    attempts: 0,
+    messageId: options.messageId,
+    repeatable: options.repeatable,
+    waitedMs: now() - startedAt,
+    cause: new Error("no time left in the caller's budget to publish"),
+  });
+}
+
+/**
  * @internal Publish once or, for an idempotent prompt, retry the ack timeout with the same id. The verdict handed
  * to `onAck` is `duplicate` only when the first ack says so. A duplicate after this call's own timed-out attempt is
  * reported as queued with `confirmedAfterTimeout`: the stream holds the prompt once, but it cannot say whether the
@@ -188,8 +209,13 @@ export async function publishSessionPromptWithRetry(
   const startedAt = now();
   const base = resolveSessionPromptPublishOptions(options);
   if (!base) {
+    assertSessionPromptPublishBudget(options, startedAt, now);
     try {
-      const ack = await publish(undefined);
+      const ack = await publish(
+        options.deadlineAt === undefined
+          ? undefined
+          : { timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, options.deadlineAt - now()) },
+      );
       reportSessionPromptPublishAck(options, ack);
       return;
     } catch (error) {
@@ -428,8 +454,11 @@ export async function publishSessionPrompt(
   payload: Record<string, unknown>,
   options: PublishSessionPromptOptions = {},
 ): Promise<void> {
+  const startedAt = Date.now();
   const nc = await runSessionPromptPrePublishStep("connect", options, () => ensureConnected());
+  assertSessionPromptPublishBudget(options, startedAt);
   await runSessionPromptPrePublishStep("infrastructure", options, () => ensureSessionPromptInfrastructure());
+  assertSessionPromptPublishBudget(options, startedAt);
   const js = nc.jetstream();
   const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
     publishSessionPromptWithRetry((publishOptions) => js.publish(subject, encodedPayload, publishOptions), options, {
@@ -475,6 +504,7 @@ export async function publishSessionPrompt(
           error,
         });
         await ensureSessionPromptInfrastructure(undefined, { force: true });
+        assertSessionPromptPublishBudget(options, startedAt);
         await publishPrompt(subject, encodedPayload);
       }
     },

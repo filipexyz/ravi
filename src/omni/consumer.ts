@@ -15,7 +15,13 @@ import {
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
-import { INBOUND_PROMPT_FAILURE_NOTICE, publishInboundPromptWithRetry } from "./inbound-prompt-publish.js";
+import {
+  INBOUND_PROMPT_NOT_QUEUED_NOTICE,
+  INBOUND_PROMPT_UNCONFIRMED_NOTICE,
+  InboundFailureNoticeGate,
+  InboundPromptPublishError,
+  publishInboundPromptWithRetry,
+} from "./inbound-prompt-publish.js";
 import { answersOpenPersonQuestion } from "../approval/service.js";
 import {
   handleLinkingDirectMessage,
@@ -231,6 +237,8 @@ export class OmniConsumer {
   private readonly INBOUND_DEDUP_MAX = 2_000;
   /** In-flight inbound keys: claimed before post-ledger dispatch, completed only on success/final no-turn. */
   private readonly inboundMessagesInFlight = new Map<string, number>();
+  /** One failure notice per envelope and per conversation window (see InboundFailureNoticeGate). */
+  private readonly inboundFailureNotices = new InboundFailureNoticeGate();
   private readonly INBOUND_IN_FLIGHT_TTL_MS = 600_000;
 
   constructor(
@@ -1116,16 +1124,27 @@ export class OmniConsumer {
         await this.clearActiveTarget(sessionName);
       }
       this.releaseInboundMessage(dedupKey);
-      // The JetStream event was acked on receipt, so nothing redelivers this message: tell the person it was not
-      // handled instead of leaving the chat silent.
+      // The JetStream event was acked on receipt, so nothing redelivers this message: tell the conversation it was
+      // not handled (or may be late) instead of leaving it silent.
       if (!skipTurn && dispatch.source) {
-        await this.sender.send(instanceId, chatJid, INBOUND_PROMPT_FAILURE_NOTICE).catch((noticeError: unknown) =>
-          log.warn("Could not tell the chat that its message was not handled", {
-            sessionName,
-            instanceId,
-            error: noticeError,
-          }),
-        );
+        const threadId = dispatch.source.threadId;
+        const unconfirmed = err instanceof InboundPromptPublishError && err.unconfirmed;
+        const notify = this.inboundFailureNotices.claim({
+          envelopeKey: dedupKey,
+          conversationKey: `${instanceId}:${chatJid}:${threadId ?? ""}`,
+        });
+        if (notify) {
+          const notice = unconfirmed ? INBOUND_PROMPT_UNCONFIRMED_NOTICE : INBOUND_PROMPT_NOT_QUEUED_NOTICE;
+          try {
+            await this.sender.send(instanceId, chatJid, notice, threadId);
+          } catch (noticeError) {
+            log.warn("Could not tell the chat that its message was not handled", {
+              sessionName,
+              instanceId,
+              error: noticeError,
+            });
+          }
+        }
       }
     }
   }
