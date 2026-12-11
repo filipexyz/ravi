@@ -2004,6 +2004,49 @@ describe("Slack thread orchestration", () => {
     expect(text).toContain("(+2 esperas abertas já lembradas, sem mudança: ravi sessions handoffs)");
   });
 
+  it("a reminder publish that timed out after it went out is of unknown outcome, not a failure to retry", async () => {
+    const { createSlackThreadHandoffParentNotifier } = await import("./thread-lifecycle.js");
+    const { declareHandoff } = await import("../../handoffs/service.js");
+    const { HandoffDeliveryUncertain } = await import("../../handoffs/reconcile.js");
+    const { SessionPromptPublishTimeoutError } = await import("../../omni/session-stream.js");
+    const fixture = seedPendingCreation({ teamId: "T0123" });
+    const { dependencies } = capture();
+    await finalizeSlackThreadCreation(fixture.requestId, dependencies);
+    const child = getSession(`ravi-parent:thread:${fixture.threadTs}`)!;
+    const parent = getSession("ravi-parent")!;
+    const now = Date.now();
+    const handoff = await declareHandoff({
+      childSessionKey: child.sessionKey,
+      parentSessionKey: parent.sessionKey,
+      kind: "review",
+      now: now - 16 * 60_000,
+    });
+    const timeout = (phase: "publish" | "connect") =>
+      new SessionPromptPublishTimeoutError({ phase, attempts: 3, messageId: "m", waitedMs: 45_000, cause: null });
+    // The request went out (phase "publish"): the parent may have it.
+    const sent = createSlackThreadHandoffParentNotifier({
+      ...dependencies,
+      publishPrompt: async () => {
+        throw timeout("publish");
+      },
+    });
+    await expect(
+      sent({ parentSessionKey: parent.sessionKey, due: [handoff], open: [handoff], now }),
+    ).rejects.toBeInstanceOf(HandoffDeliveryUncertain);
+    // Nothing was sent (phase "connect"): a plain failure, retried on the next tick.
+    const unsent = createSlackThreadHandoffParentNotifier({
+      ...dependencies,
+      publishPrompt: async () => {
+        throw timeout("connect");
+      },
+    });
+    const error = await unsent({ parentSessionKey: parent.sessionKey, due: [handoff], open: [handoff], now }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(SessionPromptPublishTimeoutError);
+    expect(error).not.toBeInstanceOf(HandoffDeliveryUncertain);
+  });
+
   it("closing a waiting thread through the shared close path ends its handoff", async () => {
     const { declareHandoff, listOpenHandoffs } = await import("../../handoffs/service.js");
     const fixture = seedPendingCreation({ teamId: "T0123" });

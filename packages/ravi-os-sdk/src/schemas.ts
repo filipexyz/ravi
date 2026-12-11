@@ -119605,7 +119605,7 @@ export const SessionsReportInputSchema = {
       "type": "string"
     },
     "awaiting": {
-      "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min and the owner told once after 45 min until the parent acts on this thread",
+      "description": "Declare that this thread now waits for the parent: review, decision, merge, dispatch, instruction. The parent is reminded after 15 min until it acts on this thread; the owner is told once after 45 min only if the parent could not be reminded",
       "type": "string"
     },
     "choiceJson": {
