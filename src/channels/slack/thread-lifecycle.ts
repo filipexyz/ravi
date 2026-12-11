@@ -10,11 +10,7 @@ import { dbGetContext, getDb } from "../../router/router-db.js";
 import { createHash, randomUUID } from "node:crypto";
 import { CliExpectedError } from "../../cli/expected-error.js";
 import { nats } from "../../nats.js";
-import {
-  isSessionPromptPublishTimeoutError,
-  publishSessionPrompt,
-  type PublishSessionPromptOptions,
-} from "../../omni/session-stream.js";
+import { publishSessionPrompt, type PublishSessionPromptOptions } from "../../omni/session-stream.js";
 import {
   type ThreadNoticePolicyDeps,
   threadNoticeDelivery,
@@ -3170,6 +3166,13 @@ function buildSlackThreadClosedEvent(record: SlackThreadLifecycleRecord): Record
   };
 }
 
+/** A session-prompt publish that timed out after the request went out (`PROMPT_PUBLISH_TIMEOUT`, `mayHaveRun`). */
+function publishTimeoutMayHaveRun(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const shape = error as Error & { code?: unknown; mayHaveRun?: unknown };
+  return shape.code === "PROMPT_PUBLISH_TIMEOUT" && shape.mayHaveRun === true;
+}
+
 function stringField(record: Record<string, unknown>, field: string): string | undefined {
   const value = record[field];
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -3249,7 +3252,8 @@ export function createSlackThreadHandoffParentNotifier(
     } catch (error) {
       // A publish that timed out after the request went out may have reached the parent: it is a reminder of
       // unknown outcome (never resent, never escalated), not a failure to retry.
-      if (isSessionPromptPublishTimeoutError(error) && error.mayHaveRun) {
+      // Read by shape (code + mayHaveRun), not by class: tests replace the session-stream module wholesale.
+      if (publishTimeoutMayHaveRun(error)) {
         throw new HandoffDeliveryUncertain(error.message);
       }
       throw error;
