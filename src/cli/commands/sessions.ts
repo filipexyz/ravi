@@ -9597,7 +9597,7 @@ export class SessionCommands {
       console.log(
         `Auditoria de ${auditResult.openTotal} thread(s) aberta(s): ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ` +
           `${counts.headMoved} em head antigo, ${counts.untied} sem PR, ${counts.unread} sem leitura ` +
-          `(${auditResult.prsRead} PR lidas, ${auditResult.readFailures} falha(s) de leitura).`,
+          `(${auditResult.prsRead} PR lidas de no máximo 30, ${auditResult.readFailures} falha(s) de leitura).`,
       );
       for (const finding of auditResult.findings)
         if (finding.verdict === "pr-ended" || finding.verdict === "head-moved" || finding.verdict === "unread")
@@ -10281,7 +10281,7 @@ export class SessionCommands {
       const { counts } = auditResult;
       console.log(
         `Auditoria: ${counts.live} viva(s), ${counts.prEnded} com a PR encerrada, ${counts.headMoved} em head antigo, ` +
-          `${counts.untied} sem PR identificável, ${counts.unread} sem leitura (${auditResult.prsRead} PR lidas, ` +
+          `${counts.untied} sem PR identificável, ${counts.unread} sem leitura (${auditResult.prsRead} PR lidas de no máximo 30, ` +
           `${auditResult.readFailures} falha(s) de leitura).`,
       );
       for (const finding of auditResult.findings)

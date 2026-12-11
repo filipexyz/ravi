@@ -4230,6 +4230,16 @@ describe("SessionCommands attach hints", () => {
       parentSessionKey: parentKey,
       kind: "merge",
       ref: `filipexyz/ravi#1501@${old}`,
+      // Older than the few minutes a fresh wait is shielded from a head read that may lag its push.
+      now: Date.now() - 10 * 60_000,
+    });
+    // A plain SHA ties only to a repository this install follows (any PR of it).
+    const { dbCreateTrigger, dbDeleteTrigger } = await import("../../triggers/triggers-db.js");
+    const follow = dbCreateTrigger({
+      name: "gh-follow:filipexyz/ravi#1435",
+      topic: "ravi.watch.github.>",
+      message: "follow",
+      replySession: "dev-slack-t-1713000000000100",
     });
     const reads: string[] = [];
     setReviewGithubReadForTest(async (endpoint) => {
@@ -4261,6 +4271,7 @@ describe("SessionCommands attach hints", () => {
       expect(reads).toEqual([]);
     } finally {
       setReviewGithubReadForTest(null);
+      dbDeleteTrigger(follow.id);
       for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
     }
   });

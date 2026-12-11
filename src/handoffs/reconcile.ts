@@ -1,3 +1,4 @@
+import { dbListTriggers } from "../triggers/triggers-db.js";
 import { logger } from "../utils/logger.js";
 import {
   type HandoffPullTarget,
@@ -14,6 +15,7 @@ import {
   closeOpenHandoffs,
   listHandoffs,
   pullRequestsNamingShas,
+  pullRequestsNamingShasAnyParent,
   releaseOwnerEscalation,
 } from "./store.js";
 import { publishHandoffEvent } from "./events.js";
@@ -119,6 +121,8 @@ export interface HandoffDeliveryPorts {
     repo: string;
     pr: number;
   }) => Promise<PullRequestSnapshot | { merged: boolean } | null>;
+  /** The repositories a plain SHA may be tied to; defaults to the ones this install follows (`followedRepositoriesHere`). */
+  followedRepositories?: () => ReadonlySet<string>;
 }
 
 let registered: HandoffDeliveryPorts = {};
@@ -143,20 +147,48 @@ function toSnapshot(reading: PullRequestSnapshot | { merged: boolean } | null): 
 }
 
 /**
- * The open waits tied to a PR (by their ref, or by a SHA the recorded history pairs with exactly one PR), each
- * with its PR. Decision waits and waits no PR can be found for are left out: they keep their own paths.
+ * The repositories this install follows (any enabled `gh-follow:<owner/repo>#<n>` trigger). A plain SHA is tied
+ * only to a PR of one of these: the runtime's GitHub credential is pointed only at repositories it already
+ * follows (the #944 guard), never at one a thread named. The follow of a single PR is removed after it merges, so
+ * the check is by repository, not by PR: a merged PR of a followed repository is still read.
+ */
+export function followedRepositoriesHere(): ReadonlySet<string> {
+  const repos = new Set<string>();
+  for (const trigger of dbListTriggers({ enabledOnly: true })) {
+    const match = /^gh-follow:([^#\s]+)#\d+$/i.exec(trigger.name);
+    if (match) repos.add(match[1]!.toLowerCase());
+  }
+  return repos;
+}
+
+/**
+ * The open waits tied to a PR, each with its PR: by their own ref, or by a plain SHA that a wait of the SAME parent
+ * paired with exactly one PR of a repository this install follows. Decision waits and waits no PR can be found for
+ * are left out: they keep their own paths.
  */
 export function tieWaitsToPullRequests(
   open: readonly Handoff[],
+  followedRepositories: () => ReadonlySet<string> = followedRepositoriesHere,
 ): Array<{ handoff: Handoff; target: HandoffPullTarget }> {
-  const plainShas = open
-    .filter((h) => h.status === "open" && h.kind !== "decision" && h.ref && /^[0-9a-f]{40}$/i.test(h.ref.trim()))
-    .map((h) => h.ref!.trim().toLowerCase());
-  const prsBySha = plainShas.length ? pullRequestsNamingShas(plainShas) : new Map<string, Set<string>>();
+  const plainByParent = new Map<string, string[]>();
+  for (const h of open) {
+    if (h.status !== "open" || h.kind === "decision" || !h.ref || !/^[0-9a-f]{40}$/i.test(h.ref.trim())) continue;
+    const shas = plainByParent.get(h.parentSessionKey) ?? [];
+    shas.push(h.ref.trim().toLowerCase());
+    plainByParent.set(h.parentSessionKey, shas);
+  }
+  const indexByParent = new Map<string, Map<string, Set<string>>>();
+  for (const [parent, shas] of plainByParent) indexByParent.set(parent, pullRequestsNamingShas(parent, shas));
+  let followed: ReadonlySet<string> | null = null;
   const tied: Array<{ handoff: Handoff; target: HandoffPullTarget }> = [];
   for (const handoff of open) {
-    const target = handoffPullTarget(handoff, prsBySha);
-    if (target) tied.push({ handoff, target });
+    const target = handoffPullTarget(handoff, indexByParent.get(handoff.parentSessionKey) ?? new Map());
+    if (!target) continue;
+    if (target.via === "sha") {
+      followed ??= followedRepositories();
+      if (!followed.has(target.repo.toLowerCase())) continue;
+    }
+    tied.push({ handoff, target });
   }
   return tied;
 }
@@ -172,12 +204,13 @@ async function closeWaitsOnPullRequestLifecycle(
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
   now: number,
   timeoutMs: number,
+  followedRepositories?: () => ReadonlySet<string>,
 ): Promise<{ closed: Handoff[]; ended: number; superseded: number }> {
   const byPr = new Map<
     string,
     { repo: string; pr: number; waits: Array<{ handoff: Handoff; target: HandoffPullTarget }> }
   >();
-  for (const entry of tieWaitsToPullRequests(open)) {
+  for (const entry of tieWaitsToPullRequests(open, followedRepositories)) {
     const key = prKey(entry.target);
     const group = byPr.get(key) ?? { repo: entry.target.repo, pr: entry.target.pr, waits: [] };
     group.waits.push(entry);
@@ -206,7 +239,7 @@ async function closeWaitsOnPullRequestLifecycle(
     // One write per verdict: the waits of the PR that the read settles, by id, only while still open.
     const settle = new Map<string, { status: "acknowledged" | "superseded"; reason: string; ids: string[] }>();
     for (const { handoff, target } of group.waits) {
-      const verdict = pullRequestWaitVerdict(target, snapshot);
+      const verdict = pullRequestWaitVerdict(target, snapshot, now - handoff.createdAt);
       if (verdict.verdict === "live") continue;
       const slot = settle.get(verdict.reason) ?? { status: verdict.status, reason: verdict.reason, ids: [] };
       slot.ids.push(handoff.id);
@@ -290,6 +323,7 @@ async function reconcileOnce(options: {
       ports.readPullRequestState,
       now,
       Math.min(timeoutMs, HANDOFF_PR_READ_TIMEOUT_MS),
+      ports.followedRepositories,
     );
     // A PR read that failed is logged and retried next minute; it is not a delivery failure.
     prClosed = result.ended;
@@ -458,13 +492,39 @@ export interface HandoffAuditFinding {
 export async function auditHandoffPullRequests(
   open: readonly Handoff[],
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
-  options: { maxPrs?: number; timeoutMs?: number } = {},
+  options: {
+    maxPrs?: number;
+    timeoutMs?: number;
+    now?: number;
+    followedRepositories?: () => ReadonlySet<string>;
+  } = {},
 ): Promise<{ findings: HandoffAuditFinding[]; prsRead: number; readFailures: number }> {
-  const tied = new Map(tieWaitsToPullRequests(open).map((entry) => [entry.handoff.id, entry.target]));
+  const now = options.now ?? Date.now();
+  const waits = open.filter((handoff) => handoff.status === "open");
+  const tied = new Map(
+    tieWaitsToPullRequests(waits, options.followedRepositories).map((entry) => [entry.handoff.id, entry.target]),
+  );
+  // A plain SHA that only ANOTHER session paired with a PR is not trusted (it never closes the wait), but the
+  // audit says so: that is either a forged pair or a wait declared under another parent than its PR's author.
+  const untiedShas = waits
+    .filter((h) => !tied.has(h.id) && h.ref && /^[0-9a-f]{40}$/i.test(h.ref.trim()))
+    .map((h) => h.ref!.trim().toLowerCase());
+  const elsewhere = untiedShas.length ? pullRequestsNamingShasAnyParent(untiedShas) : new Map<string, Set<string>>();
   const result = await auditPullTargets(
-    open
-      .filter((handoff) => handoff.status === "open")
-      .map((handoff) => ({ id: handoff.id, target: tied.get(handoff.id) ?? null })),
+    waits.map((handoff) => {
+      const sha = handoff.ref?.trim().toLowerCase() ?? "";
+      const named = tied.has(handoff.id) ? undefined : elsewhere.get(sha);
+      return {
+        id: handoff.id,
+        target: tied.get(handoff.id) ?? null,
+        age: now - handoff.createdAt,
+        ...(named?.size
+          ? {
+              untiedReason: `SHA paired with ${[...named].sort().join(", ")} only by another session or an unfollowed repository; not trusted`,
+            }
+          : {}),
+      };
+    }),
     read,
     options,
   );
@@ -481,7 +541,7 @@ export async function auditHandoffPullRequests(
  * `unread` with the cause, never `pr-ended`.
  */
 export async function auditPullTargets(
-  items: ReadonlyArray<{ id: string; target: HandoffPullTarget | null }>,
+  items: ReadonlyArray<{ id: string; target: HandoffPullTarget | null; age?: number; untiedReason?: string }>,
   read: NonNullable<HandoffDeliveryPorts["readPullRequestState"]>,
   options: { maxPrs?: number; timeoutMs?: number } = {},
 ): Promise<{
@@ -509,13 +569,13 @@ export async function auditPullTargets(
       snapshots.set(key, error instanceof Error ? error : new Error(String(error)));
     }
   }
-  const findings = items.map(({ id, target }) => {
-    if (!target) return { id, verdict: "untied" as const, pr: null, reason: null };
+  const findings = items.map(({ id, target, age, untiedReason }) => {
+    if (!target) return { id, verdict: "untied" as const, pr: null, reason: untiedReason ?? null };
     const pr = prKey(target);
     const snapshot = snapshots.get(pr);
     if (!snapshot) return { id, verdict: "unread" as const, pr, reason: "audit read cap reached" };
     if (snapshot instanceof Error) return { id, verdict: "unread" as const, pr, reason: snapshot.message };
-    const verdict = pullRequestWaitVerdict(target, snapshot);
+    const verdict = pullRequestWaitVerdict(target, snapshot, age);
     return verdict.verdict === "live"
       ? { id, verdict: "live" as const, pr, reason: null }
       : { id, verdict: verdict.verdict, pr, reason: verdict.reason };

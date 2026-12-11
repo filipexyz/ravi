@@ -139,11 +139,15 @@ describe("sessions threads: pages, state and a total; the audit sweeps every ope
     for (let n = 10; n < 65; n++) seedThread(n);
 
     const reads: number[] = [];
-    const audit = await auditSlackThreadsForSession(getSession(PARENT)!, async ({ pr }) => {
-      reads.push(pr);
-      if (pr === 1500) return { state: "merged" };
-      return { state: "open", headSha: HEAD };
-    });
+    const audit = await auditSlackThreadsForSession(
+      getSession(PARENT)!,
+      async ({ pr }) => {
+        reads.push(pr);
+        if (pr === 1500) return { state: "merged" };
+        return { state: "open", headSha: HEAD };
+      },
+      { followedRepositories: () => new Set(["filipexyz/ravi"]) },
+    );
     expect(audit.openTotal).toBe(59);
     const byId = new Map(audit.findings.map((f) => [f.requestId, f]));
     expect(byId.get(verdictOnMerged.requestId)).toMatchObject({

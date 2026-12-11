@@ -1,4 +1,4 @@
-import { parsePullRequestHandoffRef } from "./review-dispatch.js";
+import { parsePullRequestHandoffRef, parsePullRequestRef } from "./review-dispatch.js";
 import type { Handoff } from "./store.js";
 
 /**
@@ -48,10 +48,9 @@ export function handoffPullTarget(
   if (!FULL_SHA.test(sha)) return null;
   const prs = prsBySha.get(sha);
   if (!prs || prs.size !== 1) return null;
-  const match = /^([^#\s]+)#(\d+)$/.exec([...prs][0]!);
-  if (!match) return null;
-  const pr = Number(match[2]);
-  return Number.isSafeInteger(pr) && pr > 0 ? { repo: match[1]!, pr, sha, via: "sha" } : null;
+  // The pair is checked again here: only a valid GitHub name (no `..`, the #944 guard) reaches the reader.
+  const pull = parsePullRequestRef([...prs][0]!);
+  return pull ? { repo: pull.repo, pr: pull.pr, sha, via: "sha" } : null;
 }
 
 export type PullRequestWaitVerdict =
@@ -65,9 +64,18 @@ export type PullRequestWaitVerdict =
  * about: the wait is superseded (`PR head moved: <sha7>`); a verdict on an old head is not a verdict on the PR.
  * An open PR whose head was not read, or a wait that names no head, stays live.
  */
+/**
+ * A wait is never superseded by a head read within this long of being declared: a read that lags a push by a few
+ * seconds must not take the wait on the new head for one on an old head. Waits are declared minutes after the
+ * push (with the gate of that head green), so a real old-head wait is always older than this.
+ */
+export const HANDOFF_HEAD_MOVED_MIN_AGE_MS = 5 * 60_000;
+
 export function pullRequestWaitVerdict(
   target: HandoffPullTarget,
   snapshot: PullRequestSnapshot,
+  /** How long ago the wait was declared; omitted (an audit of a target with no wait) means old enough. */
+  age?: number,
 ): PullRequestWaitVerdict {
   if (snapshot.state !== "open")
     return {
@@ -77,5 +85,6 @@ export function pullRequestWaitVerdict(
     };
   const head = snapshot.headSha?.trim().toLowerCase() ?? "";
   if (!target.sha || !FULL_SHA.test(head) || head === target.sha) return { verdict: "live" };
+  if (age !== undefined && age < HANDOFF_HEAD_MOVED_MIN_AGE_MS) return { verdict: "live" };
   return { verdict: "head-moved", status: "superseded", reason: `PR head moved: ${head.slice(0, 7)}` };
 }
