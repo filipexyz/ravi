@@ -214,8 +214,30 @@ describe("--choice-json is validated, never guessed", () => {
       "❤️\uFE0F",
       "1\u20E3\uFE0F",
       "🏴\u{E0067}\u{E0062}\u{E007F}",
+      "👍🏽\uFE0F",
     ])
       refuse({ ...CHOICE, question: `Faço ${loose}?` }, /caractere invisível, de controle ou de direção/);
+    // A variation selector after a skin-tone modifier (not right after the pictograph) is refused in all four texts.
+    const afterModifier = "👍🏽\uFE0F";
+    refuse({ ...CHOICE, question: `Faço ${afterModifier}?` }, /U\+FE0F/);
+    refuse(
+      {
+        ...CHOICE,
+        options: [
+          CHOICE.options[0],
+          { ...CHOICE.options[2], label: `Esperar ${afterModifier}`, fullText: `Esperar ${afterModifier}` },
+        ],
+      },
+      /U\+FE0F/,
+    );
+    refuse(
+      {
+        ...CHOICE,
+        options: [CHOICE.options[0], { ...CHOICE.options[2], fullText: `Esperar a revisão ${afterModifier}` }],
+      },
+      /U\+FE0F/,
+    );
+    refuse({ ...CHOICE, recommendation: { text: `Esperar ${afterModifier}`, optionId: null } }, /U\+FE0F/);
     // Tab and line breaks are plain whitespace: they become one space.
     expect(parseDecisionChoice(JSON.stringify({ ...CHOICE, question: "Faço o\tdeploy\r\nhoje?" })).question).toBe(
       "Faço o deploy hoje?",
@@ -509,6 +531,11 @@ describe("a stored choice", () => {
     };
     const stored = await askWithChoice(origin, emoji, formatDecisionChoice(emoji));
     expect(getDecision(stored.decision.id)?.choice).toEqual(emoji);
+    // The write check refuses the selector after a skin-tone modifier too.
+    const afterModifier: DecisionChoice = { ...emoji, recommendation: { text: "Esperar 👍🏽\uFE0F", optionId: null } };
+    await expect(askWithChoice(origin, afterModifier, formatDecisionChoice(afterModifier))).rejects.toMatchObject({
+      code: "DECISION_INVALID_ASK",
+    });
   });
 
   it("a task decision takes no structured choice in this version", async () => {

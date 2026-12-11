@@ -204,7 +204,7 @@ function onlyKeys(value: Record<string, unknown>, allowed: Set<string>, what: st
  * selectors, Hangul fillers, invisible operators), line and paragraph separators (Zl, Zp) and the blank braille
  * pattern U+2800. Tab and line breaks are plain whitespace. Narrow exceptions inside emoji, which are visible shapes:
  * the zero-width joiner right after a pictograph (and its modifier or selector) and right before another, the
- * variation selector right after a pictograph, and the keycap sequence digit/#/* + selector + U+20E3. Tag characters
+ * variation selector right after a pictograph (its immediate neighbour, not a modifier), and the keycap sequence digit/#/* + selector + U+20E3. Tag characters
  * (U+E0000–E007F) have no exception: subdivision flags are not accepted.
  */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]/u;
@@ -221,7 +221,8 @@ function hiddenCharacter(value: string): string | null {
     if (char === "\u200D" && chars[back] === "\uFE0F") back--;
     if (back >= 0 && EMOJI_MODIFIER.test(chars[back]!)) back--;
     const afterPictograph = back >= 0 && PICTOGRAPH.test(chars[back]!);
-    if (char === "\uFE0F" && afterPictograph) continue;
+    // The variation selector counts only right after the pictograph itself, never after a skin-tone modifier.
+    if (char === "\uFE0F" && PICTOGRAPH.test(chars[index - 1] ?? "")) continue;
     // A keycap: a digit, "#" or "*", then the selector, then the enclosing keycap mark (1️⃣).
     if (char === "\uFE0F" && /^[0-9#*]$/.test(chars[index - 1] ?? "") && chars[index + 1] === "\u20E3") continue;
     if (char === "\u200D" && afterPictograph && PICTOGRAPH.test(chars[index + 1] ?? "")) continue;
