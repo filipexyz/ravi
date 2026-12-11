@@ -684,6 +684,13 @@ export function closeSlackThreadLifecycle(input: {
    * With it, an active PR follow no longer blocks the close; any other active trigger still does.
    */
   handOffFollows?: (database: ReturnType<typeof getDb>) => string[];
+  /**
+   * A retirement, decided from this wait: the close goes through only if, in this same transaction, the thread has
+   * no wait newer than it or still open (`THREAD_WAIT_SUCCEEDED`) and no turn running (`THREAD_TURN_RUNNING`). A
+   * wait the thread declares after the read that decided the retirement is never consumed by it (review of #1435,
+   * B11).
+   */
+  retireAfterWait?: { handoffId: string; createdAt: number };
 }): CloseSlackThreadLifecycleResult {
   const now = input.closedAt ?? Date.now();
   const returnResult = cleanOptional(input.returnResult);
@@ -740,6 +747,30 @@ export function closeSlackThreadLifecycle(input: {
           1,
           "Answer the pending question and verify delivery before closing.",
         );
+      if (input.retireAfterWait) {
+        const successor = database
+          .query(
+            `SELECT 1 FROM session_handoffs WHERE child_session_key = ? AND id <> ?
+               AND (status = 'open' OR created_at >= ?) LIMIT 1`,
+          )
+          .get(input.childSessionKey, input.retireAfterWait.handoffId, input.retireAfterWait.createdAt);
+        const justifying = database
+          .query("SELECT status FROM session_handoffs WHERE id = ? AND child_session_key = ?")
+          .get(input.retireAfterWait.handoffId, input.childSessionKey) as { status: string } | null;
+        if (successor || !justifying || justifying.status === "open")
+          throw new CliExpectedError(
+            "The thread has a newer wait than the one its retirement was decided on.",
+            "THREAD_WAIT_SUCCEEDED",
+            1,
+          );
+        const turn = database
+          .query(
+            "SELECT completed_at FROM session_turns WHERE session_key = ? ORDER BY started_at DESC, turn_id DESC LIMIT 1",
+          )
+          .get(input.childSessionKey) as { completed_at: number | null } | null;
+        if (turn && turn.completed_at === null)
+          throw new CliExpectedError("The thread has a turn running.", "THREAD_TURN_RUNNING", 1);
+      }
       if (existing.status === "closed") {
         return { record: existing, changed: false };
       }

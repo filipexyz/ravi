@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { dbCreateTrigger, dbUpdateTrigger } from "../triggers/triggers-db.js";
+import { upsertWatch } from "../watch/watch-db.js";
 import { setHandoffEventPublisherForTest } from "./events.js";
 import {
   HANDOFF_HEAD_MOVED_MIN_AGE_MS,
@@ -10,6 +12,7 @@ import {
 } from "./pr-lifecycle.js";
 import {
   auditHandoffPullRequests,
+  followedRepositoriesHere,
   HANDOFF_PARENT_NUDGE_MS,
   HANDOFF_PR_CHECK_MS,
   HANDOFF_PR_READS_PER_TICK,
@@ -20,7 +23,7 @@ import {
 } from "./reconcile.js";
 import { readPullLifecycle } from "./review-dispatch.js";
 import { declareHandoff } from "./service.js";
-import { acknowledgeHandoffsForPullRequest, closeOpenHandoffs, getHandoff, listHandoffs } from "./store.js";
+import { type Handoff, closeOpenHandoffs, getHandoff, listHandoffs } from "./store.js";
 
 const T0 = 1_800_000_000_000;
 /** The repositories this install follows in these tests: only their PRs are read. */
@@ -216,6 +219,30 @@ describe("a wait that names its PR follows the PR's life", () => {
     expect(getHandoff(mine.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
   });
 
+  it("the repositories followed here are those of its enabled PR follows and of its active GitHub watches", () => {
+    dbCreateTrigger({ name: "gh-follow:FilipeXYZ/Ravi#1", topic: "ravi.watch.github.>", message: "follow" });
+    const off = dbCreateTrigger({ name: "gh-follow:someone/off#2", topic: "ravi.watch.github.>", message: "follow" });
+    dbUpdateTrigger(off.id, { enabled: false });
+    // A Console watch: its PR events now only ask for a read, so its repository must be readable.
+    upsertWatch({
+      provider: "github",
+      placement: "console",
+      status: "active",
+      resourceRef: "FilipeXYZ/Ravi-Console",
+      eventTypes: ["watch.github.pull_request.merged"],
+      eventSubjects: [],
+    });
+    upsertWatch({
+      provider: "github",
+      placement: "local",
+      status: "disabled",
+      resourceRef: "someone/paused",
+      eventTypes: ["pull_request.merged"],
+      eventSubjects: [],
+    });
+    expect([...followedRepositoriesHere()].sort()).toEqual(["filipexyz/ravi", "filipexyz/ravi-console"]);
+  });
+
   it("reads only PRs of a repository this install follows; a merged PR of a followed repository still closes", async () => {
     // The PR's own follow is gone after its merge; its repository is still followed (another PR's follow).
     const merged = await wait("instruction", `filipexyz/ravi#1418@${HEAD}`);
@@ -310,7 +337,7 @@ describe("the parent reminder names only waits still open and checked (B3, B4 of
     expect(getHandoff(stale.id)?.status).toBe("superseded");
   });
 
-  it("a wait the PR event closes while the poll reads is not reminded", async () => {
+  it("a wait another path closes while the poll reads is not reminded", async () => {
     const watched = await wait("merge", `filipexyz/ravi#50@${HEAD}`);
     let notified = 0;
     const ports: HandoffDeliveryPorts = {
@@ -320,15 +347,46 @@ describe("the parent reminder names only waits still open and checked (B3, B4 of
       },
       followedRepositories: FOLLOWED,
       readPullRequestState: async () => {
-        // The PR watch event arrives during the read, twice (a redelivery), and closes the wait.
-        acknowledgeHandoffsForPullRequest("filipexyz/ravi", 50, "PR merged", T0 + 1);
-        acknowledgeHandoffsForPullRequest("filipexyz/ravi", 50, "PR merged", T0 + 2);
+        // The parent acknowledges the wait during the read, twice (a repeated command).
+        closeOpenHandoffs([watched.id], "acknowledged", "handoff-ack", T0 + 1);
+        closeOpenHandoffs([watched.id], "acknowledged", "handoff-ack", T0 + 2);
         return { state: "open", headSha: HEAD };
       },
     };
     expect(await reconcileHandoffs({ now: T0 + HANDOFF_PARENT_NUDGE_MS, ports })).toMatchObject({ nudged: 0 });
     expect(notified).toBe(0);
-    expect(getHandoff(watched.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
+    expect(getHandoff(watched.id)).toMatchObject({ status: "acknowledged", ackReason: "handoff-ack" });
+  });
+
+  it("a wait declared while the PRs are read is judged on the reminder actually sent (B4, concurrent variant)", async () => {
+    const now = T0 + HANDOFF_PARENT_NUDGE_MS;
+    const read = await wait("merge", `filipexyz/ravi#1@${HEAD}`);
+    // A live wait with no PR, due: it makes the reminder go out in this tick.
+    const live = await wait("instruction", null);
+    let late: Handoff | null = null;
+    const delivered: Array<{ due: string[]; open: string[] }> = [];
+    const owner: string[][] = [];
+    const ports: HandoffDeliveryPorts = {
+      followedRepositories: FOLLOWED,
+      notifyParent: async ({ due, open }) => {
+        delivered.push({ due: due.map((h) => h.id).sort(), open: open.map((h) => h.id).sort() });
+        return true;
+      },
+      notifyOwner: async ({ handoffs }) => {
+        owner.push(handoffs.map((h) => h.id));
+        return true;
+      },
+      readPullRequestState: async () => {
+        // While #1 is read, the same parent gets a wait on #2: its PR was never read, so it is named nowhere.
+        late ??= await wait("merge", `filipexyz/ravi#2@${HEAD}`, { now });
+        return { state: "open", headSha: HEAD };
+      },
+    };
+    await reconcileHandoffs({ now, ports });
+    expect(late).not.toBeNull();
+    expect(delivered).toEqual([{ due: [read.id, live.id].sort(), open: [read.id, live.id].sort() }]);
+    expect(owner).toEqual([]);
+    expect(getHandoff(late!.id)).toMatchObject({ status: "open", parentNudgedAt: null });
   });
 
   it("with more ended PRs than the reads per tick, none of their waits is reminded before its PR is read", async () => {

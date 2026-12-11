@@ -83,3 +83,16 @@
   - `sessions.test.ts` › "the arguments the audit's tie command parses…": those arguments record the wait tied to the PR for every kind. › "handoffs --audit…": the text output prints the tie command.
   - Mutants: the reminder content including never-read waits, the command without the message, the command with `--pr`, the text output hiding untied findings, and the merged limit reason. Each fails a test.
 
+- (11/12, review of #1435, round 5: one path closes a wait on its PR's life)
+  - `handoffs.test.ts` › "the watch event closes no wait…": the event for #942 (any spelling, the number as a string) leaves the wait open, and the next tick, 1 s after the last read, reads #942 alone and closes it. A malformed event names no PR.
+  - `thread-list-audit.test.ts`:
+    - › "the watch event closes nothing…" (B10-B12): the event leaves the runtime review's wait and an `o/r#1800@next` wait open. The next tick reads the PR, closes the tied wait and retires the review. The `@next` wait stays open.
+    - › "a review whose wait ended on an earlier tick…" (B12): a wait closed `PR merged` by a path that retired nothing. The next tick retires the thread with 0 PR reads; a second pass finds nothing.
+    - › "a wait the review declares after the ended one…" (B11): this is the Codex interleaving. The moment the read closes the wait (its acknowledged event), the thread declares a new one. The new wait stays open and the thread stays open. A retirement decided on the ended wait is refused in the write (`THREAD_WAIT_SUCCEEDED`), even after the successor is closed.
+    - › "the retirement keeps a review with a turn running, a re-read of another head, and a review of the same number in another repo": the same sweep also keeps a wait the parent acknowledged. Once the turn ends, the next sweep retires that thread alone.
+    - › "the thread audit prints, for a thread whose wait names only a SHA, the command…" (B9): an upper-case SHA is printed lower case.
+  - `handoff-pr-lifecycle.test.ts` › "a wait declared while the PRs are read is judged on the reminder actually sent" (B4 concurrent variant): a wait on #2 is declared while #1 is read. The reminder (due list and content) names #1 and the live wait only, the owner gets nothing, and #2 stays open, never reminded.
+  - `sessions.test.ts` › "a runtime review's wait names only the PR it reviews…" (B9, B13):
+    - a review of #938 naming #937 (by `--pr` or inside `--ref`) or `other/repo#938` is refused with `REVIEW_TARGET_MISMATCH`, with no report and no wait;
+    - the tie command's form recovers a runtime review's merge verdict (the record line checked against the SHA inside the ref);
+    - upper-case SHAs are stored lower case, and `o/r#940@next` stays as written.

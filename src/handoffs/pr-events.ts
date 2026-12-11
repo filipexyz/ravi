@@ -1,6 +1,5 @@
 import { logger } from "../utils/logger.js";
-import { publishHandoffEvent } from "./events.js";
-import { acknowledgeHandoffsForPullRequest } from "./store.js";
+import { markPullRequestForRead } from "./reconcile.js";
 
 const log = logger.child("handoffs:pr-events");
 
@@ -11,22 +10,22 @@ export const HANDOFF_PR_EVENT_TOPICS = [
 ] as const;
 
 /**
- * A `review` or `merge` wait on a PR ends when the PR does. Driven by the watch events, so the daemon
- * neither polls GitHub nor learns the state of a PR no watch reports.
+ * The watch reported a PR merged or closed: the reconciler reads that PR on its next tick, ahead of the others.
+ * The event closes no wait and retires no thread itself. Only the read does, by each wait's own canonical ref and
+ * for a followed repository, so a ref the read would not tie (`o/r#1@next`) is never closed by an event, and the
+ * retirement of a review thread never depends on which of the two saw the PR end first (review of #1435, B10-B12).
+ * Returns whether the event named a PR.
  */
 export async function handleHandoffPullRequestEvent(
-  topic: string,
+  _topic: string,
   data: Record<string, unknown> | undefined,
-  now = Date.now(),
-): Promise<number> {
+): Promise<boolean> {
   const payload = (data?.payload ?? {}) as { repository?: unknown; number?: unknown };
-  const repo = typeof payload.repository === "string" ? payload.repository : null;
+  const repo = typeof payload.repository === "string" ? payload.repository.trim() : "";
   const number = typeof payload.number === "number" ? payload.number : Number(payload.number);
-  if (!repo || !Number.isSafeInteger(number) || number <= 0) return 0;
-  const merged = topic.endsWith(".merged");
-  const acked = acknowledgeHandoffsForPullRequest(repo, number, merged ? "PR merged" : "PR closed", now);
-  for (const handoff of acked) await publishHandoffEvent("acknowledged", handoff, now);
-  return acked.length;
+  if (!repo || !Number.isSafeInteger(number) || number <= 0) return false;
+  markPullRequestForRead(repo, number);
+  return true;
 }
 
 export function startHandoffPullRequestListener(): { stop(): Promise<void> } {

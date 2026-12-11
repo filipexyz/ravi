@@ -4951,6 +4951,78 @@ describe("SessionCommands attach hints", () => {
     await acknowledgeHandoffById(tiedByHand.handoff.id, "test reset");
   });
 
+  it("a runtime review's wait names only the PR it reviews, and the tie command's form works in any case (B9, B13)", async () => {
+    const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
+    const { buildReviewerBrief, reviewThreadKey } = await import("../../handoffs/review-dispatch.js");
+    const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
+    const { getHandoff } = await import("../../handoffs/store.js");
+    const sha = "135fbbc78acc79545ca641d4ae21819c56d498e1";
+    const SHA = sha.toUpperCase();
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000300";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000300",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000300" };
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    const gate = { name: "Quality Gate", checkRunId: 7, conclusion: "success", completedAt: "2026-12-03T03:00:00Z" };
+    childThreadLifecycle = {
+      parentSessionKey: parentKey,
+      initialPrompt: buildReviewerBrief({
+        target: { repo: "filipexyz/ravi", pr: 938, sha },
+        gate,
+        authorSessionName: "dev-slack-t-1",
+        authorModel: "opus",
+        note: null,
+        lens: "security",
+      }),
+      requestId: slackThreadRequestIdForKey(
+        parentKey,
+        reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha }, "security"),
+      ),
+    };
+    const record = `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${sha} achados=/tmp/review-ravi-938-135fbbc.md`;
+    const report = (message: string, kind: string, ref: string, pr?: string) =>
+      new SessionCommands().report(message, undefined, true, kind, ref, pr) as Promise<Record<string, any>>;
+
+    // B13: a review of #938 that names #937, by --pr or inside --ref, is refused before anything is published.
+    await expect(report(record, "merge", sha, "filipexyz/ravi#937")).rejects.toMatchObject({
+      code: "REVIEW_TARGET_MISMATCH",
+    });
+    await expect(report(record, "merge", `filipexyz/ravi#937@${sha}`)).rejects.toMatchObject({
+      code: "REVIEW_TARGET_MISMATCH",
+    });
+    await expect(report("NÃO MERGEÁVEL", "instruction", `other/repo#938@${sha}`)).rejects.toMatchObject({
+      code: "REVIEW_TARGET_MISMATCH",
+    });
+    expect(listOpenHandoffs(parentKey)).toHaveLength(0);
+    expect(reportedSlackThreads).toHaveLength(0);
+
+    // B9: the tie command's form (`--ref owner/repo#n@<sha>`) recovers a runtime review's merge verdict: the record
+    // line is checked against the SHA inside the ref, and an upper-case spelling is stored in the one tied form.
+    const merged = await report(record, "merge", `FilipeXYZ/Ravi#938@${SHA}`);
+    expect(getHandoff(merged.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
+    await acknowledgeHandoffById(merged.handoff.id, "test reset");
+    // The record line still has to name that SHA.
+    await expect(report(record, "merge", `filipexyz/ravi#938@${"b".repeat(40)}`)).rejects.toMatchObject({
+      code: "REVIEW_RECORD_REQUIRED",
+    });
+
+    // Any thread: an upper-case SHA is stored lower case, and the PR form ties in any case.
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    const plain = await report("aguardo", "instruction", SHA);
+    expect(getHandoff(plain.handoff.id)?.ref).toBe(sha);
+    const tied = await report("aguardo", "dispatch", `filipexyz/ravi#940@${SHA}`);
+    expect(getHandoff(tied.handoff.id)?.ref).toBe(`filipexyz/ravi#940@${sha}`);
+    // A ref that only looks like a PR ref stays as written, and ties nothing.
+    const loose = await report("aguardo", "merge", "filipexyz/ravi#940@next");
+    expect(getHandoff(loose.handoff.id)?.ref).toBe("filipexyz/ravi#940@next");
+    await acknowledgeHandoffById(loose.handoff.id, "test reset");
+  });
+
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {
     const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000100";
     resolvedSession = { sessionKey: "dev-slack-t-1", name: "dev-slack-t-1", agentId: "dev", agentCwd: "/tmp/dev" };

@@ -325,6 +325,9 @@ import {
   decideReviewDispatch,
   followsPullRequest,
   formatPullRequestHandoffRef,
+  handoffRefSha,
+  normalizeHandoffRef,
+  parsePullRequestHandoffRef,
   replayedReviewDecision,
   isFullSha,
   parsePullRequestRef,
@@ -9715,6 +9718,8 @@ export class SessionCommands {
     if (ref?.trim() && awaitingKind === undefined) {
       throw new CliExpectedError("--ref only applies with --awaiting", "USAGE_ERROR", 2);
     }
+    // The ref in its one stored spelling: `owner/repo#n@<SHA>` in any case ties its PR (review of #1435, B9).
+    const waitRef = normalizeHandoffRef(ref);
     let reviewTarget: ReviewTarget | null = null;
     if (pr?.trim()) {
       const parsed = parsePullRequestRef(pr);
@@ -9768,13 +9773,31 @@ export class SessionCommands {
     // A reviewer the runtime opened says "merge" only with a verdict in the lens format for the SHA the parent will
     // merge, and with the record line the parent copies into the PR body. A review opened in the old format does not
     // count. This is the flow's discipline, not a gate: nothing here is a CI check.
+    const runtimeReview = (() => {
+      const record = findSlackThreadLifecycleByChildSession(session.sessionKey);
+      return record && isRuntimeReviewRecord(record, slackThreadRequestIdForKey) ? record : null;
+    })();
+    // A review the runtime opened is about the PR its brief pins: a verdict that names another PR (`--pr`, or the PR
+    // inside `--ref owner/repo#n@<sha>`) is refused before anything is published, so it never ties, nor closes with,
+    // a PR it did not review (review of #1435, B13).
+    if (runtimeReview && awaitingKind !== undefined) {
+      const brief = reviewBriefTarget(runtimeReview.initialPrompt ?? "");
+      const declared = reviewTarget ?? parsePullRequestHandoffRef(waitRef);
+      if (brief && declared && (brief.repo.toLowerCase() !== declared.repo || brief.pr !== declared.pr)) {
+        throw new CliExpectedError(
+          `this review is of ${brief.repo.toLowerCase()}#${brief.pr}, but the wait names ${declared.repo}#${declared.pr}: a review reports on the PR it was opened for`,
+          "REVIEW_TARGET_MISMATCH",
+          2,
+        );
+      }
+    }
     if (awaitingKind === "merge") {
       // Only a review the runtime itself opened is checked: its request id is the one derived from its own brief. A review
       // a person opened by hand (the lens model main uses while the dispatch is still the old one) carries a title and
-      // nothing else, and is not refused.
-      const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
-      if (reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
-        const problem = reviewMergeReportProblem(reviewRecord.initialPrompt ?? "", reportText, ref ?? null);
+      // nothing else, and is not refused. The record line names the SHA, so it is compared with the SHA of the ref
+      // (plain or inside `owner/repo#n@<sha>`).
+      if (runtimeReview) {
+        const problem = reviewMergeReportProblem(runtimeReview.initialPrompt ?? "", reportText, handoffRefSha(waitRef));
         if (problem) throw new CliExpectedError(problem, "REVIEW_RECORD_REQUIRED", 2);
       }
     }
@@ -9782,11 +9805,10 @@ export class SessionCommands {
     // identity (its request id derives from the brief's PR, SHA and lens), never by what other waits recorded: the
     // wait then closes when that PR ends or moves to another head. Only when the verdict is about the SHA the brief
     // pins; a review a person titled by hand is not tied.
-    if (!reviewTarget && (awaitingKind === "merge" || awaitingKind === "instruction") && ref?.trim()) {
-      const verdictSha = ref.trim().toLowerCase();
-      const reviewRecord = findSlackThreadLifecycleByChildSession(session.sessionKey);
-      if (isFullSha(verdictSha) && reviewRecord && isRuntimeReviewRecord(reviewRecord, slackThreadRequestIdForKey)) {
-        const brief = reviewBriefTarget(reviewRecord.initialPrompt ?? "");
+    if (!reviewTarget && (awaitingKind === "merge" || awaitingKind === "instruction") && waitRef) {
+      const verdictSha = waitRef;
+      if (isFullSha(verdictSha) && runtimeReview) {
+        const brief = reviewBriefTarget(runtimeReview.initialPrompt ?? "");
         const pull = brief && brief.sha === verdictSha ? parsePullRequestRef(`${brief.repo}#${brief.pr}`) : null;
         if (pull) reviewTarget = { ...pull, sha: verdictSha };
       }
@@ -9804,7 +9826,7 @@ export class SessionCommands {
         parentSessionKey: parentSessionKey!,
         kind: awaitingKind,
         // With --pr the ref names the PR too, so the wait closes when the PR is merged or closed.
-        ref: reviewTarget ? formatPullRequestHandoffRef(reviewTarget) : ref?.trim() || null,
+        ref: reviewTarget ? formatPullRequestHandoffRef(reviewTarget) : waitRef,
         // A decision wait's reminder to the owner shows the question, not the report the parent reads.
         note: decisionQuestion ? decisionHeadline(decisionQuestion) : reportText.split("\n")[0]?.trim() || null,
         callerContextId: getContext({ localOnly: true })?.contextId ?? null,

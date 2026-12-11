@@ -112,7 +112,7 @@ import { getLatestSessionTurn, getSessionTurn, listLatestSessionTurns } from "..
 import { classifyAbortRecovery } from "../../runtime/recovery-classification.js";
 import { getThreadRecoveryExhausted, THREAD_NOTICE_CAUSE_DEDUPE_MS } from "./thread-turn-health.js";
 import { observeThreadTurn } from "./thread-turn-health.js";
-import { type Handoff, listHandoffs } from "../../handoffs/store.js";
+import { listHandoffs } from "../../handoffs/store.js";
 import {
   fallbackOrigin,
   isRuntimeReviewRecord,
@@ -1589,6 +1589,12 @@ export async function closeSlackThreadRecord(
     keepFollows?: boolean;
     /** What the card shows; defaults to the close's return. */
     cardNote?: string;
+    /**
+     * A retirement decided from this closed wait: refused atomically when the thread has a newer or open wait or a
+     * running turn, and the close then acknowledges no wait (there was none open when it committed; one declared
+     * after it is the parent's to see).
+     */
+    retireAfterWait?: { handoffId: string; createdAt: number };
   } = {},
 ): Promise<CloseSlackThreadResult> {
   if (!existing.childSessionKey) {
@@ -1629,6 +1635,7 @@ export async function closeSlackThreadRecord(
     requestId: existing.requestId,
     returnResult: effectiveResult,
     closeContextId: getContext({ localOnly: true })?.contextId,
+    ...(options.retireAfterWait ? { retireAfterWait: options.retireAfterWait } : {}),
     // The PR follows this thread armed address the thread while it is open. They move to the durable
     // parent inside the close itself, so a close that is refused leaves them where they were.
     handOffFollows: options.keepFollows
@@ -1657,8 +1664,9 @@ export async function closeSlackThreadRecord(
     }
   }
 
-  // Every close path (CLI, Slack command, idle close) ends the thread's wait on its parent.
-  if (closed.record.childSessionKey) {
+  // Every close path (CLI, Slack command, idle close) ends the thread's wait on its parent. A retirement does not: it
+  // committed only with no wait open, and a wait declared after that commit is not one it decided on.
+  if (closed.record.childSessionKey && !options.retireAfterWait) {
     await acknowledgeChildHandoffs(closed.record.childSessionKey, "thread closed").catch((error) => {
       log.warn("Handoff acknowledgement after a thread close failed", {
         requestId: closed.record.requestId,
@@ -2421,42 +2429,57 @@ export async function auditSlackThreadsForSession(
   };
 }
 
+const PR_LIFE_REASONS = new Set(["PR merged", "PR closed"]);
+const isPullRequestLifeReason = (reason: string | null) =>
+  !!reason && (PR_LIFE_REASONS.has(reason) || reason.startsWith("PR head moved:"));
+
 /**
- * The review threads of waits that a PR read closed (the PR ended, or it moved to another head than the one
- * reviewed) are retired at once, with no return to the parent and no new notice: their verdict is about code that
- * is merged, closed or replaced. Only a review the runtime itself opened (identity from the record's request id,
- * never the title), whose brief pins the very PR and SHA of the closed wait, with no turn running. A study thread,
- * a review a person opened by hand, a thread with a decision or a trigger of its own (the close refuses atomically)
- * is never closed here. Returns how many closed.
+ * The review threads whose wait ended with its PR (the PR merged or closed, or moved to another head than the one
+ * reviewed) are retired, with no return to the parent and no new notice: their verdict is about code that is merged,
+ * closed or replaced. Decided from what is persisted, on every reconciler tick, so it is idempotent and recovers a
+ * retirement a crash, a timeout or an earlier close skipped (review of #1435, B12). Only a review the runtime itself
+ * opened (identity from the record's request id, never the title), whose newest wait is closed for its PR's life and
+ * ties (by its own ref) the very PR and SHA its brief pins. The close itself refuses, atomically, when the thread has
+ * a newer or open wait or a running turn (B11), a decision or a trigger. A study thread, a review a person opened by
+ * hand, or a re-read on another head is never closed here. Returns how many closed; one thread that fails is logged
+ * and the others still go.
  */
-export async function closeReviewThreadsOfClosedWaits(
-  closed: readonly Handoff[],
+export async function retireEndedReviewThreads(
   dependencies: SlackThreadLifecycleDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<number> {
   let count = 0;
-  for (const handoff of closed) {
-    const reason = handoff.ackReason ?? "";
-    if (reason !== "PR merged" && reason !== "PR closed" && !reason.startsWith("PR head moved:")) continue;
-    const tied = parsePullRequestHandoffRef(handoff.ref);
-    const record = findSlackThreadLifecycleByChildSession(handoff.childSessionKey);
-    if (!tied || !record || record.status === "closed" || !record.childSessionKey) continue;
+  for (const record of listLiveReviewThreadLifecycles({ limit: 500 })) {
+    if (record.status !== "open" || !record.childSessionKey) continue;
     if (!isRuntimeReviewRecord(record, slackThreadRequestIdForKey)) continue;
     const brief = reviewBriefTarget(record.initialPrompt ?? "");
-    if (!brief || brief.repo.toLowerCase() !== tied.repo || brief.pr !== tied.pr || brief.sha !== tied.sha) continue;
-    const turn = getLatestSessionTurn(record.childSessionKey);
-    if (turn && turn.completedAt === null) continue;
+    if (!brief) continue;
+    const waits = listHandoffs({ childSessionKey: record.childSessionKey, includeClosed: true, limit: 1 });
+    const last = waits[waits.length - 1];
+    if (!last || last.status === "open" || !isPullRequestLifeReason(last.ackReason)) continue;
+    const tied = parsePullRequestHandoffRef(last.ref);
+    if (!tied || brief.repo.toLowerCase() !== tied.repo || brief.pr !== tied.pr || brief.sha !== tied.sha) continue;
+    const reason = last.ackReason!;
     try {
-      await closeSlackThreadRecord(record, undefined, dependencies, {
+      const closed = await closeSlackThreadRecord(record, undefined, dependencies, {
         keepFollows: true,
+        retireAfterWait: { handoffId: last.id, createdAt: last.createdAt },
         cardNote: `Concluída: ${reason === "PR merged" ? "a PR foi mergeada" : reason === "PR closed" ? "a PR foi fechada" : "a PR mudou de head"}.`,
       });
-      count++;
+      if (closed.changed) count++;
     } catch (error) {
-      if (isThreadCloseRefusal(error)) continue;
-      throw error;
+      if (isThreadCloseRefusal(error) || isRetirementRefusal(error)) continue;
+      log.warn("Review thread not retired; the next tick retries", {
+        requestId: record.requestId,
+        error: errorMessage(error),
+      });
     }
   }
   return count;
+}
+
+function isRetirementRefusal(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "THREAD_WAIT_SUCCEEDED" || code === "THREAD_TURN_RUNNING";
 }
 
 /** Find one of a parent's threads by request id, thread session name or key, or Slack thread ts. */

@@ -11,11 +11,14 @@ import {
   reconcileHandoffs,
   resetHandoffDeliveryPortsForTest,
 } from "../../handoffs/reconcile.js";
-import { listHandoffs } from "../../handoffs/store.js";
+import { handleHandoffPullRequestEvent } from "../../handoffs/pr-events.js";
+import { closeOpenHandoffs, getHandoff, listHandoffs } from "../../handoffs/store.js";
+import { upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import {
   auditSlackThreadsForSession,
-  closeReviewThreadsOfClosedWaits,
+  closeSlackThreadRecord,
   listSlackThreadsForSession,
+  retireEndedReviewThreads,
 } from "./thread-lifecycle.js";
 import {
   claimSlackThreadCreation,
@@ -24,6 +27,7 @@ import {
   countSlackThreadLifecyclesByParent,
   createSlackThreadLifecycle,
   listAllSlackThreadLifecyclesByParent,
+  getSlackThreadLifecycle,
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
 import { slackThreadRequestIdForKey } from "./thread-request-identity.js";
@@ -71,9 +75,23 @@ function seedThread(
   return { requestId, child };
 }
 
-function reviewBrief(pr: number, sha: string): string {
-  return `Revisão independente: filipexyz/ravi #${pr} @ ${sha.slice(0, 7)}\nRevisor independente.\n- SHA a revisar: ${sha}\n`;
+function reviewBrief(pr: number, sha: string, repo = "filipexyz/ravi"): string {
+  return `Revisão independente: ${repo} #${pr} @ ${sha.slice(0, 7)}\nRevisor independente.\n- SHA a revisar: ${sha}\n`;
 }
+
+/** A review the runtime itself opened: its request id derives from the brief's PR and SHA. */
+function seedRuntimeReview(n: number, pr: number, sha: string, repo = "filipexyz/ravi") {
+  return seedThread(n, {
+    prompt: reviewBrief(pr, sha, repo),
+    requestId: slackThreadRequestIdForKey(PARENT, reviewThreadKey({ repo, pr, sha })),
+  });
+}
+
+const QUIET = {
+  publishPrompt: async () => {},
+  publishEvent: async () => {},
+  publishOutbound: async () => {},
+};
 
 describe("sessions threads: pages, state and a total; the audit sweeps every open thread", () => {
   let stateDir: string | null = null;
@@ -283,9 +301,7 @@ describe("sessions threads: pages, state and a total; the audit sweeps every ope
     const ports: HandoffDeliveryPorts = {
       followedRepositories: () => new Set(["filipexyz/ravi"]),
       readPullRequestState: async () => state,
-      waitsClosedByPullRequest: async (closed) => {
-        await closeReviewThreadsOfClosedWaits(closed, dependencies);
-      },
+      retireEndedReviewThreads: () => retireEndedReviewThreads(dependencies),
     };
     resetHandoffDeliveryPortsForTest();
     await openReview(0, T0);
@@ -319,5 +335,255 @@ describe("sessions threads: pages, state and a total; the audit sweeps every ope
     expect(stillOpen).toEqual(expect.arrayContaining([study.requestId, byHand.requestId, otherReview.requestId]));
     // Retiring a review thread sends no return and no notice to the parent.
     expect(prompts).toEqual([]);
+  });
+
+  it("the watch event closes nothing: the next tick reads the PR, closes its waits and retires the review (B10-B12)", async () => {
+    const review = seedRuntimeReview(40, 1800, MERGED);
+    const wait = await declareHandoff({
+      childSessionKey: review.child,
+      parentSessionKey: PARENT,
+      kind: "merge",
+      ref: `filipexyz/ravi#1800@${MERGED}`,
+      now: T0,
+    });
+    // A ref that only looks like a PR ref is untied: no event and no read ever closes it.
+    const loose = seedThread(41);
+    const untied = await declareHandoff({
+      childSessionKey: loose.child,
+      parentSessionKey: PARENT,
+      kind: "merge",
+      ref: "filipexyz/ravi#1800@next",
+      now: T0,
+    });
+    const reads: number[] = [];
+    const ports: HandoffDeliveryPorts = {
+      followedRepositories: () => new Set(["filipexyz/ravi"]),
+      readPullRequestState: async ({ pr }) => {
+        reads.push(pr);
+        return { state: "open", headSha: MERGED };
+      },
+      retireEndedReviewThreads: () => retireEndedReviewThreads(QUIET),
+    };
+    resetHandoffDeliveryPortsForTest();
+    // First read: the PR is open on the reviewed head.
+    await reconcileHandoffs({ now: T0 + 1_000, ports });
+    expect(reads).toEqual([1800]);
+
+    expect(
+      await handleHandoffPullRequestEvent("ravi.watch.github.pull_request.merged", {
+        payload: { repository: "FilipeXYZ/Ravi", number: 1800 },
+      }),
+    ).toBe(true);
+    expect(getHandoff(wait.id)?.status).toBe("open");
+    expect(getHandoff(untied.id)?.status).toBe("open");
+
+    // The PR was read 2 s ago, but the event puts it first: the read closes the wait and retires the thread.
+    ports.readPullRequestState = async ({ pr }) => {
+      reads.push(pr);
+      return { state: "merged" };
+    };
+    await reconcileHandoffs({ now: T0 + 3_000, ports });
+    expect(reads).toEqual([1800, 1800]);
+    expect(getHandoff(wait.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
+    expect(getSlackThreadLifecycle(review.requestId)?.status).toBe("closed");
+    expect(getHandoff(untied.id)?.status).toBe("open");
+  });
+
+  it("a review whose wait ended on an earlier tick (or before a restart) is retired from what is persisted, with no PR read (B12)", async () => {
+    const review = seedRuntimeReview(42, 1801, MERGED);
+    const wait = await declareHandoff({
+      childSessionKey: review.child,
+      parentSessionKey: PARENT,
+      kind: "merge",
+      ref: `filipexyz/ravi#1801@${MERGED}`,
+      now: T0,
+    });
+    // The wait was closed for the PR's life by a path that retired nothing (the old watch close, a crash).
+    closeOpenHandoffs([wait.id], "acknowledged", "PR merged", T0 + 1);
+    let reads = 0;
+    let retirements = 0;
+    const ports: HandoffDeliveryPorts = {
+      followedRepositories: () => new Set(["filipexyz/ravi"]),
+      readPullRequestState: async () => {
+        reads++;
+        return { state: "merged" };
+      },
+      retireEndedReviewThreads: async () => {
+        retirements++;
+        return retireEndedReviewThreads(QUIET);
+      },
+    };
+    resetHandoffDeliveryPortsForTest();
+    await reconcileHandoffs({ now: T0 + 60_000, ports });
+    expect(getSlackThreadLifecycle(review.requestId)?.status).toBe("closed");
+    expect(reads).toBe(0);
+    // Idempotent: the next tick finds nothing more to retire.
+    await reconcileHandoffs({ now: T0 + 120_000, ports });
+    expect(retirements).toBe(2);
+    expect(await retireEndedReviewThreads(QUIET)).toBe(0);
+  });
+
+  it("a wait the review declares after the ended one is never consumed by the retirement, even in a race (B11)", async () => {
+    const review = seedRuntimeReview(43, 1802, MERGED);
+    const ended = await declareHandoff({
+      childSessionKey: review.child,
+      parentSessionKey: PARENT,
+      kind: "merge",
+      ref: `filipexyz/ravi#1802@${MERGED}`,
+      now: T0,
+    });
+    // The Codex interleaving: the moment the read closes the wait (its event), the thread declares a new one.
+    let successorId: string | null = null;
+    setHandoffEventPublisherForTest(async (subject, payload) => {
+      if (subject !== "ravi.handoff.acknowledged" || payload.handoffId !== ended.id || successorId) return;
+      successorId = (
+        await declareHandoff({
+          childSessionKey: review.child,
+          parentSessionKey: PARENT,
+          kind: "instruction",
+          ref: `filipexyz/ravi#1802@${HEAD}`,
+          now: T0 + 10 * 60_000,
+        })
+      ).id;
+    });
+    resetHandoffDeliveryPortsForTest();
+    await reconcileHandoffs({
+      now: T0 + 10 * 60_000,
+      ports: {
+        followedRepositories: () => new Set(["filipexyz/ravi"]),
+        readPullRequestState: async () => ({ state: "merged" }),
+        retireEndedReviewThreads: () => retireEndedReviewThreads(QUIET),
+      },
+    });
+    expect(getHandoff(ended.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
+    expect(successorId).not.toBeNull();
+    expect(getHandoff(successorId!)?.status).toBe("open");
+    expect(getSlackThreadLifecycle(review.requestId)?.status).toBe("open");
+
+    // The write itself refuses: a retirement decided on the ended wait, committed after the successor existed.
+    const record = getSlackThreadLifecycle(review.requestId)!;
+    await expect(
+      closeSlackThreadRecord(record, undefined, QUIET, {
+        keepFollows: true,
+        retireAfterWait: { handoffId: ended.id, createdAt: ended.createdAt },
+      }),
+    ).rejects.toMatchObject({ code: "THREAD_WAIT_SUCCEEDED" });
+    // Even once the successor is closed by the parent, it is newer than the wait the retirement was decided on.
+    closeOpenHandoffs([successorId!], "acknowledged", "handoff-ack", T0 + 11 * 60_000);
+    await expect(
+      closeSlackThreadRecord(record, undefined, QUIET, {
+        keepFollows: true,
+        retireAfterWait: { handoffId: ended.id, createdAt: ended.createdAt },
+      }),
+    ).rejects.toMatchObject({ code: "THREAD_WAIT_SUCCEEDED" });
+    expect(getSlackThreadLifecycle(review.requestId)?.status).toBe("open");
+  });
+
+  it("the retirement keeps a review with a turn running, a re-read of another head, and a review of the same number in another repo", async () => {
+    const close = (id: string) => closeOpenHandoffs([id], "acknowledged", "PR merged", T0 + 1);
+    // A turn running (the parent asked for a re-read in the same thread): never cut.
+    const running = seedRuntimeReview(44, 1803, MERGED);
+    close(
+      (
+        await declareHandoff({
+          childSessionKey: running.child,
+          parentSessionKey: PARENT,
+          kind: "merge",
+          ref: `filipexyz/ravi#1803@${MERGED}`,
+          now: T0,
+        })
+      ).id,
+    );
+    upsertSessionTurn({
+      turnId: "turn-running",
+      sessionKey: running.child,
+      sessionName: `${PARENT}-t-44`,
+      runId: "run-running",
+      provider: "claude",
+      status: "running",
+      startedAt: T0 + 2,
+      updatedAt: T0 + 2,
+    });
+    // A review of head A whose wait names head B of the same PR: not the head its brief pins.
+    const otherHead = seedRuntimeReview(45, 1804, MERGED);
+    close(
+      (
+        await declareHandoff({
+          childSessionKey: otherHead.child,
+          parentSessionKey: PARENT,
+          kind: "instruction",
+          ref: `filipexyz/ravi#1804@${HEAD}`,
+          now: T0,
+        })
+      ).id,
+    );
+    // A review of other/repo#1805 whose wait names filipexyz/ravi#1805: not the repository its brief pins.
+    const otherRepo = seedRuntimeReview(46, 1805, MERGED, "other/repo");
+    close(
+      (
+        await declareHandoff({
+          childSessionKey: otherRepo.child,
+          parentSessionKey: PARENT,
+          kind: "instruction",
+          ref: `filipexyz/ravi#1805@${MERGED}`,
+          now: T0,
+        })
+      ).id,
+    );
+    // A review whose wait the parent acknowledged (not the PR's life): left to the ordinary auto-close.
+    const acked = seedRuntimeReview(47, 1806, MERGED);
+    closeOpenHandoffs(
+      [
+        (
+          await declareHandoff({
+            childSessionKey: acked.child,
+            parentSessionKey: PARENT,
+            kind: "merge",
+            ref: `filipexyz/ravi#1806@${MERGED}`,
+            now: T0,
+          })
+        ).id,
+      ],
+      "acknowledged",
+      "handoff-ack",
+      T0 + 1,
+    );
+    expect(await retireEndedReviewThreads(QUIET)).toBe(0);
+    for (const kept of [running, otherHead, otherRepo, acked])
+      expect(getSlackThreadLifecycle(kept.requestId)?.status).toBe("open");
+
+    // The turn ends: the next sweep retires that one alone.
+    upsertSessionTurn({
+      turnId: "turn-running",
+      sessionKey: running.child,
+      sessionName: `${PARENT}-t-44`,
+      runId: "run-running",
+      provider: "claude",
+      status: "completed",
+      startedAt: T0 + 2,
+      updatedAt: T0 + 3,
+      completedAt: T0 + 3,
+    });
+    expect(await retireEndedReviewThreads(QUIET)).toBe(1);
+    expect(getSlackThreadLifecycle(running.requestId)?.status).toBe("closed");
+  });
+
+  it("the thread audit prints, for a thread whose wait names only a SHA, the command that ties it, in lower case (B9)", async () => {
+    const thread = seedThread(48);
+    await declareHandoff({
+      childSessionKey: thread.child,
+      parentSessionKey: PARENT,
+      kind: "instruction",
+      ref: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+      now: T0,
+    });
+    const audit = await auditSlackThreadsForSession(getSession(PARENT)!, async () => ({ state: "merged" }), {
+      followedRepositories: () => new Set(["filipexyz/ravi"]),
+    });
+    const finding = audit.findings.find((f) => f.requestId === thread.requestId);
+    expect(finding).toMatchObject({ verdict: "untied" });
+    expect(finding?.reason).toContain(
+      'ravi sessions report "<one line for the parent>" --awaiting instruction --ref <owner/repo#n>@abcdef0123456789abcdef0123456789abcdef01',
+    );
   });
 });
