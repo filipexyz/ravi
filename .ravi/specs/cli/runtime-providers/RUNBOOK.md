@@ -22,7 +22,7 @@ Cada bloco tem um comando por linha. Depois de cada um, o texto diz o que deve
 aparecer. Se aparecer outra coisa (por exemplo uma linha `code: ...`), **pare** e
 não rode o passo seguinte.
 
-### 0. Terminal e arquivo do código
+### 0. Terminal
 
 Abra um terminal novo. Os dois comandos abaixo devem mostrar `=[REDACTED]` ou
 `is not set`, **sem** `(also set on this process)`. Se essa frase aparecer, a
@@ -34,49 +34,80 @@ ravi runtime env get CLAUDE_CODE_OAUTH_TOKEN
 ravi runtime env get ANTHROPIC_API_KEY
 ```
 
-O código entra por stdin a partir de um arquivo seu. Crie
-`~/codigo-claude.txt` com um editor de texto, cole o código, salve, e apague o
-arquivo assim que o comando do passo 1 ou 2 terminar, deu certo ou não.
-Enquanto existir, o arquivo é uma cópia do código.
+### 1. Arquivo do código
 
-### 1. Assinatura (`sk-ant-oat...`, gerada por `claude setup-token`)
+O código entra por stdin a partir de um arquivo que só você lê. Crie o arquivo
+vazio **antes** de colar. Primeiro, confira que o nome ainda não existe; deve
+aparecer `No such file or directory`, e se o arquivo já existe, pare e escolha
+outro nome:
+
+```bash
+ls ~/codigo-claude.txt
+```
+
+Crie-o vazio, com acesso só seu (`umask 077`), sem sobrescrever nada (`set -C`):
+
+```bash
+(umask 077; set -C; : > ~/codigo-claude.txt)
+```
+
+Abra-o num editor do terminal, cole o código, salve e saia:
+
+```bash
+nano ~/codigo-claude.txt
+```
+
+Confira as permissões. A linha deve começar com `-rw-------`; se começar com
+outra coisa, apague o arquivo (`rm ~/codigo-claude.txt`) e pare:
+
+```bash
+ls -l ~/codigo-claude.txt
+```
+
+Enquanto existir, o arquivo é uma cópia do código. Ele é apagado logo depois do
+comando da opção que você escolher, tenha dado certo ou não.
+
+### 2. Escolha uma opção
+
+**Opção A, assinatura** (`sk-ant-oat...`, gerada por `claude setup-token`), só
+para o agente `main`:
 
 ```bash
 ravi runtime providers claude configure --stdin < ~/codigo-claude.txt
-```
-
-Deve aparecer `Claude OAuth configured. credential=rcred_... created=true`. Isso
-grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo 0600) e cria o cadastro
-`claude-oauth`, com prioridade 0, só para o agente `main`. Com `created=false`, o
-cadastro já existia: se ele estava desativado, o código novo foi gravado mas o
-cadastro continua desativado, então siga "Restaurar". Depois:
-
-```bash
 rm ~/codigo-claude.txt
 ```
 
-Para liberar outros agentes, troque `suporte` pelo id do agente:
+**Opção A com outros agentes:** troque `suporte` pelo id do agente:
 
 ```bash
 ravi runtime providers claude configure --stdin --agents 'main,suporte' < ~/codigo-claude.txt
+rm ~/codigo-claude.txt
 ```
 
-`--agents` só vale quando o cadastro é criado. Com `created=false`, a lista de
-agentes não muda. Para usar outra lista, passe outro rótulo, por exemplo
+Na opção A, o `configure` deve ter mostrado
+`Claude OAuth configured. credential=rcred_... created=true`. Se não mostrou,
+pare. Isso grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo 0600) e cria o
+cadastro `claude-oauth`, com prioridade 0. Com `created=false`, o cadastro já
+existia:
+- a lista de agentes dele não muda (`--agents` só vale na criação);
+- se ele estava desativado, o código novo foi gravado, mas o cadastro continua
+  desativado: siga "Restaurar".
+
+Para usar outra lista de agentes, passe outro rótulo, por exemplo
 `--label 'claude-oauth-equipe'`. Isso cria outro cadastro sobre a mesma
 variável, e os dois usam o mesmo segredo.
 
-### 2. Chave de API (`sk-ant-api...`, cobrada por uso)
+**Opção B, chave de API** (`sk-ant-api...`, cobrada por uso):
 
 ```bash
 ravi runtime env set ANTHROPIC_API_KEY --stdin < ~/codigo-claude.txt
+rm ~/codigo-claude.txt
 ```
 
-Deve aparecer `set ANTHROPIC_API_KEY=[REDACTED]`. Se não aparecer, pare: não
-rode o `add`. Depois:
+O `env set` deve ter mostrado `set ANTHROPIC_API_KEY=[REDACTED]`. Se não
+mostrou, pare: não rode o `add`. Se mostrou:
 
 ```bash
-rm ~/codigo-claude.txt
 ravi runtime credentials add --provider claude --label claude-api --upstream anthropic --auth-method api-key --secret-env ANTHROPIC_API_KEY --target-env ANTHROPIC_API_KEY --priority -10
 ```
 
@@ -131,13 +162,11 @@ fica atrás de uma assinatura, e esta receita não a testa.
 
 ### Desconectar
 
-Desconectar aqui é só desativar um id. O `disable` vale para as próximas sessões,
-sem restart do daemon. Uma sessão que já está aberta segue com a credencial que
-pegou ao começar, até terminar. Para cortar na hora, reinicie essa sessão
-(`ravi sessions reset <sessão>` mostra o plano, e com `--execute` reinicia) ou o
-daemon (`ravi daemon restart -m "..."`). Se o código pode ter vazado, revogue-o
-também na Anthropic. O segredo continua no `.env`. Remover o valor do `.env` é
-manutenção, e este RUNBOOK ainda não tem receita para isso.
+Desconectar aqui é só desativar um id. O `disable` vale para as próximas sessões.
+Uma sessão já aberta segue com a credencial que pegou ao começar, até terminar.
+Se o código pode ter vazado, revogue-o na Anthropic. O segredo continua no
+`.env`. Remover o valor do `.env` é manutenção, e este RUNBOOK ainda não tem
+receita para isso.
 
 O `read` espera você digitar o id (de
 `ravi runtime credentials list --provider claude --all --limit 500`) e Enter.
@@ -150,8 +179,8 @@ ravi runtime credentials status "$ID"
 
 A segunda linha da saída deve ser `status=<estado> provider=claude auth=claude-oauth`
 para uma assinatura, ou `... provider=claude auth=api-key` para uma chave. Se
-aparecer `Runtime credential not found`, outro provider ou outro `auth=`, pare.
-Senão:
+aparecer `Runtime credential not found`, outro provider ou outro `auth=`, **pule o
+`disable` e vá direto à prévia** abaixo. Se o registro confere:
 
 ```bash
 ravi runtime credentials disable "$ID"
@@ -169,8 +198,10 @@ Leia a primeira linha como no passo 4:
 - `No eligible runtime credential selected.`: a prévia para `main`/`sonnet`/`anthropic`
   ficou sem credencial. Um código que sobre no `.env` não entra no lugar, porque
   o pool continua configurado mesmo só com cadastros desativados;
-- `Selected ... (claude-api)` depois de desativar uma assinatura: as conversas
-  passam a ser cobradas por uso;
+- `Selected ... (claude-api)` depois de desativar uma assinatura: as novas
+  sessões de `main`/`sonnet` que usarem essa chave são cobradas por uso. Uma
+  sessão já aberta pode seguir na assinatura, e outro agente ou modelo pode
+  escolher outra credencial;
 - uma linha `code: ...`: a prévia falhou e não diz nada. Confira com
   `ravi runtime credentials status "$ID"` se o id ficou desativado.
 
