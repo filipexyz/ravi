@@ -86,10 +86,11 @@ rename that changes the label is nevertheless REFUSED, with `RENAME_BLOCKED_ORDE
 message in Portuguese, if it would change the position of the credential among the credentials of the
 same runtime provider and the same priority (enabled or disabled), computed with that real comparator
 before and after the new label. The refusal names no other credential, id or signature and writes
-nothing. Because the position is a total order, no selection, under any agent/model/profile filter or at
-any instant, can change when the rule holds. Today the comparator reads no label, so the rule never fires:
+nothing. The selector's sort and the SQL page read no label (proved by a test that flips the alphabetical
+order inside a same-priority group and compares the selector's candidates with and without an agent scope),
+so no selection changes. Today the comparator reads no label, so the rule never fires:
 it is a tripwire that keeps the invariant if the comparator ever starts reading one. There is no clock, no
-scope and no snapshot of the pool. A rename to the current label is a no-op and is never refused. The
+scope and no snapshot of the pool. A rename to the stored label is a no-op (`changed: false`) and is never refused, even when that stored label is a duplicate or over 80 characters (add/import accept both): the no-op is recognized before the label rules and the clash check, which only apply to an effective change. The ordering inputs (attempts in flight, request counters) are read once per credential and reused for both orders, so concurrent traffic can never make the preview or the rename look like a reorder. The
 preview applies the same rule and writes nothing (on a database that has never held a credential it may
 initialize the empty credentials schema).
 

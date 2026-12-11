@@ -147,9 +147,13 @@ describe("RuntimeCredentialsCommands", () => {
     expect(getRuntimeCredential(first.id)?.fingerprint).toBe(first.fingerprint);
     expect(getRuntimeCredential(first.id)?.sessionCompatibilityKey).toBe(first.sessionCompatibilityKey);
 
-    expect(() => commands.rename(second.id, "claude-principal", true, true)).toThrow(/already used by/);
+    expect(() => commands.rename(second.id, "claude-principal", true, true)).toThrow(
+      /already used by another credential/,
+    );
     expect(getRuntimeCredential(second.id)?.label).toBe("claude-b");
-    expect(() => commands.rename(second.id, "claude-principal", true, false)).toThrow(/already used by/);
+    expect(() => commands.rename(second.id, "claude-principal", true, false)).toThrow(
+      /already used by another credential/,
+    );
 
     const human = captureConsole(() => commands.rename(first.id, "claude-principal", false, true));
     expect(human.output).toContain("already has the label");
@@ -160,6 +164,22 @@ describe("RuntimeCredentialsCommands", () => {
     };
     expect(noted.notices.join(" ")).toContain("ravi runtime providers claude configure --stdin --label 'claude-final'");
     expect(renameSchema.safeParse(noted).success).toBe(true);
+
+    // Codex and grok carry the login id placeholder in the setup notice.
+    for (const provider of ["codex", "grok"] as const) {
+      const other = createRuntimeCredential({
+        runtimeProvider: provider,
+        label: `${provider}-old`,
+        priority: 1,
+        bindings: [binding],
+      });
+      const result = captureConsole(() => commands.rename(other.id, `${provider} new`, true, true)).result as {
+        notices: string[];
+      };
+      expect(result.notices.join(" ")).toContain(
+        `ravi runtime providers ${provider} login complete <login-id> --label '${provider} new'`,
+      );
+    }
 
     // Label errors use the typed envelope: usage error (exit 2) and conflict (exit 1).
     const usage = (() => {

@@ -22,7 +22,7 @@ import {
   RuntimeCredentialRenameBlockedError,
   shellQuoteLabel,
 } from "./credential-rename.js";
-import { runtimeCredentialSelectionKey } from "./credential-pool.js";
+import { buildRuntimeCredentialSelectionKey } from "./credential-pool.js";
 import type { RuntimeCredentialInput } from "./credential-types.js";
 
 let stateDir: string | null = null;
@@ -375,8 +375,8 @@ describe("runtime credential store and pool", () => {
     it("refuses a label already used by another credential of the same runtime provider, changing nothing", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
       createRuntimeCredential(credentialInput("rcred_b", "OpenAI b", 2));
-      expect(() => renameRuntimeCredential("rcred_b", "OpenAI a")).toThrow(/already used by rcred_a/);
-      expect(() => previewRuntimeCredentialRename("rcred_b", "OpenAI a")).toThrow(/already used by rcred_a/);
+      expect(() => renameRuntimeCredential("rcred_b", "OpenAI a")).toThrow(/already used by another credential/);
+      expect(() => previewRuntimeCredentialRename("rcred_b", "OpenAI a")).toThrow(/already used by another credential/);
       expect(getRuntimeCredential("rcred_b")?.label).toBe("OpenAI b");
     });
 
@@ -458,8 +458,8 @@ describe("runtime credential store and pool", () => {
       // The real comparator orders by id, never by label, so no real rename can move anything. Inject an
       // order that reads the label to prove the rule fires the way it would if the comparator ever did.
       const labelOrder = {
-        keyFor: (credential: { id: string; label: string }) => ({
-          ...runtimeCredentialSelectionKey(credential as never),
+        keyFor: (credential: { id: string; label: string }, stats: never) => ({
+          ...buildRuntimeCredentialSelectionKey(credential as never, stats),
           id: credential.label,
         }),
       };
@@ -596,5 +596,163 @@ describe("runtime credential store and pool", () => {
           .get(),
       ).toEqual({ n: 1 });
     }, 120_000);
+
+    it("the preview reads the ordering inputs once per credential, so concurrent traffic cannot look like a reorder", () => {
+      createRuntimeCredential(credentialInput("rcred_x", "x", 3));
+      createRuntimeCredential(credentialInput("rcred_y", "y", 3));
+      let calls = 0;
+      // The first read of rcred_x puts it before rcred_y; any later read would put it after (a request landed).
+      const readStats = (id: string) => {
+        calls += 1;
+        return { activeAttempts: 0, requestCount: id === "rcred_x" ? (calls === 1 ? 0 : 99) : 1, lastSuccessAt: 0 };
+      };
+      expect(previewRuntimeCredentialRename("rcred_x", "free label", { readStats }).changed).toBe(true);
+      expect(calls).toBe(2);
+      calls = 0;
+      expect(renameRuntimeCredential("rcred_x", "free label", { readStats }).rename.changed).toBe(true);
+      expect(calls).toBe(2);
+    });
+
+    it("treats the stored label as a no-op even when it is a duplicate or over 80 characters", () => {
+      createRuntimeCredential(credentialInput("rcred_1", "dup", 1));
+      createRuntimeCredential(credentialInput("rcred_2", "dup", 2));
+      const long = "L".repeat(81);
+      createRuntimeCredential(credentialInput("rcred_3", long, 3));
+      for (const [id, label] of [
+        ["rcred_1", "dup"],
+        ["rcred_2", "  dup  "],
+        ["rcred_3", long],
+      ] as const) {
+        expect(previewRuntimeCredentialRename(id, label).changed).toBe(false);
+        expect(renameRuntimeCredential(id, label).rename.changed).toBe(false);
+      }
+      // A real change still meets the rules: a clash, and a label over the limit.
+      expect(() => renameRuntimeCredential("rcred_3", "dup")).toThrow(/already used by another credential/);
+      expect(() => renameRuntimeCredential("rcred_1", "y".repeat(81))).toThrow(/too long/);
+    });
+
+    it("renaming among same-priority credentials never changes who the selector picks, with or without an agent scope", () => {
+      for (const [id, label] of [
+        ["rcred_a", "aaa"],
+        ["rcred_m", "mmm"],
+        ["rcred_n", "nnn"],
+      ] as const) {
+        createRuntimeCredential({ ...credentialInput(id, label, 4), agentAllowlist: ["agent-x"] });
+      }
+      createRuntimeCredential(credentialInput("rcred_open", "ooo", 4));
+      const order = (agentId?: string) =>
+        selectRuntimeCredential({ runtimeProvider: "codex", upstreamProvider: "openai", agentId }).candidates.map(
+          (candidate) => candidate.id,
+        );
+      const before = [order(), order("agent-x")];
+      // aaa -> zzz flips its alphabetical rank against mmm/nnn/ooo; the pool must not notice.
+      expect(renameRuntimeCredential("rcred_a", "zzz").rename.changed).toBe(true);
+      expect([order(), order("agent-x")]).toEqual(before);
+      expect(renameRuntimeCredential("rcred_open", "aab").rename.changed).toBe(true);
+      expect([order(), order("agent-x")]).toEqual(before);
+    });
+
+    it("provider setup does not reuse a homonym with another auth method or another source", async () => {
+      const { upsertRuntimeCredential } = await import("./provider-auth-setup.js");
+      const binding = credentialInput("rcred_tpl", "tpl", 1).bindings;
+      const profile = upsertRuntimeCredential({
+        label: "shared",
+        runtimeProvider: "codex",
+        upstreamProvider: "openai",
+        authMethod: "codex-profile",
+        sourceKind: "provider-profile",
+        authProfileRef: "/tmp/ravi-shared-home",
+        bindings: binding,
+      });
+      // Same label and profile, another auth method: a different credential.
+      const otherMethod = upsertRuntimeCredential({
+        label: "shared",
+        runtimeProvider: "codex",
+        upstreamProvider: "openai",
+        authMethod: "api-key",
+        sourceKind: "provider-profile",
+        authProfileRef: "/tmp/ravi-shared-home",
+        bindings: binding,
+      });
+      expect(otherMethod.created).toBe(true);
+      expect(otherMethod.record.id).not.toBe(profile.record.id);
+      // Without a profile: same label and method, another source kind.
+      const env = upsertRuntimeCredential({
+        label: "shared-env",
+        runtimeProvider: "claude",
+        upstreamProvider: "anthropic",
+        authMethod: "claude-oauth",
+        sourceKind: "env",
+        bindings: binding,
+      });
+      const otherSource = upsertRuntimeCredential({
+        label: "shared-env",
+        runtimeProvider: "claude",
+        upstreamProvider: "anthropic",
+        authMethod: "claude-oauth",
+        sourceKind: "provider-profile",
+        bindings: binding,
+      });
+      expect(otherSource.created).toBe(true);
+      expect(otherSource.record.id).not.toBe(env.record.id);
+      // The exact keys still find their own credential.
+      expect(
+        upsertRuntimeCredential({
+          label: "shared",
+          runtimeProvider: "codex",
+          upstreamProvider: "openai",
+          authMethod: "codex-profile",
+          sourceKind: "provider-profile",
+          authProfileRef: "/tmp/ravi-shared-home",
+          bindings: binding,
+        }).record.id,
+      ).toBe(profile.record.id);
+      expect(
+        upsertRuntimeCredential({
+          label: "shared-env",
+          runtimeProvider: "claude",
+          upstreamProvider: "anthropic",
+          authMethod: "claude-oauth",
+          sourceKind: "env",
+          bindings: binding,
+        }).record.id,
+      ).toBe(env.record.id);
+    });
+
+    it("rejects zero-width and bidi marks in a label", () => {
+      createRuntimeCredential(credentialInput("rcred_zw", "plain", 1));
+      for (const mark of ["​", "‎", "‏", "؜", "﻿"]) {
+        expect(() => renameRuntimeCredential("rcred_zw", `a${mark}b`)).toThrow(/control|invalid|character/i);
+      }
+    });
+
+    it("provider setup treats an absent auth method or source as NULL, never as a wildcard", async () => {
+      const { upsertRuntimeCredential } = await import("./provider-auth-setup.js");
+      const bindings = credentialInput("rcred_tpl", "tpl", 1).bindings;
+      const explicit = upsertRuntimeCredential({
+        label: "claude-oauth",
+        runtimeProvider: "claude",
+        upstreamProvider: "anthropic",
+        authMethod: "claude-oauth",
+        sourceKind: "env",
+        bindings,
+      });
+      const withoutMethod = upsertRuntimeCredential({
+        label: "claude-oauth",
+        runtimeProvider: "claude",
+        sourceKind: "env",
+        bindings,
+      });
+      expect(withoutMethod.created).toBe(true);
+      expect(withoutMethod.record.id).not.toBe(explicit.record.id);
+      const withoutSource = upsertRuntimeCredential({
+        label: "claude-oauth",
+        runtimeProvider: "claude",
+        authMethod: "claude-oauth",
+        bindings,
+      });
+      expect(withoutSource.created).toBe(true);
+      expect(withoutSource.record.id).not.toBe(explicit.record.id);
+    });
   });
 });

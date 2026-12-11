@@ -46,15 +46,31 @@ export interface RuntimeCredentialSelectionKey {
   lastSuccessAt: number;
 }
 
-export function runtimeCredentialSelectionKey(credential: RuntimeCredentialRecord): RuntimeCredentialSelectionKey {
-  const health = getRuntimeCredentialHealth(credential.id);
+/** The mutable ordering inputs of one credential (attempts in flight and health counters). */
+export interface RuntimeCredentialSelectionStats {
+  activeAttempts: number;
+  requestCount: number;
+  lastSuccessAt: number;
+}
+
+export function readRuntimeCredentialSelectionStats(credentialId: string): RuntimeCredentialSelectionStats {
+  const health = getRuntimeCredentialHealth(credentialId);
   return {
-    id: credential.id,
-    priority: credential.priority,
-    activeAttempts: getRuntimeCredentialActiveAttemptCount(credential.id),
+    activeAttempts: getRuntimeCredentialActiveAttemptCount(credentialId),
     requestCount: health?.requestCount ?? 0,
     lastSuccessAt: health?.lastSuccessAt ?? 0,
   };
+}
+
+export function buildRuntimeCredentialSelectionKey(
+  credential: RuntimeCredentialRecord,
+  stats: RuntimeCredentialSelectionStats,
+): RuntimeCredentialSelectionKey {
+  return { id: credential.id, priority: credential.priority, ...stats };
+}
+
+export function runtimeCredentialSelectionKey(credential: RuntimeCredentialRecord): RuntimeCredentialSelectionKey {
+  return buildRuntimeCredentialSelectionKey(credential, readRuntimeCredentialSelectionStats(credential.id));
 }
 
 export function compareRuntimeCredentialSelectionKeys(

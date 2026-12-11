@@ -150,8 +150,10 @@ export function upsertRuntimeCredential(input: RuntimeCredentialInput): {
   const existing = listRuntimeCredentials({
     runtimeProvider: input.runtimeProvider,
     label: input.label,
-    ...(input.authMethod !== undefined ? { authMethod: input.authMethod } : {}),
-    ...(input.authProfileRef ? { authProfileRef: input.authProfileRef } : { sourceKind: input.sourceKind }),
+    // An absent component is NULL, never a wildcard: a request without a method or source must not reuse a
+    // credential that has one.
+    authMethod: input.authMethod ?? null,
+    ...(input.authProfileRef ? { authProfileRef: input.authProfileRef } : { sourceKind: input.sourceKind ?? null }),
     includeDisabled: true,
     limit: 1,
   }).items[0];

@@ -5,7 +5,7 @@
 - `runtime credentials status <unknown-id> --json` MUST exit 1 with the
   `CREDENTIAL_NOT_FOUND` envelope and up to three `suggestions` built from
   real credential ids and labels.
-- `runtime credentials enable|disable|rename|reset-health <unknown-id> <label?> --json` MUST
+- `runtime credentials enable|disable|reset-health <unknown-id> --json` and `runtime credentials rename missing novo --json` MUST
   exit 1 with `CREDENTIAL_NOT_FOUND` even though the store raises a plain
   `Error` for that case.
 - `runtime credentials refresh <unknown-id> --json` MUST exit 1 with

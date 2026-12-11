@@ -1,9 +1,11 @@
 import { executeWrite } from "../db/write-retry.js";
 import { getDb } from "../router/router-db.js";
 import {
+  buildRuntimeCredentialSelectionKey,
   compareRuntimeCredentialSelectionKeys,
-  runtimeCredentialSelectionKey,
+  readRuntimeCredentialSelectionStats,
   type RuntimeCredentialSelectionKey,
+  type RuntimeCredentialSelectionStats,
 } from "./credential-pool.js";
 import {
   ensureRuntimeCredentialTables,
@@ -33,27 +35,40 @@ export function shellQuoteLabel(label: string): string {
 }
 
 type Db = ReturnType<typeof getDb>;
-type KeyFor = (credential: RuntimeCredentialRecord) => RuntimeCredentialSelectionKey;
+type KeyFor = (
+  credential: RuntimeCredentialRecord,
+  stats: RuntimeCredentialSelectionStats,
+) => RuntimeCredentialSelectionKey;
 type Comparator = (a: RuntimeCredentialSelectionKey, b: RuntimeCredentialSelectionKey) => number;
 
-/** Test seams: the real pool key and comparator are the defaults and the only ones the CLI uses. */
+/** Test seams: the real pool key, comparator and stats reader are the defaults and the only ones the CLI uses. */
 export interface RuntimeCredentialRenameOrderOptions {
   keyFor?: KeyFor;
   compare?: Comparator;
+  readStats?: (credentialId: string) => RuntimeCredentialSelectionStats;
 }
 
-const defaultKeyFor: KeyFor = runtimeCredentialSelectionKey;
-
-function orderOf(credentials: RuntimeCredentialRecord[], keyFor: KeyFor, compare: Comparator): string[] {
-  const keys = new Map(credentials.map((credential) => [credential.id, keyFor(credential)]));
-  const keyOf = (credential: RuntimeCredentialRecord) => keys.get(credential.id) ?? keyFor(credential);
+function orderOf(
+  credentials: RuntimeCredentialRecord[],
+  stats: Map<string, RuntimeCredentialSelectionStats>,
+  keyFor: KeyFor,
+  compare: Comparator,
+): string[] {
+  const keys = new Map(
+    credentials.map((credential) => [credential.id, keyFor(credential, stats.get(credential.id) ?? EMPTY_STATS)]),
+  );
+  const keyOf = (credential: RuntimeCredentialRecord) => keys.get(credential.id) ?? keyFor(credential, EMPTY_STATS);
   return [...credentials].sort((a, b) => compare(keyOf(a), keyOf(b))).map((credential) => credential.id);
 }
 
+const EMPTY_STATS: RuntimeCredentialSelectionStats = { activeAttempts: 0, requestCount: 0, lastSuccessAt: 0 };
+
 /**
  * Fail closed: order the credentials of the same runtime provider and priority (enabled or not) with the
- * pool's own comparator, once as they are and once with the new label on this credential. Any difference
- * in the total order refuses the rename. Deterministic: no clock, no scope, no snapshot of the pool.
+ * pool's own comparator, once as they are and once with the new label on this credential. The ordering
+ * inputs (attempts in flight, request counters) are read ONCE per credential and reused for both orders, so
+ * a concurrent request between the two comparisons can never look like the label moved anything. Any
+ * difference in the total order refuses the rename. No clock, no scope, no snapshot of the pool.
  */
 function assertRenameKeepsOrder(
   db: Db,
@@ -62,8 +77,9 @@ function assertRenameKeepsOrder(
   newLabel: string,
   options: RuntimeCredentialRenameOrderOptions,
 ): void {
-  const keyFor = options.keyFor ?? defaultKeyFor;
+  const keyFor = options.keyFor ?? buildRuntimeCredentialSelectionKey;
   const compare = options.compare ?? compareRuntimeCredentialSelectionKeys;
+  const readStats = options.readStats ?? readRuntimeCredentialSelectionStats;
   const own = db.prepare("SELECT priority FROM runtime_credentials WHERE id = ?").get(id) as
     | { priority: number }
     | undefined;
@@ -74,9 +90,10 @@ function assertRenameKeepsOrder(
   const records = peerIds
     .map((row) => getRuntimeCredential(row.id))
     .filter((record): record is RuntimeCredentialRecord => record !== null);
-  const before = orderOf(records, keyFor, compare);
+  const stats = new Map(records.map((record) => [record.id, readStats(record.id)]));
+  const before = orderOf(records, stats, keyFor, compare);
   const renamed = records.map((record) => (record.id === id ? { ...record, label: newLabel } : record));
-  const after = orderOf(renamed, keyFor, compare);
+  const after = orderOf(renamed, stats, keyFor, compare);
   if (before.length !== after.length || before.some((peer, index) => peer !== after[index])) {
     throw new RuntimeCredentialRenameBlockedError();
   }
