@@ -13,6 +13,7 @@ import {
 import { isInsideDaemonProcessTree } from "../daemon-process-tree.js";
 import { settleThreadFenceLeftovers } from "../../threads/fence-adoption.js";
 import { getRaviStateDir } from "../../utils/paths.js";
+import { withoutRaviRuntimeContext } from "../../runtime/managed-env-values.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { getRestartReasonPath, resolveHandoffStateDir } from "../../runtime/restart-reason.js";
 import { readDaemonSchemaPhase } from "../../db/daemon-schema-owner.js";
@@ -201,6 +202,23 @@ function printJson(payload: unknown): void {
 
 function printJsonl(payload: unknown): void {
   console.log(JSON.stringify(payload));
+}
+
+/**
+ * Environment of the restart handoff worker: no runtime context (`withoutRaviRuntimeContext`, which keeps the recorded
+ * `.env` names), the target bundle and cwd, the handoff marker and the daemon's state directory.
+ */
+export function buildRestartHandoffEnv(
+  env: NodeJS.ProcessEnv,
+  target: { bundlePath: string; cwd: string },
+  handoffStateDir: string | null | undefined,
+): Record<string, string> {
+  const cleanEnv = withoutRaviRuntimeContext(env);
+  cleanEnv.RAVI_BUNDLE = target.bundlePath;
+  cleanEnv.RAVI_DAEMON_CWD = target.cwd;
+  cleanEnv[DAEMON_RESTART_HANDOFF_ENV] = "1";
+  if (handoffStateDir) cleanEnv.RAVI_STATE_DIR = handoffStateDir;
+  return cleanEnv;
 }
 
 function runPm2Quiet(args: string[], options: { cwd?: string } & Pm2EnvOptions = {}): { status: number } {
@@ -807,14 +825,7 @@ export class DaemonCommands {
       const args = [target.bundlePath, "daemon", "restart", "-m", message, "--json"];
       if (build) args.push("--build");
 
-      const cleanEnv = { ...process.env };
-      for (const key of Object.keys(cleanEnv)) {
-        if (key.startsWith("RAVI_")) delete cleanEnv[key];
-      }
-      cleanEnv.RAVI_BUNDLE = target.bundlePath;
-      cleanEnv.RAVI_DAEMON_CWD = target.cwd;
-      cleanEnv[DAEMON_RESTART_HANDOFF_ENV] = "1";
-      if (handoffStateDir) cleanEnv.RAVI_STATE_DIR = handoffStateDir;
+      const cleanEnv = buildRestartHandoffEnv(process.env, target, handoffStateDir);
 
       const logPath = daemonRestartLogPath();
       appendDaemonRestartLog(

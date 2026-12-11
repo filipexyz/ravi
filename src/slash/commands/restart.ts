@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { resolveRoute } from "../../router/resolver.js";
 import { logger } from "../../utils/logger.js";
 import type { SlashCommand, SlashContext } from "../registry.js";
+import { withoutRaviRuntimeContext } from "../../runtime/managed-env-values.js";
 
 const log = logger.child("restart");
 
@@ -39,15 +40,7 @@ export const restartCommand: SlashCommand = {
 
     // Replace daemon-level env with the slash command's route context. The CLI
     // restart handoff will persist this context before spawning the actual restart.
-    const cleanEnv = { ...process.env };
-    for (const key of Object.keys(cleanEnv)) {
-      if (key.startsWith("RAVI_")) delete cleanEnv[key];
-    }
-    if (resolved) {
-      cleanEnv.RAVI_SESSION_KEY = resolved.sessionKey;
-      cleanEnv.RAVI_SESSION_NAME = resolved.sessionName;
-      cleanEnv.RAVI_AGENT_ID = resolved.agent.id;
-    }
+    const cleanEnv = buildSlashRestartEnv(process.env, resolved);
 
     const args = ["daemon", "restart", "-m", reason];
 
@@ -61,3 +54,20 @@ export const restartCommand: SlashCommand = {
     return `🔄 Restarting... (${reason})`;
   },
 };
+
+/**
+ * Environment of the `ravi daemon restart` that `/restart` starts: the daemon's runtime context replaced by the slash
+ * command's route (`withoutRaviRuntimeContext` keeps the recorded `.env` names).
+ */
+export function buildSlashRestartEnv(
+  env: NodeJS.ProcessEnv,
+  resolved: { sessionKey: string; sessionName: string; agent: { id: string } } | null | undefined,
+): Record<string, string> {
+  const cleanEnv = withoutRaviRuntimeContext(env);
+  if (resolved) {
+    cleanEnv.RAVI_SESSION_KEY = resolved.sessionKey;
+    cleanEnv.RAVI_SESSION_NAME = resolved.sessionName;
+    cleanEnv.RAVI_AGENT_ID = resolved.agent.id;
+  }
+  return cleanEnv;
+}

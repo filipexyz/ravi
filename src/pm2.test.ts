@@ -18,6 +18,7 @@ import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
 import {
   buildPm2Env,
+  pm2LaunchEnv,
   pm2ReadEnv,
   globalBunBinOf,
   knownRuntimeBinDirs,
@@ -34,10 +35,13 @@ import {
   stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
-import { buildManagedRuntimeRebindSupervisorInvocation } from "./managed-runtime-rebind.js";
+import { buildManagedRuntimeRebindSupervisorInvocation, runManagedRuntimeCommand } from "./managed-runtime-rebind.js";
 import { buildRunnerPm2Env } from "./channels/pm2-env.js";
 import { ManagedEnvUnreadableError } from "./runtime/managed-env-values.js";
 import { readChannelRunnerPm2ProcessAsync } from "./channels/runner-liveness.js";
+import { buildDetachedUpdateEnv } from "./cli/update-run.js";
+import { buildRestartHandoffEnv } from "./cli/commands/daemon.js";
+import { buildSlashRestartEnv } from "./slash/commands/restart.js";
 
 describe("PM2 jlist output", () => {
   const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
@@ -974,8 +978,31 @@ describe("managed .env values never reach PM2", () => {
       // Launch environment: the key is there, blank.
       expect(await recordedByFakePm2(() => runPm2(["save"]))).toBe("blank");
       expect(await recordedByFakePm2(() => runPm2Quiet(["save", "--force"]))).toBe("blank");
+      // The update supervisor's command runner forwards the environment it is given (here a `buildPm2Env` result).
+      expect(
+        await recordedByFakePm2(() => runManagedRuntimeCommand("pm2", ["save"], { env: buildPm2Env(), stream: false })),
+      ).toBe("blank");
       // Read environment (the daemon's non-blocking jlist): the key is dropped.
       expect(await recordedByFakePm2(() => readChannelRunnerPm2ProcessAsync())).toBe("absent");
+    });
+  });
+
+  it("a child started clean (restart handoff, /restart, detached update) keeps the names, so a dropped key stays blank", () => {
+    // The parent loaded RAVI_TEST_SECRET at boot; the file has dropped it since. Synthetic value.
+    const loaded = { RAVI_TEST_SECRET: secret, RAVI_ENV_FILE_KEYS: JSON.stringify(["RAVI_TEST_SECRET"]) };
+    withManaged({ RAVI_TEST_OTHER: "x" }, loaded, (stateDir) => {
+      const children = {
+        handoff: buildRestartHandoffEnv(process.env, { bundlePath: "/opt/ravi/bundle.js", cwd: "/opt/ravi" }, stateDir),
+        slash: buildSlashRestartEnv(process.env, { sessionKey: "k", sessionName: "s", agent: { id: "a" } }),
+        update: buildDetachedUpdateEnv(process.env, "run-1", stateDir),
+      };
+      for (const [point, child] of Object.entries(children)) {
+        // The value is inherited either way; the names must be too.
+        expect({ point, names: child.RAVI_ENV_FILE_KEYS }).toEqual({ point, names: loaded.RAVI_ENV_FILE_KEYS });
+        const launch = pm2LaunchEnv({ ...child, RAVI_STATE_DIR: stateDir });
+        expect({ point, value: launch.RAVI_TEST_SECRET }).toEqual({ point, value: "" });
+        expect(pm2ReadEnv({ ...child, RAVI_STATE_DIR: stateDir })).not.toHaveProperty("RAVI_TEST_SECRET");
+      }
     });
   });
 
@@ -1061,21 +1088,41 @@ describe("every pm2 spawn uses the managed .env filter", () => {
   }
 
   /**
-   * Spawns the text scan cannot judge (the environment sits in a variable, or `pm2` is resolved first), each with the
-   * test that runs it and checks the environment PM2 receives. A comment next to a call proves nothing.
+   * Spawns the text scan cannot judge (the environment sits in a variable, or `pm2` is resolved first), per call: each
+   * entry counts how many calls of its kind the file has, and names the test that runs them and checks the environment
+   * PM2 receives. A new call of that kind in the same file breaks the count. A comment next to a call proves nothing.
    */
+  const RESOLVED_SPAWN = /\b(?:spawn|spawnSync|execFile|execFileSync|execSync|exec)\(\s*[A-Za-z_$][\w$]*\s*,/g;
   const CHECKED_BY_BEHAVIOR = [
     {
       file: "managed-runtime-rebind.ts",
-      call: 'run("pm2", args, { cwd, env, stream: false }',
+      kind: 'the update supervisor\'s `run("pm2", …)`',
+      pattern: /\brun\(\s*"pm2"/g,
+      calls: 1,
       test: ["update-preflight.test.ts", "the update supervisor hands PM2 no managed .env value"],
     },
     {
+      file: "managed-runtime-rebind.ts",
+      kind: "the supervisor's command runner (`runManagedRuntimeCommand`), a resolved executable",
+      pattern: RESOLVED_SPAWN,
+      calls: 1,
+      test: ["pm2.test.ts", "the spawns that resolve pm2 themselves hand it the filtered environment"],
+    },
+    {
       file: "pm2.ts",
-      call: "spawnSync(executable, args, {",
+      kind: "`runPm2` and `runPm2Quiet`, a resolved `pm2`",
+      pattern: RESOLVED_SPAWN,
+      calls: 2,
       test: ["pm2.test.ts", "the spawns that resolve pm2 themselves hand it the filtered environment"],
     },
   ] as const;
+
+  /** The entries whose count `text` (the source of `file`) does not match. */
+  function inventoryMismatches(file: string, text: string): string[] {
+    return CHECKED_BY_BEHAVIOR.filter((entry) => entry.file === file)
+      .filter((entry) => [...text.matchAll(entry.pattern)].length !== entry.calls)
+      .map((entry) => `${file}: ${entry.kind}`);
+  }
 
   it("passes pm2ReadEnv, pm2JlistOptions or buildPm2Env in the call itself at every call site", () => {
     const root = new URL(".", import.meta.url).pathname;
@@ -1085,11 +1132,13 @@ describe("every pm2 spawn uses the managed .env filter", () => {
       const text = readFileSync(file, "utf8");
       const relative = file.split("/src/")[1] ?? file;
       const checked = CHECKED_BY_BEHAVIOR.filter((entry) => entry.file === relative);
+      unfiltered.push(...inventoryMismatches(relative, text));
       for (const match of text.matchAll(PM2_CALL)) {
         calls += 1;
         const call = text.slice(match.index, match.index + 400).split(");")[0] ?? "";
         if (FILTERED.test(call)) continue;
-        if (checked.some((entry) => call.startsWith(entry.call))) continue;
+        // Accepted only through an inventory entry of this file, whose count covers every such call.
+        if (checked.some((entry) => new RegExp(entry.pattern.source).test(call))) continue;
         unfiltered.push(`${relative}:${text.slice(0, match.index).split("\n").length}`);
       }
       // A file that resolves `pm2` itself spawns it under another name: only a behavior test can vouch for it.
@@ -1099,11 +1148,34 @@ describe("every pm2 spawn uses the managed .env filter", () => {
     expect(unfiltered).toEqual([]);
   });
 
-  it("each spawn checked by behavior is still there, and so is the test that runs it", () => {
+  /**
+   * Code that strips `RAVI_*` from an environment. Only `withoutRaviRuntimeContext` builds a child's environment that
+   * way (it keeps the recorded `.env` names); the others read or classify names and build no environment.
+   */
+  const RAVI_PREFIX_STRIPS: Record<string, string> = {
+    "runtime/managed-env-values.ts": "withoutRaviRuntimeContext itself",
+    "runtime/pi-provider.ts": "a signature and a listing of the Pi process's RAVI_* keys; no environment is built",
+    "bash/hook.ts": "classifies a command's `env -u` flags; no environment is built",
+  };
+
+  it("strips RAVI_* for a child only through withoutRaviRuntimeContext, which keeps the .env names", () => {
+    const found = new Set<string>();
+    for (const file of sources(new URL(".", import.meta.url).pathname)) {
+      const text = readFileSync(file, "utf8");
+      if (/startsWith\(\s*["'`]RAVI_["'`]\s*\)|\/\^RAVI_/.test(text)) found.add(file.split("/src/")[1] ?? file);
+    }
+    expect([...found].sort()).toEqual(Object.keys(RAVI_PREFIX_STRIPS).sort());
+  });
+
+  it("each spawn checked by behavior is counted per call, and the test that runs it exists", () => {
     const root = new URL(".", import.meta.url).pathname;
     for (const entry of CHECKED_BY_BEHAVIOR) {
-      expect(readFileSync(join(root, entry.file), "utf8")).toContain(entry.call);
       expect(readFileSync(join(root, entry.test[0]), "utf8")).toContain(entry.test[1]);
     }
+    // A third resolved spawn in a file already listed, with no test of its own, is refused.
+    const pm2Source = readFileSync(join(root, "pm2.ts"), "utf8");
+    expect(inventoryMismatches("pm2.ts", pm2Source)).toEqual([]);
+    const withThird = `${pm2Source}\nexport function inert(executable: string) { return spawnSync(executable, [], { env: {} }); }\n`;
+    expect(inventoryMismatches("pm2.ts", withThird)).toEqual(["pm2.ts: `runPm2` and `runPm2Quiet`, a resolved `pm2`"]);
   });
 });

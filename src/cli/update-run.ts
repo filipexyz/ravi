@@ -21,6 +21,7 @@ import { closeSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:
 import { isAbsolute, join, resolve } from "node:path";
 import { resolveHandoffStateDir } from "../runtime/restart-reason.js";
 import { getRaviStateDir } from "../utils/paths.js";
+import { withoutRaviRuntimeContext } from "../runtime/managed-env-values.js";
 
 /** Set on the detached child; it only reparents the worker. */
 export const UPDATE_HANDOFF_ENV = "RAVI_UPDATE_HANDOFF";
@@ -109,12 +110,7 @@ export function buildDetachedUpdateEnv(
   runId: string,
   stateDir: string | undefined,
 ): Record<string, string> {
-  const clean: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) continue;
-    if (key.startsWith("RAVI_") && !DETACHED_UPDATE_KEPT_RAVI_KEYS.has(key)) continue;
-    clean[key] = value;
-  }
+  const clean = withoutRaviRuntimeContext(env, DETACHED_UPDATE_KEPT_RAVI_KEYS);
   if (stateDir) clean.RAVI_STATE_DIR = stateDir;
   clean[UPDATE_HANDOFF_ENV] = "1";
   clean[UPDATE_RUN_ID_ENV] = runId;

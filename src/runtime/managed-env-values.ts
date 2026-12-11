@@ -72,6 +72,27 @@ export function recordRaviEnvFileKeys(env: Record<string, string | undefined>, k
   if (names.size > 0) env[RAVI_ENV_FILE_KEYS_ENV] = JSON.stringify([...names].sort());
 }
 
+/**
+ * `env` without its `RAVI_*` runtime context, for a child that must start clean (the restart handoff, `/restart`, the
+ * detached update): only the keys in `keep` and the recorded names (`RAVI_ENV_FILE_KEYS`) survive. The names must
+ * survive with the values: the child still inherits every value loaded from the managed file, and without the names a
+ * key the file dropped since would reach PM2 with its old value. The one place that strips `RAVI_*` for a child; a scan
+ * in `src/pm2.test.ts` refuses any other.
+ */
+export function withoutRaviRuntimeContext(
+  env: Record<string, string | undefined>,
+  keep: Iterable<string> = [],
+): Record<string, string> {
+  const kept = new Set([...keep, RAVI_ENV_FILE_KEYS_ENV]);
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    if (key.startsWith("RAVI_") && !kept.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 /** Runner behavior flags the channel runner carries into its PM2 registration (`src/channels/pm2-env.ts`). */
 export const RUNNER_BEHAVIOR_ENV_KEYS = [
   "RAVI_CHANNELS_CONSUME_OUTBOUND",

@@ -308,6 +308,15 @@
   named `RAVI_ENV_FILE_KEYS` never replaces the list, even with override.
   Requiring an identifier pattern again, or dropping the loader's guard on
   that name, MUST fail it.
+- `bun test src/pm2.test.ts` ("a child started clean (restart handoff,
+  /restart, detached update) keeps the names") MUST prove, for
+  `buildRestartHandoffEnv`, `buildSlashRestartEnv` and
+  `buildDetachedUpdateEnv`, that a key the file dropped after the parent
+  loaded it stays blank and dropped; and ("strips RAVI_* for a child only
+  through withoutRaviRuntimeContext") that no other production file strips
+  `RAVI_*`, except the listed ones that build no environment. Dropping the
+  list at any of the three, or going back to a local `RAVI_*` loop, MUST fail
+  it.
 - The source scan cannot see an environment prepared in a variable or for a
   `pm2` the code resolves itself, so those spawns are checked by behavior:
   `bun test src/pm2.test.ts` ("the spawns that resolve pm2 themselves hand it
@@ -322,10 +331,13 @@
   MUST refuse any `spawn`/`spawnSync`/`execSync`/`execFile`/`execFileSync`/`run`
   of `pm2` whose environment is not `pm2ReadEnv`, `pm2JlistOptions` or
   `buildPm2Env` in the call itself. A comment next to a call proves nothing:
-  the only other spawns accepted are those listed with the behavior test that
-  runs them and checks what PM2 receives (the update supervisor's executor and
-  the `pm2` that `src/pm2.ts` resolves), and a file that resolves `pm2` itself
-  without such a test fails the scan.
+  the only other spawns accepted are those in an inventory, per call: each
+  entry counts the calls of its kind in its file (the update supervisor's
+  `run("pm2", …)` and its command runner, `runPm2` and `runPm2Quiet` in
+  `src/pm2.ts`) and names the behavior test that runs them and checks what PM2
+  receives. A new call of that kind breaks the count (a third resolved spawn
+  appended to `src/pm2.ts` is the negative case), and a file that resolves
+  `pm2` itself without an entry fails the scan.
 - `bun test src/pm2.test.ts src/update-preflight.test.ts` MUST also prove the
   known tool directories: `globalBunBinOf` recognises only the bun global
   install layout, `knownRuntimeBinDirs` keeps absolute directories that exist,

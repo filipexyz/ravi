@@ -119,7 +119,11 @@ normative: true
   receives. A name is whatever the file has before `=`, recorded exactly as
   loaded and also without a leading `export ` and spaces; no pattern is
   required (`MY-TOKEN`, `my.token`, a name with a space all count), and the
-  file can never replace the recorded list. The filter
+  file can never replace the recorded list. A child started without the
+  `RAVI_*` runtime context (the restart handoff, `/restart`, the detached
+  `ravi update`) still inherits the loaded values, so it MUST keep
+  `RAVI_ENV_FILE_KEYS`: `withoutRaviRuntimeContext` is the one way to strip
+  `RAVI_*` for a child, and it keeps the list. The filter
   works by name, never by value, so a value rotated or removed from the file
   after the process loaded it, a repeated key, and a process that only
   inherited the environment are covered. Every `pm2` spawn takes its
