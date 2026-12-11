@@ -170,7 +170,9 @@ export async function sendLinkRequest(
         ...(error instanceof LinkDeliveryError ? { attempts: error.attempts } : {}),
       });
       await client.cancelLinkRequest(created.request.id, credentials.accessToken).catch(() => undefined);
-      throw new CloudAuthError("LINK_DM_FAILED", "Ravi could not send the private message to the person who asked.");
+      throw new CloudAuthError("LINK_DM_FAILED", "Ravi could not send the private message to the person who asked.", {
+        cause: error,
+      });
     }
 
     try {
