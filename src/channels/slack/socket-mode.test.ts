@@ -99,6 +99,7 @@ import {
   markSlackThreadRootDelivered,
 } from "./thread-lifecycle-store.js";
 import { SlackGatewayModeService } from "./gateway-mode.js";
+import { addOpsHomeRecipient } from "./ops-home.js";
 import type { SlackNormalizedMessage, SlackRoutingPolicy, SlackSocketEnvelope } from "./types.js";
 
 class FakeSlackWebSocket extends EventEmitter {
@@ -7818,6 +7819,63 @@ describe("Slack App Home", () => {
       await transport.stop();
       expect(processor.opsHomeRefreshActive).toBe(false);
       expect(claims.length).toBeLessThanOrEqual(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("stops the Home refresh once, without retrying, when the gateway does not accept views.publish", async () => {
+    const originalFetch = globalThis.fetch;
+    let publishes = 0;
+    let claims = 0;
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith("/views.publish")) {
+        publishes += 1;
+        return Response.json({ error: "Unsupported Slack method" }, { status: 404 });
+      }
+      if (target.endsWith("/events/claim")) claims += 1;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return Response.json(target.endsWith("/events/claim") ? { event: null } : { ok: true });
+    }) as unknown as typeof fetch;
+    try {
+      // U123 held the panel before: the tick reconciles it, so it publishes with no owner and no Slack event.
+      addOpsHomeRecipient("slack-main", "U123");
+      const runtimes = await createSlackNativeRuntimesFromEnv(
+        {
+          RAVI_SLACK_GATEWAY_URL: "https://hub.test",
+          RAVI_RUNTIME_ID: "11111111-1111-4111-8111-111111111111",
+          RAVI_RUNTIME_CREDENTIAL: "a".repeat(48),
+        } as NodeJS.ProcessEnv,
+        {
+          channels: {
+            "slack-main": slackChannel({ name: "slack-main", defaults: { transport: "hub_gateway_v1" } }),
+          },
+        },
+      );
+      const transport = runtimes[0]!.socketMode as SlackGatewayModeService;
+      const processor = (transport as unknown as { options: { processor: SlackSocketModeService } }).options.processor;
+
+      transport.start();
+      for (let wait = 0; wait < 200 && (publishes < 1 || processor.opsHomeRefreshActive); wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(publishes).toBe(1);
+      expect(processor.opsHomeRefreshActive).toBe(false);
+
+      // The next interval and a manual open do not call the refused method again.
+      await processor.refreshOwnerOpsHomes();
+      await processor.handleEnvelope(homeOpenedEnvelope({ envelopeId: "Ev-unsupported" }), async () => {});
+      expect(publishes).toBe(1);
+
+      // The event polling keeps going.
+      const claimsBefore = claims;
+      for (let wait = 0; wait < 200 && claims === claimsBefore; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(claims).toBeGreaterThan(claimsBefore);
+      expect(transport.status().state).toBe("connected");
+      await transport.stop();
     } finally {
       globalThis.fetch = originalFetch;
     }

@@ -285,6 +285,10 @@ const DEFAULT_SLACK_HELLO_TIMEOUT_MS = 10_000;
 const DEFAULT_SLACK_INBOUND_RECONCILE_INTERVAL_MS = 5_000;
 /** The owner's operations Home is measured and published again at most this often. */
 export const DEFAULT_SLACK_OPS_HOME_REFRESH_INTERVAL_MS = 60_000;
+/** The error a Hub gateway answers (HTTP 404) for a Slack Web API method it does not forward. */
+const SLACK_GATEWAY_UNSUPPORTED_METHOD = "Unsupported Slack method";
+export const SLACK_HOME_PUBLISH_UNSUPPORTED_MESSAGE =
+  "este gateway não aceita views.publish; a Home do dono não será atualizada automaticamente; use o Socket Mode ou um gateway que aceite o método";
 const MIN_SLACK_OPS_HOME_REFRESH_INTERVAL_MS = 10_000;
 /** A health reading is reused this long, so a burst of opens and taps reads it once. */
 const OPS_HOME_SNAPSHOT_REUSE_MS = 5_000;
@@ -953,6 +957,11 @@ export class SlackSocketModeService {
   /** One publish chain per Slack user: bursts collapse to the one in flight plus one pending. */
   private readonly homePublishInFlight = new Map<string, Promise<void>>();
   private readonly homePublishPending = new Map<string, Promise<void>>();
+  /**
+   * Set when the Slack Web API in front of this runner (a Hub gateway) refuses `views.publish` as an unsupported
+   * method: the Home is then not published again for the rest of this gateway run (one warning, no retry per tick).
+   */
+  private homePublishUnsupported = false;
   private opsSnapshotCache: { at: number; snapshot: OpsHealthSnapshot } | null = null;
   private reconcilingInbound = false;
   private readonly workDrain = new TrackedWorkDrain("slack.socket-mode");
@@ -1716,6 +1725,7 @@ export class SlackSocketModeService {
    */
   startOpsHomeRefresh(): boolean {
     if (this.workDrain.status().phase !== "accepting") return false;
+    this.homePublishUnsupported = false;
     return this.opsHomeRefresher.start();
   }
 
@@ -2161,6 +2171,13 @@ export class SlackSocketModeService {
    * the envelope: Slack sends a new event the next time the tab opens.
    */
   private async publishDefaultAppHome(opened: SlackAppHomeOpened): Promise<void> {
+    if (this.homePublishUnsupported) {
+      log.debug("Slack App Home not published: this gateway does not accept views.publish", {
+        accountId: this.options.accountId,
+        userId: opened.userId,
+      });
+      return;
+    }
     const agent = this.resolveAppHomeAgent(opened.userId);
     // The description is what the org directory shows, and the directory shows
     // only listed agents: an unlisted agent's Home shows its name alone.
@@ -2210,6 +2227,16 @@ export class SlackSocketModeService {
       });
     } catch (error) {
       const slackError = error instanceof SlackApiError ? error.slackError : undefined;
+      if (slackError === SLACK_GATEWAY_UNSUPPORTED_METHOD) {
+        // A gateway without `views.publish` (spec "App Home do Dono", not part of the contract): stop trying for this
+        // run, say so once, and keep the event polling going.
+        if (!this.homePublishUnsupported) {
+          this.homePublishUnsupported = true;
+          this.opsHomeRefresher.stop();
+          log.warn(SLACK_HOME_PUBLISH_UNSUPPORTED_MESSAGE, { accountId: this.options.accountId });
+        }
+        return;
+      }
       log.warn(
         slackError === "not_enabled"
           ? "Slack App Home not published: the Home Tab is off in the app's App Home settings"

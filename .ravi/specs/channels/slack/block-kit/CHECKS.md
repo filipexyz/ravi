@@ -64,6 +64,12 @@
   Hub gateway (`hub_gateway_v1`) arms the timer when it starts and disarms it
   when it stops, with no Slack event ("arms the owner Home refresh on the Hub
   gateway transport").
+- When the gateway answers `Unsupported Slack method` to `views.publish`, the
+  runner MUST stop the Home refresh for that gateway run with one warning, MUST
+  NOT call the method again on the next interval or on a manual open, and the
+  event polling MUST keep going ("stops the Home refresh once, without
+  retrying, when the gateway does not accept views.publish"). Not part of this
+  contract: a Home on a gateway that does not support the method.
 - A thread MUST appear in the panel by its thread session name (or request id),
   never by its initial prompt, not even a one-line prompt ("lists the owner's
   open threads of this app only, by session name and never by prompt").

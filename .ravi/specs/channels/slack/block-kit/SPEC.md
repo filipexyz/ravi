@@ -241,7 +241,16 @@ aba Home do app e ve o estado do Ravi em vez da Home padrao:
   depende de `app_home_opened`: com a Home Tab ligada, a aba do dono fica
   atual e nunca em branco mesmo quando o Slack nao entrega o evento. O timer
   MUST parar no drain e no stop do runner;
+- a Home periodica exige um transporte que aceite `views.publish` (Socket Mode,
+  ou um gateway que encaminhe o metodo). Quando o gateway responde que nao
+  suporta o metodo (`Unsupported Slack method`), o runner MUST parar de tentar
+  publicar a Home ate o fim daquela execucao do gateway, com UM aviso no log
+  ("este gateway nao aceita views.publish; ..."), sem repetir o erro a cada
+  intervalo e sem parar o polling de eventos;
 - a medicao e barata (sem processo externo).
+
+Nao faz parte deste contrato: a Home (padrao ou do dono) num gateway que nao
+suporta `views.publish`; ali a aba fica como o Slack a deixa.
 
 ## Permissoes
 
