@@ -1,11 +1,24 @@
 import { describe, expect, it } from "bun:test";
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { which } from "bun";
 import { parsePm2Jlist } from "./pm2-output.js";
 import {
+  blankedEnvFileValues,
   buildPm2Env,
+  pm2ReadEnv,
   globalBunBinOf,
   knownRuntimeBinDirs,
   mergePathEntries,
@@ -20,6 +33,7 @@ import {
   stableWorkingDirectory,
 } from "./pm2.js";
 import { OUTDATED_PM2_BANNER, runWithPm2Jlist } from "./test/pm2-jlist.js";
+import { clearRaviEnvFileSourced, markRaviEnvFileSourced } from "./runtime/ravi-env-file-origin.js";
 
 describe("PM2 jlist output", () => {
   const entry = { name: "ravi", pid: 101, pm_id: 0, pm2_env: { status: "online" } };
@@ -726,4 +740,118 @@ describe("pm2JlistOptions", () => {
     expect(pm2JlistOptions(false)).toMatchObject({ timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
     expect(pm2JlistOptions(true).cwd).toBe(stableWorkingDirectory());
   });
+});
+
+describe("managed .env values never reach PM2", () => {
+  // A synthetic secret, built at run time so no literal credential lives in the repo.
+  const secret = ["sk", "test", "pm2", "env", String(process.pid), "x".repeat(24)].join("-");
+  const envFile = "/tmp/ravi-test-state/.env";
+
+  function withFileSourced<T>(entries: Record<string, string>, run: () => T): T {
+    const previous: Record<string, string | undefined> = {};
+    for (const [key, value] of Object.entries(entries)) {
+      previous[key] = process.env[key];
+      process.env[key] = value;
+      markRaviEnvFileSourced(process.env, key, value, envFile);
+    }
+    try {
+      return run();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        clearRaviEnvFileSourced(process.env, key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  it("blanks every value the managed .env put in this process, keeps PATH/HOME, and lets explicit overrides win", () => {
+    withFileSourced({ RAVI_TEST_FILE_SECRET: secret, RAVI_TEST_FILE_OTHER: "file-value" }, () => {
+      const env = buildPm2Env({ RAVI_TEST_FILE_OTHER: "explicit" });
+      expect(env.RAVI_TEST_FILE_SECRET).toBe("");
+      expect(env.RAVI_TEST_FILE_OTHER).toBe("explicit");
+      expect(JSON.stringify(env)).not.toContain(secret);
+      expect(blankedEnvFileValues(process.env)).toEqual({ RAVI_TEST_FILE_SECRET: "", RAVI_TEST_FILE_OTHER: "" });
+    });
+    const path = process.env.PATH ?? "";
+    withFileSourced({ PATH: path }, () => {
+      expect(blankedEnvFileValues(process.env)).toEqual({});
+      expect(buildPm2Env().PATH).toContain(path.split(":")[0] ?? "");
+    });
+  });
+
+  it("keeps a value the caller changed after the copy, and a shell value the file never wrote", () => {
+    withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
+      process.env.RAVI_TEST_FILE_SECRET = "changed-by-caller";
+      expect(buildPm2Env().RAVI_TEST_FILE_SECRET).toBe("changed-by-caller");
+    });
+    process.env.RAVI_TEST_SHELL_ONLY = "from-shell";
+    try {
+      expect(buildPm2Env().RAVI_TEST_SHELL_ONLY).toBe("from-shell");
+      expect(pm2ReadEnv().RAVI_TEST_SHELL_ONLY).toBe("from-shell");
+    } finally {
+      delete process.env.RAVI_TEST_SHELL_ONLY;
+    }
+  });
+
+  it("reads PM2 (jlist, info, save) without the managed values", () => {
+    withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
+      const env = pm2ReadEnv();
+      expect("RAVI_TEST_FILE_SECRET" in env).toBe(false);
+      for (const strict of [false, true]) {
+        const options = pm2JlistOptions(strict) as { env?: Record<string, string> };
+        expect(options.env?.PATH).toBe(process.env.PATH);
+        expect(options.env).not.toHaveProperty("RAVI_TEST_FILE_SECRET");
+      }
+    });
+  });
+
+  const pm2 = which("pm2");
+  it.skipIf(!pm2)(
+    "a real PM2 (own PM2_HOME) neither stores nor dumps the value, and a restart clears one stored before",
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), "ravi-pm2-secret-"));
+      const script = join(home, "idle.js");
+      writeFileSync(script, "setInterval(() => {}, 1000);\n");
+      const previousHome = process.env.PM2_HOME;
+      process.env.PM2_HOME = join(home, "pm2");
+      const pm2Env = { ...process.env, PM2_HOME: join(home, "pm2") } as Record<string, string>;
+      const readDump = async () => {
+        const file = join(home, "pm2", "dump.pm2");
+        return existsSync(file) ? readFileSync(file, "utf8") : "";
+      };
+      try {
+        // The state before this fix: the value went to PM2 with the rest of the environment.
+        const old = nodeSpawnSync(pm2 as string, ["start", script, "--name", "ravi-secret-probe"], {
+          env: { ...pm2Env, RAVI_TEST_FILE_SECRET: secret },
+        });
+        expect(old.status).toBe(0);
+        nodeSpawnSync(pm2 as string, ["save"], { env: pm2Env });
+        expect(await readDump()).toContain(secret);
+
+        withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
+          expect(runPm2(["restart", "ravi-secret-probe", "--update-env"]).status).toBe(0);
+          expect(runPm2(["save"]).status).toBe(0);
+          const list = nodeSpawnSync(pm2 as string, ["jlist"], { env: pm2ReadEnv(), encoding: "utf8" }).stdout;
+          expect(list).toContain("ravi-secret-probe");
+          expect(list).not.toContain(secret);
+        });
+        expect(await readDump()).not.toContain(secret);
+
+        withFileSourced({ RAVI_TEST_FILE_SECRET: secret }, () => {
+          expect(runPm2(["start", script, "--name", "ravi-secret-fresh"], undefined, { cwd: home }).status).toBe(0);
+          expect(runPm2(["save"]).status).toBe(0);
+        });
+        const fresh = await readDump();
+        expect(fresh).toContain("ravi-secret-fresh");
+        expect(fresh).not.toContain(secret);
+      } finally {
+        nodeSpawnSync(pm2 as string, ["kill"], { env: pm2Env });
+        if (previousHome === undefined) delete process.env.PM2_HOME;
+        else process.env.PM2_HOME = previousHome;
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });

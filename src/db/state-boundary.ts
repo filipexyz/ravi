@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePm2Jlist } from "../pm2-output.js";
+import { pm2ReadEnv } from "../pm2.js";
 import { registerThreadFenceConnection } from "../threads/schema-fence.js";
 import { resolveAccountHome } from "../utils/account-home.js";
 
@@ -137,7 +138,12 @@ export interface Pm2JlistResult {
 export type Pm2JlistRunner = (timeoutMs: number) => Pm2JlistResult;
 
 const runPm2Jlist: Pm2JlistRunner = (timeoutMs) =>
-  spawnSync("pm2", ["jlist"], { encoding: "utf8", timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 });
+  spawnSync("pm2", ["jlist"], {
+    encoding: "utf8",
+    timeout: timeoutMs,
+    maxBuffer: 8 * 1024 * 1024,
+    env: pm2ReadEnv(),
+  });
 
 /** PM2 did not give a usable answer: the refusal says so instead of "not registered". */
 export interface Pm2RegistryOutage {

@@ -32,3 +32,17 @@ export function isRaviEnvFileSourced(env: Record<string, string | undefined>, ke
   const entry = fileSourcedByEnv.get(env)?.get(key);
   return entry !== undefined && entry.path === path && env[key] === entry.value;
 }
+
+/**
+ * Keys of `env` whose current value is still the one copied from a Ravi env file. A value the caller changed after
+ * the copy (or one it already had, which the CLI keeps) is not listed: it did not come from the managed file.
+ */
+export function raviEnvFileSourcedKeys(env: Record<string, string | undefined>): string[] {
+  const entries = fileSourcedByEnv.get(env);
+  if (!entries) return [];
+  const keys: string[] = [];
+  for (const [key, entry] of entries) {
+    if (env[key] === entry.value) keys.push(key);
+  }
+  return keys;
+}

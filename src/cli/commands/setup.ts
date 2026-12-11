@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { execSync } from "node:child_process";
 import { isStateNotReadyError } from "../../db/state-readiness.js";
+import { pm2ReadEnv } from "../../pm2.js";
 import { tightenStateDirPermissions } from "../../security/state-dir-permissions.js";
 
 const RAVI_DOT_DIR = join(homedir(), ".ravi");
@@ -343,7 +344,7 @@ async function stepDaemon(): Promise<void> {
 
   // Save PM2 state
   try {
-    execSync("pm2 save", { stdio: "pipe" });
+    execSync("pm2 save", { stdio: "pipe", env: pm2ReadEnv() });
     done("PM2 state salvo");
   } catch {
     info("Execute: pm2 save && pm2 startup");

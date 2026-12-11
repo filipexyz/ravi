@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { parsePm2Jlist } from "../pm2-output.js";
-import { CHANNELS_PM2_PROCESS_NAME } from "../pm2.js";
+import { CHANNELS_PM2_PROCESS_NAME, pm2ReadEnv } from "../pm2.js";
 
 const RUNNER_ENV_KEYS = [
   "RAVI_CHANNELS_CONSUME_OUTBOUND",
@@ -21,6 +21,7 @@ function readExistingPm2Env(processName: string): Record<string, unknown> {
   const result = spawnSync("pm2", ["jlist"], {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
+    env: pm2ReadEnv(),
   });
   if ((result.status ?? 1) !== 0 || !result.stdout.trim()) return {};
   try {

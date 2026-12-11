@@ -72,6 +72,7 @@ import {
 } from "../daemon-restart-supervision.js";
 import {
   buildPm2Env,
+  pm2ReadEnv,
   isPm2Available,
   runPm2,
   isRaviRunning,
@@ -220,7 +221,7 @@ function capturePm2(
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
     cwd: options.cwd,
-    env: process.env as Record<string, string>,
+    env: pm2ReadEnv(),
   });
   return {
     status: result.status ?? 1,
@@ -292,6 +293,7 @@ export function buildDaemonStatusJson(
 function resolvePm2OutLogPath(): string | null {
   try {
     const info = execSync(`pm2 info ${PM2_PROCESS_NAME} --no-color 2>/dev/null`, {
+      env: pm2ReadEnv(),
       encoding: "utf-8",
     });
     const line = info
