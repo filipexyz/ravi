@@ -114,26 +114,31 @@ uma assinatura, e hoje não há comando que mostre qual id atendeu uma conversa.
 
 ### Desconectar
 
-Desconectar aqui é só desativar um id: o `disable` vale na hora, sem restart. O
-segredo continua no `.env`. Remover o valor do `.env` é manutenção, e este
+Desconectar aqui é só desativar um id. O `disable` vale para as próximas sessões,
+sem restart do daemon. Uma sessão que já está aberta segue com a credencial que
+pegou ao começar, até terminar. Para cortar na hora, reinicie essa sessão
+(`ravi sessions reset <sessão>` mostra o plano, e com `--execute` reinicia) ou o
+daemon (`ravi daemon restart -m "..."`). Se o código pode ter vazado, revogue-o
+também na Anthropic. O segredo continua no `.env`. Remover o valor do `.env` é manutenção, e este
 RUNBOOK ainda não tem receita para isso.
 
 Digite o id quando o comando pedir. A segunda linha só desativa se o id existir e
-for do tipo certo, e só roda o `select` se o `disable` der certo. Se aparecer
-`PARE`, nada foi conferido: revise o id antes de continuar.
+for do Claude e do tipo certo, e só roda o `select` se o `disable` der certo. Se
+aparecer `PARE`, confira com `ravi runtime credentials status "$ID"` se o id ficou
+desativado antes de continuar.
 
 Assinatura:
 
 ```bash
 printf 'id da assinatura a desconectar: '; read -r ID
-ravi runtime credentials status "$ID" | grep -q 'auth=claude-oauth' && ravi runtime credentials disable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet || echo "PARE: id inválido, de outro tipo, ou o disable falhou"
+ravi runtime credentials status "$ID" | grep -q 'provider=claude auth=claude-oauth' && ravi runtime credentials disable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet || echo "PARE: confira o id com ravi runtime credentials status"
 ```
 
 Chave de API:
 
 ```bash
 printf 'id da chave a desconectar: '; read -r ID
-ravi runtime credentials status "$ID" | grep -q 'auth=api-key' && ravi runtime credentials disable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet || echo "PARE: id inválido, de outro tipo, ou o disable falhou"
+ravi runtime credentials status "$ID" | grep -q 'provider=claude auth=api-key' && ravi runtime credentials disable "$ID" && ravi runtime credentials select --provider claude --upstream anthropic --agent main --model sonnet || echo "PARE: confira o id com ravi runtime credentials status"
 ```
 
 Se o `select` disser `No eligible runtime credential selected.`, a prévia para
