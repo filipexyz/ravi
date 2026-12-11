@@ -7283,23 +7283,95 @@ describe("Slack owner DM guard", () => {
       expect(failing).toHaveBeenCalledTimes(2);
     });
 
-    it("does not log the text of a failed lookup", async () => {
+    it("logs only a fixed label for a failed lookup, on the stream the logger writes to", async () => {
       seedContacts({ tagOwner: true });
-      const warns: string[] = [];
-      const original = console.warn;
-      const originalLog = console.log;
-      const capture = (...args: unknown[]) => void warns.push(args.map(String).join(" "));
-      console.warn = capture;
-      console.log = capture;
+      const written: string[] = [];
+      const originalErr = process.stderr.write.bind(process.stderr);
+      const originalOut = process.stdout.write.bind(process.stdout);
+      const capture = ((chunk: unknown) => {
+        written.push(String(chunk));
+        return true;
+      }) as typeof process.stderr.write;
+      process.stderr.write = capture;
+      process.stdout.write = capture;
       try {
-        await service(routerConfig(), [], {
-          conversationsInfo: async () => Promise.reject(new Error("xoxb-secret-token-value in provider text")),
-        }).handleEnvelope(untyped("Ev-secret", "D0PEER", peerUser, "1713000000.000370"));
+        const failures: Array<[string, unknown]> = [
+          ["plain error text", new Error("provider-leak-text")],
+          ["error name", Object.assign(new Error("x"), { name: "provider-leak-name" })],
+          ["unknown slack code", new SlackApiError("conversations.info", "provider_leak_code")],
+          ["known slack code", new SlackApiError("conversations.info", "ratelimited")],
+        ];
+        for (const [index, [, error]] of failures.entries()) {
+          await service(routerConfig(), [], {
+            conversationsInfo: async () => Promise.reject(error),
+          }).handleEnvelope(untyped(`Ev-secret-${index}`, "D0PEER", peerUser, `1713000000.00037${index}`));
+        }
       } finally {
-        console.warn = original;
-        console.log = originalLog;
+        process.stderr.write = originalErr;
+        process.stdout.write = originalOut;
       }
-      expect(warns.join("\n")).not.toContain("xoxb-secret-token-value");
+      const output = written.join("");
+      expect(output).toContain("conversation type could not be confirmed");
+      expect(output).not.toContain("provider-leak");
+      expect(output).not.toContain("provider_leak");
+      expect(output).toContain("ratelimited");
+    });
+
+    it("recognizes only the four exact literals: each one padded with spaces is asked about", async () => {
+      seedContacts({ tagOwner: true });
+      for (const [index, type] of ["im", "mpim", "channel", "group"].entries()) {
+        for (const [pad, raw] of [
+          ["left", ` ${type}`],
+          ["right", `${type} `],
+          ["both", ` ${type} `],
+        ] as const) {
+          const conversationsInfo = mock(imInfo("D0PEER", peerUser));
+          const published: Array<{ sessionName: string }> = [];
+          await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+            typed(`Ev-pad-${type}-${pad}`, "D0PEER", peerUser, `1713000000.0009${index}${pad.length}`, raw),
+          );
+          expect(conversationsInfo, `${type}/${pad}`).toHaveBeenCalledTimes(1);
+        }
+      }
+    });
+
+    it("writes the terminal receipt before any log makes the hold observable: nothing is left for a later reconcile", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      let slackAnswers = false;
+      const conversationsInfo = mock(async () => {
+        if (!slackAnswers) throw new Error("down");
+        return { ok: true, channel: { id: "D0OWNER", is_im: true, user: ownerUser } };
+      });
+      // At the very first line written about the hold, read the persisted receipt from a second service.
+      const seenStates: Array<string | undefined> = [];
+      let reconciled = false;
+      const adapterB = service(routerConfig(), published, { conversationsInfo });
+      const originalErr = process.stderr.write.bind(process.stderr);
+      const originalOut = process.stdout.write.bind(process.stdout);
+      const spy = ((chunk: unknown) => {
+        if (!reconciled && String(chunk).includes("conversation type could not be confirmed")) {
+          reconciled = true;
+          seenStates.push(getSlackInboundEnvelope(accountId, "Ev-first-line")?.state);
+        }
+        return true;
+      }) as typeof process.stderr.write;
+      process.stderr.write = spy;
+      process.stdout.write = spy;
+      try {
+        await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+          untyped("Ev-first-line", "D0OWNER", ownerUser, "1713000000.000860"),
+        );
+      } finally {
+        process.stderr.write = originalErr;
+        process.stdout.write = originalOut;
+      }
+      expect(seenStates).toEqual(["processed"]);
+      // Slack answers, the claim lease is long past: the second service finds nothing and delivers nothing.
+      slackAnswers = true;
+      const result = await adapterB.resumePendingInboundEnvelopes();
+      expect(result.scanned).toBe(0);
+      expect(published).toHaveLength(0);
     });
   });
 });

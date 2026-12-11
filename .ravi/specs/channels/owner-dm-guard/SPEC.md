@@ -97,8 +97,9 @@ wherever it runs, shared session or not, a group included (spec
 ## A conversation of unknown type
 
 - The guard needs to know a conversation is a DM. The adapter routes on the type an event names only when it is one it
-  knows: `im` (a DM) or `mpim`, `channel`, `group` (the group kinds). A type that is absent, empty, blank or any other
-  string (`app_home`, a value Slack adds later) is present but not recognized: it is treated like an absent one. The
+  knows: exactly the four literals `im` (a DM), `mpim`, `channel` and `group` (the group kinds), compared as received,
+  not trimmed. A type that is absent, empty, blank, padded with spaces (` im `) or any other string (`app_home`, a value
+  Slack adds later) is not recognized: it is treated like an absent one. The
   adapter asks Slack for the conversation (`conversations.info`) and Slack's answer decides: a DM goes through the
   guard above, a channel, private channel or group DM goes through the group path. An answer counts only when it
   names the conversation that was asked and does not contradict itself; a positive answer is reused for a few minutes
@@ -107,9 +108,11 @@ wherever it runs, shared session or not, a group included (spec
   the message is held: retida, nunca entregue sozinha. It is not routed, not stored as a chat of either kind, no agent
   answers it, whoever sends it (the owner included), and the sender is not opened as a contact review: the sender did
   nothing to be reviewed. The receipt of a live envelope is settled (state `processed`, `handleEnvelope` returns
-  `ignored`) at the point where the hold is decided, so the reconcile loop of no process delivers it later.
+  `ignored`) under its claim before any log or warning about the hold is written, so no reconcile loop, in any
+  process, delivers it later.
 - The operator sees a warning in the log (`code: slack_conversation_type_unknown`, the conversation, the message `ts`,
-  `delivered: false`). No event and no command are emitted. Recovery: the sender sends the message again; the new
+  `delivered: false`, and why the lookup failed as a label from a fixed set of Slack error codes or `unknown`: never
+  provider text or an error name). No event and no command are emitted. Recovery: the sender sends the message again; the new
   message is a new envelope and is classified anew.
 - An event that names a recognized type is never checked against Slack.
 - Not part of this contract: automatic redelivery of a held message, a replay or event with a recovery command, a

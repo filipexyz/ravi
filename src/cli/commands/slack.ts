@@ -1336,7 +1336,7 @@ export function buildSlackReplayEnvelope(input: {
     channel: input.channel,
     // History messages carry no `channel_type`. It is not invented here: the adapter asks Slack for the conversation,
     // so a DM recovered by replay still goes through the owner DM guard.
-    ...(stringField(input.message, "channel_type") ? { channel_type: stringField(input.message, "channel_type") } : {}),
+    ...(typeof input.message.channel_type === "string" ? { channel_type: input.message.channel_type } : {}),
     ts,
   };
   return {
