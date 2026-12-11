@@ -14,6 +14,7 @@ import {
   recordRuntimeCredentialLimitPressure,
   recordRuntimeCredentialSuccess,
   RuntimeCredentialLabelError,
+  displayRuntimeCredentialLabel,
   serializeRuntimeCredential,
 } from "./credential-store.js";
 import {
@@ -316,6 +317,56 @@ describe("runtime credential store and pool", () => {
     expect(transition.health.consecutiveFailures).toBe(0);
   });
 
+  describe("label characters", () => {
+    const UNSAFE = [
+      "a\nb",
+      "a\rb",
+      "a\u2028b",
+      "a\u2029b",
+      "a\u0085b",
+      "a\u0001b",
+      "a\u001fb",
+      "a\u007fb",
+      "a\u202eb",
+      "a\u2066b",
+      "a\u200bb",
+      "a\ufeffb",
+    ];
+
+    it("refuses a control, separator or bidi character on create, and writes nothing", () => {
+      for (const bad of UNSAFE) {
+        expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(
+          RuntimeCredentialLabelError,
+        );
+        expect(() => createRuntimeCredential(credentialInput("rcred_bad", bad, 1))).toThrow(/quebra de linha/);
+      }
+      expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+      expect(createRuntimeCredential(credentialInput("rcred_ok", "OpenAI café · ok", 1)).label).toBe(
+        "OpenAI café · ok",
+      );
+    });
+
+    it("refuses it through provider setup too, since setup creates by label", async () => {
+      const { upsertRuntimeCredential } = await import("./provider-auth-setup.js");
+      expect(() => upsertRuntimeCredential(credentialInput("rcred_bad", "setup\nlabel", 1))).toThrow(
+        RuntimeCredentialLabelError,
+      );
+      expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+    });
+
+    it("displays every unsafe character as an escape, keeping the rest of the label", () => {
+      for (const bad of UNSAFE) {
+        const shown = displayRuntimeCredentialLabel(bad);
+        expect(shown).toMatch(/^a\\u[0-9a-f]{4}b$/);
+        expect(shown).not.toMatch(
+          /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/,
+        );
+      }
+      expect(displayRuntimeCredentialLabel("x\ny\nz")).toBe("x\\u000ay\\u000az");
+      expect(displayRuntimeCredentialLabel("OpenAI café · ok")).toBe("OpenAI café · ok");
+    });
+  });
+
   describe("renameRuntimeCredential", () => {
     it("changes only the label: id, fingerprint, affinity key, health, bindings and pool selection stay put", () => {
       createRuntimeCredential(credentialInput("rcred_low", "OpenAI low", 1));
@@ -390,9 +441,9 @@ describe("runtime credential store and pool", () => {
       createRuntimeCredential(credentialInput("rcred_a", "OpenAI a", 1));
       expect(() => renameRuntimeCredential("rcred_a", "   ")).toThrow(/label is required/);
       expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(/too long/);
-      expect(() => renameRuntimeCredential("rcred_a", "bad\nlabel")).toThrow(/control characters/);
+      expect(() => renameRuntimeCredential("rcred_a", "bad\nlabel")).toThrow(/quebra de linha/);
       for (const bad of ["bad\u202Elabel", "a\u2066b", "a\u2069b", "a\u2028b", "a\u2029b", "a\u0085b", "a\u007fb"]) {
-        expect(() => renameRuntimeCredential("rcred_a", bad)).toThrow(/control characters/);
+        expect(() => renameRuntimeCredential("rcred_a", bad)).toThrow(/quebra de linha/);
       }
       expect(() => renameRuntimeCredential("rcred_a", "x".repeat(81))).toThrow(RuntimeCredentialLabelError);
       expect(() => renameRuntimeCredential("rcred_missing", "ok")).toThrow(/Runtime credential not found/);

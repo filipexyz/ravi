@@ -488,10 +488,40 @@ export function normalizeRuntimeCredentialLabel(raw: string): string {
       `Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} UTF-16 code units)`,
     );
   }
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\u061c\ufeff]/.test(label)) {
-    throw new RuntimeCredentialLabelError("invalid", "Credential label must not contain control characters");
-  }
+  assertRuntimeCredentialLabelPrintable(label);
   return label;
+}
+
+/**
+ * Characters a label must never carry: C0/C1 controls (newline, carriage return, NEL...),
+ * line and paragraph separators, bidi overrides/isolates and zero-width marks. A label is
+ * printed on its own line by `runtime credentials status|list`; a newline in it would print
+ * a forged second line that reads as another credential's status.
+ */
+const RUNTIME_CREDENTIAL_LABEL_UNSAFE =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\u061c\ufeff]/;
+const RUNTIME_CREDENTIAL_LABEL_UNSAFE_GLOBAL = new RegExp(RUNTIME_CREDENTIAL_LABEL_UNSAFE.source, "g");
+
+export const RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE =
+  "O rótulo da credencial não pode ter quebra de linha nem caractere de controle ou de direção (bidi)";
+
+/** Refuse a label with a control, separator or bidi character (create, import, provider setup and rename). */
+export function assertRuntimeCredentialLabelPrintable(label: string): void {
+  if (RUNTIME_CREDENTIAL_LABEL_UNSAFE.test(label)) {
+    throw new RuntimeCredentialLabelError("invalid", RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE);
+  }
+}
+
+/**
+ * A label made safe for one line of human output: every unsafe character is written as `\uXXXX`.
+ * Labels stored before creation refused them are shown escaped, never refused, so `status` and
+ * `list` keep working on an existing pool.
+ */
+export function displayRuntimeCredentialLabel(label: string): string {
+  return label.replace(
+    RUNTIME_CREDENTIAL_LABEL_UNSAFE_GLOBAL,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 export function resolveRuntimeCredentialRename(
@@ -1008,6 +1038,7 @@ export function serializeRuntimeCredential(
 
 function validateRuntimeCredentialInput(input: RuntimeCredentialInput): void {
   if (!input.label.trim()) throw new Error("Credential label is required");
+  assertRuntimeCredentialLabelPrintable(input.label.trim());
   if (!input.runtimeProvider.trim()) throw new Error("Runtime provider is required");
   if (input.authMethod === "model-broker") {
     throw new Error("Model-broker routes must be leased by a registered broker, not stored as local credentials");

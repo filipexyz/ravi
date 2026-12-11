@@ -96,9 +96,17 @@ initialize the empty credentials schema).
 
 **Label rules.** The label is trimmed, 1 to 80 UTF-16 code units, with no control, C1,
 line/paragraph separator or bidi override/isolate characters, and MUST be unique among
-credentials of the same runtime provider. That uniqueness is a precondition of `rename`
-only: `add`, `import` and provider setup do not enforce it. Labels are public text:
-do not put secrets in them.
+credentials of the same runtime provider. That uniqueness and the length are preconditions of
+`rename` only: `add`, `import` and provider setup do not enforce them. The character rule
+applies everywhere a credential is created: `add`, `import` and provider setup refuse a
+label with a control, C1, line/paragraph separator, bidi or zero-width character with
+`USAGE_ERROR` (exit 2) and write nothing; provider setup refuses it before the Claude token
+reaches the env file and before a device login is read. Human output (`status`, `list`,
+`add`, `import`, `rename`, `select`, `usage`) prints every such character of a stored label
+as `\uXXXX`, so a label always fills one line and can never print a forged second line;
+a credential stored before this rule keeps its label and is shown escaped, never refused
+(rename it to clean it). JSON output keeps the stored value. Labels are public text: do
+not put secrets in them.
 
 **Provider setup.** The setup commands (`runtime providers claude configure`,
 `runtime providers codex login complete`, `runtime providers grok login complete`)
@@ -127,6 +135,7 @@ action name, no new capability group). Unknown credential ids still use the comm
 | credential not found (status / usage / enable / disable / rename / reset-health / refresh) | `CREDENTIAL_NOT_FOUND` + id/label suggestions | 1 |
 | invalid flag/arg (once the domain is registered in the usage-contract list) | `USAGE_ERROR` + acceptedFlags | 2 |
 | rename: invalid label (empty, over 80, control or bidi characters) | `USAGE_ERROR` | 2 |
+| add / import / provider setup: label with a control, separator, bidi or zero-width character | `USAGE_ERROR` | 2 |
 | rename: label already used in the same runtime provider | `CREDENTIAL_LABEL_CONFLICT` | 1 |
 | rename: the new label would change the credential's position among those of the same provider and priority | `RENAME_BLOCKED_ORDER` | 1 |
 

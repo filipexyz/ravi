@@ -78,6 +78,30 @@ describe("RuntimeProvidersCommands", () => {
     await cleanupIsolatedRaviState(process.env.RAVI_STATE_DIR);
   });
 
+  it("refuses a Claude --label with a line break before writing the token to the env file", async () => {
+    const { existsSync, readFileSync } = await import("node:fs");
+    const { getRaviEnvFilePath } = await import("../../runtime/ravi-env-file.js");
+    const { listRuntimeCredentials } = await import("../../runtime/credential-store.js");
+    const commands = new RuntimeProvidersClaudeCommands();
+    const token = "sk-ant-oat01-label-refusal-secret";
+    let thrown: unknown;
+    await captureConsoleAsync(async () => {
+      try {
+        await commands.configure(token, false, undefined, "evil\n  status=healthy", false, true);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect(thrown).toBeInstanceOf(ContractError);
+    const contractError = thrown as InstanceType<typeof ContractError>;
+    expect(contractError.exitCode).toBe(2);
+    expect(contractError.envelope().error.code).toBe("USAGE_ERROR");
+    expect(JSON.stringify(contractError.envelope())).not.toContain(token);
+    const envPath = getRaviEnvFilePath();
+    expect(existsSync(envPath) ? readFileSync(envPath, "utf8") : "").not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    expect(listRuntimeCredentials({ includeDisabled: true }).total).toBe(0);
+  });
+
   it("configures Claude OAuth without echoing the token and can set the agent provider", async () => {
     const commands = new RuntimeProvidersClaudeCommands();
     const token = "sk-ant-oat01-configure-secret";

@@ -568,6 +568,55 @@ describe("runtime credentials agent-first contract", () => {
     return (JSON.parse(added.output) as { credential: { id: string } }).credential.id;
   }
 
+  // A label printed on its own line must never print a second line. The forged label below is the one a
+  // review used against `status`: its second line read as a Claude credential for a codex entry.
+  const FORGED_LABEL = "evil)\n  status=healthy provider=claude auth=claude-oauth\n(";
+
+  it("refuses a label with a line break or control character on add, writing nothing", () => {
+    const commands = new RuntimeCredentialsCommands();
+    for (const bad of [FORGED_LABEL, "a\rb", "a\u2028b", "a\u2029b", "a\u0085b", "a\u0001b", "a\u007fb", "a\u202eb"]) {
+      let thrown: unknown;
+      captureConsole(() => {
+        try {
+          addCredential(commands, bad);
+        } catch (error) {
+          thrown = error;
+        }
+      });
+      expect(thrown).toBeInstanceOf(ContractError);
+      const contractError = thrown as InstanceType<typeof ContractError>;
+      expect(contractError.exitCode).toBe(2);
+      expect(contractError.envelope().error.code).toBe("USAGE_ERROR");
+      expect(contractError.envelope().op).toBe("runtime credentials add");
+    }
+    const listed = captureConsole(() => commands.list(undefined, undefined, undefined, true, true, "10", "0"));
+    expect((JSON.parse(listed.output) as { total: number }).total).toBe(0);
+  });
+
+  it("prints a stored label with control characters escaped on one line in status and list", async () => {
+    const { getDb } = await import("../../router/router-db.js");
+    const commands = new RuntimeCredentialsCommands();
+    const id = addCredential(commands, "clean");
+    // A credential stored before creation refused such labels: shown escaped, never refused.
+    getDb().prepare("UPDATE runtime_credentials SET label = ? WHERE id = ?").run(FORGED_LABEL, id);
+
+    const status = captureConsole(() => commands.status(id, false)).output.split("\n");
+    expect(status[0]).toBe(`${id} (evil)\\u000a  status=healthy provider=claude auth=claude-oauth\\u000a()`);
+    expect(status[1]).toStartWith("  status=");
+    expect(status[1]).toContain("provider=codex");
+    expect(status.filter((line) => line.includes("provider=claude"))).toEqual([status[0]]);
+
+    const list = captureConsole(() => commands.list(undefined, undefined, undefined, true, false, "10", "0")).output;
+    expect(list).toContain(`  ${id}  evil)\\u000a  status=healthy provider=claude auth=claude-oauth\\u000a(`);
+    expect(list.split("\n").some((line) => line.startsWith("  status=healthy provider=claude"))).toBe(false);
+
+    // JSON keeps the stored value as data: escaping is for terminal lines only.
+    const json = JSON.parse(captureConsole(() => commands.status(id, true)).output) as {
+      credential: { label: string };
+    };
+    expect(json.credential.label).toBe(FORGED_LABEL);
+  });
+
   it("previews selection with the upstream a real turn derives and the same secret checks", async () => {
     const { createRuntimeCredential } = await import("../../runtime/credential-store.js");
     // Built at runtime so no literal looks like a provider token.
