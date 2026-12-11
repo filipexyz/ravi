@@ -379,8 +379,10 @@ async function reconcileOnce(options: {
     const fresh = new Map(listHandoffs({ parentSessionKey }).map((h) => [h.id, h]));
     const due = planned.filter((h) => fresh.get(h.id)?.parentNudgedAt === null);
     if (due.length === 0) continue;
+    // A wait whose PR read was never tried is left out of the CONTENT too, not only out of the due list: it may be
+    // a PR that ended (review of #1435, B4 residual). It stays open and eligible for the next tick.
     const siblings = handoffsForReminder(
-      open.filter((h) => fresh.has(h.id)),
+      open.filter((h) => fresh.has(h.id) && !deferred.has(h.id)),
       parentSessionKey,
       due,
       now,
@@ -500,6 +502,15 @@ export function resetUncertainParentRemindersForTest(): void {
   uncertainParentReminders.clear();
 }
 
+/**
+ * The command that ties a plain-SHA wait to its PR from its own thread, accepted by `sessions report` for every
+ * kind: the message is required, and the PR goes into `--ref` as `owner/repo#n@<sha>` (the form a wait's own ref
+ * is tied by), so no kind needs `--pr` (which `dispatch` does not take). The parent replaces `<owner/repo#n>`.
+ */
+export function tieCommand(kind: Handoff["kind"], sha: string): string {
+  return `ravi sessions report "<one line for the parent>" --awaiting ${kind} --ref <owner/repo#n>@${sha}`;
+}
+
 /** How many PRs one audit reads at most: the audit is a check, not a crawl. */
 export const HANDOFF_AUDIT_MAX_PRS = 30;
 /** The time one audit may spend reading PRs: under the gateway's 30 s request time, with room for the reply. */
@@ -544,7 +555,7 @@ export async function auditHandoffPullRequests(
       age: now - handoff.createdAt,
       ...(isPlainShaWait(handoff)
         ? {
-            untiedReason: `no PR tied to this wait: it never closes by itself; tie it from its thread with \`ravi sessions report --awaiting ${handoff.kind} --ref <owner/repo#n>@${handoff.ref!.trim()}\``,
+            untiedReason: `no PR tied to this wait: it never closes by itself; tie it from its thread with ${tieCommand(handoff.kind, handoff.ref!.trim())}`,
           }
         : {}),
     })),
@@ -582,6 +593,7 @@ export async function auditPullTargets(
   // The whole audit answers within the gateway's request time (30 s): a remote caller must get the findings, not a
   // transport timeout (review of #1435, B7). Reads stop when the budget is spent; the rest is `unread` with why.
   const deadline = Date.now() + (options.budgetMs ?? HANDOFF_AUDIT_BUDGET_MS);
+  let budgetSpent = false;
   const snapshots = new Map<string, PullRequestSnapshot | Error>();
   let prsRead = 0;
   let readFailures = 0;
@@ -594,7 +606,10 @@ export async function auditPullTargets(
     const key = prKey(target);
     if (snapshots.has(key) || snapshots.size >= maxPrs) continue;
     const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
+    if (remaining <= 0) {
+      budgetSpent = true;
+      break;
+    }
     try {
       snapshots.set(
         key,
@@ -622,7 +637,9 @@ export async function auditPullTargets(
         id,
         verdict: "unread" as const,
         pr,
-        reason: `audit limit reached (at most ${HANDOFF_AUDIT_MAX_PRS} PRs and ${HANDOFF_AUDIT_BUDGET_MS / 1000} s per run)`,
+        reason: budgetSpent
+          ? `audit time budget reached (${(options.budgetMs ?? HANDOFF_AUDIT_BUDGET_MS) / 1000} s per run)`
+          : `audit PR limit reached (${maxPrs} PRs per run)`,
       };
     // The read's own error text, redacted like every other diagnostic the CLI prints.
     if (snapshot instanceof Error)

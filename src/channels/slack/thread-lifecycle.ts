@@ -76,9 +76,10 @@ import {
   describeHandoff,
   type HandoffAuditVerdict,
   type HandoffDeliveryPorts,
+  tieCommand,
   tieWaitsToPullRequests,
 } from "../../handoffs/reconcile.js";
-import type { HandoffPullTarget } from "../../handoffs/pr-lifecycle.js";
+import { type HandoffPullTarget, isPlainShaWait } from "../../handoffs/pr-lifecycle.js";
 import { acknowledgeChildHandoffs, sessionDisplayName } from "../../handoffs/service.js";
 import {
   claimSlackThreadCreation,
@@ -2372,11 +2373,28 @@ export async function auditSlackThreadsForSession(
   const parentSessionKey = slackThreadParentSessionKey(session.sessionKey);
   const records = listAllSlackThreadLifecyclesByParent(parentSessionKey, "open");
   const now = options.now ?? Date.now();
-  const tied = records.map((record) => ({ record, ...slackThreadPullTarget(record) }));
+  const tied = records.map((record) => {
+    const pull = slackThreadPullTarget(record);
+    // A thread whose open wait names only a SHA gets the command that ties it, like the waits audit.
+    const plain =
+      pull.target || !record.childSessionKey
+        ? undefined
+        : listHandoffs({ childSessionKey: record.childSessionKey }).find((h) => isPlainShaWait(h));
+    return {
+      record,
+      ...pull,
+      ...(plain
+        ? {
+            untiedReason: `no PR tied to its wait; tie it from the thread with ${tieCommand(plain.kind, plain.ref!.trim())}`,
+          }
+        : {}),
+    };
+  });
   const result = await auditPullTargets(
-    tied.map(({ record, target, since }) => ({
+    tied.map(({ record, target, since, untiedReason }) => ({
       id: record.requestId,
       target,
+      ...(untiedReason ? { untiedReason } : {}),
       ...(since === undefined ? {} : { age: now - since }),
     })),
     read,
@@ -2391,7 +2409,7 @@ export async function auditSlackThreadsForSession(
     prsRead: result.prsRead,
     readFailures: result.readFailures,
     findings: result.findings.map(({ id, ...finding }) => {
-      const { since: _since, ...entry } = byId.get(id)!;
+      const { since: _since, untiedReason: _untiedReason, ...entry } = byId.get(id)!;
       return {
         requestId: id,
         childSessionName: entry.record.childSessionName ?? null,

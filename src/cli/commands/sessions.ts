@@ -9601,9 +9601,9 @@ export class SessionCommands {
           `(${auditResult.prsRead} PR lidas de no máximo 30, ${auditResult.readFailures} falha(s) de leitura).`,
       );
       for (const finding of auditResult.findings)
-        if (finding.verdict === "pr-ended" || finding.verdict === "head-moved" || finding.verdict === "unread")
+        if (finding.verdict !== "live" && finding.reason)
           console.log(
-            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason ?? ""}`,
+            `- ${finding.childSessionName ?? finding.requestId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason}`,
           );
     }
     return output;
@@ -10299,9 +10299,11 @@ export class SessionCommands {
           `${counts.untied} sem PR identificável, ${counts.unread} sem leitura (${auditResult.prsRead} PR lidas de no máximo 30, ` +
           `${auditResult.readFailures} falha(s) de leitura).`,
       );
+      // Every finding with something to act on is printed: an untied wait with a reason carries the command
+      // that ties it (review of #1435, B9).
       for (const finding of auditResult.findings)
-        if (finding.verdict === "pr-ended" || finding.verdict === "head-moved" || finding.verdict === "unread")
-          console.log(`- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason ?? ""}`);
+        if (finding.verdict !== "live" && finding.reason)
+          console.log(`- ${finding.handoffId} ${finding.pr ?? ""} ${finding.verdict}: ${finding.reason}`);
     }
     return output;
   }

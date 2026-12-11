@@ -357,6 +357,37 @@ describe("the parent reminder names only waits still open and checked (B3, B4 of
     for (const w of waits) expect(getHandoff(w.id)?.status).toBe("acknowledged");
   });
 
+  it("a never-read PR's wait is left out of the reminder's content and of the owner notice too (B4 residual)", async () => {
+    const total = HANDOFF_PR_READS_PER_TICK + 1;
+    const tied = [];
+    for (let pr = 1; pr <= total; pr++) tied.push(await wait("merge", `filipexyz/ravi#${pr}@${HEAD}`));
+    // A live wait with no PR, due too: it makes the reminder go out in the same tick (the Codex reproduction).
+    const live = await wait("instruction", null);
+    const delivered: Array<{ due: string[]; open: string[] }> = [];
+    const owner: string[][] = [];
+    const ports: HandoffDeliveryPorts = {
+      followedRepositories: FOLLOWED,
+      notifyParent: async ({ due, open }) => {
+        delivered.push({ due: due.map((h) => h.id), open: open.map((h) => h.id) });
+        return true;
+      },
+      notifyOwner: async ({ handoffs }) => {
+        owner.push(handoffs.map((h) => h.id));
+        return true;
+      },
+      readPullRequestState: async () => ({ state: "merged" }),
+    };
+    await reconcileHandoffs({ now: T0 + 46 * 60_000, ports });
+    // Ten PRs were read and closed; the eleventh was not read yet and must not be named anywhere.
+    const unread = tied.find((w) => getHandoff(w.id)?.status === "open")!;
+    expect(unread).toBeDefined();
+    expect(delivered).toEqual([{ due: [live.id], open: [live.id] }]);
+    expect(owner).toEqual([[live.id]]);
+    // It stays eligible: the next tick reads its PR and closes it.
+    await reconcileHandoffs({ now: T0 + 46 * 60_000 + 1, ports });
+    expect(getHandoff(unread.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
+  });
+
   it("a wait whose PR was read but keeps failing is still reminded: an outage never silences reminders", async () => {
     await wait("merge", `filipexyz/ravi#60@${HEAD}`);
     let notified = 0;
@@ -399,7 +430,9 @@ describe("sessions handoffs --audit: the same verdict, reported instead of appli
     expect(byId.get(moved.id)).toMatchObject({ verdict: "head-moved", reason: "PR head moved: bbbbbbb" });
     expect(byId.get(live.id)).toMatchObject({ verdict: "live", pr: "filipexyz/ravi#62" });
     expect(byId.get(plain.id)).toMatchObject({ verdict: "untied", pr: null });
-    expect(byId.get(plain.id)?.reason).toContain(`--ref <owner/repo#n>@${OTHER}`);
+    expect(byId.get(plain.id)?.reason).toContain(
+      `ravi sessions report "<one line for the parent>" --awaiting instruction --ref <owner/repo#n>@${OTHER}`,
+    );
     expect(byId.get(decision.id)).toMatchObject({ verdict: "untied", reason: null });
     expect(byId.get(unread.id)).toMatchObject({ verdict: "unread", reason: "GitHub returned no usable response" });
     expect(result).toMatchObject({ prsRead: 3, readFailures: 1 });
@@ -415,7 +448,7 @@ describe("sessions handoffs --audit: the same verdict, reported instead of appli
       followedRepositories: FOLLOWED,
     });
     expect(capped.findings.map((f) => f.verdict).sort()).toEqual(["live", "unread"]);
-    expect(capped.findings.find((f) => f.verdict === "unread")?.reason).toContain("audit limit reached");
+    expect(capped.findings.find((f) => f.verdict === "unread")?.reason).toBe("audit PR limit reached (1 PRs per run)");
     // A slow GitHub: the audit answers inside its budget instead of outlasting the caller's request time.
     const started = Date.now();
     let calls = 0;
@@ -429,6 +462,7 @@ describe("sessions handoffs --audit: the same verdict, reported instead of appli
     );
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(slow.findings.every((f) => f.verdict === "unread")).toBe(true);
+    expect(slow.findings.map((f) => f.reason)).toContain("audit time budget reached (0.05 s per run)");
     // Once the budget is spent no further read starts.
     expect(calls).toBe(1);
   });

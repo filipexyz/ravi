@@ -77,4 +77,9 @@
   - "the owner is not told of a wait whose PR was never read either": 11 PRs, 10 reads, no owner notice.
 
   Mutants (the followed-repository check off in the reconciler, the same check off in the audit, the owner escalation not deferred, the redaction removed) each fail a test.
+- (11/12, review of #1435, round 4)
+  - `handoff-pr-lifecycle.test.ts` › "a never-read PR's wait is left out of the reminder's content and of the owner notice too": this is the Codex reproduction, 11 ended PRs plus a live wait with no PR. The reminder and the owner notice name only the live wait, and the never-read one closes on the next tick. The cap and budget reasons each name their limit.
+  - `src/handoffs/tie-command-parse.test.ts`: the printed tie command, filled in, goes through the real command-line parser for `instruction`, `dispatch`, `merge` and `review` and yields the message, the kind, the PR-form `--ref` and no `--pr`.
+  - `sessions.test.ts` › "the arguments the audit's tie command parses…": those arguments record the wait tied to the PR for every kind. › "handoffs --audit…": the text output prints the tie command.
+  - Mutants: the reminder content including never-read waits, the command without the message, the command with `--pr`, the text output hiding untied findings, and the merged limit reason. Each fails a test.
 

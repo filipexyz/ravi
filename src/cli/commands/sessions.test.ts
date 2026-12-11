@@ -4271,9 +4271,12 @@ describe("SessionCommands attach hints", () => {
         ]),
       );
       expect(result.audit.findings.find((f: any) => f.handoffId === plain.id)?.reason).toContain(
-        `--awaiting instruction --ref <owner/repo#n>@${head}`,
+        `ravi sessions report "<one line for the parent>" --awaiting instruction --ref <owner/repo#n>@${head}`,
       );
       expect(reads.sort()).toEqual(["repos/filipexyz/ravi/pulls/1500", "repos/filipexyz/ravi/pulls/1501"]);
+      // The text output prints it too, not only the JSON (review of #1435, B9).
+      const human = await captureLogsAsync(() => new SessionCommands().handoffs(undefined, false, false, true));
+      expect(human).toContain(`--awaiting instruction --ref <owner/repo#n>@${head}`);
       // With --all the history shows the newest 100 rows, and the audit still covers every open wait.
       reads.length = 0;
       const withHistory = (await new SessionCommands().handoffs(undefined, true, true, true)) as Record<string, any>;
@@ -4294,6 +4297,41 @@ describe("SessionCommands attach hints", () => {
       setReviewGithubReadForTest(null);
       setHandoffEventPublisherForTest(null);
       dbDeleteTrigger(follow.id);
+      for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+    }
+  });
+
+  it("the arguments the audit's tie command parses to record the wait tied to the PR, for every kind (B9)", async () => {
+    const { getHandoff } = await import("../../handoffs/store.js");
+    const { acknowledgeHandoffById, listOpenHandoffs } = await import("../../handoffs/service.js");
+    const { setHandoffEventPublisherForTest } = await import("../../handoffs/events.js");
+    setHandoffEventPublisherForTest(async () => {});
+    const sha = "4".repeat(40);
+    const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000400";
+    const parentKey = "agent:dev:slack:ravi-slack:C123";
+    resolvedSession = {
+      sessionKey: childKey,
+      name: "dev-slack-t-1713000000000400",
+      agentId: "dev",
+      agentCwd: "/tmp/dev",
+    };
+    toolContext = { sessionKey: childKey, sessionName: "dev-slack-t-1713000000000400" };
+    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
+    try {
+      // The same arguments `src/handoffs/tie-command-parse.test.ts` proves the real parser produces from the command.
+      for (const kind of ["instruction", "dispatch", "merge", "review"] as const) {
+        const result = (await new SessionCommands().report(
+          "<one line for the parent>",
+          undefined,
+          true,
+          kind,
+          `filipexyz/ravi#1500@${sha}`,
+        )) as Record<string, any>;
+        expect(getHandoff(result.handoff.id)?.ref).toBe(`filipexyz/ravi#1500@${sha}`);
+        await acknowledgeHandoffById(result.handoff.id, "test reset");
+      }
+    } finally {
+      setHandoffEventPublisherForTest(null);
       for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
     }
   });
