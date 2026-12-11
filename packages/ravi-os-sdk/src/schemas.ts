@@ -119612,7 +119612,7 @@ export const SessionsReportInputSchema = {
       "type": "string"
     },
     "pr": {
-      "description": "With --awaiting review|merge|instruction and --ref <full SHA>: the PR the wait is about, so it closes when the PR ends or moves to another head. With review, when that SHA is the PR head and its quality gate passed, the runtime opens the independent review itself (reviewer on another model)",
+      "description": "With --awaiting review and --ref <full SHA>: the PR to review. When that SHA is the PR head and its quality gate passed, the runtime opens the independent review itself (reviewer on another model)",
       "type": "string"
     },
     "recommend": {

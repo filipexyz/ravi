@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { Command as CommanderCommand } from "commander";
 import { SessionCommands } from "../cli/commands/sessions.js";
 import { registerCommands } from "../cli/registry.js";
-import { tieCommand } from "./reconcile.js";
+import { tieCommand } from "./audit.js";
 
 const SHA = "4".repeat(40);
 

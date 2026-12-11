@@ -15,8 +15,6 @@ import { acknowledgeHandoffById, declareHandoff } from "./service.js";
 import { getHandoff, type Handoff } from "./store.js";
 
 const T0 = 1_800_000_000_000;
-/** The repositories this install follows in these tests: only their PRs are read. */
-const FOLLOWED = () => new Set(["filipexyz/ravi", "filipexyz/ravi-console"]);
 const PARENT = "agent:main:main";
 const CHILD_A = "agent:main:thread-a";
 const CHILD_B = "agent:main:thread-b";
@@ -57,7 +55,6 @@ describe("a wait on a PR closes when the PR ends, without any PR event", () => {
         reminded.push(due.map((h) => h.id));
         return true;
       },
-      followedRepositories: FOLLOWED,
       readPullRequestState: async ({ repo, pr }) => {
         reads.push(`${repo}#${pr}`);
         return { merged: true };
@@ -103,7 +100,6 @@ describe("a wait on a PR closes when the PR ends, without any PR event", () => {
     const reads: number[] = [];
     let failPr8 = true;
     const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
       readPullRequestState: async ({ pr }) => {
         reads.push(pr);
         if (pr === 7) return { merged: false };
@@ -114,7 +110,7 @@ describe("a wait on a PR closes when the PR ends, without any PR event", () => {
     expect(await reconcileHandoffs({ now: T0 + 1, ports })).toMatchObject({ prClosed: 1, failures: 0 });
     expect(getHandoff(review.id)).toMatchObject({ status: "acknowledged", ackReason: "PR closed" });
     expect(getHandoff(open.id)?.status).toBe("open");
-    // A plain SHA two PRs named (#7 and #8) is tied to neither; a decision on the same PR is the parent's.
+    // Only review and merge waits name a PR the reconciler reads; a decision on the same PR is the parent's.
     expect(getHandoff(plain.id)?.status).toBe("open");
     expect(getHandoff(decision.id)?.status).toBe("open");
     expect(reads.sort()).toEqual([7, 8]);
@@ -151,7 +147,6 @@ describe("a wait on a PR closes when the PR ends, without any PR event", () => {
     });
     const reads: number[] = [];
     const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
       readPullRequestState: async ({ pr }) => {
         reads.push(pr);
         return null;
@@ -177,10 +172,7 @@ describe("a wait on a PR closes when the PR ends, without any PR event", () => {
       ref: `filipexyz/ravi#9@${SHA}`,
       now: T0,
     });
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: FOLLOWED,
-      readPullRequestState: () => new Promise(() => {}),
-    };
+    const ports: HandoffDeliveryPorts = { readPullRequestState: () => new Promise(() => {}) };
     const started = Date.now();
     expect(await reconcileHandoffs({ now: T0 + 1, ports, portTimeoutMs: 20 })).toMatchObject({ nudged: 0 });
     expect(Date.now() - started).toBeLessThan(2_000);

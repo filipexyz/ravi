@@ -294,7 +294,7 @@ describe("handoffs store and reconciler", () => {
     expect(calls).toBe(1);
   });
 
-  it("the watch event closes no wait: it only asks for that PR to be read first on the next tick", async () => {
+  it("closes a review or merge wait on a PR when the watch reports the PR merged or closed", async () => {
     const sha = "a".repeat(40);
     const merge = await declareHandoff({
       childSessionKey: CHILD_A,
@@ -303,43 +303,60 @@ describe("handoffs store and reconciler", () => {
       ref: `filipexyz/ravi#942@${sha}`,
       now: T0,
     });
-    const other = await declareHandoff({
+    const plain = await declareHandoff({
       childSessionKey: CHILD_B,
       parentSessionKey: PARENT,
-      kind: "review",
-      ref: `filipexyz/ravi#943@${sha}`,
+      kind: "merge",
+      ref: sha,
       now: T0,
     });
-    const reads: number[] = [];
-    const ports: HandoffDeliveryPorts = {
-      followedRepositories: () => new Set(["filipexyz/ravi"]),
-      readPullRequestState: async ({ pr }) => {
-        reads.push(pr);
-        return pr === 942 && reads.length > 2 ? { state: "merged" } : { state: "open", headSha: sha };
-      },
-    };
-    await reconcileHandoffs({ now: T0 + 1_000, ports });
-    expect(reads.sort()).toEqual([942, 943]);
-
-    // A malformed event names no PR.
-    expect(await handleHandoffPullRequestEvent("ravi.watch.github.pull_request.merged", { payload: {} })).toBe(false);
-    // The event for #942 (any spelling of the repo, the number as a string too) closes nothing by itself.
+    // Another PR of the same repo, and a malformed event, close nothing.
     expect(
       await handleHandoffPullRequestEvent("ravi.watch.github.pull_request.merged", {
-        payload: { repository: "FilipeXYZ/Ravi", number: "942" },
+        payload: { repository: "filipexyz/ravi", number: 94 },
       }),
-    ).toBe(true);
-    expect(getHandoff(merge.id)?.status).toBe("open");
-    // The next tick, well within the minute between two reads of a PR, reads #942 alone and closes its wait.
-    await reconcileHandoffs({ now: T0 + 2_000, ports });
-    expect(reads.slice(2)).toEqual([942]);
+    ).toBe(0);
+    expect(await handleHandoffPullRequestEvent("ravi.watch.github.pull_request.merged", { payload: {} })).toBe(0);
+    expect(
+      await handleHandoffPullRequestEvent(
+        "ravi.watch.github.pull_request.merged",
+        { payload: { repository: "FilipeXYZ/Ravi", number: 942 } },
+        T0 + 1,
+      ),
+    ).toBe(1);
     expect(getHandoff(merge.id)).toMatchObject({ status: "acknowledged", ackReason: "PR merged" });
-    expect(getHandoff(other.id)?.status).toBe("open");
+    // A ref that names no PR is left to the parent.
+    expect(getHandoff(plain.id)?.status).toBe("open");
+    expect(handoffEventPayload("acknowledged", getHandoff(merge.id)!, T0)).toMatchObject({ sha, pr: 942 });
+
+    // A closed (not merged) PR, numbered as a string, closes a review wait too.
+    const review = await declareHandoff({
+      childSessionKey: CHILD_A,
+      parentSessionKey: PARENT,
+      kind: "review",
+      ref: `filipexyz/ravi#950@${sha}`,
+      now: T0,
+    });
+    // Only review and merge waits end with the PR: a decision that names the PR stays with the parent.
+    const decision = await declareHandoff({
+      childSessionKey: CHILD_B,
+      parentSessionKey: PARENT,
+      kind: "decision",
+      ref: `filipexyz/ravi#950@${sha}`,
+      now: T0,
+    });
+    expect(
+      await handleHandoffPullRequestEvent("ravi.watch.github.pull_request.closed", {
+        payload: { repository: "filipexyz/ravi", number: "950" },
+      }),
+    ).toBe(1);
+    expect(getHandoff(review.id)).toMatchObject({ status: "acknowledged", ackReason: "PR closed" });
     // The listener subscribes to both endings of a PR.
     expect([...HANDOFF_PR_EVENT_TOPICS].sort()).toEqual([
       "ravi.watch.github.pull_request.closed",
       "ravi.watch.github.pull_request.merged",
     ]);
+    expect(getHandoff(decision.id)?.status).toBe("open");
   });
 
   it("a delivery that times out is never sent again (at most once)", async () => {

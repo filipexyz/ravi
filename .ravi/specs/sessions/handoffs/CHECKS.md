@@ -22,77 +22,38 @@
 - (04/12, a wait never silent) `src/runtime/turn-provenance.test.ts`: the lost-task and finished-task wakes are `background`, and the payload `publishBackgroundWake` actually publishes classifies as `background`. `src/hooks/gh-pr-ci-state.test.ts`: `mergeable_state: dirty` reads as `conflict`, other states as merging, a handoff ref `repo#n@<sha>` names the PR and anything else after `#` is refused, the fingerprint and the parent's line say "em conflito". `src/channels/slack/thread-wait.test.ts`: an `unknown` latest turn holds the rule for a day and is then counted without a wake; a person's turn is never woken; the runtime's background wake is not a person; a told wait is read again at most once an hour and only when it names a PR; per provider through the reconciliation: the #1089 case (background last turn, PR in conflict) tells the parent and wakes the thread with the cause, an `unknown` last turn a day old tells only the parent, a wait told green is told again when the PR goes into conflict and is quiet while unchanged, an unchanged open PR is re-told after 12 h and not in a loop, a merge wait on a PR in conflict is told at its first deadline. Mutants (no `_backgroundTask` branch, person exemption without the 24 h bound, no reprobe, no conflict settlement, wake in a person's thread, `dirty` not read) each fail a test.
 - (04/12, follow-ups of #1332) `src/channels/slack/thread-wait.test.ts` per provider: walking 10 days hour by hour, an open unchanged PR is re-told at +12 h, +36 h and +84 h (12, 24, 48 h apart), the third says it is the last, then never; a change afterwards is told and resets the count; a PR closed after the notice is told once and stays quiet for 300 h; a wait told before fingerprints existed is seeded silently on its first read, and a conflict on that read is still told; through `reconcileThreadWaitRule` with fake ports, a conflict with no budget left tells only the parent and with budget wakes the thread and spends it. Mutants (no cap, no doubling, no seed, re-told while closed, conflict wake without budget, a change that does not reset the count) each fail a test.
 - (01/12, CI wait that never ends) `src/channels/slack/thread-wait.test.ts` per provider through the reconciliation: a CI wait whose PR was merged gets one `thread.wait_resolved` notice to the parent at the deadline ("a PR já foi mergeada"), the thread is not woken, GitHub is not read before the deadline, and later deadlines send nothing; a head with every check-run green ends the same way with the head SHA; a settled notice is repeated only after the thread moved; CI still running or an unread state keeps the recheck. `src/hooks/gh-pr-ci-state.test.ts`: check-run summary (none, pending, red conclusions; cancelled/skipped/neutral not red), PR ref parsing, merged/closed/open reads and every unread case as null. Mutants (settlement ignored, inform-once guard removed, notice progress counted with the recheck echo, pending read as success) each fail a test.
-- (11/12, a wait follows the life of its PR; after the review cut of #1435) `src/handoffs/handoff-pr-lifecycle.test.ts`:
-  - a PR that ends closes `instruction`, `merge` and `dispatch` waits that name it, while a decision on it stays open;
-  - the security probe: a thread of another parent pairs the victim's plain SHA with a PR it names. The victim stays open, and only the attacker's own PR is read;
-  - the Codex probe: a review of PR 2 keeps its plain-SHA wait when PR 1 with that SHA merges;
-  - an old head is superseded once the wait is 5 min old. The head, a wait one millisecond younger and a decision stay;
-  - the same PR number in two repositories gives two reads and two verdicts;
-  - a failed read and an unread head close nothing, and the next read waits a minute;
-  - a repeated read is idempotent and stays on its PR;
-  - `closeOpenHandoffs` given an OPEN decision wait returns nothing.
-
-  Reminder:
-  - a superseded wait is neither due nor listed;
-  - a wait the PR event closes (twice) while the poll reads is not reminded: the notifier is called 0 times;
-  - with 11 ended PRs and 10 reads per tick, none is reminded and the 11th closes on the next tick;
-  - a PR read once that then keeps failing is still reminded.
-
-  Audit:
-  - verdict per wait; a plain SHA is `untied` with the `--pr` command; a decision is `untied`; a failed read is `unread` with its cause;
-  - the PR cap and the time budget (a slow reader answers well under a second with a 50 ms budget).
-
-  Pure helpers:
-  - the verdict (minimum age included);
-  - the tie (own ref only: never a plain SHA, a decision, a closed wait, a `..` name or a name without owner);
-  - `isPlainShaWait` and `readPullLifecycle`.
-
-  `src/channels/slack/thread-list-audit.test.ts`:
-  - pages, state and totals;
-  - one-query sweep past 500;
-  - the thread audit by own wait or by runtime review (a look-alike title stays `untied`);
-  - the Codex probe: a review of PR 2 is judged as PR 2;
-  - equal timestamps ordered by request id.
-
-  `sessions.test.ts`:
-  - "handoffs --audit…": B5, 100 newer closed rows with `--all` still audit every open wait; the plain SHA gets the `--pr` command;
-  - "a reviewer's merge wait…": a runtime review's `instruction` verdict is tied to its own PR; another SHA or a hand-titled review stays plain; `--pr` works with `instruction`;
-  - "threads takes a page and a state…".
-
-  Tests replace the handoff event publisher (`setHandoffEventPublisherForTest`) so they never reach the host's NATS. Mutants, each failing a test:
-  - the inference reintroduced (a plain SHA tied through another wait's ref);
-  - the two re-reads before the reminder removed together (each alone is covered by the other);
-  - no deferral of unread PRs;
-  - the audit on the shown history page;
-  - no time budget;
-  - grouping by number only;
-  - the decision predicates of the close removed;
-  - no minimum age.
-
-  Survives: dropping the request-id tie-break from the one-query sweep, because SQLite's plan returns request-id order for those rows anyway. The listing query keeps the tie-break as the contract, and the test pins the order.
-- (11/12, review threads end with their PR) `src/channels/slack/thread-list-audit.test.ts` ("a PR whose head moves twice and then merges…"): one runtime review per head of PR 1600 (A, then B, then C, each declared as its head becomes current); the reads find the head on B, then on C, then the PR merged. It ends with 0 review threads open and 0 pending waits of those reviews, the old head's wait superseded with no acknowledgement (`PR head moved: <sha7>`), the last one `PR merged`. A study thread, a review titled by hand and a runtime review of another PR whose wait named this one stay open, and the parent gets no prompt. `thread-lifecycle.test.ts` ("reminds the parent of every open handoff…"): a reminder lists the due wait and the never-reminded one, and only counts the two already reminded. Mutants (retire any thread, retire without matching the brief's PR and SHA, no retirement call, the reminder listing every wait) each fail a test.
-- (11/12, review of #1435, round 3) `handoff-pr-lifecycle.test.ts`:
-  - "reads only PRs of a repository this install follows…": a merged PR of a followed repository closes its wait, even with its own follow gone. A wait on another repository's PR is never read, is still reminded, and the audit reports it `unread` ("not followed: not read") without reading.
-  - "the audit prints a read failure redacted…": a token in the read error does not reach the reason.
-  - "the owner is not told of a wait whose PR was never read either": 11 PRs, 10 reads, no owner notice.
-
-  Mutants (the followed-repository check off in the reconciler, the same check off in the audit, the owner escalation not deferred, the redaction removed) each fail a test.
-- (11/12, review of #1435, round 4)
-  - `handoff-pr-lifecycle.test.ts` › "a never-read PR's wait is left out of the reminder's content and of the owner notice too": this is the Codex reproduction, 11 ended PRs plus a live wait with no PR. The reminder and the owner notice name only the live wait, and the never-read one closes on the next tick. The cap and budget reasons each name their limit.
-  - `src/handoffs/tie-command-parse.test.ts`: the printed tie command, filled in, goes through the real command-line parser for `instruction`, `dispatch`, `merge` and `review` and yields the message, the kind, the PR-form `--ref` and no `--pr`.
-  - `sessions.test.ts` › "the arguments the audit's tie command parses…": those arguments record the wait tied to the PR for every kind. › "handoffs --audit…": the text output prints the tie command.
-  - Mutants: the reminder content including never-read waits, the command without the message, the command with `--pr`, the text output hiding untied findings, and the merged limit reason. Each fails a test.
-
-- (11/12, review of #1435, round 5: one path closes a wait on its PR's life)
-  - `handoffs.test.ts` › "the watch event closes no wait…": the event for #942 (any spelling, the number as a string) leaves the wait open, and the next tick, 1 s after the last read, reads #942 alone and closes it. A malformed event names no PR.
-  - `thread-list-audit.test.ts`:
-    - › "the watch event closes nothing…" (B10-B12): the event leaves the runtime review's wait and an `o/r#1800@next` wait open. The next tick reads the PR, closes the tied wait and retires the review. The `@next` wait stays open.
-    - › "a review whose wait ended on an earlier tick…" (B12): a wait closed `PR merged` by a path that retired nothing. The next tick retires the thread with 0 PR reads; a second pass finds nothing.
-    - › "a wait the review declares after the ended one…" (B11): this is the Codex interleaving. The moment the read closes the wait (its acknowledged event), the thread declares a new one. The new wait stays open and the thread stays open. A retirement decided on the ended wait is refused in the write (`THREAD_WAIT_SUCCEEDED`), even after the successor is closed.
-    - › "the retirement keeps a review with a turn running, a re-read of another head, and a review of the same number in another repo": the same sweep also keeps a wait the parent acknowledged. Once the turn ends, the next sweep retires that thread alone.
-    - › "the thread audit prints, for a thread whose wait names only a SHA, the command…" (B9): an upper-case SHA is printed lower case.
-  - `handoff-pr-lifecycle.test.ts` › "a wait declared while the PRs are read is judged on the reminder actually sent" (B4 concurrent variant): a wait on #2 is declared while #1 is read. The reminder (due list and content) names #1 and the live wait only, the owner gets nothing, and #2 stays open, never reminded.
-  - `sessions.test.ts` › "a runtime review's wait names only the PR it reviews…" (B9, B13):
-    - a review of #938 naming #937 (by `--pr` or inside `--ref`) or `other/repo#938` is refused with `REVIEW_TARGET_MISMATCH`, with no report and no wait;
-    - the tie command's form recovers a runtime review's merge verdict (the record line checked against the SHA inside the ref);
-    - upper-case SHAs are stored lower case, and `o/r#940@next` stays as written.
+- (11/12, waits and threads seen against their PRs; #1435 after the round-7 cut, read only)
+  - `src/handoffs/handoff-audit.test.ts`:
+    - the audit verdicts per wait (`pr-ended`, `head-moved`, `live`, `untied` with the tie command, a decision `untied`, a failed read `unread` with its cause). Every wait stays open;
+    - the PR cap and the time budget each name their limit;
+    - a read failure is redacted;
+    - a repository not followed is `unread` with no read;
+    - the followed repositories are the enabled follows plus every watched repository (a removed watch counts, a disabled follow and another provider do not);
+    - the round-6 B1 probe without an injected port: after the sweep deletes the follow and removes the watch of the last PR, the audit still reads it and reports `pr-ended`, and a never-followed repository is not read;
+    - 501 watched repositories are all followed (B16b);
+    - "a tick closes no instruction or dispatch wait of an ended PR and supersedes no wait on an old head": the reconciler keeps only the 01/12 rule;
+    - the pure verdict, tie and `readPullLifecycle`.
+  - `src/handoffs/tie-command-parse.test.ts`: the printed tie command, filled in, goes through the real command-line parser for `instruction`, `dispatch`, `merge` and `review`.
+  - `src/watch/operations.test.ts` › "the repositories a provider ever watched here": every row of that provider counts, including removed and disabled ones, with 503 rows and no page. Another provider does not count.
+  - `src/channels/slack/thread-list-audit.test.ts`:
+    - pages, state and totals;
+    - the one-query sweep past 500;
+    - the thread audit by own wait or by runtime review (a look-alike title stays `untied`). A thread whose PR merged and its wait stay open;
+    - a review of PR 2 is judged as PR 2;
+    - equal timestamps are ordered by request id;
+    - the tie command in lower case for an upper-case SHA.
+  - `src/channels/slack/thread-lifecycle.test.ts` › "reminds the parent…": already-reminded waits are only counted.
+  - `sessions.test.ts`:
+    - "handoffs --audit…": B5, past 100 newer closed rows. The text output prints the tie command;
+    - "the arguments the audit's tie command parses…": they record the wait tied to the PR for every kind;
+    - "the audit's tie command recovers a runtime review's merge verdict…": the record line is checked on the SHA inside the ref;
+    - "threads takes a page and a state…".
+  - Mutants, each failing a test:
+    - the reconciler closing tied instruction or dispatch waits again;
+    - the followed set built from live follows or active watches only;
+    - a page of watches;
+    - no follow check in the audit;
+    - no time budget;
+    - the record line compared with the whole ref;
+    - the tie command in upper case;
+    - the audit on the shown history page.

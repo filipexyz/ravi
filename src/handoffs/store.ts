@@ -288,6 +288,30 @@ export function releaseOwnerEscalation(ids: readonly string[], claimedAt: number
   );
 }
 
+/** Close the open `review`/`merge` waits whose ref names this PR (`owner/repo#n@<sha>`, any head). */
+export function acknowledgeHandoffsForPullRequest(repo: string, pr: number, reason: string, now: number): Handoff[] {
+  const prefix = `${repo.toLowerCase()}#${pr}@`;
+  return executeWrite(
+    getDb(),
+    (db) => {
+      const open = (
+        db
+          .prepare(
+            "SELECT * FROM session_handoffs WHERE status = 'open' AND kind IN ('review', 'merge') AND substr(lower(ref), 1, ?) = ?",
+          )
+          .all(prefix.length, prefix) as HandoffRow[]
+      ).map(fromRow);
+      const stmt = db.prepare(
+        `UPDATE session_handoffs SET status = 'acknowledged', acknowledged_at = ?, ack_reason = ?, updated_at = ?
+         WHERE id = ? AND status = 'open'`,
+      );
+      for (const h of open) stmt.run(now, reason, now, h.id);
+      return open.map((h) => ({ ...h, status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason }));
+    },
+    { label: "handoff-ack-pr" },
+  );
+}
+
 /**
  * Close the open waits that point at this decision. Runs inside the answering transaction (the caller passes
  * its database handle) so the recorded answer and the closed wait commit together.
@@ -309,37 +333,4 @@ export function acknowledgeHandoffsForDecision(
   );
   for (const h of open) stmt.run(now, reason, now, h.id);
   return open.map((h) => ({ ...h, status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason }));
-}
-
-/**
- * Close the waits with these ids that are still open, with this status and reason. Idempotent: a wait that
- * another path closed first is left as it is and not returned. Never touches a decision wait (its question is
- * answered or retired only through its own paths).
- */
-export function closeOpenHandoffs(
-  ids: readonly string[],
-  status: "acknowledged" | "superseded",
-  reason: string,
-  now: number,
-): Handoff[] {
-  if (ids.length === 0) return [];
-  return executeWrite(
-    getDb(),
-    (db) => {
-      const read = db.prepare("SELECT * FROM session_handoffs WHERE id = ? AND status = 'open'");
-      const update = db.prepare(
-        `UPDATE session_handoffs SET status = ?, acknowledged_at = ?, ack_reason = ?, updated_at = ?
-         WHERE id = ? AND status = 'open' AND kind <> 'decision' AND decision_id IS NULL`,
-      );
-      const closed: Handoff[] = [];
-      for (const id of new Set(ids)) {
-        const row = read.get(id) as HandoffRow | undefined;
-        if (!row) continue;
-        if (update.run(status, now, reason, now, id).changes !== 1) continue;
-        closed.push({ ...fromRow(row), status, acknowledgedAt: now, ackReason: reason });
-      }
-      return closed;
-    },
-    { label: "handoff-close-pr-lifecycle" },
-  );
 }

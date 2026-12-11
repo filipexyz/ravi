@@ -54,20 +54,6 @@ export function parsePullRequestHandoffRef(ref: string | null): ReviewTarget | n
   return pull ? { ...pull, sha: match![2]! } : null;
 }
 
-/**
- * A wait's ref as stored: a PR ref `owner/repo#n@<sha>` in its one spelling (lower case, the only form
- * `parsePullRequestHandoffRef` ties), a full SHA in lower case, anything else as written. A ref that only looks like a
- * PR ref (`o/r#1@next`, an invalid repository) stays as written and ties nothing.
- */
-export function normalizeHandoffRef(ref: string | null | undefined): string | null {
-  const text = ref?.trim();
-  if (!text) return null;
-  const match = /^([^#\s]+#\d+)@([0-9a-fA-F]{40})$/.exec(text);
-  const pull = match ? parsePullRequestRef(match[1]!) : null;
-  if (pull) return formatPullRequestHandoffRef({ ...pull, sha: match![2]!.toLowerCase() });
-  return /^[0-9a-fA-F]{40}$/.test(text) ? text.toLowerCase() : text;
-}
-
 /** The SHA a handoff ref points at: the SHA of a PR ref, or the ref itself. */
 export function handoffRefSha(ref: string | null): string | null {
   return parsePullRequestHandoffRef(ref)?.sha ?? ref;

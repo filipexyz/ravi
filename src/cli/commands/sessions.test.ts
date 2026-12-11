@@ -4912,52 +4912,14 @@ describe("SessionCommands attach hints", () => {
       sha,
     )) as Record<string, any>;
     expect(notMergeable.handoff).toMatchObject({ kind: "instruction", status: "open" });
-    // The verdict of the runtime's own review is tied to the PR that review is of, by the thread's identity, so it
-    // closes when that PR ends; nothing else (no other wait, no history) chooses the PR.
-    const { getHandoff } = await import("../../handoffs/store.js");
-    expect(getHandoff(notMergeable.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
-    await acknowledgeHandoffById(notMergeable.handoff.id, "test reset");
-    // A verdict about another SHA than the brief pins, or from a review a person titled by hand, stays a plain SHA.
-    const otherSha = (await new SessionCommands().report(
-      "NÃO MERGEÁVEL: outro head",
-      undefined,
-      true,
-      "instruction",
-      "b".repeat(40),
-    )) as Record<string, any>;
-    expect(getHandoff(otherSha.handoff.id)?.ref).toBe("b".repeat(40));
-    await acknowledgeHandoffById(otherSha.handoff.id, "test reset");
-    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: brief(), requestId: "slack-thread:uuid-2" };
-    const byHand = (await new SessionCommands().report(
-      "NÃO MERGEÁVEL (manual)",
-      undefined,
-      true,
-      "instruction",
-      sha,
-    )) as Record<string, any>;
-    expect(getHandoff(byHand.handoff.id)?.ref).toBe(sha);
-    await acknowledgeHandoffById(byHand.handoff.id, "test reset");
-    // `--pr` now goes with an instruction wait too, so any thread can tie its own verdict to its PR.
-    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
-    const tiedByHand = (await new SessionCommands().report(
-      "aguardo instrução",
-      undefined,
-      true,
-      "instruction",
-      sha,
-      "filipexyz/ravi#938",
-    )) as Record<string, any>;
-    expect(getHandoff(tiedByHand.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
-    await acknowledgeHandoffById(tiedByHand.handoff.id, "test reset");
   });
 
-  it("a runtime review's wait names only the PR it reviews, and the tie command's form works in any case (B9, B13)", async () => {
+  it("the audit's tie command recovers a runtime review's merge verdict: the record line is checked on the SHA in the ref", async () => {
     const { listOpenHandoffs, acknowledgeHandoffById } = await import("../../handoffs/service.js");
     const { buildReviewerBrief, reviewThreadKey } = await import("../../handoffs/review-dispatch.js");
     const { slackThreadRequestIdForKey } = await import("../../channels/slack/thread-request-identity.js");
     const { getHandoff } = await import("../../handoffs/store.js");
     const sha = "135fbbc78acc79545ca641d4ae21819c56d498e1";
-    const SHA = sha.toUpperCase();
     const childKey = "agent:dev:slack:ravi-slack:C123:thread:1713000000.000300";
     const parentKey = "agent:dev:slack:ravi-slack:C123";
     resolvedSession = {
@@ -4984,43 +4946,18 @@ describe("SessionCommands attach hints", () => {
         reviewThreadKey({ repo: "filipexyz/ravi", pr: 938, sha }, "security"),
       ),
     };
-    const record = `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${sha} achados=/tmp/review-ravi-938-135fbbc.md`;
-    const report = (message: string, kind: string, ref: string, pr?: string) =>
-      new SessionCommands().report(message, undefined, true, kind, ref, pr) as Promise<Record<string, any>>;
-
-    // B13: a review of #938 that names #937, by --pr or inside --ref, is refused before anything is published.
-    await expect(report(record, "merge", sha, "filipexyz/ravi#937")).rejects.toMatchObject({
-      code: "REVIEW_TARGET_MISMATCH",
-    });
-    await expect(report(record, "merge", `filipexyz/ravi#937@${sha}`)).rejects.toMatchObject({
-      code: "REVIEW_TARGET_MISMATCH",
-    });
-    await expect(report("NÃO MERGEÁVEL", "instruction", `other/repo#938@${sha}`)).rejects.toMatchObject({
-      code: "REVIEW_TARGET_MISMATCH",
-    });
-    expect(listOpenHandoffs(parentKey)).toHaveLength(0);
-    expect(reportedSlackThreads).toHaveLength(0);
-
-    // B9: the tie command's form (`--ref owner/repo#n@<sha>`) recovers a runtime review's merge verdict: the record
-    // line is checked against the SHA inside the ref, and an upper-case spelling is stored in the one tied form.
-    const merged = await report(record, "merge", `FilipeXYZ/Ravi#938@${SHA}`);
-    expect(getHandoff(merged.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
-    await acknowledgeHandoffById(merged.handoff.id, "test reset");
-    // The record line still has to name that SHA.
-    await expect(report(record, "merge", `filipexyz/ravi#938@${"b".repeat(40)}`)).rejects.toMatchObject({
+    const record = (at: string) =>
+      `MERGEÁVEL.\nREGISTRO: revisor=sonnet lente=segurança sha=${at} achados=/tmp/review-ravi-938-${at.slice(0, 7)}.md`;
+    const report = (message: string, ref: string) =>
+      new SessionCommands().report(message, undefined, true, "merge", ref) as Promise<Record<string, any>>;
+    // The form `handoffs --audit` prints: `--ref <owner/repo#n>@<sha>`.
+    const tied = await report(record(sha), `filipexyz/ravi#938@${sha}`);
+    expect(getHandoff(tied.handoff.id)?.ref).toBe(`filipexyz/ravi#938@${sha}`);
+    await acknowledgeHandoffById(tied.handoff.id, "test reset");
+    // The record line must still name the SHA inside the ref.
+    await expect(report(record(sha), `filipexyz/ravi#938@${"b".repeat(40)}`)).rejects.toMatchObject({
       code: "REVIEW_RECORD_REQUIRED",
     });
-
-    // Any thread: an upper-case SHA is stored lower case, and the PR form ties in any case.
-    childThreadLifecycle = { parentSessionKey: parentKey, initialPrompt: "Construa a feature X" };
-    const plain = await report("aguardo", "instruction", SHA);
-    expect(getHandoff(plain.handoff.id)?.ref).toBe(sha);
-    const tied = await report("aguardo", "dispatch", `filipexyz/ravi#940@${SHA}`);
-    expect(getHandoff(tied.handoff.id)?.ref).toBe(`filipexyz/ravi#940@${sha}`);
-    // A ref that only looks like a PR ref stays as written, and ties nothing.
-    const loose = await report("aguardo", "merge", "filipexyz/ravi#940@next");
-    expect(getHandoff(loose.handoff.id)?.ref).toBe("filipexyz/ravi#940@next");
-    await acknowledgeHandoffById(loose.handoff.id, "test reset");
   });
 
   it("refuses report and close-thread with THREAD_IDENTITY_MISMATCH from a session that took an open thread's name", async () => {
