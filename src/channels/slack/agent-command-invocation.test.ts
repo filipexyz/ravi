@@ -9,7 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dbBindCloudThreadRun } from "../../cloud-agents/chat-db.js";
@@ -45,6 +45,9 @@ const ACCOUNT = "ravi-slack";
 const RESPONSE_URL = "https://hooks.slack.com/commands/T1/B1/slash-secret";
 const AUTHORIZED = "U0AUTH";
 const STRANGER = "U0NONE";
+/** The neutral sentence a person gets for a conversation or a route that does not admit them. */
+const SLASH_NOT_ADMITTED_EXPECTED =
+  "O Ravi não responde a você neste chat, então o comando não foi enviado a nenhum agente.";
 const CONTROL_WORDS = ["help", "?", "status", "threads", "close", "stop", "clone"];
 
 interface Published {
@@ -466,6 +469,11 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
   it("does not run in a conversation Ravi does not know: a private channel it is not in, or a DM of two other people", async () => {
     const runner = service();
     const before = conversationFootprint();
+    let askedSlack = 0;
+    conversationInfo = async (channel, who) => {
+      askedSlack += 1;
+      return { ok: true, channel: channel.startsWith("D") ? { is_im: true, user: who } : { is_member: true } };
+    };
     for (const [index, channel] of ["C0PRIVATE", "D0OTHERS"].entries()) {
       await slash(runner, `env-unknown-chat-${index}`, "resumo a", { channel });
     }
@@ -473,6 +481,9 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(conversationFootprint()).toEqual(before);
     expect(sentToPerson()).toHaveLength(2);
     for (const said of sentToPerson()) expect(said).not.toMatch(/resumo|alpha|beta/i);
+    // The neutral sentence, and Slack is not even asked about a conversation Ravi does not know.
+    for (const said of sentToPerson()) expect(said).toBe(SLASH_NOT_ADMITTED_EXPECTED);
+    expect(askedSlack).toBe(0);
     // A conversation Ravi knows does run.
     await slash(runner, "env-known-chat", "resumo a", { channel: "C1" });
     expect(published).toHaveLength(1);
@@ -1317,6 +1328,14 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         chat_participants: 0,
         channel_backend_ingress_receipts: 1,
       };
+      /** Canonical messages once a NEW slash invocation follows the fault: the residue's one (if any) plus its own. */
+      const MESSAGES_AFTER_NEW_INVOCATION: Record<string, number> = {
+        sessions: 1,
+        session_chat_subscriptions: 1,
+        chat_messages: 1,
+        chat_participants: 2,
+        channel_backend_ingress_receipts: 2,
+      };
       const SORTED = (counts: Counts): Counts =>
         Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
 
@@ -1348,6 +1367,10 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           expect(traceEvents("command.invoked")).toHaveLength(1);
           expect(count("sessions")).toBe(1);
           expect(count("session_chat_subscriptions")).toBe(1);
+          // What is NEW with each slash invocation (its own handle and its own canonical message) sits next to the
+          // residue of the previous one; what is shared (session, subscription) is not doubled.
+          expect(count("chat_messages")).toBe(MESSAGES_AFTER_NEW_INVOCATION[table]!);
+          expect(count("slack_interaction_response_urls")).toBe(2);
           // Never announced twice: what the failed attempt announced stays announced, and a session it created before
           // announcing it is not announced by the retry (the retry finds the session already there).
           expect(events.filter((event) => event.topic === "ravi.inbound.session.created")).toHaveLength(
@@ -1376,7 +1399,9 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
           expect(count("channel_backend_ingress_receipts")).toBe(1);
           expect(traceEvents("command.invoked")).toHaveLength(1);
           expect(count("sessions")).toBe(1);
+          // The redelivery of the SAME event keeps one canonical message and one inbox row.
           expect(count("chat_messages")).toBe(1);
+          expect(count("slack_inbound_envelopes")).toBe(1);
           expect(count("session_chat_subscriptions")).toBe(1);
           // Never announced twice: what the failed attempt announced stays announced, and a session it created before
           // announcing it is not announced by the retry (the retry finds the session already there).
@@ -1386,21 +1411,41 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
         });
       }
 
-      it("[reads] a slash command whose registry cannot be read is answered as unconfirmed and leaves no turn", async () => {
-        const dir = join(alphaCwd, ".ravi", "commands");
-        chmodSync(dir, 0o000);
+      // Root reads a directory whatever its mode: where the mode cannot deny the read, the case cannot be staged.
+      const canDenyDirectoryRead = (() => {
+        const probe = mkdtempSync(join(tmpdir(), "ravi-perm-probe-"));
         try {
-          await slash(service(), "env-read-registry", "resumo a");
+          chmodSync(probe, 0o000);
+          try {
+            readdirSync(probe);
+            return false;
+          } catch {
+            return true;
+          }
         } finally {
-          chmodSync(dir, 0o755);
+          chmodSync(probe, 0o755);
+          rmSync(probe, { recursive: true, force: true });
         }
-        expect(published).toEqual([]);
-        expect(count("channel_backend_ingress_receipts")).toBe(0);
-        expect(traceEvents("command.invoked")).toEqual([]);
-        expect(sentToPerson()).toHaveLength(1);
-        expect(sentToPerson()[0]).toContain("Não envie de novo agora");
-        expect(sentToPerson()[0]).not.toContain(workspace);
-      });
+      })();
+
+      it.skipIf(!canDenyDirectoryRead)(
+        "[reads] a slash command whose registry cannot be read is answered as unconfirmed and leaves no turn",
+        async () => {
+          const dir = join(alphaCwd, ".ravi", "commands");
+          chmodSync(dir, 0o000);
+          try {
+            await slash(service(), "env-read-registry", "resumo a");
+          } finally {
+            chmodSync(dir, 0o755);
+          }
+          expect(published).toEqual([]);
+          expect(count("channel_backend_ingress_receipts")).toBe(0);
+          expect(traceEvents("command.invoked")).toEqual([]);
+          expect(sentToPerson()).toHaveLength(1);
+          expect(sentToPerson()[0]).toContain("Não envie de novo agora");
+          expect(sentToPerson()[0]).not.toContain(workspace);
+        },
+      );
 
       it("[reads] a typed command whose receipt cannot be read leaves no turn and is delivered by its redelivery", async () => {
         const runner = service();

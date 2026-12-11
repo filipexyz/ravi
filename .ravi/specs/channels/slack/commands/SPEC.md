@@ -210,9 +210,11 @@ answered at once and privately.
   thread; (4) the notifications `ravi.inbound.session.created` and `ravi.inbound.thread.created`
   published before the receipt; (5) the response handle of a slash command, or the inbox row of a
   typed envelope. Nothing of the turn stays: zero prompt, zero receipt, zero trace of a command.
-  A new invocation or the redelivery of the envelope does not double any of (1) to (5): it adds
-  the turn and nothing else (one session, one contact, one lifecycle row), and a creation
-  already announced is not announced again. The person is told the state could not be confirmed
+  The redelivery of the SAME event, and a new invocation, do not double what is shared: the
+  session, the subscription, the participants, the contact, the lifecycle row of the thread and
+  the creation notifications already emitted. Each NEW slash invocation has its own response
+  handle and its own canonical message, and may leave them next to the residue of the previous
+  one; the redelivery of the same typed event keeps one message and one inbox row. The person is told the state could not be confirmed
   and not to send it again now (privately for a slash command; a typed message is kept by the
   inbox and delivered when it is redelivered). Whether that sequence is one atomic transaction
   is a separate decision of the core, not of this adapter.
@@ -264,13 +266,19 @@ answered at once and privately.
   (once per message of a chat of a session). A repeat of the event (a redelivery, a second
   runner, another envelope for the same Slack event) finds the trace and says nothing; if
   the runner dies between the trace and the warning, the warning is lost, never repeated.
-  A typed command whose turn is already accepted (its ingress receipt carries the command) is
-  concluded by the redelivery without routing again: no route is committed and no session,
-  subscription, message or notification is written, whatever the route or the registry became;
-  a publication still pending is the reconciler's. A typed command that was refused and said so
-  (its `command.failed` trace of that message exists) is not decided again by a redelivery: it
-  neither runs if the definition was enabled since nor is announced twice; a NEW message (another
-  id) reads the registry as it is.
+  One decision per message, WITHIN the same route and the same admission: while the session the
+  route chooses and the admission of the person are the ones of the first delivery, (a) the
+  redelivery of a typed command whose turn was accepted (its ingress receipt carries the
+  command) is concluded without routing again, with no new turn, receipt, trace or warning, even
+  if the definition was altered, removed or disabled in between, and a publication still pending
+  is the reconciler's; (b) the redelivery of a typed command whose refusal was already said (its
+  `command.failed` trace of that message exists) is not decided again: it does not run if the
+  definition was enabled in between and is not announced twice. A NEW message (another id) reads
+  the registry as it is.
+  NOT part of this contract: if an operator changes the route or the admission policy between two
+  deliveries of the same event, the second delivery is decided by the route and the admission in
+  force, exactly as a new message would be (access review and pending notifications included). A
+  conversation that is no longer admitted is not processed, not even to conclude a duplicate.
 - The turn carries the command's metadata (`commands`) and the trace event
   `command.invoked`, as the message would. It has no `sourceMessageId`: no Slack
   message exists to react to or anchor a status on.
