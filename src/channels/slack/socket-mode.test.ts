@@ -6521,6 +6521,7 @@ describe("Slack owner DM guard", () => {
       postMessage?: (input: Record<string, unknown>) => Promise<unknown>;
       authTest?: () => Promise<{ ok: boolean; bot_id?: string; user_id?: string; team_id?: string }>;
       consumeOwnerClaim?: NonNullable<SlackSocketModeServiceOptions["consumeOwnerClaim"]>;
+      conversationsInfo?: (input: { channel: string }) => Promise<unknown>;
     } = {},
   ): SlackSocketModeService {
     return new SlackSocketModeService({
@@ -6540,6 +6541,7 @@ describe("Slack owner DM guard", () => {
         usersInfo: mock(async () => ({ ok: true, user: { id: peerUser } })),
         ...(options.postMessage ? { postMessage: options.postMessage } : {}),
         ...(options.authTest ? { authTest: options.authTest } : {}),
+        ...(options.conversationsInfo ? { conversationsInfo: options.conversationsInfo } : {}),
       } as never,
     });
   }
@@ -7047,6 +7049,128 @@ describe("Slack owner DM guard", () => {
     expect(postMessage).toHaveBeenCalledTimes(1);
     expect(postMessage.mock.calls[0]?.[0]).toMatchObject({ channel: "D0PEER" });
     expect(listAccountPendingContacts(accountId)).toEqual([]);
+  });
+  describe("an event without channel_type", () => {
+    function untyped(eventId: string, channel: string, user: string, ts: string): SlackSocketEnvelope {
+      return {
+        envelope_id: eventId,
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T123",
+          event_id: eventId,
+          event_time: 1_713_000_000,
+          event: { type: "message", channel, user, text: "oi", ts },
+        },
+      };
+    }
+
+    it("asks Slack and, when it is a DM, applies the owner guard: a colleague is held", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const conversationsInfo = mock(async () => ({
+        ok: true,
+        channel: { id: "D0PEER", is_im: true, user: peerUser },
+      }));
+
+      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+        untyped("Ev-untyped-peer", "D0PEER", peerUser, "1713000000.000300"),
+      );
+
+      expect(conversationsInfo).toHaveBeenCalledTimes(1);
+      expect(published).toHaveLength(0);
+      expect(listAccountPendingContacts(accountId)).toMatchObject([{ accountId, phone: peerUser, chatId: "D0PEER" }]);
+    });
+
+    it("asks Slack and, when it is a DM, still delivers the owner's own message", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const conversationsInfo = mock(async () => ({
+        ok: true,
+        channel: { id: "D0OWNER", is_im: true, user: ownerUser },
+      }));
+
+      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+        untyped("Ev-untyped-owner", "D0OWNER", ownerUser, "1713000000.000310"),
+      );
+
+      expect(published).toHaveLength(1);
+      expect(getSessionByName(published[0]!.sessionName)?.sessionKey).toBe("agent:main:main");
+    });
+
+    it("does not call Slack when the event names its type", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const conversationsInfo = mock(async () => ({ ok: true, channel: { id: "D0OWNER", is_im: true } }));
+
+      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+        dm("Ev-typed-owner", "D0OWNER", ownerUser, "1713000000.000320"),
+      );
+
+      expect(conversationsInfo).not.toHaveBeenCalled();
+      expect(published).toHaveLength(1);
+    });
+
+    it("holds the message, and routes nothing, when Slack cannot confirm the type", async () => {
+      seedContacts({ tagOwner: true });
+      const answers: Array<[string, (input: { channel: string }) => Promise<unknown>]> = [
+        ["conversations.info fails", async () => Promise.reject(new Error("ratelimited"))],
+        ["the answer names no kind", async () => ({ ok: true, channel: { id: "D0PEER" } })],
+        ["the answer is not a conversation", async () => ({ ok: true })],
+        [
+          "is_im is false but no group kind is named",
+          async () => ({ ok: true, channel: { id: "D0PEER", is_im: false } }),
+        ],
+      ];
+      for (const [label, conversationsInfo] of answers) {
+        const published: Array<{ sessionName: string }> = [];
+        await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+          untyped(`Ev-unknown-${label}`, "D0PEER", peerUser, "1713000000.000330"),
+        );
+        expect(published, label).toHaveLength(0);
+        expect(
+          listAccountPendingContacts(accountId).some((entry) => entry.phone === peerUser && entry.chatId === "D0PEER"),
+          label,
+        ).toBe(true);
+        // Not even the owner's message is routed on a guess: with the type unknown it is not a DM and not a group.
+        await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+          untyped(`Ev-unknown-owner-${label}`, "D0OWNER", ownerUser, "1713000000.000331"),
+        );
+        expect(published, `${label} (owner)`).toHaveLength(0);
+      }
+    });
+
+    it("holds the message when the client has no conversations.info method", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+
+      await service(routerConfig(), published).handleEnvelope(
+        untyped("Ev-untyped-nomethod", "D0PEER", peerUser, "1713000000.000340"),
+      );
+
+      expect(published).toHaveLength(0);
+      expect(listAccountPendingContacts(accountId)).toMatchObject([{ accountId, phone: peerUser }]);
+
+      await service(routerConfig(), published).handleEnvelope(
+        untyped("Ev-untyped-nomethod-owner", "D0OWNER", ownerUser, "1713000000.000341"),
+      );
+      expect(published).toHaveLength(0);
+    });
+
+    it("does not hold a message from a conversation Slack says is a channel", async () => {
+      seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const conversationsInfo = mock(async () => ({ ok: true, channel: { id: "C0ROOM", is_channel: true } }));
+
+      await service(routerConfig(), published, { conversationsInfo }).handleEnvelope(
+        untyped("Ev-untyped-channel", "C0ROOM", peerUser, "1713000000.000350"),
+      );
+
+      // The first call is the type check; a group's title lookup may ask Slack again.
+      expect(conversationsInfo).toHaveBeenCalled();
+      // A channel is not the DM path: the unknown-type hold did not fire, so no DM review was opened for the sender.
+      expect(listAccountPendingContacts(accountId).filter((entry) => entry.chatId === "C0ROOM")).toHaveLength(0);
+    });
   });
 });
 

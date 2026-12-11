@@ -97,8 +97,19 @@ export function resolveSlackThreadContext(
   return {};
 }
 
+/**
+ * Marks an event that arrived without `channel_type`. The type is never guessed from the event: the adapter asks
+ * Slack for the conversation, and holds the message when Slack does not answer (spec channels/owner-dm-guard).
+ */
+export const SLACK_CHANNEL_TYPE_UNKNOWN = "unknown";
+
 export function slackPeerKindForChannelType(channelType: string | undefined): "dm" | "group" {
   return channelType === "im" ? "dm" : "group";
+}
+
+/** True when the event named its conversation type. Only a named type may pick the DM or group path. */
+export function slackChannelTypeIsNamed(channelType: string | undefined): boolean {
+  return Boolean(channelType) && channelType !== SLACK_CHANNEL_TYPE_UNKNOWN;
 }
 
 /**

@@ -20,6 +20,10 @@
 - A DM from another app's bot MUST NOT land in the shared session.
 - A cloud approval reply from a held colleague MUST reach the run.
 - With no owner tagged the shared session MUST keep its legacy behaviour.
+- A Slack event without a conversation type MUST be typed by Slack's own answer: a DM MUST go through the guard
+  (a colleague held, the owner delivered) and a channel MUST take the group path; when Slack does not answer, or
+  answers without naming the kind, the message MUST be held for every sender, the owner included, and MUST NOT be
+  routed or stored as a chat. An event that names its type MUST NOT cause a lookup.
 - An unreadable owner set MUST hold the DM.
 - The owner's verified DM in `agent:<id>:main` MUST count as the operator's
   turn whatever else the session holds; the guard MUST NOT be read as a

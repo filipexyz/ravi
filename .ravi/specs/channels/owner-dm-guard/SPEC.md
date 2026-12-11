@@ -94,6 +94,17 @@ wherever it runs, shared session or not, a group included (spec
   owner contact blocked: the DM is held (`non_owner_dm_to_owner_session`) whatever the grace period says. The guard
   never writes the grace clock.
 
+## A conversation of unknown type
+
+- The guard needs to know a conversation is a DM. A Slack event that does not name its conversation type is not a
+  group by default and not a DM by default: the adapter asks Slack for the conversation (`conversations.info`). Slack's
+  answer decides: a DM goes through the guard above, a channel, private channel or group DM goes through the group path.
+- When Slack does not answer (no method, an error, a timeout) or the answer does not say what the conversation is,
+  the message is held: it is not routed, not stored as a chat of either kind and no agent answers it, whoever sends it
+  (the owner included). The sender is left as a pending review for the operator, and the log carries the code
+  `slack_conversation_type_unknown`. The next message from that conversation asks Slack again.
+- An event that names its type is never checked against Slack.
+
 ## The owner's turn
 
 - The owner's verified message counts as the operator's turn in the shared

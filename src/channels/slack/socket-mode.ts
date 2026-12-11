@@ -159,6 +159,8 @@ import {
   normalizeSlackRoutingPolicy,
   resolveSlackThreadContext,
   shouldIgnoreSlackMessageEvent,
+  SLACK_CHANNEL_TYPE_UNKNOWN,
+  slackChannelTypeIsNamed,
   slackPeerKindForChannelType,
   slackRoutingPolicyFromChannelDefaults,
   slackRoutingPolicyFromEnv,
@@ -1926,7 +1928,7 @@ export class SlackSocketModeService {
       localTeamId: localBotIdentity?.teamId,
       ...(selfUserId ? { selfUserId } : {}),
       channelId,
-      channelType: cleanSlackId(event.channel_type) ?? "channel",
+      channelType: cleanSlackId(event.channel_type) ?? SLACK_CHANNEL_TYPE_UNKNOWN,
       userId,
       slackUserId,
       botId: cleanSlackId(event.bot_id),
@@ -2430,9 +2432,53 @@ export class SlackSocketModeService {
     }
   }
 
-  private async routeMessage(message: SlackNormalizedMessage, invocation?: SlackSlashInvocation): Promise<void> {
+  /**
+   * Asks Slack what kind of conversation `channelId` is. `dm` and `group` are Slack's own answer; anything else
+   * (no method, an error, a timeout, an answer that does not say) is `unknown`, and the caller holds the message.
+   */
+  private async slackConversationKind(channelId: string): Promise<"dm" | "group" | "unknown"> {
+    const conversationsInfo = (this.webClient as Partial<SlackWebApiClient>).conversationsInfo;
+    if (typeof conversationsInfo !== "function") return "unknown";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const response = await Promise.race([
+        conversationsInfo.call(this.webClient, { channel: channelId }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("conversations.info timed out")),
+            DEFAULT_SLACK_USER_LOOKUP_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      const channel = recordField(response, "channel");
+      if (!channel) return "unknown";
+      if (channel.is_im === true) return "dm";
+      // Only an answer that names a non-DM kind is a group; a bare `is_im: false` is not an answer.
+      if (channel.is_channel === true || channel.is_group === true || channel.is_mpim === true) return "group";
+      return "unknown";
+    } catch (error) {
+      log.warn("Slack inbound: could not confirm the conversation type", {
+        accountId: this.options.accountId,
+        channelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return "unknown";
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async routeMessage(incoming: SlackNormalizedMessage, invocation?: SlackSlashInvocation): Promise<void> {
+    // An event without `channel_type` is not a group by default: Slack says what it is, or the message is held.
+    let message = incoming;
+    let conversationTypeUnknown = false;
+    if (!slackChannelTypeIsNamed(incoming.channelType)) {
+      const kind = await this.slackConversationKind(incoming.channelId);
+      if (kind === "unknown") conversationTypeUnknown = true;
+      else message = { ...incoming, channelType: kind === "dm" ? "im" : "channel" };
+    }
     const routerConfig = this.getRouterConfig();
-    const peerKind = slackPeerKindForChannelType(message.channelType);
+    const peerKind = conversationTypeUnknown ? "dm" : slackPeerKindForChannelType(message.channelType);
     const isGroup = peerKind !== "dm";
     const routeThreadId = message.thread.routeThreadTs;
     const routeAccountId = this.options.routeAccountId ?? this.options.accountId;
@@ -2442,6 +2488,27 @@ export class SlackSocketModeService {
     const instanceConfig =
       instanceAliases.scopedAliases.map((alias) => routerConfig.instances?.[alias]).find(Boolean) ??
       routerConfig.instances?.[routeAccountId];
+    if (conversationTypeUnknown) {
+      // Neither the event nor Slack named the conversation: it is not routed, not stored as a chat and not answered
+      // by an agent. The operator sees a pending review for the sender, and the next message asks Slack again.
+      log.warn("Slack inbound held: the conversation type could not be confirmed", {
+        code: "slack_conversation_type_unknown",
+        accountId: routeAccountId,
+        channelId: message.channelId,
+        userId: message.userId,
+      });
+      await this.holdSlackSenderForReview({
+        message,
+        accountId: routeAccountId,
+        instanceId,
+        instanceAliases,
+        intakeMode: instanceConfig?.contactIntakeMode ?? "off",
+        defaultTags: instanceConfig?.defaultContactTags ?? null,
+        isGroup: false,
+      });
+      if (invocation) await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
+      return;
+    }
     const routePeerId = isGroup ? message.channelId : (message.slackUserId ?? message.userId);
     const canonicalChat = dbUpsertChat({
       channel: "slack",
