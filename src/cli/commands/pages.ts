@@ -153,7 +153,7 @@ export interface PagesPasswordCommandDeps extends PagesCommandDeps {
 
 const PAGES_SHIP_HELP = `
 Examples:
-  ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json
+  ravi pages ship --title "Weekly report" --route /weekly --body "<h1>OK</h1>" --json
   ravi pages ship --project demo --title "Landing" --route /landing --html ./landing.html --visibility public
   ravi pages published --project demo --json
 
@@ -164,7 +164,10 @@ Happy path:
   One command. Do not choreograph pages create + pages publish.
   Publishes a route on the project's default host (<orgSlug>-<projectSlug>.ravi.page).
   --title is the page title. It does not create a *.ravi.page host.
-  --route defaults to /. Pass --route for any page that is not the project home.
+  Pass --route for every page: --route /<path> for a new page, --route / for
+  the project home. Without --route the ship goes to / only while the home is
+  empty; once / is published it refuses (exit 2, PAGES_HOME_EXISTS) and
+  uploads nothing. Replacing the home takes an explicit --route /.
   List routes with pages published before choosing a path.
   A positional slug is a legacy extra host. Prefixes ravi and ravi-* are reserved.
   --title is required. Pass exactly one of --body, --html, or --dir.
@@ -638,7 +641,11 @@ export class PagesCommands {
       description: "Pages visibility: private|protected_link|public (default: private)",
     })
     visibility?: string,
-    @Option({ flags: "--route <path>", description: "Pages route path to mount content at (default: /)" })
+    @Option({
+      flags: "--route <path>",
+      description:
+        "Route to publish at. Omitted: / only while the project home is empty; pass --route / to replace a published home",
+    })
     route?: string,
     @Option({ flags: "--entrypoint <path>", description: "Package entrypoint path (default: index.html)" })
     entrypoint?: string,
@@ -669,7 +676,8 @@ export class PagesCommands {
     return runPagesCommand("pages ship", asJson, async () => {
       const parsed = parseShipArgs(args, projectOption);
       const title = requireShipTitle(titleOption);
-      const resolvedRoute = stringValue(route) ?? "/";
+      const explicitRoute = stringValue(route);
+      const resolvedRoute = explicitRoute ?? "/";
       const resolvedEntrypoint = stringValue(entrypoint) ?? "index.html";
       const normalizedVisibility = normalizePageVisibility(visibility) ?? "private";
       const normalizedUses = normalizePageUses(uses);
@@ -708,6 +716,16 @@ export class PagesCommands {
       );
       const site = host.site;
       const slug = host.slug;
+      // Without --route the ship lands on "/". Refuse before the upload when
+      // that home already serves a page: replacing it takes an explicit
+      // --route /. A host created by this call has no routes to replace.
+      if (!explicitRoute && !host.created) {
+        await refuseImplicitHomeReplacement(
+          { console: consoleUrl, project: resolved.projectRef, site, slug },
+          asJson,
+          this.deps,
+        );
+      }
       const source = await materializeShipSource({
         body,
         dir,
@@ -2638,7 +2656,7 @@ async function resolveShipHost(
     scope: ResolvedConsoleScope;
   },
   deps: PagesCommandDeps,
-): Promise<{ site: PageSitePayload; slug: string }> {
+): Promise<{ created: boolean; site: PageSitePayload; slug: string }> {
   if (input.legacySlug) {
     const site = await ensurePageSite(
       {
@@ -2649,7 +2667,7 @@ async function resolveShipHost(
       },
       deps,
     );
-    return { site, slug: input.legacySlug };
+    return { created: false, site, slug: input.legacySlug };
   }
 
   const listed = await listPageSites({ console: input.console, project: input.project }, deps);
@@ -2660,7 +2678,7 @@ async function resolveShipHost(
     if (!slug) {
       throw new CloudAuthError("PAYLOAD_INVALID", "Project default Pages host is missing a slug.");
     }
-    return { site: existing, slug };
+    return { created: false, site: existing, slug };
   }
 
   if (convention && isReservedPageHostSlug(convention)) {
@@ -2684,7 +2702,52 @@ async function resolveShipHost(
     },
     deps,
   );
-  return { site: created.site, slug: convention };
+  return { created: true, site: created.site, slug: convention };
+}
+
+const SHIP_HOME_EXISTS_HEADLINE =
+  "The project home (/) is already published. Without --route, pages ship would replace it. Nothing was uploaded.";
+
+/**
+ * Exit 2 when an implicit "/" would overwrite a published home. The listing
+ * is the Console's active routes; a failed listing propagates and nothing is
+ * uploaded.
+ */
+async function refuseImplicitHomeReplacement(
+  input: { console?: string; project: string; site: PageSitePayload; slug: string },
+  asJson: boolean | undefined,
+  deps: PagesCommandDeps,
+): Promise<void> {
+  const published = await listPublishedPages({ console: input.console, project: input.project }, deps);
+  const siteId = stringValue(input.site.id);
+  const home = published.pages.find((page) => {
+    const onSite =
+      (siteId !== null && stringValue(page.siteId) === siteId) || stringValue(page.siteSlug) === input.slug;
+    const path = stringValue(page.path);
+    return onSite && path !== null && normalizePageRoutePath(path) === "/";
+  });
+  if (!home) return;
+  const homeTitle = stringValue(home.title);
+  const releaseNumber = typeof home.releaseNumber === "number" ? home.releaseNumber : undefined;
+  const lines = [
+    SHIP_HOME_EXISTS_HEADLINE,
+    `Current home: ${homeTitle ? `"${homeTitle}" ` : ""}on ${input.slug}${releaseNumber !== undefined ? ` (release ${releaseNumber})` : ""}.`,
+    "To publish a new page, pass its own route: --route /<path>.",
+    "To replace the home on purpose, pass --route / explicitly.",
+    `List the routes first: ravi pages published --project ${input.project} --json`,
+  ];
+  contractFail("pages ship", "PAGES_HOME_EXISTS", SHIP_HOME_EXISTS_HEADLINE, {
+    asJson,
+    exitCode: CONTRACT_EXIT_USAGE,
+    details: {
+      retryable: false,
+      suggestedAction: "Pass --route /<path> for a new page, or --route / to replace the home on purpose.",
+      site: input.slug,
+      route: "/",
+      issues: lines.map((message) => ({ path: [], code: "PAGES_HOME_EXISTS", message })),
+    },
+    diagnostic: errorDiagnostic(SHIP_HOME_EXISTS_HEADLINE, { operation: "pages ship" }),
+  });
 }
 
 /**

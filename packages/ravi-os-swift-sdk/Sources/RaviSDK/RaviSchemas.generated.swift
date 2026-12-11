@@ -103793,7 +103793,7 @@ public enum RaviSchemas {
         "type": "string"
       },
       "route": {
-        "description": "Pages route path to mount content at (default: /)",
+        "description": "Route to publish at. Omitted: / only while the project home is empty; pass --route / to replace a published home",
         "type": "string"
       },
       "theme": {

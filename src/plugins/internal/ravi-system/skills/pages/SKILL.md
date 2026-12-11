@@ -32,7 +32,7 @@ Página estática (landing, relatório, snapshot) leva os números no HTML e ser
 
 Rode com `--json` sempre que for decidir programaticamente. Com `--json`, falha sai em envelope `{success:false, op, error:{code, message, retryable, suggestedAction}}`.
 
-Exit: `0` sucesso · `1` erro de execução (`SITE_NOT_FOUND`, `ROUTE_NOT_FOUND`, `CONFLICT` de comentário não lido, auth/provider) · `2` uso (falta `--title`, `--body`/`--html`/`--dir` conflitantes, slug reservado) · `3` freio de escrita, não erro: nada foi enviado; o envelope traz `dryRun:true` e `plan`. Revise e repita com `--execute`.
+Exit: `0` sucesso · `1` erro de execução (`SITE_NOT_FOUND`, `ROUTE_NOT_FOUND`, `CONFLICT` de comentário não lido, auth/provider) · `2` uso (falta `--title`, `--body`/`--html`/`--dir` conflitantes, slug reservado, home já publicada sem `--route` = `PAGES_HOME_EXISTS`) · `3` freio de escrita, não erro: nada foi enviado; o envelope traz `dryRun:true` e `plan`. Revise e repita com `--execute`.
 
 Exit 3 não se aplica a `pages ship`. O ship escreve na hora, e `--execute` nele é no-op (aceito por compatibilidade). O freio continua em `pages create`, `pages publish`, `password set/remove`, `domains`, `assertion audiences set/remove`, `visibility`/`update` para `public`, `chat set` com `--enabled true`, `--text true`, `--reply-policy always` ou `--ravi-agent`, `pages share`, `invites create` e `access request`.
 
@@ -56,7 +56,6 @@ Checklist:
 ravi pages list --project <projeto> --json        # hosts do projeto; o default tem isDefault: true
 ravi pages published --project <projeto> --json   # rotas e URLs: leia antes de escolher --route
 ravi pages ship --project <projeto> --title "Relatório semanal" --route /relatorio --body "<h1>OK</h1>" --json
-ravi pages ship --title "Relatório semanal" --body "<h1>OK</h1>" --json
 ravi pages ship --project <projeto> --title "Landing" --route / --html ./landing.html --visibility public --json
 ravi pages ship --project <projeto> --title "Docs" --route /docs --dir ./site --entrypoint index.html --json
 ```
@@ -65,8 +64,9 @@ Regras:
 
 - Sem slug posicional, o ship usa o host default do projeto: o site com `isDefault`, ou o slug `<orgSlug>-<projectSlug>`. Se esse host ainda não existe, o CLI cria só esse, com `isDefault`. Não cria outro.
 - `--title` é obrigatório e não gera host. Conteúdo: exatamente um de `--body` (fragmento, wrap HTML5), `--html` (arquivo) ou `--dir` (diretório + entrypoint). `--html` e `--dir` leem arquivo local e exigem `use:tool:Read` no contexto: de dentro de um Ravi App ou contexto-filho sem essa permissão sai `PERMISSION_DENIED` (runtime mais antigo mostrava `SERVER_UNAVAILABLE` para o mesmo caso), e o caminho é passar o conteúdo com `--body`.
-- Defaults: `--visibility private`, `--route /` (home do projeto), `--entrypoint index.html`.
-- Liste rotas com `ravi pages published` antes de publicar. `--route /` substitui a home. Outra página precisa de outra rota (`/relatorio`, `/docs`).
+- Defaults: `--visibility private`, `--entrypoint index.html`.
+- Passe `--route` sempre. Liste rotas com `ravi pages published` antes de publicar. Outra página precisa de outra rota (`/relatorio`, `/docs`). Substituir a home é `--route /` explícito.
+- Sem `--route`, o ship vai para `/` só enquanto a home está vazia. Com `/` já publicada nesse host, sai exit 2 `PAGES_HOME_EXISTS` e nada sobe: escolha outra rota ou repita com `--route /` se a intenção é trocar a home.
 - `[project]` posicional junto com um segundo argumento é host legado. O projeto entra por `--project` ou pelo scope do Console.
 - `--visibility public` vale no mesmo comando, sem `--execute`. Só para página estática.
 - Comentário ou resposta numa página acorda a sessão que publicou essa rota por último: o ship arma um trigger `page-comment:<site id>:<rota>` (`ravi.watch.console.page.comment.created`) com o texto, o autor e a URL. Outra sessão que publica a mesma rota passa a recebê-los. Publicar de dentro de uma thread do Slack arma o trigger na sessão pai da thread, não na thread: a thread fecha com `close-thread` sem ficar presa a ele, e os comentários chegam ao pai. Se a thread não puder ser resolvida, o ship publica e devolve `commentFollow.ok: false` com o aviso, sem trigger. O Console manda o evento só pra instalação que publicou a versão comentada; uma rota publicada antes disso só avisa depois de um novo ship.

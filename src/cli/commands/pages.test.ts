@@ -164,7 +164,9 @@ describe("pages CLI commands", () => {
     const commands = getCommandsMetadata(PagesCommands);
     const byName = Object.fromEntries(commands.map((command) => [command.name, command]));
     expect(byName.ship?.description).toContain("One-shot");
-    expect(byName.ship?.helpAfter).toContain('ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json');
+    expect(byName.ship?.helpAfter).toContain(
+      'ravi pages ship --title "Weekly report" --route /weekly --body "<h1>OK</h1>" --json',
+    );
     expect(byName.ship?.helpAfter).not.toContain("--json --execute");
     expect(byName.create?.description).toMatch(/Advanced\/compat|host-only/i);
     expect(byName.create?.helpAfter).toContain("Prefer");
@@ -1295,6 +1297,7 @@ describe("pages agent-first contract", () => {
             },
           ];
         }
+        if (method === "GET" && path === "/api/cli/projects/proj/pages/published") return [];
         if (method === "POST" && path === KIT_PATH) return kitUnchanged(body);
         throw new Error(`unexpected ${method} ${path}`);
       }),
@@ -1338,6 +1341,7 @@ describe("pages agent-first contract", () => {
 
     expect(listAndCreate).toEqual([
       { method: "GET", path: "/api/cli/projects/proj/pages", body: undefined },
+      { method: "GET", path: "/api/cli/projects/proj/pages/published", body: undefined },
       { method: "POST", path: KIT_PATH, body: kitRequest("acme-proj", "/", "<h1>OK</h1>") },
     ]);
     expect(JSON.parse(withoutExecute.output)).toMatchObject({
@@ -1440,6 +1444,7 @@ describe("pages agent-first contract", () => {
             },
           ];
         }
+        if (method === "GET" && path === "/api/cli/projects/proj/pages/published") return [];
         if (method === "POST" && path === KIT_PATH) return kitUnchanged(body);
         throw new Error(`unexpected ${method} ${path}`);
       }),
@@ -1511,6 +1516,7 @@ describe("pages agent-first contract", () => {
 
     expect(listAndCreate).toEqual([
       { method: "GET", path: "/api/cli/projects/proj/pages", body: undefined },
+      { method: "GET", path: "/api/cli/projects/proj/pages/published", body: undefined },
       { method: "POST", path: KIT_PATH, body: kitRequest("acme-proj", "/", "<h1>OK</h1>") },
     ]);
     expect(payload).toEqual({
@@ -1559,6 +1565,7 @@ describe("pages agent-first contract", () => {
         if (method === "GET" && path === "/api/cli/projects/proj/pages") {
           return [{ id: "site_1", slug: "acme-proj", isDefault: true, defaultHostname: "acme-proj.ravi.page" }];
         }
+        if (method === "GET" && path === "/api/cli/projects/proj/pages/published") return [];
         if (method === "POST" && path === KIT_PATH) return kitUnchanged(body);
         throw new Error(`unexpected ${method} ${path}`);
       }),
@@ -1645,6 +1652,7 @@ describe("pages agent-first contract", () => {
           if (method === "GET" && path === "/api/cli/projects/proj/pages") {
             return [{ id: "site_1", slug: "acme-proj", isDefault: true, defaultHostname: "acme-proj.ravi.page" }];
           }
+          if (method === "GET" && path === "/api/cli/projects/proj/pages/published") return [];
           if (method === "POST" && path === KIT_PATH) return kitUnchanged(body);
           throw new Error(`unexpected ${method} ${path}`);
         }),
@@ -2550,6 +2558,144 @@ describe("pages agent-first contract", () => {
       "private",
       "protected_link",
     ]);
+  });
+});
+
+describe("pages ship without --route does not replace a published home", () => {
+  const HOME_SITE = {
+    id: "site_home",
+    slug: "acme-proj",
+    isDefault: true,
+    defaultHostname: "acme-proj.ravi.page",
+    defaultVisibility: "private",
+  };
+
+  function homeGuardClient(published: () => unknown) {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const client = {
+      me: mock(async () => ({
+        user: { email: "alice@example.com" },
+        organization: { id: "org_1", slug: "acme" },
+      })),
+      requestJson: mock(async (method: string, path: string, body: unknown) => {
+        calls.push({ method, path, body });
+        if (method === "GET" && path === "/api/cli/projects/proj/pages") return [HOME_SITE];
+        if (method === "GET" && path === "/api/cli/projects/proj/pages/published") return published();
+        if (method === "POST" && path === KIT_PATH) return kitUnchanged(body);
+        throw new Error(`unexpected ${method} ${path}`);
+      }),
+      createPageUploadSession: mock(async () => ({
+        uploadSession: { id: "upl_home_guard" },
+        uploadPolicy: { directUpload: false },
+      })),
+      finalizeArtifactPublish: mock(async (input: Record<string, unknown>) => {
+        const routePath = (input.publish as { route?: { path?: string } } | undefined)?.route?.path ?? "/";
+        return {
+          artifact: { id: "cloud_art_home_guard" },
+          site: HOME_SITE,
+          url: `https://acme-proj.ravi.page${routePath}`,
+        };
+      }),
+    } as unknown as ConsoleApiClient & {
+      createPageUploadSession: ReturnType<typeof mock>;
+      finalizeArtifactPublish: ReturnType<typeof mock>;
+    };
+    const command = new PagesCommands({ client, readCredentials: makeReadCredentials() });
+    const ship = (route?: string) =>
+      command.ship(
+        [],
+        "proj",
+        "Synthetic report",
+        "<h1>Synthetic</h1>",
+        undefined,
+        undefined,
+        undefined,
+        route,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+    return { calls, client, ship };
+  }
+
+  const publishedHome = (overrides: Record<string, unknown> = {}) => ({
+    siteId: "site_home",
+    siteSlug: "acme-proj",
+    defaultHostname: "acme-proj.ravi.page",
+    path: "/",
+    releaseNumber: 7,
+    releaseStatus: "active",
+    title: "Synthetic home",
+    ...overrides,
+  });
+
+  it("refuses with exit 2 PAGES_HOME_EXISTS and uploads nothing when / is published on the project host", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-home-guard-refuse-");
+    const { calls, client, ship } = homeGuardClient(() => [publishedHome()]);
+
+    const error = await expectContractError(() => ship(), "PAGES_HOME_EXISTS", 2);
+
+    expect(error.details.suggestedAction).toContain("--route /");
+    const issues = (error.details.issues as Array<{ message: string }>).map((issue) => issue.message);
+    expect(issues).toContain("To replace the home on purpose, pass --route / explicitly.");
+    expect(issues.join("\n")).toContain('Current home: "Synthetic home" on acme-proj (release 7).');
+    // Nothing reached the kit or the upload.
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "GET /api/cli/projects/proj/pages",
+      "GET /api/cli/projects/proj/pages/published",
+    ]);
+    expect(client.createPageUploadSession).not.toHaveBeenCalled();
+    expect(client.finalizeArtifactPublish).not.toHaveBeenCalled();
+  });
+
+  it("ships to / when the published / belongs to another host of the project", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-home-guard-other-host-");
+    const { client, ship } = homeGuardClient(() => [
+      publishedHome({ siteId: "site_legacy", siteSlug: "acme-legacy", defaultHostname: "acme-legacy.ravi.page" }),
+      publishedHome({ path: "/relatorio" }),
+    ]);
+
+    const { output } = await captureConsole(() => ship());
+
+    expect(JSON.parse(output)).toMatchObject({ route: "/", slug: "acme-proj", success: true });
+    expect(client.finalizeArtifactPublish).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces a published home when --route / is explicit, without listing routes", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-home-guard-explicit-");
+    let listed = 0;
+    const { calls, client, ship } = homeGuardClient(() => {
+      listed += 1;
+      return [publishedHome()];
+    });
+
+    const { output } = await captureConsole(() => ship("/"));
+
+    expect(JSON.parse(output)).toMatchObject({ route: "/", success: true });
+    expect(listed).toBe(0);
+    expect(calls.some((call) => call.path.endsWith("/pages/published"))).toBe(false);
+    expect(client.finalizeArtifactPublish).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails without uploading when the route listing fails", async () => {
+    stateDir = await createIsolatedRaviState("ravi-pages-ship-home-guard-list-fails-");
+    const { client, ship } = homeGuardClient(() => {
+      throw new Error("synthetic listing outage");
+    });
+
+    let caught: unknown;
+    await captureConsole(async () => {
+      try {
+        await runWithContext({}, () => ship());
+      } catch (error) {
+        caught = error;
+      }
+    });
+
+    expect(caught).toBeDefined();
+    expect(client.createPageUploadSession).not.toHaveBeenCalled();
+    expect(client.finalizeArtifactPublish).not.toHaveBeenCalled();
   });
 });
 

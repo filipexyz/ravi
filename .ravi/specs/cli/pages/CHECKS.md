@@ -9,6 +9,12 @@
   alone MUST NOT become a new host slug. A positional slug remains a legacy
   extra host: it MAY create or reuse that slug and MUST warn. Slugs `ravi`
   and `ravi-*` MUST NOT be created.
+- `pages ship` without `--route` MUST exit 2 with `PAGES_HOME_EXISTS` and
+  call neither the page kit nor the upload when the published routes list `/`
+  on the target host; `/` on another host of the project MUST NOT refuse;
+  `--route /` MUST publish without listing routes; a failed listing MUST
+  upload nothing (`pages ship without --route does not replace a published
+  home` in `src/cli/commands/pages.test.ts`).
 - `pages ship` without `--execute` MUST ensure the host (the project default
   host, or the explicit legacy slug) then publish+activate. It MUST NOT exit 3 with
   `WRITE_REQUIRES_EXECUTE` and MUST talk to Console when args are valid.
