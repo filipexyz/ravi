@@ -180,6 +180,17 @@ describe("AuthorityDocumentReader", () => {
     expect(existsSync(storedDocumentPath({ RAVI_STATE_DIR: stateDir }, TEST_INSTALLATION)!)).toBe(false);
   });
 
+  test("a 402 from the Console fails the read with the local message: nothing the Console wrote is kept or logged", async () => {
+    const marker = "AUTHORITY_402_BODY_MARKER_K3";
+    const subject = reader();
+    fakeConsole.document = { status: 402, body: { message: `${marker} billing`, error: { code: "PAYLOAD_INVALID" } } };
+    await subject.tick();
+    const failure = subject.status().lastError;
+    expect(failure?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(failure?.message).toBe("The Console refused the request with HTTP 402 (a plan, payment or project limit).");
+    expect(JSON.stringify(subject.status())).not.toContain(marker);
+  });
+
   test("after a restart, the copy on disk keeps the version floor even once it has expired", async () => {
     await fakeConsole.serve(await sign({ version: 8 }), '"8.a"');
     await reader().tick();

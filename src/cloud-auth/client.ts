@@ -824,7 +824,23 @@ function parseOptionalActorBinding(payload: unknown): ActorBinding | null {
   }
 }
 
+/**
+ * A Console HTTP 402 (a plan, payment or project limit) is built from local data only: its code, message and the
+ * Console's own `requestId` are all this error carries. The body is never read for a code, a message, issues or a
+ * description, so nothing the Console wrote reaches the message, the log or the envelope.
+ */
+function consolePaymentRequiredError(status: number, headers: Headers | undefined, payload: unknown): CloudAuthError {
+  const data = objectValue(payload);
+  const nested = objectValue(data?.error);
+  const requestId = stringValue(nested?.requestId) ?? stringValue(data?.requestId) ?? undefined;
+  return new CloudAuthError("CONSOLE_PAYMENT_REQUIRED", defaultErrorMessage("CONSOLE_PAYMENT_REQUIRED"), {
+    ...cloudAuthErrorOptions(status, headers, null),
+    ...(requestId ? { requestId } : {}),
+  });
+}
+
 function mapConsoleError(status: number, payload: unknown, headers: Headers | undefined, path: string): CloudAuthError {
+  if (status === 402) return consolePaymentRequiredError(status, headers, payload);
   const data = objectValue(payload);
   const nested = objectValue(data?.error);
   const rawCode = data?.code ?? nested?.code ?? data?.error;
@@ -906,6 +922,7 @@ function isConsoleLinkPath(path: string): boolean {
 }
 
 function mapOAuthDeviceError(status: number, payload: unknown, headers?: Headers): CloudAuthError {
+  if (status === 402) return consolePaymentRequiredError(status, headers, payload);
   const data = objectValue(payload);
   const rawCode = stringValue(data?.error);
   const rawDescription = stringValue(data?.error_description) ?? stringValue(data?.message);

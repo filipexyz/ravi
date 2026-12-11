@@ -432,7 +432,7 @@ Recognized auth/publish errors include:
 - `PROJECT_ACCESS_DENIED`
 - `PUBLISH_NOT_ALLOWED`
 - `PAYLOAD_INVALID`
-- `CONSOLE_PAYMENT_REQUIRED` — the Console answered HTTP 402: a plan, payment or project limit, never an input error. Not retryable; the suggested action points the operator to the Console and does not say to correct the command input. Any other 4xx without a Console code of its own stays `PAYLOAD_INVALID`.
+- `CONSOLE_PAYMENT_REQUIRED` — the Console answered HTTP 402: a plan, payment or project limit, never an input error. It is made by the status alone, in the JSON client, the OAuth device endpoint and the authority reader: the body's code, message, issues and description are never read (only the Console's `requestId` is kept), so no Console text reaches the message, the log or the envelope, and a body that names another code on a 402 changes nothing. A body that names `CONSOLE_PAYMENT_REQUIRED` on another status is an unknown code and the status decides (429 stays `RATE_LIMITED`, 503 stays `SERVER_UNAVAILABLE`). Not retryable; a refresh that meets a 402 keeps the login. The suggested action points the operator to the Console and never says to correct the command input. Pages does not reclassify it by its text. Any other 4xx without a Console code of its own stays `PAYLOAD_INVALID`; the Ravi Link client keeps its own status table.
 - `RATE_LIMITED`
 - `SERVER_UNAVAILABLE`
 - `HOST_UNREACHABLE` — Console HTTPS failed from a provider sandbox. The host CLI can still reach Console. This is not a generic Console outage and MUST NOT be inferred from unused runtime providers such as `pi`.

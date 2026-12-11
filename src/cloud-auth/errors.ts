@@ -196,6 +196,9 @@ export function normalizeCloudAuthErrorCode(
     .toUpperCase()
     .replace(/[^A-Z0-9_]/g, "_");
   const mapped = options.linkAliases === false ? normalized : (CONSOLE_LINK_ERROR_ALIASES[normalized] ?? normalized);
+  // `CONSOLE_PAYMENT_REQUIRED` is only ever made by the HTTP status (402): a body that names it on another status, or
+  // on a route with its own status table, is just an unknown code, and the status decides.
+  if (mapped === "CONSOLE_PAYMENT_REQUIRED") return fallback;
   return KNOWN_CODES.has(mapped) ? (mapped as CloudAuthErrorCode) : fallback;
 }
 

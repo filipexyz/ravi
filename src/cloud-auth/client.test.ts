@@ -6,7 +6,7 @@ import {
   normalizeConsoleUrl,
   refreshCredentialsForStore,
 } from "./client.js";
-import { CloudAuthError } from "./errors.js";
+import { CloudAuthError, isRetryableCloudAuthError } from "./errors.js";
 import type { CloudCredentials } from "./types.js";
 
 interface FetchCall {
@@ -411,16 +411,111 @@ describe("ConsoleApiClient", () => {
     });
   });
 
-  it("types an HTTP 402 from the Console as a payment or limit refusal, not as invalid input", async () => {
+  const MARKER_402 = "REMOTE_BODY_MARKER_402_X7Q";
+  const LOCAL_402_MESSAGE = "The Console refused the request with HTTP 402 (a plan, payment or project limit).";
+
+  it("types an HTTP 402 from the Console as a payment or limit refusal and reads nothing from its body", async () => {
+    const bodies: Array<[string, Response]> = [
+      ["plain text", new Response(`${MARKER_402} billing`, { status: 402 })],
+      ["empty", new Response("", { status: 402 })],
+      ["a message", jsonResponse({ message: `${MARKER_402} message`, requestId: "req_402" }, 402)],
+      [
+        "issues and a description",
+        jsonResponse(
+          {
+            error: "billing",
+            error_description: `${MARKER_402} description`,
+            issues: [{ path: ["site"], code: "invalid", message: `${MARKER_402} issue` }],
+          },
+          402,
+        ),
+      ],
+      ["PAYLOAD_INVALID in the body", jsonResponse({ error: { code: "PAYLOAD_INVALID", message: MARKER_402 } }, 402)],
+      ["RATE_LIMITED in the body", jsonResponse({ error: { code: "RATE_LIMITED", message: MARKER_402 } }, 402)],
+    ];
+    for (const [label, response] of bodies) {
+      const client = new ConsoleApiClient({ consoleUrl: "https://console.example", fetch: async () => response });
+      const error = await client.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error, label).toBeInstanceOf(CloudAuthError);
+      expect(error?.code, label).toBe("CONSOLE_PAYMENT_REQUIRED");
+      expect(error?.status, label).toBe(402);
+      expect(error?.message, label).toBe(LOCAL_402_MESSAGE);
+      expect(error?.issues, label).toBeUndefined();
+      expect(JSON.stringify(error?.toJSON()), label).not.toContain(MARKER_402);
+      expect(error ? isRetryableCloudAuthError(error) : true, label).toBe(false);
+    }
+  });
+
+  it("ignores CONSOLE_PAYMENT_REQUIRED named by a body whose status is not 402: the status decides", async () => {
+    const cases: Array<[number, CloudAuthError["code"], boolean]> = [
+      [429, "RATE_LIMITED", true],
+      [503, "SERVER_UNAVAILABLE", true],
+      [400, "PAYLOAD_INVALID", false],
+      [403, "ORG_ACCESS_DENIED", false],
+    ];
+    for (const [status, code, retryable] of cases) {
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        fetch: async () => jsonResponse({ error: { code: "CONSOLE_PAYMENT_REQUIRED", message: "limit" } }, status),
+      });
+      const error = await client.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error?.code, String(status)).toBe(code);
+      expect(error ? isRetryableCloudAuthError(error) : null, String(status)).toBe(retryable);
+    }
+  });
+
+  it("types a 402 from the OAuth device endpoint the same way, with no text from its body", async () => {
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",
-      fetch: async () => jsonResponse({ message: "payment required", requestId: "req_402" }, 402),
+      fetch: async () => jsonResponse({ error: "billing", error_description: `${MARKER_402} oauth` }, 402),
     });
 
-    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
-      code: "CONSOLE_PAYMENT_REQUIRED",
-      status: 402,
+    const error = await client
+      .pollDeviceToken(
+        {
+          configured: true,
+          clientId: "client_123",
+          endpoints: { token: "https://api.workos.com/user_management/authenticate" },
+        },
+        "device-secret",
+      )
+      .then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+    expect(error?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(error?.message).toBe(LOCAL_402_MESSAGE);
+    expect(JSON.stringify(error?.toJSON())).not.toContain(MARKER_402);
+  });
+
+  it("keeps the login when a refresh meets a 402: it is not stale credentials", async () => {
+    let deleted = false;
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ message: "billing" }, 402),
     });
+
+    const error = await refreshCredentialsForStore({
+      client,
+      credentials: makeCredentials(),
+      read: () => makeCredentials(),
+      write: () => {},
+      delete: () => {
+        deleted = true;
+      },
+    }).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+
+    expect(error?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(deleted).toBe(false);
   });
 
   it("keeps a 400 from the Console as invalid input", async () => {

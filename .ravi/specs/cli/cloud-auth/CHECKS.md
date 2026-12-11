@@ -147,8 +147,15 @@ Expected:
   foreign pending approval is not resumed.
 - `src/signals/watch/cloud-login-owner-alert.test.ts`: after a restart the sweep
   waits on the sent link, sends no second link, and tells the owner the outcome.
-- `src/cloud-auth/client.test.ts`: a Console HTTP 402 is `CONSOLE_PAYMENT_REQUIRED` (status 402), a 400 stays
-  `PAYLOAD_INVALID`; a mutant that drops the 402 mapping fails.
-- `src/cloud-auth/errors.test.ts`: `CONSOLE_PAYMENT_REQUIRED` has a stable public message, is not retryable, never
-  carries the provider body, and its suggested action points the operator to the Console, never "correct the command
-  input"; a mutant that restores that action fails.
+- `src/cloud-auth/client.test.ts`: a Console HTTP 402 is `CONSOLE_PAYMENT_REQUIRED` for six bodies (plain text, empty,
+  a message, issues and a description, `PAYLOAD_INVALID` and `RATE_LIMITED` in the body); the local message is the only
+  text, `issues` is absent and `toJSON()` holds no marker from the body. A body naming the code on 429/503/400/403 is
+  ignored (the status decides, and the retry of 429/503 is unchanged). The OAuth device endpoint types a 402 the same
+  way, and a refresh that meets a 402 deletes nothing. Mutants that drop the early 402 branch of either mapper or the
+  code normalization guard fail.
+- `src/cloud-auth/authority-reader.test.ts`: a 402 fails the read with the local message and no body marker in the
+  status (the same string the log line prints).
+- `src/cli/commands/pages.test.ts`: a 402 whose text says "site not found" stays `CONSOLE_PAYMENT_REQUIRED`, not
+  `SITE_NOT_FOUND`; a mutant that drops the guard fails.
+- `src/cloud-auth/errors.test.ts`: the public message is stable, not retryable, the suggested action points the operator
+  to the Console and never says to correct the input; a mutant that restores that action fails.
