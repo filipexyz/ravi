@@ -1544,6 +1544,24 @@ function boundedStringList(value: unknown, pattern: RegExp): string[] | undefine
   return items.length > 0 ? items : undefined;
 }
 
+/**
+ * The gateway never serves this command (stage `terminal_only`, set by the dispatcher): no grant changes the refusal,
+ * so the advice is where it runs, never "request the permission" (11/12: an agent reported it as a missing grant).
+ */
+const REMOTE_TERMINAL_ONLY_STAGE = "terminal_only";
+
+function isRemoteTerminalOnlyDenial(body: CompleteContractErrorBody): boolean {
+  return (
+    body.outcome === "denied" &&
+    body.error.code === "PERMISSION_DENIED" &&
+    boundedRemoteField(body.error, ["stage"], REMOTE_DENIAL_STAGE_PATTERN) === REMOTE_TERMINAL_ONLY_STAGE
+  );
+}
+
+function remoteTerminalOnlySuggestedAction(op: string): string {
+  return `No permission grant changes this: ask the operator to run 'ravi ${op}' in a terminal on the Ravi host, outside an agent turn`;
+}
+
 function projectRemoteDenial(body: CompleteContractErrorBody): ContractErrorDetails | undefined {
   if (body.outcome !== "denied") return undefined;
   const remote = body.error;
@@ -1649,6 +1667,8 @@ function projectRemoteContractDetails(
   if (automationHold) {
     details.automationHold = automationHold;
     details.suggestedAction = AUTOMATION_HOLD_SUGGESTED_ACTION[automationHold];
+  } else if (isRemoteTerminalOnlyDenial(body)) {
+    details.suggestedAction = remoteTerminalOnlySuggestedAction(op);
   } else if (op === PAGES_DOMAINS_OP && remote.code === "DOMAIN_SETUP_REQUIRED") {
     details.suggestedAction = DOMAIN_SETUP_SUGGESTED_ACTION;
     const domainSetup = projectPageDomainSetups(remote.domainSetup);

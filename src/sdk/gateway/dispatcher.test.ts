@@ -1464,7 +1464,12 @@ describe("dispatch — scope and superadmin gating", () => {
       op: "secret ping",
       exitCode: 1,
       outcome: "denied",
-      error: { code: "PERMISSION_DENIED" },
+      error: {
+        code: "PERMISSION_DENIED",
+        stage: "terminal_only",
+        message:
+          "This command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.",
+      },
     });
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain("superadmin");

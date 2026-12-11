@@ -405,6 +405,48 @@ describe("automation hold refusals over the gateway", () => {
   });
 });
 
+describe("remote gateway terminal-only denial", () => {
+  function terminalOnly(outcome: string, code: string, stage: unknown) {
+    return remoteGatewayErrorToContractError(
+      "metrics show",
+      result({
+        status: outcome === "denied" ? 403 : 500,
+        body: JSON.stringify({
+          success: false,
+          op: "metrics show",
+          exitCode: 1,
+          outcome,
+          error: {
+            code,
+            message:
+              "This command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.",
+            retryable: false,
+            suggestedAction: "server advice is not forwarded",
+            ...(stage === undefined ? {} : { stage }),
+          },
+        }),
+      }),
+    );
+  }
+
+  it("says where the command runs instead of asking for a permission", () => {
+    const error = terminalOnly("denied", "PERMISSION_DENIED", "terminal_only");
+    expect(error?.code).toBe("PERMISSION_DENIED");
+    expect(error?.details.stage).toBe("terminal_only");
+    expect(error?.message).toContain("runs only in a terminal on the Ravi host");
+    expect(error?.details.suggestedAction).toBe(
+      "No permission grant changes this: ask the operator to run 'ravi metrics show' in a terminal on the Ravi host, outside an agent turn",
+    );
+  });
+
+  it("keeps the generic denial advice for any other stage", () => {
+    for (const stage of [undefined, "command_access", "terminal_only_x", 7]) {
+      const error = terminalOnly("denied", "PERMISSION_DENIED", stage);
+      expect(error?.details.suggestedAction).toBe("Request the required remote permission before retrying the command");
+    }
+  });
+});
+
 describe("remote gateway exit taxonomy", () => {
   it.each([true, false])(
     "bounds remote cause after redaction including denial fallback (explicit cause: %s)",

@@ -122,6 +122,11 @@ interface NormalizeErr {
 
 type NormalizeResult = NormalizeOk | NormalizeErr;
 
+/** Denial stage of a command the gateway never serves; the CLI turns it into fixed local advice. */
+export const TERMINAL_ONLY_DENIAL_STAGE = "terminal_only";
+export const TERMINAL_ONLY_REFUSAL_MESSAGE =
+  "This command runs only in a terminal on the Ravi host; the gateway does not serve it to agent turns or remote clients.";
+
 export async function dispatch(
   cmd: CommandRegistryEntry,
   body: unknown,
@@ -162,11 +167,11 @@ async function dispatchCommand(
   const startedAt = Date.now();
 
   if (cmd.scope === "superadmin" && !opts.allowSuperadmin) {
-    const error = permissionDeniedToContractError(
-      commandOperation(group, cmd.command),
-      "Gateway access to this command was denied.",
-      { stage: "command_access" },
-    );
+    // No grant changes this refusal: say where the command runs instead of "request the permission",
+    // without naming the scope or the daemon switch that would expose it (see the dispatcher tests).
+    const error = permissionDeniedToContractError(commandOperation(group, cmd.command), TERMINAL_ONLY_REFUSAL_MESSAGE, {
+      stage: TERMINAL_ONLY_DENIAL_STAGE,
+    });
     const response = contractErrorResponse(error, 403, "denied");
     const audit = buildAuditEvent(cmd, tool, {}, "denied", startedAt, lineage, 1, "PERMISSION_DENIED");
     const auditEmitted = await emitDispatchAudit(audit, opts.emitAudit);
