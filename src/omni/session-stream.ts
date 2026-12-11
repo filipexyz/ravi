@@ -152,6 +152,11 @@ export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
 }
 
 /** @internal Runs a step before the publish; its timeout becomes a typed failure that says nothing was sent. */
+/** A step abandoned at the deadline may still reject later; nobody awaits it, so it is only logged. */
+function logLateRejection(error: unknown): void {
+  log.debug("A session prompt step rejected after its publish was aborted", { error });
+}
+
 /** @internal Waits for `promise`, or rejects with `onAbort()` as soon as `signal` aborts (without cancelling it). */
 export function waitUnlessAborted<T>(
   promise: Promise<T>,
@@ -160,12 +165,12 @@ export function waitUnlessAborted<T>(
 ): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) {
-    promise.catch(() => {});
+    promise.catch((lateError: unknown) => logLateRejection(lateError));
     return Promise.reject(onAbort());
   }
   return new Promise<T>((resolve, reject) => {
     const abort = () => {
-      promise.catch(() => {});
+      promise.catch((lateError: unknown) => logLateRejection(lateError));
       reject(onAbort());
     };
     signal.addEventListener("abort", abort, { once: true });

@@ -83,8 +83,9 @@ export async function publishInboundPromptWithRetry(input: PublishInboundPromptI
         input.onRetry?.(attempt, error, waitMs);
         try {
           await input.delay(waitMs, controller.signal);
-        } catch {
-          throw new InboundPromptPublishError("notQueued", error);
+        } catch (waitError) {
+          // The wait ends only by the deadline: no attempt wrote anything, keep the last refusal as the cause.
+          throw new InboundPromptPublishError("notQueued", new AggregateError([error, waitError], error.message));
         }
         if (controller.signal.aborted) throw new InboundPromptPublishError("notQueued", error);
       }
