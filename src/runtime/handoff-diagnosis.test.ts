@@ -1,0 +1,59 @@
+import { describe, expect, it } from "bun:test";
+import type { ContextRecord } from "../router/router-db.js";
+import { explainRelayHandoff } from "./handoff-diagnosis.js";
+import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
+
+const PARENT = "agent:main:parent";
+const THREAD = "agent:main:thread";
+
+function ctx(contextId: string, sessionKey: string, metadata: Record<string, unknown> = {}, createdAt = 1_000) {
+  return { contextId, sessionKey, agentId: "main", kind: "turn-runtime", metadata, createdAt } as ContextRecord;
+}
+
+describe("explainRelayHandoff", () => {
+  const threadTurn = ctx("thread-first", THREAD, { humanRequest: {}, turnOrigin: {} });
+  const source = ctx("thread-report", THREAD);
+  const parentTurn = ctx("parent-turn", PARENT, {
+    turnOrigin: buildSessionRelayTurnOrigin("inform", {
+      agentId: "main",
+      sessionKey: THREAD,
+      contextId: source.contextId,
+    }),
+  });
+  const origin = buildSessionRelayTurnOrigin("execute", {
+    agentId: "main",
+    sessionKey: PARENT,
+    contextId: parentTurn.contextId,
+  });
+  const contexts = new Map(
+    [source, parentTurn, threadTurn, ctx("origin", PARENT, {}, Number.NaN)].map((c) => [c.contextId, c]),
+  );
+  const deps = {
+    getThread: () => ({ parentSessionKey: PARENT, parentAgentId: "main", humanRequestTurns: [threadTurn] }),
+    getContextById: (id: string) => contexts.get(id) ?? null,
+    resolveRequester: () => ({ caller: threadTurn, contactId: "c1", originContextId: "origin" }),
+    isThreadChildOf: () => false,
+    now: 2_000,
+  };
+
+  it("an unreadable request age is not called expired: it says nothing", () => {
+    expect(explainRelayHandoff({ sessionKey: THREAD, turnOrigin: origin, relayAgentId: "main" }, deps)).toBeNull();
+  });
+
+  it("a cause from a session that is not a thread of the same parent is unproven, not a sibling", () => {
+    const other = ctx("other-report", "agent:main:elsewhere");
+    contexts.set(other.contextId, other);
+    const parentFromOther = ctx("parent-other", PARENT, {
+      turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, other.contextId),
+    });
+    contexts.set(parentFromOther.contextId, parentFromOther);
+    const handoff = buildSessionRelayTurnOrigin("execute", {
+      agentId: "main",
+      sessionKey: PARENT,
+      contextId: parentFromOther.contextId,
+    });
+    expect(explainRelayHandoff({ sessionKey: THREAD, turnOrigin: handoff, relayAgentId: "main" }, deps)).toBe(
+      "handoff_unproven",
+    );
+  });
+});

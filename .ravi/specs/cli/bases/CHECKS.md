@@ -98,19 +98,24 @@
   `ACTOR_UNKNOWN` MUST keep the catalog copy even with a `reason` in its
   details (`src/cloud-auth/errors.test.ts`).
 - An agent relay that inherited nobody MUST carry `refusalReason: agent_relay`
-  and, when Ravi can tell why, `handoff`: another thread's report of the same
-  parent is `sibling_thread`, the parent's own Inform is
-  `not_caused_by_thread`, a thread no person asked into is
-  `no_human_request`, a session that is not an open thread is `not_thread`, a
-  handoff from another parent session is `not_parent_handoff`, a blocked
-  requester is `requester_invalid` and one older than 72 hours is
-  `requester_expired`; the thread's own return still acts for the requester
-  (`src/runtime/delegated-requester.test.ts`). Each cause has its own
-  Portuguese copy whose next step is not a retry, and the expired copy does
-  not promise that asking again renews later handoffs
-  (`src/cloud-auth/turn-refusal.test.ts`). Over the gateway `handoff` is kept
-  when it is one of those values and dropped otherwise
-  (`src/cli/remote-gateway.test.ts`).
+  and, when verified, `handoff`: a parent turn set off by another thread's
+  `session.return`, `inform` or `answer` of the same parent is
+  `sibling_thread`; the parent's own Inform or a handoff from another parent
+  is `handoff_unproven`; a thread with no verified person's request is
+  `no_inheritable_request`; a session with no thread record is
+  `origin_unconfirmed`; a blocked requester is `requester_invalid`; a known
+  age over 72 hours is `requester_expired`; after that, the parent
+  forwarding the person's new request acts for them in the same thread; a
+  failing diagnostic read keeps the plain relay refusal without throwing;
+  the thread's own return still acts for the requester
+  (`src/runtime/delegated-requester.test.ts`). An unreadable age names
+  nothing, and a cause from a session that is not a thread of the same
+  parent is not a sibling (`src/runtime/handoff-diagnosis.test.ts`). Each
+  cause has its own Portuguese copy whose next step is not a retry and which
+  makes none of the unverified claims listed in the test
+  (`src/cloud-auth/turn-refusal.test.ts`). Over the gateway `handoff` is
+  kept when it is one of those values and dropped otherwise
+  (`src/cli/remote-gateway.test.ts`); the SDK reader does not project it.
 - A shell cron process (`RAVI_AUTOMATION_PRINCIPAL=automation:cron:<id>`, no
   context key) MUST count as a runtime turn: an operator-owned one sends no
   actor, and the classification of a marker naming a contact-owned job sends

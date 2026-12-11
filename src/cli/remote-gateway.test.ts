@@ -2120,7 +2120,7 @@ describe("ACTOR_UNKNOWN refusals over the gateway", () => {
         suggestedAction: local.details.suggestedAction,
       },
     });
-    expect(remote?.message).toContain("relato de outra thread");
+    expect(remote?.message).toContain("evento de outra thread");
 
     const response = contractErrorResponse(local);
     const body = JSON.parse(await response.text());

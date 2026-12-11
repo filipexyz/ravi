@@ -7,7 +7,7 @@ import "../permissions/source/owner-check.js";
  * context builder and the Bases actor decision (`accessActorFromTurn`).
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 
 import { accessActorFromTurn } from "../access/actor.js";
 import { closeSlackThreadLifecycle, registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
@@ -653,54 +653,91 @@ describe("resolveRequesterContext", () => {
   });
 });
 
-describe("an agent relay that inherited nobody says which check failed (diagnosis only)", () => {
+describe("a refused agent relay names only the evidence it verified was missing (copy only)", () => {
   function handoffOf(turn: Turn) {
     const decision = accessFor(turn);
     expect(decision.kind).toBe("refused");
     return decision.kind === "refused" && decision.reason?.kind === "agent_relay" ? decision.reason.handoff : "none";
   }
 
-  it("another thread's return of the same parent is a sibling handoff", () => {
-    askedThread();
-    registerThread("sibling-thread");
-    const sibling = handToThread(humanTurn("5511900077009").turn, "session.bootstrap", "sibling-thread");
-    expect(handoffOf(handToThread(turnCausedBy(sibling, "session.return"), "execute"))).toBe("sibling_thread");
-  });
+  it.each(["session.return", "inform", "answer"] as const)(
+    "a parent turn set off by another thread's %s of the same parent is a sibling handoff",
+    (cause) => {
+      askedThread();
+      registerThread("sibling-thread");
+      const sibling = handToThread(humanTurn("5511900077009").turn, "session.bootstrap", "sibling-thread");
+      expect(handoffOf(handToThread(turnCausedBy(sibling, cause), "execute"))).toBe("sibling_thread");
+    },
+  );
 
-  it("an Inform from the parent's own session was not caused by a thread", () => {
+  it("a parent turn set off by the parent's own Inform has no proof it carries a person", () => {
     const { turn } = askedThread();
-    expect(handoffOf(handToThread(turnCausedBy(turn, "inform"), "execute"))).toBe("not_caused_by_thread");
+    expect(handoffOf(handToThread(turnCausedBy(turn, "inform"), "execute"))).toBe("handoff_unproven");
   });
 
-  it("a thread no person ever asked into has no human request", () => {
+  it("a handoff from another parent session has no proof it carries a person", () => {
+    const { first } = askedThread();
+    const elsewhere = turnCausedBy(first, "inform", "other-parent");
+    expect(handoffOf(handToThread(elsewhere, "execute"))).toBe("handoff_unproven");
+  });
+
+  it("a thread holding no verified person's request has nothing to inherit", () => {
     registerThread();
     const { turn } = humanTurn();
     const robot = handToThread(turnCausedBy(turn, "inform"), "session.bootstrap");
-    expect(handoffOf(handToThread(turnCausedBy(robot, "inform"), "execute"))).toBe("no_human_request");
+    expect(handoffOf(handToThread(turnCausedBy(robot, "inform"), "execute"))).toBe("no_inheritable_request");
   });
 
-  it("a session that is not an open thread", () => {
+  it("a session with no thread record cannot confirm the origin (any channel)", () => {
     const { turn } = humanTurn();
     const first = handToThread(turn, "session.bootstrap", "not-a-thread");
-    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute", "not-a-thread"))).toBe("not_thread");
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute", "not-a-thread"))).toBe(
+      "origin_unconfirmed",
+    );
   });
 
-  it("a handoff from a different parent session", () => {
-    const { first } = askedThread();
-    const elsewhere = turnCausedBy(first, "inform", "other-parent");
-    expect(handoffOf(handToThread(elsewhere, "execute"))).toBe("not_parent_handoff");
-  });
-
-  it("a requester older than 72 hours expired", () => {
+  it("a request with a known age over 72 hours expired", () => {
     const { turn, first } = askedThread();
     ageContext(turn.contextId, DELEGATED_REQUESTER_MAX_AGE_MS + 60_000);
     expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_expired");
   });
 
-  it("a blocked first requester no longer resolves", () => {
+  it("after it expired, the parent forwarding the person's new request acts for them in the same thread", () => {
+    const { turn, contact, first } = askedThread();
+    ageContext(turn.contextId, DELEGATED_REQUESTER_MAX_AGE_MS + 60_000);
+    expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_expired");
+    const again = turnIn(promptFrom(contact.id, "do it now"), mainAgent, PARENT_NAME);
+    expect(accessFor(handToThread(again, "execute"))).toMatchObject({ kind: "contact", contactId: contact.id });
+  });
+
+  it("a blocked requester no longer resolves", () => {
     const { first } = askedThread("5511900077001");
     blockContact("5511900077001");
     expect(handoffOf(handToThread(turnCausedBy(first, "inform"), "execute"))).toBe("requester_invalid");
+  });
+
+  it("a task dispatch turn with no requester keeps its own refusal, without a relay diagnosis", () => {
+    const { turn } = dispatchedTaskTurn(null);
+    expect(accessFor(turn)).toMatchObject({ kind: "refused", reason: { kind: "unknown" } });
+  });
+
+  it("a failing diagnostic read keeps the plain relay refusal and never throws", () => {
+    askedThread();
+    registerThread("sibling-thread");
+    const sibling = handToThread(humanTurn("5511900077009").turn, "session.bootstrap", "sibling-thread");
+    const later = handToThread(turnCausedBy(sibling, "session.return"), "execute");
+    const db = getDb();
+    const prepare = db.prepare.bind(db);
+    const spy = spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (sql.includes("parent_session_key = ? LIMIT 1")) throw new Error("diagnostic read down");
+      return prepare(sql);
+    }) as typeof db.prepare);
+    try {
+      expect(accessFor(later)).toMatchObject({ kind: "refused", reason: { kind: "agent_relay" } });
+      expect(handoffOf(later)).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("the diagnosis never changes who acts: the thread's own return still acts for the requester", () => {

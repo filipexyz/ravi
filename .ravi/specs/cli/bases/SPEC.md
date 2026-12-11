@@ -149,18 +149,21 @@ writes only through a view, via the `ravi.bases.*` Pages connector actions
    audit. Work delegated from a verified request (a Slack thread's later
    handoffs from its own parent session, a task's dispatch turns) MUST act for
    that requester under "Delegated Work Keeps Its Requester" in the same spec.
-   An agent-only relay remains refused. When the refusal is an agent relay
-   that inherited nobody and Ravi can tell why, `error.handoff` names the
-   first check the delegated-requester rule failed: `not_thread`,
-   `not_parent_handoff`, `sibling_thread` (another thread's report of the
-   same parent handed this work over), `not_caused_by_thread`,
-   `no_human_request`, `requester_invalid` or `requester_expired`. The
-   diagnosis MUST NOT change who acts. The agent-relay copy is in Portuguese,
-   names the missing proof without naming the person or why a person can no
-   longer be represented, and its `suggestedAction` is a step that changes
-   the outcome (the person asks directly in the conversation, or the work is
-   handed over again from the person's own turn), never a retry from the
-   refused turn. Remote transport MUST preserve
+   An agent-only relay remains refused. After that refusal is final, and
+   only then, `error.handoff` may name which evidence was missing, and only
+   evidence Ravi verified: `origin_unconfirmed` (no record of where the
+   handoff came from in this channel), `sibling_thread` (the parent turn
+   that handed it over was set off by another thread of the same parent),
+   `handoff_unproven`, `no_inheritable_request`, `requester_invalid` or
+   `requester_expired` (a known age over 72 hours; an unreadable age names
+   nothing). The diagnosis MUST NOT change who acts, and a failure while
+   reading it MUST leave the plain relay refusal. The agent-relay copy is in
+   Portuguese, MUST NOT state who opened a thread, who wrote a report or that
+   a session is not a thread, and MUST NOT name the person or why someone can
+   no longer be represented. Its next step is never a retry from the refused
+   turn: the person asks directly, or the parent session forwards the
+   person's new request, which works in the same thread. Remote transport
+   MUST preserve
    the bounded public `ACTOR_UNKNOWN` message, suggested action, typed refusal
    reason (with `handoff` only when it is one of those values) and request
    correlation, never replace them with generic
