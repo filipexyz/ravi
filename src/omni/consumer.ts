@@ -15,12 +15,7 @@ import {
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
-import {
-  abortableDelay,
-  InboundPromptPublishError,
-  inboundPromptMessageId,
-  publishInboundPromptWithRetry,
-} from "./inbound-prompt-publish.js";
+import { classifyInboundPublishFailure, inboundPromptLossLogFields } from "./inbound-prompt-publish.js";
 import { answersOpenPersonQuestion } from "../approval/service.js";
 import {
   handleLinkingDirectMessage,
@@ -375,11 +370,6 @@ export class OmniConsumer {
 
   private async delay(ms: number): Promise<void> {
     await new Promise((r) => setTimeout(r, ms));
-  }
-
-  /** Wait between inbound publish attempts; stops early when the publish deadline aborts. */
-  private inboundRetryDelay(ms: number, signal: AbortSignal): Promise<void> {
-    return abortableDelay(ms, signal);
   }
 
   /**
@@ -1110,37 +1100,25 @@ export class OmniConsumer {
     }
 
     try {
-      await publishInboundPromptWithRetry({
-        publish: (options) => publishSessionPrompt(sessionName, dispatch.payload, options),
-        messageId: inboundPromptMessageId(instanceId, event.id),
-        delay: (ms, signal) => this.inboundRetryDelay(ms, signal),
-        onRetry: (attempt, error, waitMs) =>
-          log.warn("Prompt stream refused an inbound message before writing; retrying", {
-            sessionName,
-            instanceId,
-            attempt,
-            phase: error.phase,
-            waitMs,
-          }),
-      });
+      await publishSessionPrompt(sessionName, dispatch.payload);
       this.completeInboundMessage(dedupKey);
     } catch (err) {
-      const outcome = err instanceof InboundPromptPublishError ? err.outcome : "unconfirmed";
-      const cause = err instanceof InboundPromptPublishError ? err.cause : err;
-      const code = typeof (cause as { code?: unknown })?.code === "string" ? (cause as { code: string }).code : null;
-      const phase =
-        typeof (cause as { phase?: unknown })?.phase === "string" ? (cause as { phase: string }).phase : null;
-      log.error("Failed to publish prompt", {
-        sessionName,
-        instanceId,
-        eventId: event.id,
-        outcome,
-        code,
-        phase,
-        error: err,
-      });
+      // One attempt: the consume loop acked the event on receipt, so nothing redelivers it. The loss is recorded with
+      // a typed cause (log line and session trace) instead of disappearing after route.resolved.
+      const record = classifyInboundPublishFailure(err);
+      log.warn(
+        "Inbound prompt was not queued",
+        inboundPromptLossLogFields({ record, sessionName, instanceId, eventId: event.id }),
+      );
+      log.error("Failed to publish prompt", { error: err });
       try {
-        recordPromptPublishFailedTrace({ sessionName, payload: dispatch.payload, outcome, code, phase });
+        recordPromptPublishFailedTrace({
+          sessionName,
+          payload: dispatch.payload,
+          outcome: record.outcome,
+          code: record.code,
+          phase: record.phase,
+        });
       } catch (traceError) {
         log.debug("Failed to record prompt.publish_failed trace", { sessionName, error: traceError });
       }
@@ -1149,7 +1127,7 @@ export class OmniConsumer {
       }
       // Proven not queued: a provider redelivery may dispatch it again. Otherwise the prompt may be in the stream,
       // so a redelivery must not open it a second time.
-      if (outcome === "not_queued") this.releaseInboundMessage(dedupKey);
+      if (record.outcome === "not_queued") this.releaseInboundMessage(dedupKey);
       else this.completeInboundMessage(dedupKey);
     }
   }

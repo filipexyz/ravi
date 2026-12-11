@@ -57,11 +57,6 @@ export interface PublishSessionPromptOptions {
    * flag only decides whether a timeout may tell the caller "repeat the command, it never queues twice".
    */
   repeatable?: boolean;
-  /**
-   * Hard stop for the whole publish. When it aborts, the publish stops waiting at once (connect, setup check or
-   * the stream's ack) and throws a typed timeout; a step that finishes afterwards never leads to a publish.
-   */
-  signal?: AbortSignal;
 }
 
 /** @internal Hands the stream's verdict on a publish to the caller that asked for it. */
@@ -152,64 +147,16 @@ export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
 }
 
 /** @internal Runs a step before the publish; its timeout becomes a typed failure that says nothing was sent. */
-/** A step abandoned at the deadline may still reject later; nobody awaits it, so it is only logged. */
-function logLateRejection(error: unknown): void {
-  log.debug("A session prompt step rejected after its publish was aborted", { error });
-}
-
-/** @internal Waits for `promise`, or rejects with `onAbort()` as soon as `signal` aborts (without cancelling it). */
-export function waitUnlessAborted<T>(
-  promise: Promise<T>,
-  signal: AbortSignal | undefined,
-  onAbort: () => Error,
-): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    promise.catch((lateError: unknown) => logLateRejection(lateError));
-    return Promise.reject(onAbort());
-  }
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => {
-      promise.catch((lateError: unknown) => logLateRejection(lateError));
-      reject(onAbort());
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", abort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      },
-    );
-  });
-}
-
 export async function runSessionPromptPrePublishStep<T>(
   phase: "connect" | "infrastructure",
-  options: Pick<PublishSessionPromptOptions, "messageId" | "repeatable" | "signal">,
+  options: Pick<PublishSessionPromptOptions, "messageId" | "repeatable">,
   step: () => Promise<T>,
   now: () => number = Date.now,
 ): Promise<T> {
   const startedAt = now();
-  const stopped = (cause: unknown) =>
-    new SessionPromptPublishTimeoutError({
-      phase,
-      attempts: 0,
-      messageId: options.messageId,
-      repeatable: options.repeatable,
-      waitedMs: now() - startedAt,
-      cause,
-    });
-  if (options.signal?.aborted) throw stopped(new Error("the publish was aborted before this step"));
   try {
-    return await waitUnlessAborted(step(), options.signal, () =>
-      stopped(new Error("the publish was aborted while this step was pending")),
-    );
+    return await step();
   } catch (error) {
-    if (error instanceof SessionPromptPublishTimeoutError) throw error;
     if (!isSessionPromptPublishAckTimeout(error)) throw error;
     throw new SessionPromptPublishTimeoutError({
       phase,
@@ -220,33 +167,6 @@ export async function runSessionPromptPrePublishStep<T>(
       cause: error,
     });
   }
-}
-
-/**
- * @internal Stops a publish whose caller's deadline has passed before anything is sent: a slow connect or setup
- * check must not lead to a publish after the caller has already given up.
- */
-export function assertSessionPromptPublishBudget(
-  options: Pick<PublishSessionPromptOptions, "messageId" | "repeatable" | "deadlineAt" | "signal">,
-  startedAt: number,
-  now: () => number = Date.now,
-): void {
-  const aborted = options.signal?.aborted === true;
-  if (!aborted && options.deadlineAt === undefined) return;
-  if (
-    !aborted &&
-    options.deadlineAt !== undefined &&
-    options.deadlineAt - now() >= SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS
-  )
-    return;
-  throw new SessionPromptPublishTimeoutError({
-    phase: "budget",
-    attempts: 0,
-    messageId: options.messageId,
-    repeatable: options.repeatable,
-    waitedMs: now() - startedAt,
-    cause: new Error("no time left in the caller's budget to publish"),
-  });
 }
 
 /**
@@ -268,17 +188,8 @@ export async function publishSessionPromptWithRetry(
   const startedAt = now();
   const base = resolveSessionPromptPublishOptions(options);
   if (!base) {
-    assertSessionPromptPublishBudget(options, startedAt, now);
     try {
-      const ack = await waitUnlessAborted(
-        publish(
-          options.deadlineAt === undefined
-            ? undefined
-            : { timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, options.deadlineAt - now()) },
-        ),
-        options.signal,
-        () => Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }),
-      );
+      const ack = await publish(undefined);
       reportSessionPromptPublishAck(options, ack);
       return;
     } catch (error) {
@@ -299,14 +210,9 @@ export async function publishSessionPromptWithRetry(
   for (let attempt = 1; attempt <= SESSION_PROMPT_PUBLISH_ATTEMPTS; attempt++) {
     const remaining = options.deadlineAt === undefined ? Number.POSITIVE_INFINITY : options.deadlineAt - now();
     if (remaining < SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS) break;
-    if (options.signal?.aborted) break;
     attempts = attempt;
     try {
-      const ack = await waitUnlessAborted(
-        publish({ ...base, timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, remaining) }),
-        options.signal,
-        () => Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }),
-      );
+      const ack = await publish({ ...base, timeout: Math.min(SESSION_PROMPT_PUBLISH_ACK_TIMEOUT_MS, remaining) });
       const duplicate = ack?.duplicate === true;
       options.onAck?.({
         duplicate: attempt === 1 && duplicate,
@@ -522,11 +428,8 @@ export async function publishSessionPrompt(
   payload: Record<string, unknown>,
   options: PublishSessionPromptOptions = {},
 ): Promise<void> {
-  const startedAt = Date.now();
   const nc = await runSessionPromptPrePublishStep("connect", options, () => ensureConnected());
-  assertSessionPromptPublishBudget(options, startedAt);
   await runSessionPromptPrePublishStep("infrastructure", options, () => ensureSessionPromptInfrastructure());
-  assertSessionPromptPublishBudget(options, startedAt);
   const js = nc.jetstream();
   const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
     publishSessionPromptWithRetry((publishOptions) => js.publish(subject, encodedPayload, publishOptions), options, {
@@ -571,10 +474,7 @@ export async function publishSessionPrompt(
           sessionName,
           error,
         });
-        await runSessionPromptPrePublishStep("infrastructure", options, () =>
-          ensureSessionPromptInfrastructure(undefined, { force: true }),
-        );
-        assertSessionPromptPublishBudget(options, startedAt);
+        await ensureSessionPromptInfrastructure(undefined, { force: true });
         await publishPrompt(subject, encodedPayload);
       }
     },

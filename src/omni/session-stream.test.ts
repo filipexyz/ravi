@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import {
-  assertSessionPromptPublishBudget,
   ensureSessionConsumer,
   ensureSessionPromptInfrastructure,
   ensureSessionPromptsStream,
@@ -471,110 +470,6 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(timeout.mayHaveRun).toBe(true);
     expect(timeout.idempotent).toBe(false);
     expect(isSessionPromptPublishAckTimeout(timeout.cause)).toBe(true);
-  });
-
-  it("a publish without a message id waits only what is left of the deadline", async () => {
-    const seen: Array<{ timeout?: number } | undefined> = [];
-    const clock = 10_000;
-    await publishSessionPromptWithRetry(
-      async (publishOptions) => {
-        seen.push(publishOptions);
-        return {};
-      },
-      { deadlineAt: 13_000 },
-      { delay: noDelay, now: () => clock },
-    );
-    expect(seen).toEqual([{ timeout: 3_000 }]);
-  });
-
-  it("a publish without a message id never starts past its deadline", async () => {
-    let attempts = 0;
-    const clock = 50_000;
-    const failure = await publishSessionPromptWithRetry(
-      async () => {
-        attempts++;
-        return {};
-      },
-      { deadlineAt: 45_000 },
-      { delay: noDelay, now: () => clock },
-    ).catch((error: unknown) => error);
-    expect(attempts).toBe(0);
-    expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
-    expect((failure as SessionPromptPublishTimeoutError).phase).toBe("budget");
-    expect((failure as SessionPromptPublishTimeoutError).mayHaveRun).toBe(false);
-  });
-
-  it("assertSessionPromptPublishBudget stops a publish once the deadline has no minimum slot left", () => {
-    expect(() => assertSessionPromptPublishBudget({}, 0, () => 99_999)).not.toThrow();
-    expect(() => assertSessionPromptPublishBudget({ deadlineAt: 45_000 }, 0, () => 10_000)).not.toThrow();
-    // A connect or setup check that took 46 s leaves nothing: the publish is refused, nothing was sent.
-    let caught: unknown;
-    try {
-      assertSessionPromptPublishBudget({ deadlineAt: 45_000, messageId: "m" }, 0, () => 46_000);
-    } catch (error) {
-      caught = error;
-    }
-    expect(isSessionPromptPublishTimeoutError(caught)).toBe(true);
-    expect((caught as SessionPromptPublishTimeoutError).phase).toBe("budget");
-    expect((caught as SessionPromptPublishTimeoutError).waitedMs).toBe(46_000);
-  });
-
-  it("an abort while a pre-publish step is pending ends it at once as nothing sent", async () => {
-    const controller = new AbortController();
-    let release: (() => void) | undefined;
-    const pending = new Promise<string>((resolve) => {
-      release = () => resolve("connected");
-    });
-    const result = runSessionPromptPrePublishStep("connect", { signal: controller.signal }, () => pending).catch(
-      (error: unknown) => error,
-    );
-    controller.abort();
-    const failure = await result;
-    expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
-    expect((failure as SessionPromptPublishTimeoutError).phase).toBe("connect");
-    expect((failure as SessionPromptPublishTimeoutError).mayHaveRun).toBe(false);
-    release?.();
-  });
-
-  it("an aborted signal stops a step before it starts", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    let started = 0;
-    const failure = await runSessionPromptPrePublishStep("infrastructure", { signal: controller.signal }, async () => {
-      started++;
-    }).catch((error: unknown) => error);
-    expect(started).toBe(0);
-    expect((failure as SessionPromptPublishTimeoutError).phase).toBe("infrastructure");
-  });
-
-  it("an abort while a publish without a message id waits for its ack is a may-have-run timeout", async () => {
-    const controller = new AbortController();
-    const result = publishSessionPromptWithRetry(
-      () => new Promise<{ duplicate?: boolean }>(() => {}),
-      { signal: controller.signal },
-      { delay: noDelay },
-    ).catch((error: unknown) => error);
-    controller.abort();
-    const failure = await result;
-    expect(isSessionPromptPublishTimeoutError(failure)).toBe(true);
-    expect((failure as SessionPromptPublishTimeoutError).phase).toBe("publish");
-    expect((failure as SessionPromptPublishTimeoutError).mayHaveRun).toBe(true);
-  });
-
-  it("an aborted signal refuses a publish without a message id before it is sent", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    let attempts = 0;
-    const failure = await publishSessionPromptWithRetry(
-      async () => {
-        attempts++;
-        return {};
-      },
-      { signal: controller.signal },
-      { delay: noDelay },
-    ).catch((error: unknown) => error);
-    expect(attempts).toBe(0);
-    expect((failure as SessionPromptPublishTimeoutError).phase).toBe("budget");
   });
 
   it("does not retry a failure that is not an ack timeout", async () => {

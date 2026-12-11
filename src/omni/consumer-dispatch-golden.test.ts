@@ -1075,7 +1075,6 @@ const scenarios: Scenario[] = [
     },
     run: async (consumer) => {
       // Refused before writing (typed): the prompt is proven not queued, so a redelivery may dispatch it.
-      consumer["inboundRetryDelay"] = async () => {};
       publishSessionPromptError = new actualSessionStreamModule.SessionPromptPublishTimeoutError({
         phase: "connect",
         attempts: 0,
@@ -1098,22 +1097,6 @@ const scenarios: Scenario[] = [
       await deliverMessage(consumer, dmPayload("d-p6", "oi"));
       publishSessionPromptError = null;
       await deliverMessage(consumer, dmPayload("d-p6", "oi"));
-    },
-  },
-  {
-    name: "a publication failure in a thread sends nothing to the chat",
-    setup: () => {
-      routeResult = groupRouteResult();
-    },
-    run: async (consumer) => {
-      publishSessionPromptError = new Error("nats down");
-      await deliverMessage(
-        consumer,
-        groupPayload("d-p5", "no topico", {
-          rawPayload: { pushName: "Alice", chatName: "Grupo Teste", isGroup: true, threadId: "topic-7" },
-        }),
-      );
-      publishSessionPromptError = null;
     },
   },
   {
