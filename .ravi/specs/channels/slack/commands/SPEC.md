@@ -163,8 +163,9 @@ answered at once and privately.
   valid BARE command name (spec `commands`: no `#`, no namespace) is a candidate; one
   that is not (`#status`, `##resumo`, `/resumo`, `ns:resumo`) is no candidate and is
   answered with the help, as an unknown word.
-- A candidate MUST get an empty ack, inside the 3 seconds, before the registry is
-  read. It MUST NOT be answered "unknown" before the agent was asked.
+- A candidate MUST get an empty ack at once: before Slack is asked about the
+  conversation, before the agent's registry is read and before anything is published.
+  It MUST NOT be answered "unknown" before the agent was asked.
 - The runner MUST then verify the origin as for a control, and MUST hand the
   command to the intake of a message: a message of the person Slack says typed it,
   in the chat it was typed in, whose text is `#` and what the person typed after the

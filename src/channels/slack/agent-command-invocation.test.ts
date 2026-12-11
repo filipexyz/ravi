@@ -498,8 +498,48 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     expect(String(published[0]!.payload.prompt)).toContain("Resuma em tres linhas: calado");
     expect(published[0]!.payload._skipTurn).toBe(true);
     expect(traceEvents("command.invoked")).toHaveLength(1);
+    // A quote, as it is typed and as Slack escapes it on the wire.
     await runner.handleEnvelope(messageEnvelope("env-quote", "> #resumo citado", { ts: "1713000000.000993" }));
+    await runner.handleEnvelope(messageEnvelope("env-quote-esc", "&gt; #resumo citado", { ts: "1713000000.000994" }));
     expect(commandsOf(published[1])).toEqual([]);
+    expect(commandsOf(published[2])).toEqual([]);
+    expect(traceEvents("command.invoked")).toHaveLength(1);
+  });
+
+  it("acks an agent command before membership returns and before the command is prepared", async () => {
+    const prepare = spyOn(inboundCore, "prepareInboundRaviCommand");
+    let entered!: () => void;
+    const enteredMembership = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const releaseMembership = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    conversationInfo = async () => {
+      entered();
+      await releaseMembership;
+      return { ok: true, channel: { is_member: true } };
+    };
+    const acks: Array<[string, unknown, number, number]> = [];
+    let processing: Promise<unknown> = Promise.resolve();
+    try {
+      processing = service().handleEnvelope(slashEnvelope("env-ack-order", "resumo texto"), async (id, payload) => {
+        acks.push([id, payload, prepare.mock.calls.length, published.length]);
+      });
+      await enteredMembership;
+      // Slack is still being asked: the ack is already out, empty, with nothing prepared and nothing published.
+      expect(acks).toEqual([["env-ack-order", undefined, 0, 0]]);
+    } finally {
+      release();
+    }
+    try {
+      await processing;
+      expect(acks).toHaveLength(1);
+      expect(published).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it("answers in a DM too, in the session of the person's DM", async () => {
