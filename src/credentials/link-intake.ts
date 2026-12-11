@@ -16,6 +16,7 @@ import { CloudAuthError } from "../cloud-auth/errors.js";
 import { writeUserOnlyFile } from "../cloud-auth/secret-backends.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
+import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import {
   claimLinkIntakeRequest,
@@ -41,6 +42,8 @@ import { authorizeIntakeHandoff, type authorizeIntakeSubject } from "./intake-au
  * value in clear; the agent only ever sees the request id, the link and the
  * outcome.
  */
+const log = logger.child("credentials:link-intake");
+
 export const CONSOLE_CREDENTIAL_INTAKES_PATH = "/api/cli/credential-intakes";
 export const LINK_INTAKE_HKDF_INFO = "ravi-credential-intake-v1";
 
@@ -217,8 +220,10 @@ export function linkIntakeRecipient(contactId: string, deps: LinkIntakeDeps = {}
  * Remove every private key whose request is no longer open: gone, claimed,
  * closed, or past its deadline. The read that holds the envelope removes its
  * own key before it claims the request, so a claimed row never needs one and
- * a process that dies after the claim leaves only the row. A key never
- * outlives its ten minutes by more than the next link operation.
+ * a process that dies after the claim leaves only the row. Best effort per
+ * file: a key that cannot be removed is logged (request id and error code,
+ * never the path's contents) and left for the next sweep; the sweep never
+ * throws, so one stuck file never hides another request's outcome.
  */
 export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
   const keyPath = deps.keyPath ?? linkIntakeKeyPath;
@@ -238,7 +243,15 @@ export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;
     const request = get(id);
     if (!request || request.status !== "open" || request.expiresAt <= now) {
-      rmSync(join(dir, name), { force: true });
+      try {
+        rmSync(join(dir, name), { force: true });
+      } catch (error) {
+        // no-cause: maintenance only; the error code is logged and the next sweep retries this file.
+        log.error("Link intake key could not be removed; the next sweep retries it", {
+          requestId: id,
+          cause: `${(error as NodeJS.ErrnoException | null)?.code ?? "UNKNOWN"} on rm`,
+        });
+      }
     }
   }
 }

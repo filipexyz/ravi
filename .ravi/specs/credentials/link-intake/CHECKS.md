@@ -28,3 +28,6 @@
   mid-store must leave no key, the row `pending` and the target blocked); a
   failed removal that does not stop the read before the claim; the sweep
   skipping `pending` rows (an orphan key left by an older process).
+- Mutant for the per-file sweep: one failed removal aborting the sweep (a
+  stuck key file must not hide a `stored` outcome nor stop an open, the other
+  eligible keys are still collected, and the next sweep removes it).

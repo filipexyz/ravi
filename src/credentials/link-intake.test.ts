@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseSlackSecretPayload } from "../channels/slack/credentials.js";
 import { getDb } from "../router/router-db.js";
@@ -777,6 +777,34 @@ describe("link credential intake", () => {
     sweepLinkIntakeKeys({ keyPath: keyPathFor });
     expect(existsSync(keyPathFor(request.id))).toBe(false);
     expect(getIntakeRequest(request.id)?.status).toBe("pending");
+  });
+
+  it("a key file the sweep cannot remove never hides another request's outcome and is retried later", async () => {
+    const stored = await opened({ completes: [] });
+    getDb().prepare("UPDATE credential_intake_requests SET status = 'stored' WHERE id = ?").run(stored.id);
+    const closed = await opened({ completes: [] });
+    getDb().prepare("UPDATE credential_intake_requests SET status = 'cancelled' WHERE id = ?").run(closed.id);
+    // A path rmSync cannot remove without recursion: a non-empty directory where a key file would be.
+    const stuck = keyPathFor("00000000-0000-4000-8000-0000000000aa");
+    mkdirSync(stuck, { recursive: true });
+    writeFileSync(join(stuck, "inner"), "x");
+    // A terminal request still answers its outcome.
+    await expect(
+      reconcileLinkIntake(stored.id, { ...live, console: fakeConsole({ completes: [] }), keyPath: keyPathFor }),
+    ).resolves.toEqual({ status: "stored" });
+    // The other eligible keys are still collected in the same sweep.
+    expect(existsSync(keyPathFor(stored.id))).toBe(false);
+    expect(existsSync(keyPathFor(closed.id))).toBe(false);
+    // Opening another request goes through the same sweep and still works.
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const next = await opened(state);
+    expect(existsSync(keyPathFor(next.id))).toBe(true);
+    expect(existsSync(stuck)).toBe(true);
+    // Once the obstruction is gone, the next sweep removes the leftover key.
+    rmSync(stuck, { recursive: true, force: true });
+    writeFileSync(stuck, "leftover");
+    sweepLinkIntakeKeys({ keyPath: keyPathFor });
+    expect(existsSync(stuck)).toBe(false);
   });
 
   it("a key that cannot be removed stops the read before anything is claimed", async () => {
