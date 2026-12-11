@@ -23,6 +23,7 @@ import {
 import { nats } from "../../nats.js";
 import { getOrCreateSession, getSessionByName } from "../../router/index.js";
 import { resumePendingChannelIngressPublications } from "../backend.js";
+import * as inboundCore from "../../commands/inbound.js";
 import * as childAgent from "../../threads/child-agent.js";
 import { dbUpsertChat, getDb } from "../../router/router-db.js";
 import type { InstanceConfig } from "../../router/router-db.js";
@@ -441,6 +442,42 @@ describe("Slack: a command of the agent, typed as a message or as /ravi", () => 
     // A hashtag later in the text is no invocation.
     await runner.handleEnvelope(messageEnvelope("env-late", "olha isso #resumo a", { ts: "1713000000.000991" }));
     expect(commandsOf(published[1])).toEqual([]);
+  });
+
+  it("uses the originally prepared slash definition when the registry changes during users.info", async () => {
+    writeCommand(alphaCwd, "resumo", "MARCADOR-A: $ARGUMENTS");
+    let replacements = 0;
+    const prepared = spyOn(inboundCore, "prepareInboundRaviCommand");
+    try {
+      // The registry changes AFTER the command was prepared and the subscription exists (the profile read of the
+      // person happens later in the intake): what the turn carries is what was prepared, never a second reading.
+      const runner = service(config(), {
+        webClient: {
+          authTest: async () => ({ ok: true, bot_id: "BLOCAL", user_id: "ULOCAL", team_id: "T1" }),
+          usersInfo: async () => {
+            if (replacements === 0) {
+              replacements += 1;
+              writeCommand(alphaCwd, "resumo", "MARCADOR-B: $ARGUMENTS");
+            }
+            return { ok: true, user: { id: AUTHORIZED, profile: { display_name: "Pessoa" } } };
+          },
+          conversationsInfo: async (input: { channel: string }) => conversationInfo(input.channel, typist),
+          postMessage: async (input: Record<string, unknown>) => {
+            chatPosts.push(input);
+            return { ok: true, ts: "1713000000.999999" };
+          },
+        } as never,
+      });
+      await slash(runner, "env-reread", "resumo texto");
+      expect(replacements).toBe(1);
+      expect(published).toHaveLength(1);
+      expect(String(published[0]!.payload.prompt)).toContain("MARCADOR-A: texto");
+      expect(String(published[0]!.payload.prompt)).not.toContain("MARCADOR-B");
+      // One reading of the registry for the command, and no second one.
+      expect(prepared).toHaveBeenCalledTimes(1);
+    } finally {
+      prepared.mockRestore();
+    }
   });
 
   it("answers in a DM too, in the session of the person's DM", async () => {

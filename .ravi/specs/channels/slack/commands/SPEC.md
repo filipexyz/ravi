@@ -218,10 +218,10 @@ answered at once and privately.
   and not to send it again now (privately for a slash command; a typed message is kept by the
   inbox and delivered when it is redelivered). Whether that sequence is one atomic transaction
   is a separate decision of the core, not of this adapter.
-- A turn of a command never starts without the subscription of the chat to its session (the
-  output target its answer goes to): failing to write it is a failure before the acceptance,
-  answered as above, and the redelivery of a typed message retries. An ordinary message keeps
-  that bookkeeping best effort.
+- Command intake must successfully synchronize the chat subscription before proceeding. If that write fails, the command is not accepted. An operator can detach the chat between that synchronization and receipt acceptance; intake does not check the subscription again. The failure is answered as above and the
+  redelivery of a typed message retries the write. An ordinary message keeps that bookkeeping best
+  effort. (Checking the active subscription in the transaction that accepts the receipt is a
+  follow-up of the core, not of this adapter.)
 - Anything that does not become a turn MUST be said only to the person who typed
   it, on the response URL, and MUST NOT reach the chat, the agent or its session.
   A chat the person is not admitted in MUST get one neutral sentence that names
@@ -289,7 +289,7 @@ answered at once and privately.
   message exists to react to or anchor a status on.
 - A message typed with `#<name>` is expanded by the same shared step
   (`src/commands/inbound.ts`) after the route and the sender are resolved and before
-  the channel adds its header, from the text the person wrote; when the message starts with a delivery prefix Slack recognises (`>>`), the command is read at the start of the body that follows the prefix (quoted text stays excluded). A message of a bot or
+  the channel adds its header, from the text the person wrote. On Slack, the start is the start of the body after any recognized delivery prefix. Thus `>> #resumo a` invokes the command; `olha isso #resumo a` and a quoted line do not. A message of a bot or
   of an agent is never an invocation. A command that fails to render (disabled,
   ambiguous) is said in the chat, as on WhatsApp. In Slack a `#word` that cannot be
   a command name (`#urgente!`, `#é-isso`) is ordinary text, as it was before: only

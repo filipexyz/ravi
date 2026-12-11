@@ -2726,8 +2726,8 @@ export class SlackSocketModeService {
     if (invocation && alreadyAccepted) return;
     // A typed command that was accepted is finished by its receipt (the publication that is still pending is the
     // reconciler's): the redelivery commits no route again and materializes nothing, whatever the registry became
-    // since. This point is reached only once the route has matched and the person is admitted (a conversation that
-    // is no longer admitted never gets here), so it is the same-route, same-admission case the spec promises.
+    // since. This branch is reached only after current admission succeeds; an existing command receipt also concludes
+    // an admitted replay whose route changed.
     const priorCommands = priorReceipt?.prompt?.commands;
     if (!invocation && Array.isArray(priorCommands) && priorCommands.length > 0) {
       log.info("Slack typed command already accepted; redelivery concluded without routing again", {
@@ -2840,9 +2840,10 @@ export class SlackSocketModeService {
       // not refused after this release.
       detachChatFromSession(staleSubscription.sessionKey, canonicalChat.id);
     }
-    // The subscription is where the answer of the turn goes (the output target of the chat). A command turn has no
-    // other way to reach the person (its slash has no message to anchor on), so it never starts without it: a
-    // failure here is a failure BEFORE the acceptance. An ordinary message keeps the best-effort bookkeeping.
+    // The subscription is where the answer of the turn goes (the output target of the chat). A command intake must
+    // synchronize it successfully before proceeding: a failed write here is a failure BEFORE the acceptance, so the
+    // command is not accepted. An operator can detach the chat between this synchronization and the acceptance of the
+    // receipt; the intake does not check the subscription again. An ordinary message keeps the best-effort bookkeeping.
     syncSlackSessionSubscription(resolved.sessionKey, canonicalChat.id, {
       strict: commandExpansion.status === "ready" && commandExpansion.content !== undefined,
     });
