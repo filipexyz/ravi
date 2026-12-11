@@ -6,7 +6,7 @@ import * as ownerTarget from "../knowledge/owner.js";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { RequestReplyTimeoutError } from "../utils/request-reply.js";
-import { handoffEventPayload } from "./events.js";
+import { handoffEventPayload, setHandoffEventPublisherForTest } from "./events.js";
 import { HANDOFF_PR_EVENT_TOPICS, handleHandoffPullRequestEvent } from "./pr-events.js";
 import {
   HANDOFF_EXPIRY_MS,
@@ -589,6 +589,7 @@ describe("handoffs store and reconciler", () => {
       expect({ parentCalls, ownerCalls }).toEqual({ parentCalls: 1, ownerCalls: 0 });
     } finally {
       claim.mockRestore();
+      setHandoffEventPublisherForTest(null);
     }
   });
 
@@ -608,6 +609,11 @@ describe("handoffs store and reconciler", () => {
         return true;
       },
     };
+    const stale: Array<{ id: unknown; tick: number }> = [];
+    let tick = 0;
+    setHandoffEventPublisherForTest(async (subject, payload) => {
+      if (subject === "ravi.handoff.stale") stale.push({ id: payload.handoffId, tick });
+    });
     const realClaim = handoffStore.claimParentNudge;
     let failB = true;
     const claim = spyOn(handoffStore, "claimParentNudge").mockImplementation((id: string, at: number) => {
@@ -622,13 +628,25 @@ describe("handoffs store and reconciler", () => {
       expect(getHandoff(a.id)?.parentNudgedAt).toBe(T0 + HANDOFF_OWNER_ESCALATION_MS);
       expect(getHandoff(b.id)?.parentNudgedAt).toBeNull();
       // Next tick: the write lands, the parent is not reminded again and the owner is not told.
+      // The stale event of B is owed: none in the tick whose receipt write failed.
+      expect(stale).toEqual([{ id: a.id, tick: 0 }]);
       failB = false;
-      await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS + 30_000, ports });
+      tick = 1;
+      expect(await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS + 30_000, ports })).toMatchObject({
+        nudged: 1,
+      });
+      // The retry that lands publishes B's stale event once, in that tick.
+      expect(stale).toEqual([
+        { id: a.id, tick: 0 },
+        { id: b.id, tick: 1 },
+      ]);
+      tick = 2;
       expect(getHandoff(b.id)?.parentNudgedAt).toBe(T0 + HANDOFF_OWNER_ESCALATION_MS + 30_000);
       await reconcileHandoffs({ now: T0 + HANDOFF_OWNER_ESCALATION_MS + 60_000, ports });
       expect({ parentCalls, ownerCalls }).toEqual({ parentCalls: 1, ownerCalls: 0 });
     } finally {
       claim.mockRestore();
+      setHandoffEventPublisherForTest(null);
     }
   });
 
