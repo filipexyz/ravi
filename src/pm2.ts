@@ -4,6 +4,7 @@
  * Thin wrapper around pm2 CLI for process management.
  */
 
+import { dropConnectSlots } from "./cli/env-file.js";
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, dirname, isAbsolute } from "node:path";
@@ -130,6 +131,8 @@ export function buildPm2Env(
     ...envOverrides,
     ...clearedPm2ContextEnv(),
   } as Record<string, string>;
+  // A supervisor needs no provider secret, and PM2 can persist what it was given (`pm2 save`).
+  dropConnectSlots(env);
   // The predecessor's entries first, then the directories Ravi knows hold its tools; both only appended.
   const inherited = mergePathEntries(env.PATH, options.inheritPath);
   const path = mergePathEntries(inherited, (options.knownDirs ?? knownRuntimeBinDirs(env)).join(delimiter));

@@ -2216,8 +2216,8 @@ export const connectClaudeReturnSchema = z
       z.object({ status: z.literal("unreachable"), reason: z.string() }).strict(),
     ]),
     credential: runtimeProviderCredentialSchema.nullable(),
-    adoptedInherited: runtimeProviderCredentialSchema.nullable(),
     usable: z.boolean(),
+    otherUsable: z.number().int().nonnegative(),
     message: z.string(),
   })
   .strict();

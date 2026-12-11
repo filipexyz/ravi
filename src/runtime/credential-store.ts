@@ -327,6 +327,19 @@ export function getRuntimeCredential(id: string): RuntimeCredentialRecord | null
   return rowToCredential(row, bindings);
 }
 
+/** Every credential with a binding to exactly this secret reference, whatever the pool size or page. */
+export function findRuntimeCredentialsBySecretRef(secretRef: string): RuntimeCredentialRecord[] {
+  ensureRuntimeCredentialTables();
+  const rows = getDb()
+    .prepare(
+      "SELECT DISTINCT credential_id FROM runtime_credential_secret_bindings WHERE secret_ref = ? ORDER BY credential_id ASC",
+    )
+    .all(secretRef) as Array<{ credential_id: string }>;
+  return rows
+    .map((row) => getRuntimeCredential(row.credential_id))
+    .filter((credential): credential is RuntimeCredentialRecord => credential !== null);
+}
+
 export function listRuntimeCredentials(options: ListRuntimeCredentialsOptions = {}): ListPage<RuntimeCredentialRecord> {
   ensureRuntimeCredentialTables();
   const { limit, offset } = normalizeLimitOffsetPage(options, { defaultLimit: 50, maxLimit: 500 });

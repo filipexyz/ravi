@@ -125,7 +125,7 @@ Credentials that require multiple secret values MUST use multiple `secretBinding
 
 `secretBindings[].secretRef` MUST NOT contain the secret value in SQLite. Supported reference kinds SHOULD be:
 
-- `env:NAME` for existing process environment variables. A connect slot (`RAVI_CLAUDE_<12 hex>`, written by `ravi connect claude`) that the resolving process does not have MUST be read from the managed env file (`$RAVI_STATE_DIR/.env`, mode `0600`) at resolution time, so a connected secret is usable on the next turn without a daemon restart. Every other `env:` name keeps boot-time semantics: the resolver MUST NOT read it from the file.
+- `env:NAME` for existing process environment variables. A connect slot (`RAVI_CLAUDE_<12 hex>`, written by `ravi connect claude`) that the resolving process does not have MUST be read from the managed env file (`$RAVI_STATE_DIR/.env`, mode `0600`) at resolution time, so a connected secret is usable on the next turn, and gone once its line is unset, without a daemon restart. No Ravi process keeps a connect slot in its environment (the loader drops it; children such as PM2 and provider processes never inherit it); the provider process receives only the selected credential's target variable through the attempt binding. Every other `env:` name keeps boot-time semantics: the resolver MUST NOT read it from the file.
 - `exec:/path/to/helper` for a helper that prints one credential value to stdout.
 - `keychain:<service>/<account>` for OS credential stores.
 - `file:/path` for provider-owned auth profile files or directories such as `CODEX_HOME`, not for raw API keys unless the file is explicitly managed as a secret file.

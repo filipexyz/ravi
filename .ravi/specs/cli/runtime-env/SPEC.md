@@ -60,9 +60,12 @@ gateway. This is not `ravi setup` and not `ravi login`.
 - `RAVI_CLAUDE_<12 hex>` — one slot per secret connected by `ravi connect claude`
   (suffix = first 12 hex of the secret's SHA-256, uppercase). Always secret; the
   value MUST start with `sk-ant-` (`SECRET_SHAPE_MISMATCH` otherwise). Consumer:
-  `src/runtime/provider-connect.ts`; the credential resolver reads these slots
-  from the file when the resolving process lacks them (see
-  `runtime/providers/credential-fallback`).
+  `src/runtime/provider-connect.ts`. A slot MUST NOT be copied into any process
+  environment: the CLI/daemon loader skips it and drops an inherited one, `set`
+  and `unset` do not put it in the caller's env, and the PM2 launch env strips
+  it. The credential resolver reads it from the file at each resolution (see
+  `runtime/providers/credential-fallback`), so `set`/`unset` of a slot report
+  `daemonReloadRequired: false`.
 
 Extend only in `src/runtime/ravi-env-file.ts` with a comment naming the consumer.
 

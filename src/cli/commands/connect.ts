@@ -4,7 +4,12 @@ import { CliOnly, Command, CommandAccess, Group, Option, Returns } from "../deco
 import { ContractError, CONTRACT_EXIT_USAGE, contractFail } from "../agent-contract.js";
 import { readHiddenSecret } from "../secret-input.js";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
-import { ConnectClaudeError, connectClaude, type ConnectClaudeDeps } from "../../runtime/provider-connect.js";
+import {
+  assertConnectOwner,
+  ConnectClaudeError,
+  connectClaude,
+  type ConnectClaudeDeps,
+} from "../../runtime/provider-connect.js";
 import { RaviEnvFileError } from "../../runtime/ravi-env-file.js";
 import { connectClaudeReturnSchema } from "./operational-return-schemas.js";
 
@@ -12,10 +17,19 @@ const CONNECT_CLAUDE_HELP = `
 USE
   Conecta uma credencial do Claude ao Ravi em um passo, no terminal do operador.
   Pede o código sem mostrá-lo na tela, descobre o tipo pelo começo do código,
-  confere com a Anthropic ANTES de gravar e deixa a credencial pronta para a
-  próxima conversa, sem reiniciar o Ravi.
-    sk-ant-oat...  assinatura do Claude (gerado por \`claude setup-token\`)
-    sk-ant-api...  chave da API da Anthropic
+  confere com a Anthropic ANTES de gravar e põe a credencial no pool do Claude,
+  sem reiniciar o Ravi. Só o dono da instalação, no terminal do computador onde
+  o Ravi roda.
+    sk-ant-oat...  assinatura do Claude (gerado por \`claude setup-token\`), prioridade 0
+    sk-ant-api...  chave da API da Anthropic (cobrada por uso), prioridade -10
+  O Ravi escolhe pela prioridade do pool. Uma credencial usada fora do pool
+  (como CLAUDE_CODE_OAUTH_TOKEN) só vale se estiver na lista:
+  \`ravi runtime credentials status\`.
+
+DESCONECTAR (vale na hora, sem reiniciar)
+  ravi runtime credentials disable <id>
+  ravi runtime env unset RAVI_CLAUDE_<12 hex>
+  A saída do connect imprime o id, o slot e se ainda resta credencial utilizável.
 
 DO NOT USE
   Não cole o código no chat (Slack, WhatsApp): o Ravi só explica este comando.
@@ -33,6 +47,9 @@ ON ERROR
   SECRET_REJECTED      → a Anthropic recusou; nada foi gravado
   INPUT_REQUIRED       → sem terminal interativo: use --stdin
   ENV_FILE_UNAVAILABLE → o arquivo ~/.ravi/.env não pôde ser escrito
+  ENV_FILE_BUSY        → outro ravi está gravando; rode de novo em alguns segundos
+  ENV_WRITE_UNCERTAIN  → rode de novo com o mesmo código: completa o que faltou
+  OWNER_REQUIRED       → só o dono da instalação, no terminal do host
 
 FONTES
   src/cli/commands/connect.ts
@@ -58,7 +75,8 @@ export class ConnectCommands {
 
   @Command({
     name: "claude",
-    description: "Connect a Claude credential (sk-ant-oat or sk-ant-api): hidden prompt, verify, ready next turn",
+    description:
+      "Connect a Claude credential (sk-ant-oat or sk-ant-api) to the pool: hidden prompt, verify, no restart",
     helpAfter: CONNECT_CLAUDE_HELP,
   })
   @CliOnly()
@@ -77,6 +95,18 @@ export class ConnectCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
   ) {
     const op = "connect claude";
+    try {
+      // Before the prompt: a caller that is not the installation owner is never asked for the code.
+      assertConnectOwner();
+    } catch (err) {
+      // no-cause: A fixed Portuguese refusal; no code was read.
+      const message = err instanceof Error ? err.message : "Recusado.";
+      contractFail(op, "OWNER_REQUIRED", message, {
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        diagnostic: errorDiagnostic(message, { operation: op }),
+      });
+    }
     let secret: string;
     try {
       secret = await (this.deps.readSecret ?? readHiddenSecret)({
@@ -119,7 +149,14 @@ export class ConnectCommands {
         });
       }
       if (err instanceof RaviEnvFileError) {
-        const message = `Não consegui gravar o código no arquivo de configuração do Ravi (${err.code}). Nada foi conectado.`;
+        // The file is written before the pool: only ENV_WRITE_UNCERTAIN may have stored the code, and running
+        // the command again completes or repeats it either way.
+        const message =
+          err.code === "ENV_WRITE_UNCERTAIN"
+            ? "A gravação do código pode ter terminado ou não. Rode ravi connect claude de novo com o mesmo código: ele completa o que faltou."
+            : err.code === "ENV_FILE_BUSY"
+              ? "Outro comando do Ravi está gravando o arquivo de configuração (~/.ravi/.env.lock). Nada foi conectado. Rode de novo em alguns segundos; se continuar ocupado e nenhum ravi estiver rodando, apague ~/.ravi/.env.lock e rode de novo."
+              : `Não consegui gravar o código no arquivo de configuração do Ravi (${err.code}). Nada foi conectado.`;
         contractFail(op, err.code, message, {
           asJson,
           diagnostic: errorDiagnostic(err, { operation: op }),

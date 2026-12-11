@@ -212,8 +212,15 @@ function putRaviEnvKey(key: string, value: string, env: NodeJS.ProcessEnv, addOn
   const nextValue = assertRaviEnvValue(value);
   assertRaviEnvSecretShape(normalized, nextValue);
   mutateEnvFile(normalized, nextValue, env, addOnly);
-  env[normalized] = nextValue;
-  markRaviEnvFileSourced(env, normalized, nextValue, getRaviEnvFilePath(env));
+  // A connect slot stays in the file only: a value in this process would reach every child it spawns.
+  const connectSlot = RAVI_CLAUDE_SECRET_KEY_RE.test(normalized);
+  if (connectSlot) {
+    delete env[normalized];
+    clearRaviEnvFileSourced(env, normalized);
+  } else {
+    env[normalized] = nextValue;
+    markRaviEnvFileSourced(env, normalized, nextValue, getRaviEnvFilePath(env));
+  }
   const secret = isRaviEnvSecretKey(normalized);
   return {
     key: normalized,
@@ -225,13 +232,19 @@ function putRaviEnvKey(key: string, value: string, env: NodeJS.ProcessEnv, addOn
     value: secret ? "[REDACTED]" : nextValue,
     path: getRaviEnvFilePath(env),
     action: "set",
-    daemonReloadRequired: true,
+    // The resolver reads a connect slot from the file at each resolution.
+    daemonReloadRequired: !connectSlot,
   };
 }
 
 export function unsetRaviEnvKey(key: string, env: NodeJS.ProcessEnv = process.env): RaviEnvMutation {
   const normalized = assertRaviEnvKey(key);
   const fileHadKey = mutateEnvFile(normalized, undefined, env, false);
+  if (RAVI_CLAUDE_SECRET_KEY_RE.test(normalized)) {
+    delete env[normalized];
+    clearRaviEnvFileSourced(env, normalized);
+    return { ...getRaviEnvKey(normalized, env), action: "unset", daemonReloadRequired: false };
+  }
   if (fileHadKey) {
     if (isRaviEnvFileSourced(env, normalized, getRaviEnvFilePath(env))) delete env[normalized];
     clearRaviEnvFileSourced(env, normalized);
@@ -366,6 +379,62 @@ function removeOwned(path: string, info: Stats | undefined): void {
   }
 }
 
+/** What a writer stamps in the lock it holds, so an interrupted write can be told from a live one. */
+const LOCK_STAMP_RE = /^ravi-env-writer pid=(\d+)\n?$/;
+/** A live write holds the lock for milliseconds; a younger lock is never reclaimed, whatever its stamp says. */
+const STALE_LOCK_MS = 10_000;
+
+function lockWriterAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // no-cause: ESRCH means no such process; any other answer (EPERM) means it exists, so the lock is kept.
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/**
+ * Reclaims a lock an interrupted write left behind: a private regular file of this user, older than
+ * STALE_LOCK_MS, stamped by a writer whose process no longer exists. A lock without that stamp (written by
+ * something else, or by a writer that died before stamping) and the lock of a running writer are never touched.
+ */
+function reclaimInterruptedLock(lockPath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    assertFile(info);
+    if (Date.now() - info.mtimeMs < STALE_LOCK_MS || info.size > 64) return false;
+    const stamp = LOCK_STAMP_RE.exec(readFileSync(fd, "utf8"));
+    if (!stamp || lockWriterAlive(Number(stamp[1]))) return false;
+    const named = infoIfExists(lockPath);
+    if (!named || !sameFile(named, info)) return false;
+    unlinkSync(lockPath);
+    return true;
+  } catch {
+    // no-cause: Any doubt keeps the lock (fail closed, ENV_FILE_BUSY); filesystem diagnostics never leave the env boundary.
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // no-cause: Closing a read-only descriptor cannot change the decision already taken.
+      }
+    }
+  }
+}
+
+function openLock(lockPath: string): number {
+  return openSync(
+    lockPath,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    ENV_FILE_MODE,
+  );
+}
+
 function mutateEnvFile(key: string, value: string | undefined, env: NodeJS.ProcessEnv, addOnly: boolean): boolean {
   let lockFd: number | undefined;
   let lockInfo: Stats | undefined;
@@ -382,17 +451,21 @@ function mutateEnvFile(key: string, value: string | undefined, env: NodeJS.Proce
     directoryFd = openSync(parent.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     if (!sameFile(parent.info, fstatSync(directoryFd))) throw fixedError("ENV_FILE_CONFLICT");
     try {
-      lockFd = openSync(
-        lockPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        ENV_FILE_MODE,
-      );
+      try {
+        lockFd = openLock(lockPath);
+      } catch (error) {
+        // no-cause: Only an interrupted writer's stamped lock is reclaimed, once; the next EEXIST is reported as busy.
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !reclaimInterruptedLock(lockPath)) throw error;
+        lockFd = openLock(lockPath);
+      }
     } catch (error) {
-      // no-cause: A preexisting lock is busy/unsafe, never followed or stolen; OS diagnostics may include paths.
+      // no-cause: A preexisting lock is busy/unsafe, never followed; OS diagnostics may include paths.
       if ((error as NodeJS.ErrnoException).code === "EEXIST") throw fixedError("ENV_FILE_BUSY");
       throw fixedError("ENV_PATH_UNSAFE");
     }
     lockInfo = fstatSync(lockFd);
+    // After lockInfo, so a failed stamp still releases the lock it created.
+    writeFileSync(lockFd, `ravi-env-writer pid=${process.pid}\n`, "utf8");
     assertFile(lockInfo);
     assertDirectories(dirs);
     const current = snapshot(path);
