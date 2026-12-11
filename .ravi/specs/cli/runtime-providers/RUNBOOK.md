@@ -13,9 +13,10 @@ printf '%s' "$TOKEN" | ravi runtime providers claude configure --stdin --json
 
 **Quem faz:** só o dono da instalação, no próprio terminal da máquina onde o Ravi
 roda. Nunca por um agente, um chat ou um contato. Estes comandos não pedem
-autenticação nova: a proteção é você rodá-los no seu terminal. Nunca passe o
-código como argumento e nunca o cole num chat; se ele foi colado num chat,
-revogue-o na Anthropic e use um novo. Antes de começar, leia "Limites conhecidos
+autenticação nova: a proteção é você rodá-los no seu terminal. Nesta receita, o
+código não passa por argumento de comando, pelo histórico do shell nem pela
+saída do Ravi. Nunca o cole num chat; se ele foi colado num chat, revogue-o na
+Anthropic e use um novo. Antes de começar, leia "Limites conhecidos
 desta versão" no fim desta seção.
 
 Cada bloco tem um comando por linha. Depois de cada um, o texto diz o que deve
@@ -54,7 +55,8 @@ Crie-o vazio, com acesso só seu (`umask 077`), sem sobrescrever nada (`set -C`)
 Abra-o num editor de **texto puro** do terminal, como o `nano`, cole o código,
 salve e saia. Não use TextEdit, Word ou Pages: eles podem gravar RTF ou outro
 formato, e esse conteúdo quebra o código (e pode substituir um código bom já
-gravado).
+gravado). O editor mostra o código na sua tela enquanto está aberto; fechá-lo
+limpa a tela, e o Ravi não grava essa tela.
 
 ```bash
 nano ~/codigo-claude.txt
@@ -88,13 +90,15 @@ rm ~/codigo-claude.txt
 ```
 
 Na opção A, o `configure` deve ter mostrado
-`Claude OAuth configured. credential=rcred_... created=true`. Se não mostrou,
-pare. Isso grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo 0600) e cria o
-cadastro `claude-oauth`, com prioridade 0. Com `created=false`, o cadastro já
-existia:
+`Claude OAuth configured. credential=rcred_...` com `created=true` ou
+`created=false`; os dois são sucesso. Se mostrou outra coisa (uma linha
+`code: ...`), pare. Ele grava `CLAUDE_CODE_OAUTH_TOKEN` em `~/.ravi/.env` (modo
+0600). Com `created=true`, cria o cadastro `claude-oauth`, com prioridade 0. Com
+`created=false`, o cadastro já existia:
+- o código novo vale depois do restart do passo 3;
 - a lista de agentes dele não muda (`--agents` só vale na criação);
-- se ele estava desativado, o código novo foi gravado, mas o cadastro continua
-  desativado: siga "Restaurar".
+- se ele estava desativado, continua desativado: reative-o com
+  `ravi runtime credentials enable` e o id dele (veja "Restaurar").
 
 Para usar outra lista de agentes, passe outro rótulo, por exemplo
 `--label 'claude-oauth-equipe'`. Isso cria outro cadastro sobre a mesma
@@ -180,10 +184,12 @@ read -r ID
 ravi runtime credentials status "$ID"
 ```
 
-A segunda linha da saída deve ser `status=<estado> provider=claude auth=claude-oauth`
-para uma assinatura, ou `... provider=claude auth=api-key` para uma chave. Se
-aparecer `Runtime credential not found`, outro provider ou outro `auth=`, **pule o
-`disable` e vá direto à prévia** abaixo. Se o registro confere:
+A primeira linha da saída deve ser o id que você digitou, e a segunda,
+`status=<estado> provider=claude auth=claude-oauth` para uma assinatura, ou
+`... provider=claude auth=api-key` para uma chave. Com **qualquer** outra saída
+(`Runtime credential not found`, outro provider, outro `auth=`, ou uma lista de
+cadastros, que é o que aparece quando o id ficou vazio), **pule o `disable` e vá
+direto à prévia** abaixo. Se o registro confere:
 
 ```bash
 ravi runtime credentials disable "$ID"
@@ -199,8 +205,10 @@ ravi runtime credentials select --provider claude --upstream anthropic --agent m
 Leia a primeira linha como no passo 4:
 
 - `No eligible runtime credential selected.`: a prévia para `main`/`sonnet`/`anthropic`
-  ficou sem credencial. Um código que sobre no `.env` não entra no lugar, porque
-  o pool continua configurado mesmo só com cadastros desativados;
+  ficou sem credencial. Se o `status` confirmou um cadastro do Claude, um código
+  que sobre no `.env` não entra no lugar, porque o pool continua configurado
+  mesmo só com cadastros desativados. Se o pool do Claude está vazio, a prévia
+  não diz se um código que está só no `.env` vai atender;
 - `Selected ... (claude-api)` depois de desativar uma assinatura: as novas
   sessões de `main`/`sonnet` que usarem essa chave são cobradas por uso. Uma
   sessão já aberta pode seguir na assinatura, e outro agente ou modelo pode
