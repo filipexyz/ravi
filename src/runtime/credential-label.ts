@@ -36,11 +36,13 @@ export function displayRuntimeCredentialText(text: string): string {
   return text.replace(UNSAFE_GLOBAL, escapeCodePoint);
 }
 
+/** Blank characters a label may pad itself with: the ASCII space and the other Unicode spaces (no controls). */
+const LABEL_SPACE_RUN = /[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u3164]{2,}/g;
+
 /**
- * A label for one logical line of human output: unsafe characters escaped and runs of spaces
- * collapsed to one, so a label cannot pad itself to the terminal width and wrap into what reads as
- * a second line. Stored labels keep their value; only the display changes.
+ * A label in its own field of human output: unsafe characters escaped (as above) and every run of two
+ * or more blank characters shown as one space. Stored labels keep their value; only the display changes.
  */
 export function displayRuntimeCredentialLabel(label: string): string {
-  return displayRuntimeCredentialText(label).replace(/ {2,}/g, " ");
+  return displayRuntimeCredentialText(label).replace(LABEL_SPACE_RUN, " ");
 }

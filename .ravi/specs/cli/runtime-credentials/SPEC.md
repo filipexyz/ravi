@@ -106,17 +106,26 @@ trim or default: a control at the start or end is refused, not trimmed away, and
 only of controls never falls back to the default label; ordinary spaces are still trimmed.
 `rename` applies the same raw check (repeating the stored label exactly stays a no-op).
 Provider setup refuses it before the Claude token reaches the env file and before a device
-login is read. One function
-(`src/runtime/credential-label.ts`) formats a label, or a line that embeds one, for human
-output: each such character is printed as `\uXXXX` (`\u{XXXXX}` above U+FFFF), and a label
-has its runs of spaces collapsed to one. It is used by every human line of
-`runtime credentials` (`status`, `list`, `add`, `import`, `rename`, `select`, `usage`,
-including the `warning=` and `error=` lines and the refusal reasons of `select`), by
-`doctor`'s `runtime.credential_pools` details, by the Slack owner Home, by the turn's no-credential failure and by the secret-shape and provider-failure
-messages. The promise is per logical line: a label never adds a line break to that output
-and never pads itself with spaces; how a terminal wraps a long line is outside it. A
+login is read. One module, `src/runtime/credential-label.ts`, formats a label, or a line that embeds one,
+for human output; every such line goes through it, including the `warning=`, `error=` and
+`select` refusal lines of `runtime credentials`, `doctor`'s `runtime.credential_pools`
+details, the Slack owner Home, the turn's no-credential failure and the secret-shape and
+provider-failure messages (source sweep and per-family tests in
+`src/runtime/credential-label.test.ts`; CLI tests "prints a stored label with control
+characters escaped on one line in status and list" and "keeps the warning and error lines
+of a stored forged label on one line too"; ops-home "shows a credential label with a line
+break on one line, escaped"). The contract is: no stored label puts a line break, a control
+character or a forged line into that output; each unsafe character is shown as `\uXXXX`
+(`\u{XXXXX}` above U+FFFF), edges included, and `--json` keeps the stored value. A label
+shown in its own field (the `status` header, `list`, `select`, `doctor`, the turn failure)
+also has each run of two or more blank characters shown as one space ("collapses runs of
+spaces…" in the label test). Not part of this contract: the spacing of a label embedded in
+a message or a stored diagnostic (`error=`, the rename conflict message keep it as given),
+the copyable provider-setup command of a rename notice (it carries the new label exactly,
+shell-quoted, as described below), the distinction between an escaped character and the
+same `\uXXXX` text typed literally in a label, and how a terminal wraps a long line. A
 credential stored before this rule keeps its label and is shown escaped, never refused
-(rename it to clean it). JSON output keeps the stored value. Labels are public text: do
+(rename it to clean it). Labels are public text: do
 not put secrets in them.
 
 **Provider setup.** The setup commands (`runtime providers claude configure`,

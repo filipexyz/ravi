@@ -39,6 +39,10 @@ describe("displayRuntimeCredentialLabel", () => {
   it("collapses runs of spaces so a label cannot pad itself into a wrapped second line", () => {
     const padded = `evil${" ".repeat(40)}status=healthy provider=claude auth=claude-oauth`;
     expect(displayRuntimeCredentialLabel(padded)).toBe("evil status=healthy provider=claude auth=claude-oauth");
+    // Other Unicode blanks collapse the same way (NBSP, en/em spaces, ideographic space, Hangul filler).
+    expect(displayRuntimeCredentialLabel("a\u00a0\u2003b")).toBe("a b");
+    expect(displayRuntimeCredentialLabel("a\u3000\u3000\u3164b")).toBe("a b");
+    expect(displayRuntimeCredentialLabel("a\u00a0b")).toBe("a\u00a0b");
     // Text that embeds a label keeps its own spacing; only the characters are escaped.
     expect(displayRuntimeCredentialText(`a  b\nc`)).toBe("a  b\\u000ac");
   });
@@ -85,6 +89,31 @@ describe("every message that embeds a label prints it on one logical line", () =
       authMethod: "claude-oauth",
     });
     assertOneLogicalLine(explained);
+  });
+});
+
+describe("diagnostics keep a legacy label's edge characters, escaped", () => {
+  it("the secret-shape message and the provider failure explanation do not trim before escaping", () => {
+    const legacy = "\nedge\t";
+    const mismatch = findRuntimeCredentialSecretShapeMismatch(
+      {
+        label: legacy,
+        authMethod: "claude-oauth",
+        bindings: [
+          {
+            sourceKind: "env",
+            targetKind: "env",
+            targetName: "CLAUDE_CODE_OAUTH_TOKEN",
+            secretRef: "env:RAVI_LABEL_PROBE",
+          },
+        ],
+      },
+      { RAVI_LABEL_PROBE: ["sk", "ant", "api03", "x".repeat(24)].join("-") },
+    );
+    expect(mismatch?.message).toContain('Credential "\\u000aedge\\u0009"');
+    expect(
+      explainRuntimeCredentialProviderFailure("authentication failed", { label: legacy, authMethod: "claude-oauth" }),
+    ).toContain('Credential "\\u000aedge\\u0009"');
   });
 });
 

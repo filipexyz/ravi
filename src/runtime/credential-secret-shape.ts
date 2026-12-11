@@ -75,7 +75,7 @@ export function describeResolvedSecretShapeMismatch(input: {
   const authMethod = input.authMethod?.trim() || `target ${input.targetName}`;
   const detectedLabel = detected === "api-key" ? "an Anthropic API key" : "an OAuth token";
   const expectedLabel = expected === "oauth" ? "an OAuth token (sk-ant-oat)" : "an API key (sk-ant-api)";
-  const message = `Credential "${displayRuntimeCredentialLabel(input.label.trim())}" (${authMethod}) is invalid: ${input.targetName} holds ${detectedLabel}, expected ${expectedLabel}.`;
+  const message = `Credential "${displayRuntimeCredentialLabel(input.label)}" (${authMethod}) is invalid: ${input.targetName} holds ${detectedLabel}, expected ${expectedLabel}.`;
   return {
     label: input.label.trim(),
     authMethod,
@@ -137,8 +137,8 @@ export function explainRuntimeCredentialProviderFailure(
   error: string,
   credential: { label?: string; authMethod?: string } | null | undefined,
 ): string {
-  const label = credential?.label?.trim();
-  if (!label || credential?.authMethod === "model-broker") return error;
+  const label = credential?.label;
+  if (!label?.trim() || credential?.authMethod === "model-broker") return error;
   const text = error.toLowerCase();
   const billing = text.includes("credit balance") || text.includes("insufficient credit") || text.includes("billing");
   const auth = billing || text.includes("authentication") || text.includes("api key") || text.includes("unauthorized");
