@@ -861,7 +861,7 @@ function withDelegatedRequester(
     turnOrigin: metadata.turnOrigin,
     relayAgentId: input.relayAgentId,
   });
-  if (!cron) return withHandoffMiss(refusal, input);
+  if (!cron) return withHandoffMiss(refusal, input, input.relayAgentId);
   const ownerContactId = cron.ownerPrincipal.startsWith("contact:")
     ? cron.ownerPrincipal.slice("contact:".length).trim()
     : "";
@@ -885,15 +885,14 @@ function withHandoffMiss(
     deps: ConnectorTurnDeps;
     metadata: Record<string, unknown> | null;
     turnSession: TurnSession;
-    relayAgentId: string | null;
   },
+  relayAgentId: string,
 ): ConnectorTurnResult {
-  if (!input.relayAgentId) return refusal;
   try {
     const handoffMiss = (input.deps.explainRelayHandoff ?? explainRelayHandoff)({
       sessionKey: input.turnSession.key,
       turnOrigin: input.metadata?.turnOrigin,
-      relayAgentId: input.relayAgentId,
+      relayAgentId,
     });
     return handoffMiss ? { ...refusal, handoffMiss } : refusal;
   } catch {

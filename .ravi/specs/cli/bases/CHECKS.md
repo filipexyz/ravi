@@ -113,7 +113,9 @@
   the thread's own return still acts for the requester
   (`src/runtime/delegated-requester.test.ts`). An unreadable age (NaN,
   empty or blank text, `-Infinity` as text or number, non-numeric text,
-  missing) names nothing, and a cause from a session that is not a thread of the same
+  missing) names nothing; no session is `origin_unconfirmed`; a turn that is
+  not a work handoff, a handoff by another agent and a caller turn of another
+  agent are each `handoff_unproven`, and a cause from a session that is not a thread of the same
   parent is not a sibling (`src/runtime/handoff-diagnosis.test.ts`). Each
   cause has its own Portuguese copy whose next step is not a retry and which
   makes none of the unverified claims listed in the test

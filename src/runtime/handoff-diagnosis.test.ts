@@ -62,6 +62,50 @@ describe("explainRelayHandoff", () => {
     expect(at(1_000 + DELEGATED_REQUESTER_MAX_AGE_MS)).toBeNull();
   });
 
+  describe("each guard of the handoff names only what it proved", () => {
+    const explain = (turnOrigin: unknown, sessionKey: string | null = THREAD) => {
+      contexts.set("origin", ctx("origin", PARENT, {}, 1_000));
+      return explainRelayHandoff({ sessionKey, turnOrigin, relayAgentId: "main" }, deps);
+    };
+
+    it("the unchanged handoff gets past every guard and names nothing", () => {
+      expect(explain(origin)).toBeNull();
+    });
+
+    it("no session cannot confirm the origin", () => {
+      expect(explain(origin, null)).toBe("origin_unconfirmed");
+    });
+
+    it("a turn that is not a work handoff is unproven", () => {
+      const inform = buildSessionRelayTurnOrigin("inform", {
+        agentId: "main",
+        sessionKey: PARENT,
+        contextId: parentTurn.contextId,
+      });
+      expect(explain(inform)).toBe("handoff_unproven");
+    });
+
+    it("a handoff by another agent is unproven", () => {
+      const byOther = buildSessionRelayTurnOrigin("execute", {
+        agentId: "other",
+        sessionKey: PARENT,
+        contextId: parentTurn.contextId,
+      });
+      expect(explain(byOther)).toBe("handoff_unproven");
+    });
+
+    it("a handoff whose caller turn belongs to another agent is unproven", () => {
+      const otherCaller = { ...parentTurn, contextId: "parent-other-agent", agentId: "other" } as ContextRecord;
+      contexts.set(otherCaller.contextId, otherCaller);
+      const handoff = buildSessionRelayTurnOrigin("execute", {
+        agentId: "main",
+        sessionKey: PARENT,
+        contextId: otherCaller.contextId,
+      });
+      expect(explain(handoff)).toBe("handoff_unproven");
+    });
+  });
+
   it("a cause from a session that is not a thread of the same parent is unproven, not a sibling", () => {
     const other = ctx("other-report", "agent:main:elsewhere");
     contexts.set(other.contextId, other);
