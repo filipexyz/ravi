@@ -25,3 +25,9 @@
   `knowledge` runbooks.
 - To trace a held omni DM: `ravi sessions trace` shows `route.rejected` with
   `dm_owner_session_non_owner`.
+- A Slack message was held with `slack_conversation_type_unknown` (log, or the event `ravi.inbound.held`): Slack did
+  not say whether the conversation is a DM or a group, and nothing was delivered. This is not a contact to approve and
+  not a tag or identity problem. Restore the app's read access to the conversation (`conversations.info`: the
+  `im:read`, `mpim:read`, `channels:read` and `groups:read` scopes) or wait out a rate limit, then run the `recovery`
+  command from the event: `ravi slack messages-replay <conversation> <ts> --force --execute`. The replay asks Slack
+  again and the guard applies to the result. If you run more than one Slack channel config, add `--channel <name>`.

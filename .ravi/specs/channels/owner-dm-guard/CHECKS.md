@@ -20,16 +20,21 @@
 - A DM from another app's bot MUST NOT land in the shared session.
 - A cloud approval reply from a held colleague MUST reach the run.
 - With no owner tagged the shared session MUST keep its legacy behaviour.
-- A Slack event without a conversation type MUST be typed by Slack's own answer: a DM MUST go through the guard
-  (a colleague held, the owner delivered) and a channel MUST take the group path; when Slack does not answer, or
-  answers without naming the kind, the message MUST be held for every sender, the owner included, and MUST NOT be
-  routed or stored as a chat. An event that names its type MUST NOT cause a lookup.
+- A Slack event whose conversation type is not one the adapter recognizes (`im`, `mpim`, `channel`, `group`), whether
+  absent, empty, blank or another string, MUST be typed by Slack's own answer for that conversation: a DM MUST go
+  through the guard (a colleague held, the owner delivered) and a channel MUST take the group path. When Slack does not
+  answer, or answers without naming the kind, for another conversation or with contradicting flags, the message MUST
+  be held for every sender, the owner included, MUST NOT be routed, stored as a chat or opened as a contact review,
+  and MUST emit `ravi.inbound.held` with the code, the conversation, the message `ts` and the replay command; its
+  receipt MUST be settled as `ignored`. An event that names a recognized type MUST NOT cause a lookup. A history
+  replay MUST NOT invent a type.
 - An unreadable owner set MUST hold the DM.
 - The owner's verified DM in `agent:<id>:main` MUST count as the operator's
   turn whatever else the session holds; the guard MUST NOT be read as a
   privacy check (`cli/connectors`, "The owner's own turn").
 - `bun test src/channels/owner-dm-guard.test.ts src/channels/owner-dm-guard.routing.test.ts`,
   `bun test src/link/connector-turn.test.ts -t "counts in any session"`,
-  `bun test src/channels/slack/socket-mode.test.ts -t "Slack owner DM guard"` and
+  `bun test src/channels/slack/socket-mode.test.ts -t "Slack owner DM guard"`,
+  `bun test src/cli/commands/slack.test.ts -t "slack replay envelope"` and
   `bun test src/omni/consumer-context.test.ts -t "owner DM guard"` SHOULD pass
   after changing this behaviour.

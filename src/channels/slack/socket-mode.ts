@@ -160,7 +160,7 @@ import {
   resolveSlackThreadContext,
   shouldIgnoreSlackMessageEvent,
   SLACK_CHANNEL_TYPE_UNKNOWN,
-  slackChannelTypeIsNamed,
+  slackChannelTypeIsRecognized,
   slackPeerKindForChannelType,
   slackRoutingPolicyFromChannelDefaults,
   slackRoutingPolicyFromEnv,
@@ -182,6 +182,10 @@ const SLACK_SESSION_CREATED_TOPIC = "ravi.inbound.session.created";
 const DEFAULT_SLACK_AUTH_TEST_FAILURE_RETRY_MS = 5_000;
 const DEFAULT_SLACK_AUTH_TEST_TIMEOUT_MS = 5_000;
 const DEFAULT_SLACK_USER_LOOKUP_TIMEOUT_MS = 5_000;
+/** How long a positive answer about a conversation's type is reused (the type of a conversation id never changes). */
+const SLACK_CONVERSATION_KIND_TTL_MS = 5 * 60_000;
+/** Log and event code of a message held because Slack did not say what kind of conversation it came from. */
+export const SLACK_CONVERSATION_TYPE_UNKNOWN_CODE = "slack_conversation_type_unknown";
 /** How long a command envelope id is remembered: longer than Slack retries it and than the daemon runs it. */
 const SLACK_COMMAND_DEDUPE_MS = 10 * 60_000;
 
@@ -865,6 +869,8 @@ export class SlackSocketModeService {
   private readonly seenCommandEnvelopeIds = new Map<string, number>();
   private readonly userProfiles = new Map<string, SlackUserProfile | null>();
   private readonly channelNames = new Map<string, string>();
+  private readonly conversationKinds = new Map<string, { kind: "dm" | "group"; at: number }>();
+  private readonly conversationKindLookups = new Map<string, Promise<"dm" | "group" | "unknown">>();
   /** Conversations the app was seen in for a person's slash command, for a short while: channel and person, and when. */
   private readonly slashMembership = new Map<string, number>();
   private readonly lookupFailures = new Map<string, number>();
@@ -1114,8 +1120,7 @@ export class SlackSocketModeService {
     const normalized = await this.normalizeEnvelope(envelope);
     if (!normalized) return "ignored";
 
-    await this.routeMessage(normalized);
-    return "processed";
+    return (await this.routeMessage(normalized)) === "held" ? "ignored" : "processed";
   }
 
   /**
@@ -1545,13 +1550,23 @@ export class SlackSocketModeService {
         });
         return "ignored";
       }
-      await this.routeMessage(normalized);
+      const routed = await this.routeMessage(normalized);
       markSlackInboundEnvelopeProcessed({
         scopeId: record.scopeId,
         envelopeId: record.envelopeId,
         claimId,
         processedAt: this.now(),
       });
+      if (routed === "held") {
+        // Held for an unknown conversation type: the receipt is settled so the envelope is not replayed every tick,
+        // and it is said plainly that nothing was delivered. The operator event carries the replay command.
+        log.error("Slack inbound envelope settled without delivery", {
+          envelopeId: record.envelopeId,
+          accountId: this.options.accountId,
+          code: SLACK_CONVERSATION_TYPE_UNKNOWN_CODE,
+        });
+        return "ignored";
+      }
       return "processed";
     } catch (error) {
       if (error instanceof SlackInboundTerminalError) {
@@ -2433,10 +2448,24 @@ export class SlackSocketModeService {
   }
 
   /**
-   * Asks Slack what kind of conversation `channelId` is. `dm` and `group` are Slack's own answer; anything else
-   * (no method, an error, a timeout, an answer that does not say) is `unknown`, and the caller holds the message.
+   * Asks Slack what kind of conversation `channelId` is. `dm` and `group` are Slack's own answer for THAT conversation
+   * (the answer names the id that was asked); anything else (no method, an error, a timeout, an answer that does not
+   * say, a bare `is_im: false`, flags that contradict each other) is `unknown`, and the caller holds the message.
+   * Only a positive answer is remembered, for a short time; concurrent asks for one conversation share one call.
    */
-  private async slackConversationKind(channelId: string): Promise<"dm" | "group" | "unknown"> {
+  private slackConversationKind(channelId: string): Promise<"dm" | "group" | "unknown"> {
+    const cached = this.conversationKinds.get(channelId);
+    if (cached && this.now() - cached.at < SLACK_CONVERSATION_KIND_TTL_MS) return Promise.resolve(cached.kind);
+    const inFlight = this.conversationKindLookups.get(channelId);
+    if (inFlight) return inFlight;
+    const lookup = this.lookupSlackConversationKind(channelId).finally(() => {
+      this.conversationKindLookups.delete(channelId);
+    });
+    this.conversationKindLookups.set(channelId, lookup);
+    return lookup;
+  }
+
+  private async lookupSlackConversationKind(channelId: string): Promise<"dm" | "group" | "unknown"> {
     const conversationsInfo = (this.webClient as Partial<SlackWebApiClient>).conversationsInfo;
     if (typeof conversationsInfo !== "function") return "unknown";
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2451,16 +2480,24 @@ export class SlackSocketModeService {
         }),
       ]);
       const channel = recordField(response, "channel");
-      if (!channel) return "unknown";
-      if (channel.is_im === true) return "dm";
-      // Only an answer that names a non-DM kind is a group; a bare `is_im: false` is not an answer.
-      if (channel.is_channel === true || channel.is_group === true || channel.is_mpim === true) return "group";
-      return "unknown";
+      if (!channel || stringField(channel, "id") !== channelId) return "unknown";
+      const isIm = channel.is_im === true;
+      const isGroupKind = channel.is_channel === true || channel.is_group === true || channel.is_mpim === true;
+      // A DM that also says it is a channel is an answer that contradicts itself, not an answer.
+      let kind: "dm" | "group" | "unknown" = "unknown";
+      if (isIm && !isGroupKind) kind = "dm";
+      else if (isGroupKind && !isIm) kind = "group";
+      if (kind !== "unknown") {
+        if (this.conversationKinds.size >= 1_000) this.conversationKinds.clear();
+        this.conversationKinds.set(channelId, { kind, at: this.now() });
+      }
+      return kind;
     } catch (error) {
       log.warn("Slack inbound: could not confirm the conversation type", {
         accountId: this.options.accountId,
         channelId,
-        error: error instanceof Error ? error.message : String(error),
+        // A code, never the message: provider text can carry remote detail.
+        errorCode: error instanceof SlackApiError ? error.slackError : error instanceof Error ? error.name : "unknown",
       });
       return "unknown";
     } finally {
@@ -2468,11 +2505,14 @@ export class SlackSocketModeService {
     }
   }
 
-  private async routeMessage(incoming: SlackNormalizedMessage, invocation?: SlackSlashInvocation): Promise<void> {
+  private async routeMessage(
+    incoming: SlackNormalizedMessage,
+    invocation?: SlackSlashInvocation,
+  ): Promise<"held" | undefined> {
     // An event without `channel_type` is not a group by default: Slack says what it is, or the message is held.
     let message = incoming;
     let conversationTypeUnknown = false;
-    if (!slackChannelTypeIsNamed(incoming.channelType)) {
+    if (!slackChannelTypeIsRecognized(incoming.channelType)) {
       const kind = await this.slackConversationKind(incoming.channelId);
       if (kind === "unknown") conversationTypeUnknown = true;
       else message = { ...incoming, channelType: kind === "dm" ? "im" : "channel" };
@@ -2489,25 +2529,37 @@ export class SlackSocketModeService {
       instanceAliases.scopedAliases.map((alias) => routerConfig.instances?.[alias]).find(Boolean) ??
       routerConfig.instances?.[routeAccountId];
     if (conversationTypeUnknown) {
-      // Neither the event nor Slack named the conversation: it is not routed, not stored as a chat and not answered
-      // by an agent. The operator sees a pending review for the sender, and the next message asks Slack again.
+      // Neither the event nor Slack named the conversation: the message is held, never delivered by itself. It is not
+      // routed, not stored as a chat, not a contact review (the sender did nothing to be reviewed) and no agent
+      // answers it. The operator gets a diagnostic of the conversation, with the one command that classifies and
+      // delivers it again once Slack answers.
+      const recovery = `ravi slack messages-replay ${message.channelId} ${message.ts} --force --execute`;
       log.warn("Slack inbound held: the conversation type could not be confirmed", {
-        code: "slack_conversation_type_unknown",
+        code: SLACK_CONVERSATION_TYPE_UNKNOWN_CODE,
         accountId: routeAccountId,
         channelId: message.channelId,
+        ts: message.ts,
         userId: message.userId,
+        delivered: false,
       });
-      await this.holdSlackSenderForReview({
-        message,
-        accountId: routeAccountId,
-        instanceId,
-        instanceAliases,
-        intakeMode: instanceConfig?.contactIntakeMode ?? "off",
-        defaultTags: instanceConfig?.defaultContactTags ?? null,
-        isGroup: false,
-      });
+      try {
+        await this.publishInteraction("ravi.inbound.held", {
+          code: SLACK_CONVERSATION_TYPE_UNKNOWN_CODE,
+          channel: "slack",
+          accountId: routeAccountId,
+          chatId: message.channelId,
+          messageTs: message.ts,
+          senderId: message.userId,
+          delivered: false,
+          recovery,
+        });
+      } catch (error) {
+        log.warn("Failed to emit Slack held-message event", {
+          errorCode: error instanceof Error ? error.name : "unknown",
+        });
+      }
       if (invocation) await this.answerSlashInvocation(invocation, SLASH_NOT_ADMITTED_TEXT);
-      return;
+      return "held";
     }
     const routePeerId = isGroup ? message.channelId : (message.slackUserId ?? message.userId);
     const canonicalChat = dbUpsertChat({

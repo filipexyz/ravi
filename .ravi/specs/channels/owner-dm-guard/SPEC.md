@@ -96,14 +96,24 @@ wherever it runs, shared session or not, a group included (spec
 
 ## A conversation of unknown type
 
-- The guard needs to know a conversation is a DM. A Slack event that does not name its conversation type is not a
-  group by default and not a DM by default: the adapter asks Slack for the conversation (`conversations.info`). Slack's
-  answer decides: a DM goes through the guard above, a channel, private channel or group DM goes through the group path.
+- The guard needs to know a conversation is a DM. The adapter routes on the type an event names only when it is one it
+  knows: `im` (a DM) or `mpim`, `channel`, `group` (the group kinds). A type that is absent, empty, blank or any other
+  string (`app_home`, a value Slack adds later) is present but not recognized: it is treated like an absent one. The
+  adapter asks Slack for the conversation (`conversations.info`) and Slack's answer decides: a DM goes through the
+  guard above, a channel, private channel or group DM goes through the group path. An answer counts only when it
+  names the conversation that was asked and does not contradict itself; a positive answer is reused for a few minutes
+  and concurrent asks share one call; a failure is never remembered.
 - When Slack does not answer (no method, an error, a timeout) or the answer does not say what the conversation is,
-  the message is held: it is not routed, not stored as a chat of either kind and no agent answers it, whoever sends it
-  (the owner included). The sender is left as a pending review for the operator, and the log carries the code
-  `slack_conversation_type_unknown`. The next message from that conversation asks Slack again.
-- An event that names its type is never checked against Slack.
+  the message is held: it is never delivered by itself, not routed, not stored as a chat of either kind, no agent
+  answers it, whoever sends it (the owner included), and the sender is not opened as a contact review: the sender did
+  nothing to be reviewed. Nothing is redelivered on its own: the receipt is settled as `ignored`, not `processed`.
+- The operator is told by the log (`code: slack_conversation_type_unknown`, `delivered: false`) and by the event
+  `ravi.inbound.held`, which carries the code, the conversation, the message `ts`, the sender and `recovery`: the one
+  command that classifies and delivers the message again once Slack answers, `ravi slack messages-replay <conversation>
+  <ts> --force --execute`. The replay does not name a type either, so it asks Slack and the guard applies.
+- An event that names a recognized type is never checked against Slack.
+- Not part of this contract: automatic redelivery of a held message, a per-conversation pending list, and a lookup
+  that survives a restart.
 
 ## The owner's turn
 

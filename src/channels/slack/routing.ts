@@ -103,13 +103,19 @@ export function resolveSlackThreadContext(
  */
 export const SLACK_CHANNEL_TYPE_UNKNOWN = "unknown";
 
+/** The conversation types the adapter routes on without asking: a DM (`im`) and the three group kinds. */
+const SLACK_RECOGNIZED_CHANNEL_TYPES: ReadonlySet<string> = new Set(["im", "mpim", "channel", "group"]);
+
 export function slackPeerKindForChannelType(channelType: string | undefined): "dm" | "group" {
   return channelType === "im" ? "dm" : "group";
 }
 
-/** True when the event named its conversation type. Only a named type may pick the DM or group path. */
-export function slackChannelTypeIsNamed(channelType: string | undefined): boolean {
-  return Boolean(channelType) && channelType !== SLACK_CHANNEL_TYPE_UNKNOWN;
+/**
+ * True when the event named a conversation type the adapter knows. A type that is absent, empty, the sentinel or any
+ * other string (`app_home`, a value Slack adds later) is not recognized: Slack is asked, or the message is held.
+ */
+export function slackChannelTypeIsRecognized(channelType: string | undefined): boolean {
+  return channelType !== undefined && SLACK_RECOGNIZED_CHANNEL_TYPES.has(channelType);
 }
 
 /**
