@@ -957,11 +957,25 @@ export async function askDecisionForWait(
   const { decision } = await askDecision(origin, {
     key: decisionKeyForWait(ref),
     ask: question,
-    choice: deps.choice ?? null,
+    choice: ownerConfirmsEveryOption(deps.choice ?? null),
     blocks: true,
     ...owner,
   });
   return decision;
+}
+
+/**
+ * A decision a thread opens by waiting on it never offers a one-click option: whatever the report carried (`--options`
+ * or `--choice-json`), an option with risk `none` is recorded as `unknown`, so the owner confirms on the form before
+ * anything is recorded. `irreversible` stays (it also asks for confirmation, and marks the text). Only the risk changes,
+ * so the question text the choice generates is the same.
+ */
+export function ownerConfirmsEveryOption(choice: DecisionChoice | null): DecisionChoice | null {
+  if (!choice) return null;
+  return {
+    ...choice,
+    options: choice.options.map((option) => (option.risk === "none" ? { ...option, risk: "unknown" } : option)),
+  };
 }
 
 /**

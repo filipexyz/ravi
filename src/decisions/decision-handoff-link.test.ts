@@ -207,6 +207,41 @@ describe("decision waits are recorded decisions", () => {
     ]);
   });
 
+  it("a decision a report opens never records an option with risk none, whatever form the report used", async () => {
+    const { decisionWaitQuestion } = await import("./question.js");
+    const { askDecisionForSettledWait } = await import("./service.js");
+    const { decisionCardDecisions } = await import("./card-view.js");
+    const origin = await thread();
+    const json = (kind: "single" | "yes_no", risks: string[]) =>
+      JSON.stringify({
+        kind,
+        question: "Faço?",
+        options: risks.map((risk, index) => ({ id: `x${index}`, label: `opção ${index}`, risk })),
+      });
+    const forms = [
+      { ask: "Faço?", options: ["sim", "não"] },
+      { choiceJson: json("single", ["none", "none"]) },
+      { choiceJson: json("yes_no", ["none", "none"]) },
+      { choiceJson: json("single", ["none", "irreversible", "unknown"]) },
+      { choiceJson: json("single", ["none", "none", "none", "none", "none", "none"]) },
+    ];
+    for (const [index, form] of forms.entries()) {
+      const settled = decisionWaitQuestion({ report: "relatório", ...form });
+      const decision = await runWithContext(caller(origin.sessionKey!), () =>
+        askDecisionForSettledWait(origin.sessionKey!, `forma-${index}`, settled, { ownerContactIds: () => [OWNER] }),
+      );
+      const stored = getDecision(decision.id)!;
+      expect(stored.ask).toBe(settled.text);
+      const risks = stored.choice!.options.map((option) => option.risk);
+      expect(risks).not.toContain("none");
+      // Only `none` changes: an irreversible option keeps its risk and its mark in the text.
+      expect(risks).toEqual(
+        settled.choice!.options.map((option) => (option.risk === "none" ? "unknown" : option.risk)),
+      );
+      expect(decisionCardDecisions([stored])[0]!.options!.every((option) => option.needsConfirmation)).toBe(true);
+    }
+  });
+
   it("a decision wait keeps the structured choice; asked again with other options it is a new revision carrying them", async () => {
     const { formatDecisionChoice } = await import("./question.js");
     type Choice = import("./question.js").DecisionChoice;

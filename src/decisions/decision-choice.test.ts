@@ -545,6 +545,16 @@ describe("a decision wait's question", () => {
     expect(cut("a".repeat(71), "")).toBe(`${"a".repeat(69)}…`);
   });
 
+  it("--options: a choice whose first grapheme does not fit a button keeps the plain-text question", () => {
+    // One letter with 70 combining accents: one grapheme of 71 code units, under the 160 a choice may have.
+    const wide = `a${"\u0301".repeat(70)}`;
+    expect(wide.length).toBe(71);
+    expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: [wide, "sim"] })).toEqual({
+      text: `Faço?\nOpções:\n- ${wide}\n- sim`,
+      choice: null,
+    });
+  });
+
   it("--options: a choice that is only an ellipsis keeps the plain-text question", () => {
     expect(decisionWaitQuestion({ report: "x", ask: "Faço?", options: ["…", "sim"] })).toEqual({
       text: "Faço?\nOpções:\n- …\n- sim",
@@ -580,6 +590,26 @@ describe("a decision wait's question", () => {
         refused({ report: "x", ask: "Cor?", options: ["roxo", "azul"], recommend: `ro${hidden}xo` })?.message,
       ).toContain("--recommend tem um caractere invisível");
     }
+    // What was typed is checked before `--options` is split and each choice trimmed: a character the trim would
+    // remove at a choice's edge, or a whole segment of it, is still refused.
+    for (const optionsRaw of ["roxo\uFEFF; azul", "roxo; \u2028 ; azul", "\u000Broxo; azul"]) {
+      const edge = refused({
+        report: "x",
+        ask: "Cor?",
+        options: optionsRaw
+          .split(";")
+          .map((choice) => choice.trim())
+          .filter(Boolean),
+        optionsRaw,
+      });
+      expect(edge?.code).toBe("DECISION_QUESTION_INVALID");
+      expect(edge?.message).toContain("--options tem um caractere invisível");
+    }
+    // The plain-text fallback of an ellipsis-only choice does not skip the check.
+    expect(refused({ report: "x", ask: "Cor?", options: ["…", "sim"], optionsRaw: "…; s\u200Bim" })?.code).toBe(
+      "DECISION_QUESTION_INVALID",
+    );
+    expect(refused({ report: "x", ask: "Co\u200Br?", options: ["…", "sim"] })?.code).toBe("DECISION_QUESTION_INVALID");
     // Plain whitespace the contract allows still passes (and is folded to one line, as before).
     expect(
       decisionWaitQuestion({ report: "x", ask: "Cor?", options: ["ro\txo", "azul"] }).choice?.options[0]?.fullText,

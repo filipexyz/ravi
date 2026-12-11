@@ -10,6 +10,7 @@
  */
 
 import { CliExpectedError } from "../cli/expected-error.js";
+import { logger } from "../utils/logger.js";
 
 /** One line a person reads at a glance. */
 export const DECISION_QUESTION_MAX = 280;
@@ -27,6 +28,8 @@ export interface DecisionQuestionInput {
   options?: readonly string[] | null;
   /** `--recommend`: what the asker recommends. */
   recommend?: string | null;
+  /** `--options` exactly as typed, before it is split and trimmed: what the invisible-character check reads. */
+  optionsRaw?: string | null;
   /** The report text: used as the question only when it already is one short line. */
   report: string;
 }
@@ -403,16 +406,18 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
  * What a button shows for a choice typed in `--options`: the choice itself when it fits, otherwise the longest run of
- * whole graphemes that fits with "…" after it (never half an emoji, a surrogate pair or a joined sequence).
+ * whole graphemes that fits with "…" after it (never half an emoji, a surrogate pair or a joined sequence); null when
+ * not even the first grapheme fits.
  */
-function optionLabel(fullText: string): string {
+function optionLabel(fullText: string): string | null {
   if (fullText.length <= DECISION_OPTION_LABEL_MAX) return fullText;
   let label = "";
   for (const { segment } of graphemes.segment(fullText)) {
     if (label.length + segment.length > DECISION_OPTION_LABEL_MAX - 1) break;
     label += segment;
   }
-  return `${label.trimEnd()}…`;
+  // Not even the first grapheme fits the button: there is no honest label, so the question stays plain text.
+  return label.trimEnd() ? `${label.trimEnd()}…` : null;
 }
 
 /** A choice a button cannot carry: only an ellipsis, which the card would read as a cut label with nothing before it. */
@@ -427,16 +432,19 @@ function onlyEllipsis(text: string): boolean {
  * confirms before anything is recorded (a direct one-click choice is not offered from these flags). The recommendation
  * points at an option only when `--recommend` is exactly one choice's text. Nothing is read from free text: these are
  * the flags the asker typed, checked raw for characters the owner cannot see, and the choice passes the same canonical
- * check the store runs, so a refused one sends no report. Fewer than 2 choices, or a choice that is only an ellipsis,
- * keep the plain-text question.
+ * check the store runs, so a refused one sends no report. Fewer than 2 choices keep the plain-text question; with 2
+ * or more, a choice that is only an ellipsis or whose first grapheme does not fit a button also keeps it, after the
+ * check.
  */
 export function decisionChoiceFromFlags(
   question: DecisionQuestion,
-  raw: Pick<DecisionQuestionInput, "ask" | "options" | "recommend"> = {},
+  raw: Pick<DecisionQuestionInput, "ask" | "options" | "recommend" | "optionsRaw"> = {},
 ): DecisionChoice | null {
-  if (question.options.length < 2 || question.options.some(onlyEllipsis)) return null;
+  if (question.options.length < 2) return null;
+  // Checked on what was typed, before splitting and trimming, and before any fallback to plain text below.
   for (const [flag, text] of [
     ["--ask", raw.ask ?? ""],
+    ["--options", raw.optionsRaw ?? ""],
     ...(raw.options ?? []).map((option) => ["--options", option] as const),
     ["--recommend", raw.recommend ?? ""],
   ] as const) {
@@ -446,9 +454,18 @@ export function decisionChoiceFromFlags(
         `${flag} tem um caractere invisível, de controle ou de direção (U+${hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}): o dono confirma o texto que lê, então ele tem de aparecer como é gravado. Tire o caractere.`,
       );
   }
+  if (question.options.some(onlyEllipsis)) return null;
+  const labels = question.options.map(optionLabel);
+  if (labels.some((label) => label === null)) {
+    logger.info("Decision options kept as plain text: a choice has no label that fits a button", {
+      reason: "first_grapheme_too_long",
+      options: question.options.length,
+    });
+    return null;
+  }
   const options: DecisionChoiceOption[] = question.options.map((fullText, index) => ({
     id: `o${index + 1}`,
-    label: optionLabel(fullText),
+    label: labels[index]!,
     fullText,
     risk: "unknown",
   }));
