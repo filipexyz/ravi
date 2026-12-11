@@ -21,6 +21,7 @@ import {
   resolveCronFailureAlerts,
   CRON_FAILURE_RESOLVED_EVENT,
 } from "./failure-notification.js";
+import { SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 
 let stateDir: string | null = null;
 beforeEach(async () => {
@@ -332,6 +333,58 @@ describe("cron failure notification", () => {
       deliver: async (to) => void tried.push(to.channel),
     });
     expect(tried).toEqual(["whatsapp"]);
+  });
+
+  it("classifies the prompt-queue failure that sent nothing as not_sent, and only that one", () => {
+    // The real typed error, so a change to its wording breaks this test instead of the notice.
+    for (const phase of ["connect", "infrastructure", "budget"] as const) {
+      const error = new SessionPromptPublishTimeoutError({
+        phase,
+        attempts: 0,
+        messageId: undefined,
+        waitedMs: 1,
+        cause: null,
+      });
+      expect(error.mayHaveRun).toBe(false);
+      expect(classifyCronFailure(error.message)).toBe("not_sent");
+    }
+    // The publish phase may have queued the prompt: never "nothing was sent".
+    const sent = new SessionPromptPublishTimeoutError({
+      phase: "publish",
+      attempts: 3,
+      messageId: "m",
+      waitedMs: 6000,
+      cause: null,
+    });
+    expect(sent.mayHaveRun).toBe(true);
+    expect(classifyCronFailure(sent.message)).not.toBe("not_sent");
+    // The mark alone, outside that error, is not enough.
+    expect(classifyCronFailure("provider said so nothing was sent")).not.toBe("not_sent");
+  });
+
+  it("tells the owner a run that sent nothing is safe to repeat, and keeps the review line for every other failure", () => {
+    const report = (category: ReturnType<typeof classifyCronFailure>, failureCount: number) => ({
+      itemId: "i1",
+      jobId: "j1",
+      jobName: "ravi-updates blog",
+      category,
+      failedAt: 1_000,
+      ownerKey: "operator",
+      targets: [target],
+      priorAttempts: 0,
+      failureCount,
+    });
+    expect(cronFailureDigestText([report("not_sent", 1)])).toBe(
+      "O agendamento “ravi-updates blog” falhou: a fila de pedidos do Ravi não respondeu a tempo e nada foi enviado ao agente. A última execução não chegou ao agente, então repetir é seguro.",
+    );
+    expect(cronFailureDigestText([report("not_sent", 7)])).toBe(
+      "O agendamento “ravi-updates blog” falhou 7 vezes; a última: a fila de pedidos do Ravi não respondeu a tempo e nada foi enviado ao agente. A última execução não chegou ao agente, então repetir é seguro.",
+    );
+    for (const count of [1, 7]) {
+      const text = cronFailureDigestText([report("execution", count)]);
+      expect(text).toContain("O trabalho ficou pendente; revise a execução antes de repetir.");
+      expect(text).not.toContain("repetir é seguro");
+    }
   });
 
   it("caps the digest and sums up the rest in one line", () => {

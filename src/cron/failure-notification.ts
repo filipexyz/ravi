@@ -22,9 +22,19 @@ export type CronFailureJob = Pick<CronJob, "id" | "name" | "agentId" | "ownerPri
   runId?: string;
 };
 
+/**
+ * The typed prompt-queue failure that stopped before anything reached the session (phases connect,
+ * infrastructure and budget of `SessionPromptPublishTimeoutError`, src/omni/session-stream.ts): its message
+ * opens with this prefix and says "nothing was sent". The publish phase ("did not confirm the prompt") may have
+ * queued the prompt, so it never matches.
+ */
+const NOT_SENT_PREFIX = "Could not queue the session prompt:";
+const NOT_SENT_MARK = "so nothing was sent";
+
 export function classifyCronFailure(
   error: string,
-): "configuration" | "credential" | "timeout" | "interruption" | "execution" {
+): "not_sent" | "configuration" | "credential" | "timeout" | "interruption" | "execution" {
+  if (error.startsWith(NOT_SENT_PREFIX) && error.includes(NOT_SENT_MARK)) return "not_sent";
   if (/model.*(?:does not belong|requires the|cannot run|not supported)|invalid.*model/i.test(error))
     return "configuration";
   if (/credential|auth|not logged in|api.?key|unauthorized|\b401\b/i.test(error)) return "credential";
@@ -34,6 +44,7 @@ export function classifyCronFailure(
 }
 
 const FAILURE_COPY = {
+  not_sent: "a fila de pedidos do Ravi não respondeu a tempo e nada foi enviado ao agente",
   configuration: "configuração incompatível de provider e modelo",
   credential: "credencial indisponível ou recusada",
   timeout: "tempo de execução esgotado",
@@ -262,8 +273,15 @@ export function prepareCronFailureReport(
   };
 }
 
+/** What the owner should do after the last failure: a run that sent nothing is safe to repeat. */
+function nextStepText(category: CronFailureReport["category"]): string {
+  return category === "not_sent"
+    ? "A última execução não chegou ao agente, então repetir é seguro."
+    : "O trabalho ficou pendente; revise a execução antes de repetir.";
+}
+
 function singleRunText(name: string, category: CronFailureReport["category"]): string {
-  return `O agendamento “${name}” falhou: ${FAILURE_COPY[category]}. O trabalho ficou pendente; revise a execução antes de repetir.`;
+  return `O agendamento “${name}” falhou: ${FAILURE_COPY[category]}. ${nextStepText(category)}`;
 }
 
 function formatFailedAt(at: number | null): string {
@@ -285,7 +303,7 @@ export function cronFailureDigestText(reports: CronFailureReport[]): string {
   if (jobs.length === 1) {
     const { last, count } = jobs[0]!;
     if (count <= 1) return singleRunText(last.jobName, last.category);
-    return `O agendamento “${last.jobName}” falhou ${count} vezes; a última: ${FAILURE_COPY[last.category]}. O trabalho ficou pendente; revise a execução antes de repetir.`;
+    return `O agendamento “${last.jobName}” falhou ${count} vezes; a última: ${FAILURE_COPY[last.category]}. ${nextStepText(last.category)}`;
   }
   const sorted = jobs.sort((a, b) => b.count - a.count || a.last.jobName.localeCompare(b.last.jobName));
   const lines = sorted

@@ -111,6 +111,10 @@ RAVI_CONTEXT_KEY=<viewer-ctx> ravi cron disable <other-agent-job-id> --json
 - `bun test src/cron/failure-notification.test.ts` MUST prove: a successful run closes every open failure of its job admitted before it, one `cron.failure.resolved` event each, more than one page of items included; a failure admitted after (or in the same millisecond as) the successful run stays open; another job's failures and items a person closed are untouched; reading a resolved item keeps it `done`; recording a delivery outcome (sent or failed) after the job recovered does not reopen the item. A failure resolved before its notice went out produces no report at the next start; an unresolved one still does.
 - `bun test src/cron/runner.test.ts` MUST prove the runner wiring: re-dispatch keeps the alert open, the completed turn closes it with `cron.failure.resolved`, and an older run that completes ok after a newer run failed leaves the newer alert open.
 
+## Failure Notices MUST Say When Nothing Was Sent
+
+- `bun test src/cron/failure-notification.test.ts` MUST prove, with the real `SessionPromptPublishTimeoutError`: phases connect, infrastructure and budget classify as `not_sent` and the publish phase does not; the "nothing was sent" mark alone, outside that error, does not; the notice for a `not_sent` last failure, for one run and for several, is the exact sentence that says repeating is safe, and any other category keeps "O trabalho ficou pendente; revise a execução antes de repetir.".
+
 ## Failure Acknowledgement MUST Only Settle
 
 - `bun test src/cron/failure-ack.test.ts` MUST prove `cron ack-failures` groups pending
