@@ -15,6 +15,7 @@ import {
 import { AckPolicy, DeliverPolicy, StringCodec, type JetStreamClient, type JetStreamManager } from "nats";
 import { getNats, publish, nats } from "../nats.js";
 import { publishSessionPrompt } from "./session-stream.js";
+import { INBOUND_PROMPT_FAILURE_NOTICE, publishInboundPromptWithRetry } from "./inbound-prompt-publish.js";
 import { answersOpenPersonQuestion } from "../approval/service.js";
 import {
   handleLinkingDirectMessage,
@@ -509,7 +510,10 @@ export class OmniConsumer {
     this.rememberProcessedInboundMessage(key);
   }
 
-  /** The inbound did not reach a terminal outcome: allow a retry. */
+  /**
+   * The inbound did not reach a terminal outcome: a provider redelivery of the same message may dispatch it again.
+   * The consume loop acks on receipt, so nothing in Ravi redelivers it.
+   */
   private releaseInboundMessage(key: string | undefined): void {
     if (!key) return;
     this.inboundMessagesInFlight.delete(key);
@@ -1092,7 +1096,19 @@ export class OmniConsumer {
     }
 
     try {
-      await publishSessionPrompt(sessionName, dispatch.payload);
+      await publishInboundPromptWithRetry({
+        publish: (options) => publishSessionPrompt(sessionName, dispatch.payload, options),
+        dedupKey,
+        delay: (ms) => this.delay(ms),
+        onRetry: (attempt, error, waitMs) =>
+          log.warn("Prompt stream timed out for an inbound message; retrying", {
+            sessionName,
+            instanceId,
+            attempt,
+            phase: error.phase,
+            waitMs,
+          }),
+      });
       this.completeInboundMessage(dedupKey);
     } catch (err) {
       log.error("Failed to publish prompt", err);
@@ -1100,6 +1116,17 @@ export class OmniConsumer {
         await this.clearActiveTarget(sessionName);
       }
       this.releaseInboundMessage(dedupKey);
+      // The JetStream event was acked on receipt, so nothing redelivers this message: tell the person it was not
+      // handled instead of leaving the chat silent.
+      if (!skipTurn && dispatch.source) {
+        await this.sender.send(instanceId, chatJid, INBOUND_PROMPT_FAILURE_NOTICE).catch((noticeError: unknown) =>
+          log.warn("Could not tell the chat that its message was not handled", {
+            sessionName,
+            instanceId,
+            error: noticeError,
+          }),
+        );
+      }
     }
   }
 

@@ -30,6 +30,9 @@ const actualUpdateProviderSession = actualRouterSessionsModule.updateProviderSes
 
 const promptCalls: Array<[string, Record<string, unknown>]> = [];
 let publishSessionPromptError: Error | null = null;
+/** Errors thrown by the next publishes, in order, before `publishSessionPromptError` applies. */
+const publishSessionPromptErrorQueue: Error[] = [];
+const publishSessionPromptOptions: Array<Record<string, unknown> | undefined> = [];
 const chatMessageCalls: Array<Parameters<typeof actualDbUpsertChatMessage>[0]> = [];
 const chatParticipantCalls: Array<Parameters<typeof actualDbUpsertChatParticipant>[0]> = [];
 const sessionParticipantCalls: Array<Parameters<typeof actualDbUpsertSessionParticipant>[0]> = [];
@@ -98,10 +101,15 @@ mock.module("../nats.js", () => ({
 
 mock.module("./session-stream.js", () => ({
   ...actualSessionStreamModule,
-  publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
-    if (publishSessionPromptError) throw publishSessionPromptError;
-    promptCalls.push([sessionName, payload]);
-  }),
+  publishSessionPrompt: mock(
+    async (sessionName: string, payload: Record<string, unknown>, options?: Record<string, unknown>) => {
+      publishSessionPromptOptions.push(options);
+      const queued = publishSessionPromptErrorQueue.shift();
+      if (queued) throw queued;
+      if (publishSessionPromptError) throw publishSessionPromptError;
+      promptCalls.push([sessionName, payload]);
+    },
+  ),
 }));
 
 mock.module("../slash/index.js", () => ({
@@ -273,7 +281,9 @@ mock.module("../session-trace/channel-trace.js", () => ({
   recordRouteResolvedTrace: mock(() => ({})),
 }));
 
+const actualRuntimeTraceModule = { ...(await import("../session-trace/runtime-trace.js")) };
 mock.module("../session-trace/runtime-trace.js", () => ({
+  ...actualRuntimeTraceModule,
   recordRuntimeTraceEvent: mock(() => ({})),
 }));
 
@@ -303,6 +313,8 @@ const loggerChildSpy = spyOn(logger, "child").mockImplementation(
 );
 
 const { OmniConsumer: BaseOmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+const { INBOUND_PROMPT_FAILURE_NOTICE } = await import("./inbound-prompt-publish.js");
+const { SessionPromptPublishTimeoutError } = actualSessionStreamModule;
 
 /** Every consumer a test builds, so a typing heartbeat it left running cannot emit into a later test file. */
 const consumersToStop: Array<InstanceType<typeof BaseOmniConsumer>> = [];
@@ -352,6 +364,8 @@ describe("OmniConsumer channel context", () => {
     actualGetOrCreateSession("agent:main:whatsapp:main:group:120363424772797713", "main", agentCwd);
     promptCalls.length = 0;
     publishSessionPromptError = null;
+    publishSessionPromptErrorQueue.length = 0;
+    publishSessionPromptOptions.length = 0;
     chatMessageCalls.length = 0;
     chatParticipantCalls.length = 0;
     sessionParticipantCalls.length = 0;
@@ -1480,7 +1494,7 @@ describe("OmniConsumer channel context", () => {
     expect(promptCalls).toHaveLength(1);
   });
 
-  it("releases the inbound dedup key when prompt publication fails so a retry can dispatch", async () => {
+  it("releases the inbound dedup key and tells the chat when prompt publication fails", async () => {
     platformIdentityByUser.set("5511947879044", {
       id: "pi_luis_human",
       ownerType: "contact",
@@ -1490,12 +1504,14 @@ describe("OmniConsumer channel context", () => {
       confidence: 1,
     });
     contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
-    const consumer = new OmniConsumer(
-      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
-      "http://omni.local",
-      "test-key",
-      { resolveGroupMetadata: async () => null },
-    );
+    const failingSender = {
+      send: mock(async (_instanceId: string, _chatId: string, _text: string) => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(failingSender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
     const event = {
       id: "evt-publish-fail",
       type: "message.received" as const,
@@ -1517,12 +1533,77 @@ describe("OmniConsumer channel context", () => {
     expect(promptCalls).toHaveLength(0);
     expect(consumer["inboundMessagesInFlight"].has(key)).toBe(false);
     expect(consumer["processedInboundMessages"].has(key)).toBe(false);
+    // A non-timeout failure is not retried, and the chat hears that its message was not handled.
+    expect(publishSessionPromptOptions).toHaveLength(1);
+    expect(failingSender.send).toHaveBeenCalledTimes(1);
+    expect(failingSender.send.mock.calls[0]).toEqual([
+      "instance-1",
+      "120363424772797713@g.us",
+      INBOUND_PROMPT_FAILURE_NOTICE,
+    ]);
 
     publishSessionPromptError = null;
     await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
 
     expect(promptCalls).toHaveLength(1);
     expect(consumer["processedInboundMessages"].has(key)).toBe(true);
+  });
+
+  it("retries a prompt-stream timeout that sent nothing and queues the prompt once, without a notice", async () => {
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis_human",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      platformUserId: "5511947879044",
+      confidence: 1,
+    });
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    const retrySender = {
+      send: mock(async (_instanceId: string, _chatId: string, _text: string) => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(retrySender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+    const waits: number[] = [];
+    consumer["delay"] = async (ms: number) => {
+      waits.push(ms);
+    };
+    const setupTimeout = () =>
+      new SessionPromptPublishTimeoutError({
+        phase: "infrastructure",
+        attempts: 0,
+        messageId: undefined,
+        waitedMs: 10_000,
+        cause: new Error("TIMEOUT"),
+      });
+    publishSessionPromptErrorQueue.push(setupTimeout(), setupTimeout());
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-publish-retry",
+      type: "message.received",
+      payload: {
+        externalId: "msg-publish-retry",
+        chatId: "120363424772797713@g.us",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: true },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(promptCalls).toHaveLength(1);
+    expect(waits).toEqual([2_000, 8_000]);
+    expect(publishSessionPromptOptions).toHaveLength(3);
+    expect(publishSessionPromptOptions[0]).toMatchObject({
+      messageId: "omni-inbound:instance-1:120363424772797713@g.us:msg-publish-retry",
+      repeatable: true,
+    });
+    expect(retrySender.send).not.toHaveBeenCalled();
+    expect(consumer["processedInboundMessages"].has("instance-1:120363424772797713@g.us:msg-publish-retry")).toBe(true);
   });
 
   it("routes WhatsApp LID DMs through the resolved sender phone", async () => {
