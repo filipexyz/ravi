@@ -408,6 +408,7 @@ mock.module("../../artifacts/store.js", () => ({
 const slackModule = await import("./slack.js");
 const {
   SlackCommands,
+  buildSlackReplayEnvelope,
   slackTopologyReturnSchema,
   buildSlackCanvasArtifactPublishMetadata,
   buildSlackCanvasShowcaseMarkdown,
@@ -1773,5 +1774,27 @@ describe("slack Block Kit payload files over the gateway", () => {
     const payload = await silenced(() => commands.blocksValidate(jsonFixturePath, "ravi-slack", undefined, true));
 
     expect(payload).toMatchObject({ ok: true, item: { valid: false, error: "invalid_blocks" } });
+  });
+});
+
+describe("slack replay envelope", () => {
+  const message = { ts: "1713000000.000100", user: "U0PEER001", text: "oi", team: "T123" };
+
+  it("does not invent a conversation type for a history message: the adapter asks Slack, so a recovered DM is still guarded", () => {
+    const envelope = buildSlackReplayEnvelope({ connection: "slack-main", channel: "D0PEER", message });
+    const event = (envelope.payload as { event: Record<string, unknown> }).event;
+
+    expect(event.channel).toBe("D0PEER");
+    expect(Object.hasOwn(event, "channel_type")).toBe(false);
+  });
+
+  it("keeps a conversation type the message does carry", () => {
+    const envelope = buildSlackReplayEnvelope({
+      connection: "slack-main",
+      channel: "D0PEER",
+      message: { ...message, channel_type: "im" },
+    });
+
+    expect((envelope.payload as { event: Record<string, unknown> }).event.channel_type).toBe("im");
   });
 });

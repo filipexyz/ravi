@@ -10331,13 +10331,13 @@ public struct CloudKeyStatusReturn: Codable, Sendable {
 
 public struct CloudProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -17158,16 +17158,22 @@ public typealias DbPruneReturn = RaviJSON
 
 public struct DecisionsAnswerOptions: Codable, Sendable {
   public var by: String?
+  public var chosen: String?
+  public var confirmRisk: Bool?
   public var execute: Bool?
+  public var revision: String?
   public var scope: String?
   public var sourceMessage: String?
   public var sourceQuote: String?
   public var supersedes: String?
   public var text: String?
 
-  public init(by: String? = nil, execute: Bool? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
+  public init(by: String? = nil, chosen: String? = nil, confirmRisk: Bool? = nil, execute: Bool? = nil, revision: String? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
     self.by = by
+    self.chosen = chosen
+    self.confirmRisk = confirmRisk
     self.execute = execute
+    self.revision = revision
     self.scope = scope
     self.sourceMessage = sourceMessage
     self.sourceQuote = sourceQuote
@@ -17177,7 +17183,10 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case by = "by"
+    case chosen = "chosen"
+    case confirmRisk = "confirmRisk"
     case execute = "execute"
+    case revision = "revision"
     case scope = "scope"
     case sourceMessage = "sourceMessage"
     case sourceQuote = "sourceQuote"
@@ -17189,8 +17198,17 @@ public struct DecisionsAnswerOptions: Codable, Sendable {
     if let value = self.by {
       body["by"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.chosen {
+      body["chosen"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.confirmRisk {
+      body["confirmRisk"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.revision {
+      body["revision"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.scope {
       body["scope"] = try RaviJSON.fromEncodable(value)
@@ -17231,6 +17249,7 @@ public struct DecisionsAnswerReturn: Codable, Sendable {
 public struct DecisionsAskOptions: Codable, Sendable {
   public var ask: String?
   public var blocks: Bool?
+  public var choiceJson: String?
   public var execute: Bool?
   public var key: String?
   public var owner: String?
@@ -17238,9 +17257,10 @@ public struct DecisionsAskOptions: Codable, Sendable {
   public var task: String?
   public var thread: String?
 
-  public init(ask: String? = nil, blocks: Bool? = nil, execute: Bool? = nil, key: String? = nil, owner: String? = nil, scope: String? = nil, task: String? = nil, thread: String? = nil) {
+  public init(ask: String? = nil, blocks: Bool? = nil, choiceJson: String? = nil, execute: Bool? = nil, key: String? = nil, owner: String? = nil, scope: String? = nil, task: String? = nil, thread: String? = nil) {
     self.ask = ask
     self.blocks = blocks
+    self.choiceJson = choiceJson
     self.execute = execute
     self.key = key
     self.owner = owner
@@ -17252,6 +17272,7 @@ public struct DecisionsAskOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case ask = "ask"
     case blocks = "blocks"
+    case choiceJson = "choiceJson"
     case execute = "execute"
     case key = "key"
     case owner = "owner"
@@ -17266,6 +17287,9 @@ public struct DecisionsAskOptions: Codable, Sendable {
     }
     if let value = self.blocks {
       body["blocks"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.choiceJson {
+      body["choiceJson"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
@@ -27168,13 +27192,13 @@ public struct PrPublishReturn: Codable, Sendable {
 
 public struct ProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -28827,6 +28851,45 @@ public struct RuntimeCredentialsRefreshReturn: Codable, Sendable {
   }
 }
 
+public struct RuntimeCredentialsRenameOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
+  public var credential: RaviJSON
+  public var executed: Bool
+  public var notices: [String]
+  public var rename: RaviJSON
+
+  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON) {
+    self.credential = credential
+    self.executed = executed
+    self.notices = notices
+    self.rename = rename
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credential = "credential"
+    case executed = "executed"
+    case notices = "notices"
+    case rename = "rename"
+  }
+}
+
 public struct RuntimeCredentialsResetHealthReturn: Codable, Sendable {
   public var credential: [String: RaviJSON]
   public var health: RaviJSON
@@ -28926,6 +28989,24 @@ public struct RuntimeCredentialsStatusReturn: Codable, Sendable {
     case pagination = "pagination"
     case providerHealth = "providerHealth"
     case total = "total"
+  }
+}
+
+public struct RuntimeCredentialsUsageReturn: Codable, Sendable {
+  public var total: Double
+  public var truncated: Bool
+  public var usage: [RaviJSON]
+
+  public init(total: Double, truncated: Bool, usage: [RaviJSON]) {
+    self.total = total
+    self.truncated = truncated
+    self.usage = usage
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case total = "total"
+    case truncated = "truncated"
+    case usage = "usage"
   }
 }
 
@@ -31381,21 +31462,27 @@ public struct SessionsHandoffAckReturn: Codable, Sendable {
 
 public struct SessionsHandoffsOptions: Codable, Sendable {
   public var all: Bool?
+  public var audit: Bool?
   public var session: String?
 
-  public init(all: Bool? = nil, session: String? = nil) {
+  public init(all: Bool? = nil, audit: Bool? = nil, session: String? = nil) {
     self.all = all
+    self.audit = audit
     self.session = session
   }
 
   enum CodingKeys: String, CodingKey {
     case all = "all"
+    case audit = "audit"
     case session = "session"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.all {
       body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
@@ -31404,13 +31491,16 @@ public struct SessionsHandoffsOptions: Codable, Sendable {
 }
 
 public struct SessionsHandoffsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
   public var handoffs: [RaviJSON]
 
-  public init(handoffs: [RaviJSON]) {
+  public init(audit: RaviJSON? = nil, handoffs: [RaviJSON]) {
+    self.audit = audit
     self.handoffs = handoffs
   }
 
   enum CodingKeys: String, CodingKey {
+    case audit = "audit"
     case handoffs = "handoffs"
   }
 }
@@ -31642,6 +31732,39 @@ public struct SessionsPruneOptions: Codable, Sendable {
 
 public typealias SessionsPruneReturn = [String: RaviJSON]
 
+public struct SessionsQueueReturn: Codable, Sendable {
+  public var coverage: RaviJSON
+  public var focus: RaviJSON
+  public var hiddenSessions: Double
+  public var live: RaviJSON
+  public var observedAt: RaviJSON
+  public var readAt: Double
+  public var retained: RaviJSON
+  public var sessions: [RaviJSON]
+
+  public init(coverage: RaviJSON, focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, observedAt: RaviJSON, readAt: Double, retained: RaviJSON, sessions: [RaviJSON]) {
+    self.coverage = coverage
+    self.focus = focus
+    self.hiddenSessions = hiddenSessions
+    self.live = live
+    self.observedAt = observedAt
+    self.readAt = readAt
+    self.retained = retained
+    self.sessions = sessions
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case coverage = "coverage"
+    case focus = "focus"
+    case hiddenSessions = "hiddenSessions"
+    case live = "live"
+    case observedAt = "observedAt"
+    case readAt = "readAt"
+    case retained = "retained"
+    case sessions = "sessions"
+  }
+}
+
 public struct SessionsReadOptions: Codable, Sendable {
   public var count: String?
   public var messageId: String?
@@ -31745,15 +31868,17 @@ public typealias SessionsRenameReturn = [String: RaviJSON]
 public struct SessionsReportOptions: Codable, Sendable {
   public var ask: String?
   public var awaiting: String?
+  public var choiceJson: String?
   public var options: String?
   public var pr: String?
   public var recommend: String?
   public var ref: String?
   public var session: String?
 
-  public init(ask: String? = nil, awaiting: String? = nil, options: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
+  public init(ask: String? = nil, awaiting: String? = nil, choiceJson: String? = nil, options: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
     self.ask = ask
     self.awaiting = awaiting
+    self.choiceJson = choiceJson
     self.options = options
     self.pr = pr
     self.recommend = recommend
@@ -31764,6 +31889,7 @@ public struct SessionsReportOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case ask = "ask"
     case awaiting = "awaiting"
+    case choiceJson = "choiceJson"
     case options = "options"
     case pr = "pr"
     case recommend = "recommend"
@@ -31777,6 +31903,9 @@ public struct SessionsReportOptions: Codable, Sendable {
     }
     if let value = self.awaiting {
       body["awaiting"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.choiceJson {
+      body["choiceJson"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.options {
       body["options"] = try RaviJSON.fromEncodable(value)
@@ -32767,43 +32896,85 @@ public struct SessionsThreadSendReturn: Codable, Sendable {
 
 public struct SessionsThreadsOptions: Codable, Sendable {
   public var all: Bool?
+  public var audit: Bool?
+  public var limit: String?
+  public var offset: String?
   public var session: String?
+  public var state: String?
 
-  public init(all: Bool? = nil, session: String? = nil) {
+  public init(all: Bool? = nil, audit: Bool? = nil, limit: String? = nil, offset: String? = nil, session: String? = nil, state: String? = nil) {
     self.all = all
+    self.audit = audit
+    self.limit = limit
+    self.offset = offset
     self.session = session
+    self.state = state
   }
 
   enum CodingKeys: String, CodingKey {
     case all = "all"
+    case audit = "audit"
+    case limit = "limit"
+    case offset = "offset"
     case session = "session"
+    case state = "state"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.all {
       body["all"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
 
 public struct SessionsThreadsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
   public var includeClosed: Bool
+  public var limit: Double
+  public var offset: Double
+  public var openTotal: Double
   public var parentSession: RaviJSON
+  public var state: String
   public var threads: [RaviJSON]
+  public var total: Double
 
-  public init(includeClosed: Bool, parentSession: RaviJSON, threads: [RaviJSON]) {
+  public init(audit: RaviJSON? = nil, includeClosed: Bool, limit: Double, offset: Double, openTotal: Double, parentSession: RaviJSON, state: String, threads: [RaviJSON], total: Double) {
+    self.audit = audit
     self.includeClosed = includeClosed
+    self.limit = limit
+    self.offset = offset
+    self.openTotal = openTotal
     self.parentSession = parentSession
+    self.state = state
     self.threads = threads
+    self.total = total
   }
 
   enum CodingKeys: String, CodingKey {
+    case audit = "audit"
     case includeClosed = "includeClosed"
+    case limit = "limit"
+    case offset = "offset"
+    case openTotal = "openTotal"
     case parentSession = "parentSession"
+    case state = "state"
     case threads = "threads"
+    case total = "total"
   }
 }
 

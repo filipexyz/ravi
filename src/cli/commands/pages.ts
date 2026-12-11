@@ -2443,6 +2443,8 @@ function artifactInputToCloudError(error: unknown): unknown {
  * CloudAuthError funnel untouched.
  */
 function failPagesNotFoundFromConsole(op: string, error: CloudAuthError, asJson?: boolean): void {
+  // A Console 402 is a plan, payment or project limit: its own typed error, never read for a "not found" shape.
+  if (error.code === "CONSOLE_PAYMENT_REQUIRED") return;
   const message = error.message;
   const diagnostic = errorDiagnostic(error, { operation: op });
   // Pages lookup failures may name private hosts/routes. Keep the provider's

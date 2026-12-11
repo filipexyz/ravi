@@ -652,6 +652,13 @@ other, not a second permission system for whoever already holds the app.
   Composition (the daemon) registers adapters; the private configuration names
   `channelType`. A type with no registered adapter MUST fail closed with
   `OMIE_CHANNEL_UNAVAILABLE`, and the core contract MUST NOT change per channel.
+- The Slack adapter MUST accept as the configured conversation a channel (`C…`),
+  a private or multi-person conversation (`G…`) or a direct message (`D…`), and
+  nothing else. A direct message MUST prove current membership only as a pair:
+  the complete member list holds exactly two distinct participants, one of them
+  the caller; any other answer, a malformed page or an unavailable read is false.
+  Accepting a direct message grants no capability: the caller still needs every
+  capability and identity proof a channel turn needs.
 - Legacy, removal scheduled for 2027-01-31: a private configuration without
   `channelType` that names `slackConnection` (the first installation) is upgraded
   in memory to `channelType: "slack"`, `channelConnection`. Only that exact shape

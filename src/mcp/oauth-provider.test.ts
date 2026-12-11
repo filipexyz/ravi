@@ -16,7 +16,7 @@ import type { ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { classifyMcpFailure, McpLoginRequired } from "./connections.js";
 import { McpGateway, mcpStepUpScopes } from "./gateway.js";
-import { McpLoginError, type McpLoginDeps, runMcpLogin, runMcpLogout } from "./login.js";
+import { defaultOpenBrowser, McpLoginError, type McpLoginDeps, runMcpLogin, runMcpLogout } from "./login.js";
 import { mcpClientMetadataUrl, mcpLoginCommand, mcpLoginRedirectUrl } from "./login-options.js";
 import {
   breakStaleMcpCredentialLock,
@@ -820,5 +820,17 @@ describe("RaviMcpOAuthProvider", () => {
         clientMetadataUrl: METADATA_URL,
       }).clientInformation(),
     ).toBeUndefined();
+  });
+});
+
+describe("the default browser opener of mcp login", () => {
+  it("hands the authorization URL to the CLI's shared opener and ignores its refusal", async () => {
+    const opened: string[] = [];
+    defaultOpenBrowser("https://auth.example.com/authorize?x=1", async (url) => {
+      opened.push(url);
+      throw new Error("Refusing to open");
+    });
+    await Promise.resolve();
+    expect(opened).toEqual(["https://auth.example.com/authorize?x=1"]);
   });
 });

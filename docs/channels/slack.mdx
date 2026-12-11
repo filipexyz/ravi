@@ -158,6 +158,8 @@ ravi credentials broker exec --provider slack --connection main --action socket_
 
 You should see `Stored connection slack:main (keychain)` (or `vault`), then `executed: slack:main socket_mode.connect` and `secretResolved=yes`. That proves the secret is readable, not that Slack accepts it; step 4 checks that.
 
+The secret is either the two lines above (`SLACK_APP_TOKEN=...` and `SLACK_BOT_TOKEN=...`) or one JSON object (`{"appToken":"xapp-...","botToken":"xoxb-..."}`); both read back the same from the Keychain. If the channel shows `startup_failed: slack_secret_tokens_missing` in `ravi channels status`, the stored secret is missing the app token or the bot token, or one of them is blank (in either form): add the connection again with both tokens filled in.
+
 If `connections add` prints only `Command failed unexpectedly.`, check that you passed `--backend`, and that `VAULT_ADDR` and `VAULT_TOKEN` are set and valid (Linux) or the `security` tool exists (macOS).
 
 </Step>
@@ -290,6 +292,8 @@ When someone opens the app's **Home** tab, Ravi publishes a default Home for tha
 - The Home is published again only when its content changes, the next time the person opens it.
 - It needs the `app_home_opened` event and the Home Tab turned on. With the event missing, the tab stays empty. With the tab off, the runner log says `Slack App Home not published: the Home Tab is off`.
 
+The installation owner (the contact tagged `permission-owner`) sees an operations panel there instead: alerts, the machine (load, memory, disk, uptime), the requests waiting for a runtime slot, the open threads of the owner's DM session (by thread session name, never by prompt) with what each one waits for, and the runtime credentials by label (how many are available, when an exhausted one returns). It is measured again every minute, when the owner opens the tab and when they tap **Atualizar**; a part that could not be measured says so. The minute refresh needs only the Home Tab turned on, not the `app_home_opened` event, and a transport that accepts `views.publish`: Socket Mode does; a Hub gateway that does not forward the method leaves the Home without updates, with at most one warning per runner start in the log. Nobody else sees it, and it never shows a secret.
+
 ## Approvals
 
 When a turn needs a capability the agent's ceiling does not cover, on any provider, it is refused at once with a reason that names what is missing; that refusal sends no card to you or anyone else in the conversation. To allow it, add the capability to the agent's ceiling ahead of time (`ravi permissions resolve <denial-id>` shows the least-privilege plan for the denial).
@@ -298,7 +302,7 @@ Leaving plan or spec mode is asked of the verified owner alone, in their own pri
 
 ## Control Ravi from Slack
 
-`/ravi` controls Ravi from the chat where you type it. It is not a message to an agent: it opens no turn, spends no model tokens, and acts with *your* authority, the contact your Slack user is linked to. Only you see the answers.
+Use the controls below to manage Ravi from the current chat. They act with your authority, open no agent turn and reply privately. To run a command of the agent that answers here, type `/ravi <name> [text]`. Ravi handles it as your `#<name> [text]` message and can open a turn. A reserved control word always selects the control.
 
 | Command | What it does | You need |
 |---|---|---|
@@ -311,7 +315,7 @@ Leaving plan or spec mode is asked of the verified owner alone, in their own pri
 | `/ravi clone <name>` | Copies this chat's session into a new private channel with that name: same agent, a new session that starts from the last 20 messages (secrets masked) and then goes on by itself. Invites you; the origin does not change | Access to the session, and the capability of `sessions clone` |
 
 - The **owner** (`permission-owner`) can run all of them. Anyone else needs their Slack user linked to a contact, as for [approvals](#approvals), and the rights in the table. A Slack user with no contact is told so, and nothing runs.
-- A command acts on the session of the DM or channel it is typed in. Slack does not run an app's command inside a thread, so type it in the channel or the DM, and name the thread when it is one (`/ravi close <thread>`, `/ravi stop <thread>`).
+- A command acts on the session of the DM or channel it is typed in: name the thread when it is one (`/ravi close <thread>`, `/ravi stop <thread>`).
 - Closing and stopping a thread are these typed commands and nothing else: the card of a thread has no Fechar or Parar button, and the "..." menu has no close or stop shortcut. They were taken out because nobody used them. A card or shortcut that still shows one (Slack keeps what it already posted) answers a tap with the command to type, and changes nothing.
 - The "..." menu of any message in a thread can carry one **message shortcut**: the status of the thread (see [Message shortcuts on a thread](#message-shortcuts-on-a-thread)). It answers at once, on a card only you see, with *your* authority and the same rules as `/ravi status <thread>`.
 - `close` says why a thread did not close. The usual reason is a trigger still pointed at it: the answer names the triggers and the `ravi triggers set <id> replySession <channel-session>` that moves them.

@@ -58,12 +58,26 @@ export function isRuntimeReviewRecord(
     const origin = /\(origem (\S+)\)/.exec(prompt)?.[1];
     return !!origin && record.requestId === requestIdForKey(record.parentSessionKey, reviewFallbackKey(origin));
   }
+  const target = reviewBriefTarget(prompt);
+  if (!target) return false;
+  const lens = briefLens(prompt);
+  const key = reviewThreadKey(
+    { repo: target.repo, pr: target.pr, sha: target.sha },
+    lens === "single" ? undefined : lens,
+  );
+  return record.requestId === requestIdForKey(record.parentSessionKey, key);
+}
+
+/**
+ * The PR and SHA a review brief pins: the title line (`Revisão independente: <repo> #<n> @ …`) and the line
+ * `- SHA a revisar: <sha>`. The one parser of the brief: the identity check above and the thread audit read the
+ * same fields. A brief is text: only a record `isRuntimeReviewRecord` accepts may be trusted on it.
+ */
+export function reviewBriefTarget(prompt: string): { repo: string; pr: number; sha: string } | null {
   const title = /^Revisão independente: (\S+) #(\d+) @ /.exec(prompt);
   const sha = /- SHA a revisar: ([0-9a-f]{40})/.exec(prompt)?.[1];
-  if (!title || !sha) return false;
-  const lens = briefLens(prompt);
-  const key = reviewThreadKey({ repo: title[1]!, pr: Number(title[2]), sha }, lens === "single" ? undefined : lens);
-  return record.requestId === requestIdForKey(record.parentSessionKey, key);
+  const pr = title ? Number(title[2]) : Number.NaN;
+  return title && sha && Number.isSafeInteger(pr) && pr > 0 ? { repo: title[1]!, pr, sha } : null;
 }
 
 /** What a reopened review inherits from the one it replaces: no turn is running to ask, and it never gains authority. */

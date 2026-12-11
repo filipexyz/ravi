@@ -195,6 +195,63 @@ vazia. Por isso o runner Socket Mode responde a `app_home_opened`:
 O app Slack precisa assinar o evento `app_home_opened` e ligar a Home Tab.
 `views.publish` nao exige escopo.
 
+## App Home do Dono (painel de operacao)
+
+O dono da instalacao (o contato com a tag `permission-owner`, `allowed`) abre a
+aba Home do app e ve o estado do Ravi em vez da Home padrao:
+
+- o runner MUST decidir quem abriu pela identidade de plataforma do `user` do
+  evento nesta instancia (`resolveScopedSlackIdentity` + `isInstallationOwnerContact`);
+  sem identidade, alias ambiguo, contato bloqueado ou qualquer erro de leitura,
+  a pessoa MUST receber a Home padrao (falha fechada). Ninguem alem do dono ve
+  o painel, porque qualquer pessoa do workspace abre a aba;
+- o painel MUST mostrar, de uma leitura `readOpsHealthSnapshot` do core (sem
+  canal): alertas, maquina (carga 1/5/15 em N nucleos, memoria, disco do state
+  dir, tempo ligada), pedidos salvos esperando vaga de runtime (sessao e idade,
+  ocupacao do pool na ultima recusa; so os retomaveis: um pedido ja reivindicado,
+  `assigned`, rodando ou travado apos queda, nao conta nem na fila nem no alerta
+  de idade), as threads abertas da sessao de DM do dono
+  (estado, o que esperam, desde quando; no maximo 15, o resto contado) e as
+  credenciais habilitadas por provider (quantas disponiveis, quando a esgotada
+  volta) so por rotulo;
+- o painel MUST ir so para quem a identidade desta instancia (nunca o vinculo
+  legado sem instancia) resolve como dono, com o workspace do bot conhecido
+  (`auth.test`) e igual ao do evento quando o evento traz `team_id`;
+- quem recebeu o painel e deixou de ser dono MUST receber a Home padrao no
+  proximo ciclo do timer (a lista de quem tem o painel fica no state dir e
+  sobrevive a reinicio); publicacoes de um mesmo usuario MUST ser serializadas
+  e uma rajada MUST virar no maximo duas publicacoes;
+- a fila e as threads do painel MUST excluir o namespace reservado do human
+  bridge (`console-<uuid>`, `isBridgeSessionRef`), como toda listagem generica,
+  o dono incluso; as threads MUST ser so as desta conta e instancia;
+- falha de leitura MUST aparecer com motivo fixo (sem caminho nem mensagem
+  crua); disco nao medido MUST virar alerta;
+- uma secao que nao pode ser medida MUST dizer isso ("nao consegui medir"),
+  nunca aparecer vazia ou zerada; o painel nunca fica em branco;
+- o painel MUST NOT carregar segredo, argv de processo nem prompt; a thread
+  MUST aparecer pelo nome da sessao da thread (ou o id do pedido), nunca pela
+  primeira linha do prompt inicial; titulos de thread MUST ser escapados;
+- o painel MUST ser medido e publicado de novo a cada abertura da aba e a cada
+  toque no botao *Atualizar* (`action_id` `ravi_home_refresh`, so em view
+  `type: "home"`); esse toque MUST NOT iniciar turno nem chegar a agent, e o
+  usuario do toque e julgado de novo como dono a cada publicacao;
+- alem do evento, o runner MUST medir e publicar de novo o painel de cada
+  usuario Slack desta instancia que seja o dono num timer leve (padrao 60 s,
+  minimo 10 s, sem sobreposicao; a leitura de saude e reaproveitada por 5 s). `views.publish` nao
+  depende de `app_home_opened`: com a Home Tab ligada, a aba do dono fica
+  atual e nunca em branco mesmo quando o Slack nao entrega o evento. O timer
+  MUST parar no drain e no stop do runner;
+- a Home periodica exige um transporte que aceite `views.publish` (Socket Mode,
+  ou um gateway que encaminhe o metodo). Sem o metodo (o gateway responde
+  `Unsupported Slack method`), a Home nao atualiza; o runner MUST NOT mudar de
+  comportamento por isso (o timer, a abertura e o Atualizar seguem tentando, e
+  o polling de eventos segue) e MUST registrar no maximo UM aviso por execucao
+  ("este gateway nao aceita views.publish; ...");
+- a medicao e barata (sem processo externo).
+
+Nao faz parte deste contrato: a Home (padrao ou do dono) num gateway que nao
+suporta `views.publish`; ali a aba fica como o Slack a deixa.
+
 ## Permissoes
 
 As mutacoes seguem dry-run por padrao e exigem `--execute`.

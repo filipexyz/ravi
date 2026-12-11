@@ -87,3 +87,69 @@ describe("runtime control subscription lanes", () => {
     });
   });
 });
+
+describe("session queue snapshot answers", () => {
+  function subscriptionsWith(replies: Array<{ topic: string; data: Record<string, unknown> }>) {
+    const session = {
+      sessionKey: "agent:main:q",
+      agentId: "main",
+      starting: false,
+      compacting: false,
+      turnActive: true,
+      done: false,
+      currentTurnPendingIds: ["p1"],
+      pendingMessages: [
+        { pendingId: "p1", queuedAt: 1 },
+        { pendingId: "p2", queuedAt: 5 },
+      ],
+      lastActivity: 10,
+    } as unknown as RuntimeHostStreamingSession;
+    return new RuntimeHostSubscriptions({
+      isRunning: () => true,
+      dispatcher: {
+        streamingSessions: new Map([["q-session", session]]),
+        pendingStarts: [{ sessionName: "waiting", lane: "background", queuedAt: 3 }],
+        credentialWaiter: { snapshot: () => [] },
+        getRuntimeSessionPoolSnapshot: () => ({
+          type: "runtime.session_pool.gauge",
+          active: 1,
+          limit: 16,
+          pendingStarts: 1,
+          interactiveReserved: 4,
+          backgroundLimit: 12,
+          saturated: false,
+          byAgent: {},
+          byClass: { task: 0, group: 0, dm: 0, other: 0 },
+          timestamp: "",
+        }),
+      } as unknown as RuntimeSessionDispatcher,
+      safeEmit: async (topic, data) => {
+        replies.push({ topic, data });
+      },
+    });
+  }
+
+  it("answers the reply topic with the live snapshot", async () => {
+    const replies: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    await subscriptionsWith(replies).answerSessionQueueSnapshot("ravi._reply.abc");
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.topic).toBe("ravi._reply.abc");
+    expect(replies[0]?.data).toMatchObject({
+      snapshot: {
+        pool: { active: 1, limit: 16, backgroundLimit: 12, interactiveReserved: 4, pendingStarts: 1 },
+        sessions: [{ sessionName: "q-session", busy: true, activity: "turn", heldMessages: 1 }],
+        pendingStarts: [{ sessionName: "waiting", lane: "background", since: 3 }],
+        credentialHolds: [],
+      },
+    });
+  });
+
+  it("never answers to a topic outside the reply namespace", async () => {
+    const replies: Array<{ topic: string; data: Record<string, unknown> }> = [];
+    const subscriptions = subscriptionsWith(replies);
+    await subscriptions.answerSessionQueueSnapshot("ravi.session.prompt.main");
+    await subscriptions.answerSessionQueueSnapshot(undefined);
+    await subscriptions.answerSessionQueueSnapshot(42);
+    expect(replies).toEqual([]);
+  });
+});

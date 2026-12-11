@@ -218,12 +218,19 @@ export function resolveSkillSource(input: string, options: SkillSourceOptions = 
     });
   }
 
+  // A source that starts with "-" would be read by git as an option, not a repository.
+  if (source.gitUrl.startsWith("-")) {
+    throw new SkillSourceError("SKILL_SOURCE_INVALID", `Invalid git skill source: ${input}`, {
+      publicMessage: "Invalid git skill source.",
+    });
+  }
+
   const tempDir = mkdtempSync(join(tmpdir(), "ravi-skills-"));
   const cloneArgs = ["clone", "--depth", "1"];
   if (source.ref) {
     cloneArgs.push("--branch", source.ref);
   }
-  cloneArgs.push(source.gitUrl, tempDir);
+  cloneArgs.push("--", source.gitUrl, tempDir);
 
   const result = spawnSync("git", cloneArgs, {
     encoding: "utf8",

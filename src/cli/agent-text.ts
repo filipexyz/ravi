@@ -18,9 +18,10 @@
  * - Errors keep their contract (code, cause, next step, retryable, mayHaveRun, requestId) and are worded the same way.
  */
 
-import { stripVTControlCharacters } from "node:util";
 import { SLACK_THREAD_REPLAY_WINDOW_MS } from "../channels/slack/thread-request-identity.js";
 import type { ContractErrorEnvelope } from "./agent-contract.js";
+import { isRec, one, type Rec, type Renderer, type RenderResult, sessionLabel, str } from "./agent-text-format.js";
+import { READ_RENDERERS, asksAudit, isReadResult } from "./agent-text-reads.js";
 
 /**
  * The env a daemon-spawned automation carries (`RAVI_AUTOMATION_PRINCIPAL_ENV` in `src/runtime/turn-origin.ts`; a test
@@ -36,6 +37,9 @@ export const CLI_OUTPUT_ENV = "RAVI_CLI_OUTPUT";
 const FULL_DETAIL_READ = "detalhe completo: repita com --json";
 const FULL_DETAIL_WRITE =
   "detalhe completo: passe --json na próxima chamada; este comando muda estado, não o repita só para ver detalhes";
+/** `apps run`: the operation ran, and only the app's own report says what it changed (review of #1383, B9). */
+const FULL_DETAIL_APP_RUN =
+  "detalhe completo: passe --json na próxima chamada; a operação já rodou e pode ter mudado estado, não a repita só para ver detalhes";
 
 /**
  * `RAVI_CLI_OUTPUT=json` in a process that holds a runtime context key: behave as if `--json` was passed, for the
@@ -53,38 +57,6 @@ export function isAgentTurnTextOutput(env: NodeJS.ProcessEnv = process.env): boo
   if (env.RAVI_APP_ID?.trim()) return false;
   if (env[AUTOMATION_PRINCIPAL_ENV]?.trim()) return false;
   return true;
-}
-
-type Rec = Record<string, unknown>;
-/**
- * Lines to print, null to print the JSON as before, or `incomplete`: the answer lacks what the fact needs, so the
- * text says so and what to check, and the JSON follows it unchanged (no claim from a partial answer, no fact lost).
- */
-type RenderResult = string[] | null | { incomplete: string[] };
-type Renderer = (payload: Rec, input: Rec) => RenderResult;
-
-function isRec(value: unknown): value is Rec {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-/** One line, no control characters, bounded. A value never breaks the "fact on the first line" shape. */
-function one(value: unknown, max = 240): string {
-  const raw = typeof value === "string" ? value : value === null || value === undefined ? "" : String(value);
-  const flat = stripVTControlCharacters(raw)
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-
-/** A present string field, already flattened to one bounded line (ids, names, urls, shas). */
-function str(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? one(value, 400) : null;
-}
-
-function sessionLabel(ref: unknown): string | null {
-  if (!isRec(ref)) return null;
-  return str(ref.sessionName) ?? str(ref.sessionKey);
 }
 
 function runtimeLabel(child: Rec): string | null {
@@ -197,7 +169,9 @@ function ageLabel(minutes: unknown): string {
   return typeof minutes === "number" && Number.isFinite(minutes) ? `há ${Math.round(minutes)} min` : "";
 }
 
-const renderHandoffs: Renderer = (p) => {
+const renderHandoffs: Renderer = (p, input) => {
+  // `--audit` adds a report this text does not word: the JSON carries it whole (security review of acf3435, N1).
+  if (asksAudit(p, input)) return null;
   if (!Array.isArray(p.handoffs)) return null;
   const handoffs = p.handoffs.filter(isRec);
   if (handoffs.length !== p.handoffs.length) return null;
@@ -425,7 +399,67 @@ const renderJobsKill: Renderer = (p) => {
     : [`job ${one(p.id, 80)}: nada a parar, já terminou (${one(p.status, 20)})`];
 };
 
-/** Fatia 1: the commands agents call most. Keyed by `<group path> <command>` as in `commandOperation`. */
+/**
+ * `sessions queue`: the same lines the local command prints, from the structured result, so an agent
+ * turn through the gateway reads text and not the full JSON. Every state line carries the derived `text`.
+ */
+const renderSessionsQueue: Renderer = (p) => {
+  if (!isRec(p.live) || !isRec(p.retained) || !Array.isArray(p.sessions)) return null;
+  const lines: string[] = [];
+  const pool = isRec(p.live.pool) ? p.live.pool : null;
+  if (pool && typeof pool.active === "number" && typeof pool.limit === "number") {
+    // Distinct sessions across the focus and the list: an explicit query returns its session only in focus.
+    const runningNames = new Set<string>();
+    for (const entry of [p.focus, ...(p.sessions as unknown[])]) {
+      if (isRec(entry) && entry.activity === "running" && str(entry.sessionName))
+        runningNames.add(str(entry.sessionName)!);
+    }
+    const running = runningNames.size;
+    lines.push(
+      `pool: ${pool.active}/${pool.limit} runtimes resident (idle warm ones included), ${running} visible running; background limit ${one(pool.backgroundLimit, 6)}, ${one(pool.interactiveReserved, 6)} reserved for people`,
+    );
+  } else {
+    lines.push(
+      `live state unknown: ${one(p.live.error ?? "no answer from the runtime host", 200)}; activity, credential holds and messages behind a turn are unknown`,
+    );
+  }
+  const retained = p.retained;
+  lines.push(
+    `saved requests (no_slot): ${one(retained.eligible, 6)} eligible, ${one(retained.claimed, 6)} being resumed or uncertain, ${one(retained.closing, 6)} closing${retained.truncated === true ? "; listing truncated" : ""}`,
+  );
+  const coverage = isRec(p.coverage) ? p.coverage : null;
+  const unavailable = [
+    p.live.known === false || !pool ? "live runtime state" : null,
+    coverage && isRec(coverage.retained) && coverage.retained.status !== "ok" ? "saved requests" : null,
+    coverage && isRec(coverage.waits) && coverage.waits.status !== "ok" ? "thread waits" : null,
+  ].filter((name): name is string => name !== null);
+  if (isRec(p.focus) && str(p.focus.sessionName)) {
+    const label = p.focus.source === "current" ? "this session" : "session";
+    lines.push(`${label} (${str(p.focus.sessionName)}): ${one(p.focus.text, 400)}`);
+  }
+  const sessions = (p.sessions as unknown[]).filter(isRec);
+  if (sessions.length === 0 && !(isRec(p.focus) && p.focus.source === "explicit")) {
+    lines.push(
+      `no visible session is running, has a request waiting or waits on someone${unavailable.length ? ` in the sources that answered (unavailable: ${unavailable.join(", ")})` : ""}`,
+    );
+  } else if (unavailable.length > 0) {
+    lines.push(`incomplete: ${unavailable.join(", ")} unavailable`);
+  }
+  for (const entry of sessions) {
+    if (!str(entry.sessionName)) continue;
+    lines.push(`  ${str(entry.sessionName)}: ${one(entry.text, 400)}`);
+  }
+  if (typeof p.hiddenSessions === "number" && p.hiddenSessions > 0) {
+    lines.push(`  (${p.hiddenSessions} more not visible to this context)`);
+  }
+  return lines;
+};
+
+/**
+ * The commands agents call most, keyed by `<group path> <command>` as in `commandOperation`. Fatia 1: threads,
+ * handoffs, publish, jobs and `sessions queue`; fatia 2 (`agent-text-reads.ts`): the reads measured next in the
+ * turn audit.
+ */
 const RENDERERS: Record<string, Renderer> = {
   "sessions create-thread": renderCreateThread,
   "sessions thread-send": renderThreadSend,
@@ -439,10 +473,16 @@ const RENDERERS: Record<string, Renderer> = {
   "jobs tail": renderJobsTail,
   "jobs wait": renderJobsWait,
   "jobs kill": renderJobsKill,
+  "sessions queue": renderSessionsQueue,
+  ...READ_RENDERERS,
 };
 
 /** Reads can be repeated with --json to see the detail; every other renderer is a write. */
-const READ_OPS = new Set(["sessions handoffs", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
+const READ_OPS = new Set(["sessions handoffs", "sessions queue", "jobs list", "jobs show", "jobs tail", "jobs wait"]);
+
+function isRead(op: string, payload: Rec): boolean {
+  return READ_OPS.has(op) || isReadResult(op, payload);
+}
 
 export function hasAgentTextRenderer(op: string): boolean {
   return Object.hasOwn(RENDERERS, op);
@@ -455,6 +495,8 @@ export function hasAgentTextRenderer(op: string): boolean {
 export function renderAgentSuccessText(op: string, body: string, input: Rec = {}): string | null {
   const renderer = RENDERERS[op];
   if (!renderer) return null;
+  // A projection the caller chose (`--fields`) is printed as asked: no renderer drops one of its columns (review B3).
+  if (input.fields !== undefined && input.fields !== null && input.fields !== false) return null;
   let payload: unknown;
   try {
     payload = JSON.parse(body);
@@ -473,7 +515,8 @@ export function renderAgentSuccessText(op: string, body: string, input: Rec = {}
   if (result && !Array.isArray(result))
     return `${[...result.incomplete, JSON.stringify(payload, null, 2)].join("\n")}\n`;
   if (!result || result.length === 0 || !result[0]?.trim()) return null;
-  return `${[...result, READ_OPS.has(op) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE].join("\n")}\n`;
+  const footer = op === "apps run" ? FULL_DETAIL_APP_RUN : isRead(op, payload) ? FULL_DETAIL_READ : FULL_DETAIL_WRITE;
+  return `${[...result, footer].join("\n")}\n`;
 }
 
 /**
