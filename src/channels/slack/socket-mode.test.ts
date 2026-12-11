@@ -78,7 +78,9 @@ import {
   createSlackNativeRuntimesFromEnv,
   diagnoseSlackOwnerHold,
   SLACK_HELD_DM_NOTICE,
+  SLACK_OWNER_ALREADY_LINKED_ACTION,
   SLACK_OWNER_HOLD_COMMAND_CONDITION,
+  SLACK_OWNER_RESEND_NOTICE,
   slackClientMessageId,
 } from "./socket-mode.js";
 import { SlackApiError, type SlackWebApiClient } from "./client.js";
@@ -6524,6 +6526,9 @@ describe("Slack owner DM guard", () => {
       postMessage?: (input: Record<string, unknown>) => Promise<unknown>;
       authTest?: () => Promise<{ ok: boolean; bot_id?: string; user_id?: string; team_id?: string }>;
       consumeOwnerClaim?: NonNullable<SlackSocketModeServiceOptions["consumeOwnerClaim"]>;
+      /** Throws instead of recording the event when it returns true. */
+      failPublish?: (topic: string) => boolean;
+      usersInfo?: () => Promise<unknown>;
     } = {},
   ): SlackSocketModeService {
     return new SlackSocketModeService({
@@ -6537,10 +6542,11 @@ describe("Slack owner DM guard", () => {
         published.push({ sessionName });
       },
       publishInteraction: async (topic, payload) => {
+        if (options.failPublish?.(topic)) throw new Error("nats unavailable");
         options.events?.push({ topic, payload });
       },
       webClient: {
-        usersInfo: mock(async () => ({ ok: true, user: { id: peerUser } })),
+        usersInfo: mock(options.usersInfo ?? (async () => ({ ok: true, user: { id: peerUser } }))),
         ...(options.postMessage ? { postMessage: options.postMessage } : {}),
         ...(options.authTest ? { authTest: options.authTest } : {}),
       } as never,
@@ -6741,6 +6747,60 @@ describe("Slack owner DM guard", () => {
       expect(run.posted).toEqual([]);
     });
 
+    it("a reason whose event failed to publish is announced on the next DM once the publisher is back", async () => {
+      const { ownerId, peerId } = seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const events: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+      let failures = 0;
+      const runner = service(routerConfig(), published, {
+        events,
+        postMessage: async () => ({ ok: true }),
+        // The identity_taken announcement fails once.
+        failPublish: () => {
+          const failing = events.length === 1 && failures === 0;
+          if (failing) failures += 1;
+          return failing;
+        },
+      });
+      await runner.handleEnvelope(dm("Ev-pub-1", "D0NEWAPP", newAppUser, "1713000000.000400"));
+      linkContactIdentity(peerId, { channel: "slack", platformUserId: newAppUser, instanceId: accountId });
+      await runner.handleEnvelope(dm("Ev-pub-2", "D0NEWAPP", newAppUser, "1713000000.000410"));
+      await runner.handleEnvelope(dm("Ev-pub-3", "D0NEWAPP", newAppUser, "1713000000.000420"));
+      await runner.handleEnvelope(dm("Ev-pub-4", "D0NEWAPP", newAppUser, "1713000000.000430"));
+
+      expect(failures).toBe(1);
+      expect(published).toHaveLength(0);
+      expect(events.map((event) => event.payload.ownerHold)).toEqual(["sender_unlinked", "identity_taken"]);
+      expect(events[1]!.payload.operatorCommand).toBe(`ravi contacts merge ${peerId} ${ownerId} --execute`);
+    });
+
+    it("the owner linked while the DM was being held: no merge of the owner into itself, the owner is told to resend", async () => {
+      const { ownerId } = seedContacts({ tagOwner: true });
+      const published: Array<{ sessionName: string }> = [];
+      const events: Array<{ topic: string; payload: Record<string, unknown> }> = [];
+      const posted: Array<Record<string, unknown>> = [];
+      const runner = service(routerConfig(), published, {
+        events,
+        postMessage: async (input) => {
+          posted.push(input);
+          return { ok: true };
+        },
+        // The operator completes the link after the guard decided to hold and before the diagnosis reads it.
+        usersInfo: async () => {
+          linkContactIdentity(ownerId, { channel: "slack", platformUserId: newAppUser, instanceId: accountId });
+          return { ok: true, user: { id: newAppUser } };
+        },
+      });
+      await runner.handleEnvelope(dm("Ev-race", "D0NEWAPP", newAppUser, "1713000000.000440"));
+
+      expect(published).toHaveLength(0);
+      const pending = events.filter((event) => event.topic === "ravi.contacts.pending");
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.payload).toMatchObject({ ownerHold: "owner_already_linked" });
+      expect(pending[0]!.payload).not.toHaveProperty("operatorCommand");
+      expect(posted).toEqual([{ channel: "D0NEWAPP", text: SLACK_OWNER_RESEND_NOTICE }]);
+    });
+
     it("a notice that fails to go out still leaves the review event and the hold", async () => {
       seedContacts({ tagOwner: true });
       const published: Array<{ sessionName: string }> = [];
@@ -6778,6 +6838,15 @@ describe("Slack owner DM guard", () => {
           reason: "sender_unlinked",
           operatorCommand: "ravi contacts link <contato-dono> --channel slack --id U1 --instance i1",
         });
+      }
+      // Never a merge of a contact into itself: an owner id already resolving is "already linked".
+      for (const owners of [["c-own"], ["c-own", "c-two"]]) {
+        expect(
+          diagnoseSlackOwnerHold(
+            { senderContactId: "c-own", platformUserId: "U1", instanceId: "i1" },
+            { ownerContactIds: () => owners },
+          ),
+        ).toEqual({ reason: "owner_already_linked", operatorAction: SLACK_OWNER_ALREADY_LINKED_ACTION });
       }
       expect(
         diagnoseSlackOwnerHold(

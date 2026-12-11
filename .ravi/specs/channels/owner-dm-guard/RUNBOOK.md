@@ -24,7 +24,9 @@
   the owner to write again. `identity_taken`: the id already belongs to another contact on that instance (often one
   contact intake created); `contacts link` will not move it. If that contact is the owner's, run
   `ravi contacts merge <that-contact> <owner> --execute`; if it is someone else, leave it held. Never link a sender you
-  have not confirmed is the owner: the link gives them the owner's session.
+  have not confirmed is the owner: the link gives them the owner's session. `owner_already_linked`: the id already
+  resolves to the owner (the link was completed after this DM was held); nothing to run, the owner was told to send it
+  again.
 - A person says they got "Recebi sua mensagem, mas ela não foi entregue…": their DM is held for review
   (`ravi instances pending list <instance>`); they are told once, when the pending entry is created.
 - Nothing is held and colleagues still reach the shared session: no contact is

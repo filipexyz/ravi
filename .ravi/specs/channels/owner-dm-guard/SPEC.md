@@ -110,7 +110,11 @@ wherever it runs, shared session or not, a group included (spec
   `ravi contacts merge <that-contact> <owner> --execute`). `<owner>` is filled in when exactly one owner contact
   exists. Every command travels with `operatorCommandCondition` ("only if this sender is the verified owner: the
   command gives them the owner's access to the shared session"): the guard holds colleagues too. Nothing runs the
-  command; the DM stays held.
+  command; the DM stays held. A third reason, `owner_already_linked`, is read when the id already resolves to an
+  active owner contact (the operator linked it after the guard held this DM): no command (never a merge of a contact
+  into itself), `operatorAction` says nothing is to run, the DM stays held, and the owner reads in that DM that access
+  is released and to send the message again. A reason counts as announced only after its event was published: a
+  failed publish is retried on the person's next held DM.
 - The person who wrote reads, the first time their DM is held (a new pending entry), one notice in that DM: the
   message was not delivered, this app does not recognize them yet, whoever administers this Ravi must release them,
   and to send it again afterwards. It names no identifier, rule or command; never in a group, never to a bot, never for

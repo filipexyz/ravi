@@ -2439,9 +2439,7 @@ export class SlackSocketModeService {
         accountId: input.accountId,
         channelId: input.message.channelId,
         userId: input.message.userId,
-        ownerHold: ownerHold.reason,
-        operatorCommand: ownerHold.operatorCommand,
-        operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
+        ...slackOwnerHoldFields(ownerHold),
       });
     }
     // The review event goes out for a new pending entry, and again when the owner-hold reason differs from the last
@@ -2449,14 +2447,7 @@ export class SlackSocketModeService {
     const holdKey = `${input.accountId}\u0000${input.message.userId}`;
     const reasonChanged = ownerHold !== null && this.announcedOwnerHold.get(holdKey) !== ownerHold.reason;
     if (!isNew && !reasonChanged) return;
-    if (ownerHold) {
-      this.announcedOwnerHold.delete(holdKey);
-      this.announcedOwnerHold.set(holdKey, ownerHold.reason);
-      if (this.announcedOwnerHold.size > 5_000) {
-        const oldest = this.announcedOwnerHold.keys().next().value;
-        if (oldest !== undefined) this.announcedOwnerHold.delete(oldest);
-      }
-    }
+    let everyEventPublished = true;
     // Same events the omni path emits for a new pending sender or chat; a hold by the owner's shared session also
     // says why and the operator's command (never acted on here).
     for (const event of pendingReviewEvents({
@@ -2469,36 +2460,42 @@ export class SlackSocketModeService {
       try {
         await this.publishInteraction(
           event.topic,
-          ownerHold
-            ? {
-                ...event.payload,
-                ownerHold: ownerHold.reason,
-                operatorCommand: ownerHold.operatorCommand,
-                operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
-              }
-            : event.payload,
+          ownerHold ? { ...event.payload, ...slackOwnerHoldFields(ownerHold) } : event.payload,
         );
       } catch (error) {
+        everyEventPublished = false;
         log.warn("Failed to emit Slack pending review event", {
           topic: event.topic,
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
+    // A reason counts as announced only once its event went out: a failed publish leaves it for the next DM.
+    if (ownerHold && everyEventPublished) {
+      this.announcedOwnerHold.delete(holdKey);
+      this.announcedOwnerHold.set(holdKey, ownerHold.reason);
+      if (this.announcedOwnerHold.size > 5_000) {
+        const oldest = this.announcedOwnerHold.keys().next().value;
+        if (oldest !== undefined) this.announcedOwnerHold.delete(oldest);
+      }
+    }
     // The person who wrote learns, once (the first time they are held), that the message was not delivered and why,
-    // in their own DM only. After the events, so a notice that fails never costs the operator's review event.
-    if (isNew && !input.isGroup && input.notifySender !== false && input.message.senderKind === "user") {
-      await this.noticeHeldSender(input.message);
+    // in their own DM only. After the events, so a notice that fails never costs the operator's review event. The
+    // owner whose link was completed while this DM was being held is told instead that it is done: send it again.
+    if (!input.isGroup && input.notifySender !== false && input.message.senderKind === "user") {
+      if (ownerHold?.reason === "owner_already_linked")
+        await this.noticeHeldSender(input.message, SLACK_OWNER_RESEND_NOTICE);
+      else if (isNew) await this.noticeHeldSender(input.message, SLACK_HELD_DM_NOTICE);
     }
   }
 
-  /** Posts SLACK_HELD_DM_NOTICE in the held DM; a failure is logged and changes nothing else. */
-  private async noticeHeldSender(message: SlackNormalizedMessage): Promise<void> {
+  /** Posts a fixed notice in the held DM; a failure is logged and changes nothing else. */
+  private async noticeHeldSender(message: SlackNormalizedMessage, text: string): Promise<void> {
     try {
       await this.webClient.postMessage({
         channel: message.channelId,
         ...(message.thread.outboundThreadTs ? { threadTs: message.thread.outboundThreadTs } : {}),
-        text: SLACK_HELD_DM_NOTICE,
+        text,
       });
     } catch (error) {
       log.warn("Slack held-DM notice did not go out", {
@@ -3474,7 +3471,28 @@ export const SLACK_OWNER_HOLD_COMMAND_CONDITION =
 /** Why a person's Slack DM was held out of the owner's shared session, with the operator's one-line command. */
 export type SlackOwnerHoldDiagnosis =
   | { readonly reason: "sender_unlinked"; readonly operatorCommand: string }
-  | { readonly reason: "identity_taken"; readonly heldContactId: string; readonly operatorCommand: string };
+  | { readonly reason: "identity_taken"; readonly heldContactId: string; readonly operatorCommand: string }
+  | { readonly reason: "owner_already_linked"; readonly operatorAction: string };
+
+/** What the owner reads when their link was completed while this DM was being held (spec channels/owner-dm-guard). */
+export const SLACK_OWNER_RESEND_NOTICE =
+  "Seu acesso a esta conversa já foi liberado, mas esta mensagem ficou retida. Mande a mensagem de novo.";
+
+/** What the operator reads for `owner_already_linked`: nothing to run. */
+export const SLACK_OWNER_ALREADY_LINKED_ACTION =
+  "O vínculo já está feito: nada a rodar; basta o dono reenviar a mensagem.";
+
+/** The log and event fields of a diagnosis: a command always travels with its condition, never for the owner. */
+function slackOwnerHoldFields(diagnosis: SlackOwnerHoldDiagnosis): Record<string, string> {
+  if (diagnosis.reason === "owner_already_linked") {
+    return { ownerHold: diagnosis.reason, operatorAction: diagnosis.operatorAction };
+  }
+  return {
+    ownerHold: diagnosis.reason,
+    operatorCommand: diagnosis.operatorCommand,
+    operatorCommandCondition: SLACK_OWNER_HOLD_COMMAND_CONDITION,
+  };
+}
 
 /**
  * Read-only diagnosis of a DM the owner guard held (spec channels/owner-dm-guard, "A held DM says why"):
@@ -3482,6 +3500,8 @@ export type SlackOwnerHoldDiagnosis =
  *   lands here). If the sender IS the owner, the operator links the id to the owner contact.
  * - `identity_taken`: the id already resolves to another contact on this instance (for example one created by contact
  *   intake). Linking again does not move it; if that contact IS the owner, the operator merges it into the owner.
+ * - `owner_already_linked`: the id already resolves to an active owner contact (the operator linked it after the
+ *   guard held this DM). Nothing to run, and never a merge of a contact into itself: the owner sends it again.
  * The command fills in the owner contact when exactly one exists; it is advice for the operator, never run here.
  */
 export function diagnoseSlackOwnerHold(
@@ -3490,6 +3510,9 @@ export function diagnoseSlackOwnerHold(
 ): SlackOwnerHoldDiagnosis {
   const owners = (deps.ownerContactIds ?? readOwnerContactIdsOrEmpty)();
   const owner = owners.length === 1 ? owners[0]! : "<contato-dono>";
+  if (input.senderContactId && owners.includes(input.senderContactId)) {
+    return { reason: "owner_already_linked", operatorAction: SLACK_OWNER_ALREADY_LINKED_ACTION };
+  }
   if (input.senderContactId) {
     return {
       reason: "identity_taken",

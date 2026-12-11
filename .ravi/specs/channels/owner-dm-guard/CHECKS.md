@@ -7,7 +7,8 @@
 - A DM from any other sender MUST NOT reach `agent:<id>:main` or a thread forked
   from it, whatever routes (literal or glob, with or without a forced session)
   or attached chats (by routing, a person or an agent) say; it MUST be held as
-  account-pending and emit `ravi.contacts.pending` once.
+  account-pending and emit `ravi.contacts.pending` for the new pending entry (on Slack, an owner-guard hold emits it
+  again when its reason changes; the sender's notice stays once).
 - The guard MUST judge the key the commit lands in: a route that forces the
   shared session MUST NOT admit a colleague, and the preview MUST equal the
   committed key.
