@@ -26,12 +26,38 @@ export type SlackThreadCardStatus = "open" | "closed" | "reopened" | "waiting";
 /** Responder on a card waiting for a decision: opens the answer form (decision-answer.ts). */
 export const SLACK_DECISION_ANSWER_ACTION_ID = "ravi_decision_answer";
 
+/** One option of a decision's structured choice, as the card shows it (the core's `DecisionChoiceOption`). */
+export interface SlackThreadCardOption {
+  readonly id: string;
+  /** The button text (up to 70 characters). */
+  readonly label: string;
+  /** Anything but `none` records only through the form, after the person confirms the full effect. */
+  readonly risk: "none" | "irreversible" | "unknown";
+  /** Only a highlight: never preselected, never recorded by itself. */
+  readonly recommended?: boolean;
+}
+
 /** An open decision with a human owner, as the card offers it. */
 export interface SlackThreadCardDecision {
   readonly id: string;
   readonly revision: number;
   /** Short label for the button when the card offers more than one. */
   readonly key?: string;
+  /** The question, shown above its buttons when the card waits on more than one decision. */
+  readonly question?: string;
+  /** The structured choice: one button per option, plus "Outra resposta…" (the form). */
+  readonly options?: readonly SlackThreadCardOption[];
+}
+
+/** The last answer recorded on this thread's card, shown once nothing else is pending. */
+export interface SlackThreadCardAnswer {
+  /** Who answered, by name; absent when the name is not known. */
+  readonly by?: string;
+  readonly at: number;
+  /** The chosen option's label, or the start of a free-text answer. */
+  readonly label: string;
+  /** True when the answer was free text ("outra resposta"). */
+  readonly freeText?: boolean;
 }
 
 /** At most this many Responder buttons on one card; Slack allows 25 elements per actions block. */
@@ -53,6 +79,8 @@ export interface SlackThreadCardState {
    * audience, is checked when the form opens and again when it comes back.
    */
   readonly decisions?: readonly SlackThreadCardDecision[];
+  /** The last recorded answer, shown while the card waits on nothing else. */
+  readonly answered?: SlackThreadCardAnswer;
   /**
    * What a waiting card waits on, as a short label ("CI", "revisão"). Absent: the card waits on a decision,
    * the only wait the card knew before thread waits (thread-wait.ts).
@@ -142,7 +170,8 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
   // The only control on a card is Responder, for the decisions a person owns. Closing and stopping a thread
   // are typed commands (`/ravi close <thread>`, `/ravi stop <thread>`), not buttons.
   const controls = [
-    ...(state.status === "waiting" && state.decisions?.length ? [decisionAnswerBlock(state.decisions)] : []),
+    ...(state.status === "waiting" && state.decisions?.length ? decisionBlocks(state.decisions) : []),
+    ...(!state.decisions?.length && state.answered ? [answeredBlock(state.answered)] : []),
   ];
 
   return {
@@ -173,12 +202,41 @@ export function parseSlackDecisionAnswerValue(value: unknown): { id: string; rev
  * question behind an agent's is never answered from an unnamed button.
  */
 export function slackThreadCardDecisions(
-  pending: readonly { id: string; revision: number; key: string; ownerType: string }[],
+  pending: readonly {
+    id: string;
+    revision: number;
+    key: string;
+    ownerType: string;
+    choice?: {
+      question: string;
+      options: readonly { id: string; label: string; risk: SlackThreadCardOption["risk"] }[];
+      recommendation: { optionId: string | null } | null;
+    } | null;
+  }[],
 ): SlackThreadCardDecision[] {
   const named = pending.length > 1;
   return pending
     .filter((decision) => decision.ownerType === "human")
-    .map((decision) => ({ id: decision.id, revision: decision.revision, ...(named ? { key: decision.key } : {}) }));
+    .map((decision) => {
+      const choice = decision.choice;
+      const recommended = choice?.recommendation?.optionId ?? null;
+      return {
+        id: decision.id,
+        revision: decision.revision,
+        ...(named ? { key: decision.key } : {}),
+        ...(choice
+          ? {
+              question: choice.question,
+              options: choice.options.map((option) => ({
+                id: option.id,
+                label: option.label,
+                risk: option.risk,
+                ...(option.id === recommended ? { recommended: true } : {}),
+              })),
+            }
+          : {}),
+      };
+    });
 }
 
 /** Each Responder's action id: the first is the base id, the next ones add `_2`, `_3`… (unique within the block). */
@@ -190,26 +248,131 @@ export function isSlackDecisionAnswerActionId(value: unknown): boolean {
   return typeof value === "string" && /^ravi_decision_answer(?:_[2-9])?$/.test(value);
 }
 
+/** `<decision id>:<revision>:<option id>`, the only thing an option button carries. */
+export function encodeSlackDecisionOptionValue(decision: {
+  readonly id: string;
+  readonly revision: number;
+  readonly optionId: string;
+}): string {
+  return `${decision.id}:${decision.revision}:${decision.optionId}`;
+}
+
+export function parseSlackDecisionOptionValue(
+  value: unknown,
+): { id: string; revision: number; optionId: string } | null {
+  if (typeof value !== "string") return null;
+  const match = /^(dec_[A-Za-z0-9_-]{1,64}):([1-9][0-9]{0,8}):([a-z0-9][a-z0-9_-]{0,31})$/.exec(value.trim());
+  return match ? { id: match[1]!, revision: Number(match[2]), optionId: match[3]! } : null;
+}
+
+/** An option button's action id: decision index and option index (unique within the message). */
+export function slackDecisionOptionActionId(decisionIndex: number, optionIndex: number): string {
+  return `ravi_decision_option_${decisionIndex + 1}_${optionIndex + 1}`;
+}
+
+export function isSlackDecisionOptionActionId(value: unknown): boolean {
+  return typeof value === "string" && /^ravi_decision_option_[1-5]_[1-6]$/.test(value);
+}
+
+const RISK_NOTES = { irreversible: "irreversível", unknown: "risco não informado" } as const;
+
 /**
- * Responder for each pending decision a person owns; nothing to type but the answer itself. A button names its
- * decision's key when one is given (the thread waits on more than one decision), else says Responder.
+ * The controls for the pending decisions a person owns, in order (up to SLACK_DECISION_ANSWER_MAX_BUTTONS):
+ *
+ * - a decision with a structured choice gets its own block of buttons, one per option plus "Outra resposta…" (the
+ *   form). A button carries only `id:revision:option`; who may answer and whether the card is current are checked
+ *   when the click comes back. An option whose risk is not `none` is red and records nothing on the click: it opens
+ *   the form with the option marked and the confirmation box. The recommended option is only highlighted.
+ * - decisions without a choice share one block of Responder buttons, as before.
+ *
+ * With more than one decision, each one names its key (and its question, for a choice) so a lone person-owned
+ * question behind an agent's is never answered from an unnamed button.
  */
-function decisionAnswerBlock(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock {
+function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlockKitBlock[] {
   const shown = decisions.slice(0, SLACK_DECISION_ANSWER_MAX_BUTTONS);
+  const blocks: SlackBlockKitBlock[] = [];
+  const responders: Record<string, unknown>[] = [];
+  shown.forEach((decision, index) => {
+    const options = decision.options ?? [];
+    if (!options.length) {
+      responders.push({
+        type: "button",
+        action_id: slackDecisionAnswerActionId(index),
+        text: {
+          type: "plain_text",
+          text: decision.key ? `Responder: ${decision.key.slice(0, 40)}` : "Responder",
+          emoji: true,
+        },
+        ...(index === 0 ? { style: "primary" } : {}),
+        value: encodeSlackDecisionAnswerValue(decision),
+      });
+      return;
+    }
+    if (decision.key || (shown.length > 1 && decision.question)) {
+      const heading = [decision.key, decision.question].filter(Boolean).join(": ");
+      blocks.push({
+        type: "section",
+        block_id: `ravi_decision_question_${index + 1}`,
+        text: { type: "plain_text", text: heading.slice(0, 2900), emoji: false },
+      });
+    }
+    // Two options with the same label are told apart by their position.
+    const labels = options.map((option) => option.label);
+    const repeated = new Set(labels.filter((label, at) => labels.indexOf(label) !== at));
+    blocks.push({
+      type: "actions",
+      block_id: `ravi_decision_options_${index + 1}`,
+      elements: [
+        ...options.map((option, optionIndex) => ({
+          type: "button",
+          action_id: slackDecisionOptionActionId(index, optionIndex),
+          text: {
+            type: "plain_text",
+            text: repeated.has(option.label) ? `${optionIndex + 1}. ${option.label}` : option.label,
+            emoji: false,
+          },
+          // Risk outranks the recommendation: a recommended irreversible option is still red.
+          ...(option.risk !== "none" ? { style: "danger" } : option.recommended ? { style: "primary" } : {}),
+          value: encodeSlackDecisionOptionValue({ id: decision.id, revision: decision.revision, optionId: option.id }),
+        })),
+        {
+          type: "button",
+          action_id: slackDecisionAnswerActionId(index),
+          text: { type: "plain_text", text: "Outra resposta…", emoji: false },
+          value: encodeSlackDecisionAnswerValue(decision),
+        },
+      ],
+    });
+    const notes = [
+      ...options
+        .filter((option) => option.risk !== "none")
+        .map((option) => `${option.label}: ${RISK_NOTES[option.risk as "irreversible" | "unknown"]}, pede confirmação`),
+      ...options.filter((option) => option.recommended).map((option) => `Recomendada: ${option.label}`),
+    ];
+    if (notes.length)
+      blocks.push({
+        type: "context",
+        block_id: `ravi_decision_notes_${index + 1}`,
+        elements: [{ type: "plain_text", text: notes.join(" · ").slice(0, 2900), emoji: false }],
+      });
+  });
+  if (responders.length) blocks.push({ type: "actions", block_id: "ravi_decision_actions", elements: responders });
+  return blocks;
+}
+
+/** The answer the card records once nothing else is pending: who, when and what. */
+function answeredBlock(answer: SlackThreadCardAnswer): SlackBlockKitBlock {
+  const what = answer.freeText ? `outra resposta: ${answer.label}` : answer.label;
+  const who = answer.by ? ` por ${escapeSlackText(answer.by)}` : "";
   return {
-    type: "actions",
-    block_id: "ravi_decision_actions",
-    elements: shown.map((decision, index) => ({
-      type: "button",
-      action_id: slackDecisionAnswerActionId(index),
-      text: {
-        type: "plain_text",
-        text: decision.key ? `Responder: ${decision.key.slice(0, 40)}` : "Responder",
-        emoji: true,
+    type: "context",
+    block_id: "ravi_decision_answered",
+    elements: [
+      {
+        type: "mrkdwn",
+        text: `:white_check_mark: *Resposta registrada*${who} ${slackLocalTime(answer.at)}: ${escapeSlackText(what).slice(0, 150)}`,
       },
-      ...(index === 0 ? { style: "primary" } : {}),
-      value: encodeSlackDecisionAnswerValue(decision),
-    })),
+    ],
   };
 }
 

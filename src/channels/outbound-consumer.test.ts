@@ -2325,6 +2325,46 @@ describe("channel outbound consumer knowledge egress", () => {
     });
   });
 
+  it("guards a thread card's decision question, option labels and recorded answer too", () => {
+    const job = makeJob();
+    job.request.content = {
+      type: "chat_action",
+      actionId: "message.edit",
+      providerMessageId: "1713000000.000100",
+      text: "Brief",
+      threadCard: {
+        status: "waiting",
+        updatedAt: 1,
+        decisions: [
+          {
+            id: "dec_a",
+            revision: 1,
+            question: "Ver https://acme.ravi.page/q?",
+            options: [{ id: "a", label: "Abrir https://acme.ravi.page/o", risk: "none" }],
+          },
+        ],
+        answered: { at: 1, label: "Usei https://acme.ravi.page/r" },
+      },
+    };
+    const guarded = guardChannelOutboundJob(job, {
+      knowledgeGuard: () => ({
+        sessionName: "s",
+        agentId: "a",
+        instanceId: "T1",
+        channel: "slack",
+        chatId: "C123",
+        normalizedChatId: "C123",
+        contactId: "c",
+        guardedUntil: Date.now() + 60_000,
+      }),
+      guardKnowledgeText: (text) => text.replace(/https:\/\/\S+/g, "[link removido]"),
+    });
+    const card = (guarded.request.content as { threadCard: Record<string, any> }).threadCard;
+    expect(card.decisions[0].question).toBe("Ver [link removido]");
+    expect(card.decisions[0].options[0]).toEqual({ id: "a", label: "Abrir [link removido]", risk: "none" });
+    expect(card.answered.label).toBe("Usei [link removido]");
+  });
+
   it("delivers unchanged and never creates knowledge.db when the file does not exist (ravi-channels)", async () => {
     const job = makeJob();
     job.request.content = { type: "text", text: "veja https://acme.ravi.page/x" };

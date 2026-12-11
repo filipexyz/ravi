@@ -3,6 +3,7 @@ import { decisionHeadline } from "../../decisions/question.js";
 import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dispatch.js";
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
+import { getContactById } from "../../contacts.js";
 import { resolveTriggerActivation } from "../../triggers/activation.js";
 import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
 import { dbListTriggersByReplySession } from "../../triggers/triggers-db.js";
@@ -2759,11 +2760,13 @@ export async function updateSlackThreadCard(
       ? "Resposta registrada; entrega pendente."
       : state.note;
   const humanDecision = pending.some((decision) => decision.ownerType === "human");
+  const answered = !pending.length && status !== "closed" ? lastThreadDecisionAnswer(record.requestId) : null;
   const cardKey = threadCardStateKey({
     status,
+    ...(answered ? { answeredId: answered.id } : {}),
     ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
     ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
-    decisionIds: pending.map((decision) => decision.id),
+    decisionIds: pending.map((decision) => `${decision.id}:${decision.revision}`),
     humanDecision,
     pendingAnswer: Boolean(pendingAnswer),
     ...(status === "closed" && note?.trim() ? { closeResult: note.trim() } : {}),
@@ -2798,6 +2801,7 @@ export async function updateSlackThreadCard(
         ...(pending.some((decision) => decision.ownerType === "human")
           ? { decisions: slackThreadCardDecisions(pending) }
           : {}),
+        ...(answered ? { answered: answered.shown } : {}),
       },
     },
   });
@@ -2811,6 +2815,38 @@ export async function updateSlackThreadCard(
     log.warn("Failed to update Slack thread card", { requestId: record.requestId, error: errorMessage(error) });
     return false;
   }
+}
+
+/**
+ * The thread's latest answer, for the card to record once nothing else is pending: the chosen option's label (or the
+ * start of a free-text answer), when, and who by name when the owner answered on the card. Null when the thread has
+ * no answered decision, or when the latest decision is not an answer (a retired question records nothing).
+ */
+function lastThreadDecisionAnswer(
+  requestId: string,
+): { id: string; shown: NonNullable<SlackThreadCardState["answered"]> } | null {
+  const decisions = listDecisions({ type: "thread", id: requestId });
+  const latest = decisions
+    .filter((decision) => decision.status === "answered" && decision.answeredAt !== null)
+    .sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0))[0];
+  if (!latest || !latest.answer) return null;
+  // A newer question (asked after this answer, open or retired) supersedes what the card shows.
+  if (decisions.some((decision) => decision.id !== latest.id && decision.createdAt > (latest.answeredAt ?? 0)))
+    return null;
+  const option = latest.answerChoiceId
+    ? latest.choice?.options.find((candidate) => candidate.id === latest.answerChoiceId)
+    : undefined;
+  const cardContact = /^card:([^\s]+)/.exec(latest.answeredBy ?? "")?.[1];
+  const by = cardContact ? getContactById(cardContact)?.name?.trim() || undefined : undefined;
+  return {
+    id: `${latest.id}:${latest.revision}`,
+    shown: {
+      at: latest.answeredAt!,
+      label: option ? option.label : latest.answer.trim().replace(/\s+/g, " ").slice(0, 150),
+      ...(option ? {} : { freeText: true }),
+      ...(by ? { by } : {}),
+    },
+  };
 }
 
 export function slackThreadParentSessionKey(sessionKey: string): string {

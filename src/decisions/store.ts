@@ -269,7 +269,7 @@ export function answerDecisionRecord(
 
 function appendHistory(
   decision: Decision,
-  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened",
+  type: "asked" | "answered" | "superseded" | "answer-source" | "card-form-opened" | "card-click",
   actor?: string,
   snapshot: unknown = decision,
 ): void {
@@ -492,6 +492,47 @@ export function findDecisionCardForm(decisionId: string, formId: string): Decisi
       continue;
     }
     if (form.formId === formId) return form as DecisionCardForm;
+  }
+  return null;
+}
+
+/**
+ * A click on one of the card's option buttons, recorded by the channel adapter that received it from the platform
+ * (after checking the clicked message is the decision's real card, the revision is current and the person is its
+ * owner). The process that records the answer accepts a click only when it matches one of these
+ * (`findDecisionCardClick`), so a click event published on the local bus by anyone else never answers.
+ */
+export interface DecisionCardClick {
+  /** The platform's identity of this click (Slack: channel, message ts, action ts and user). */
+  clickId: string;
+  revision: number;
+  optionId: string;
+  /** The platform sender who clicked. */
+  senderId: string;
+  channel: string;
+  chatId: string;
+  threadId: string;
+}
+
+export function recordDecisionCardClick(decision: Decision, click: DecisionCardClick): void {
+  appendHistory(decision, "card-click", `${click.channel}:${click.senderId}`, click);
+}
+
+export function findDecisionCardClick(decisionId: string, clickId: string): DecisionCardClick | null {
+  const rows = getDb()
+    .query(
+      "SELECT snapshot_json AS snapshot FROM decision_history WHERE decision_id=? AND type='card-click' ORDER BY id DESC LIMIT 50",
+    )
+    .all(decisionId) as Array<{ snapshot: string }>;
+  for (const row of rows) {
+    let click: Partial<DecisionCardClick>;
+    try {
+      click = JSON.parse(row.snapshot) as Partial<DecisionCardClick>;
+    } catch {
+      // no-cause: A history row that is not a card click never binds an answer.
+      continue;
+    }
+    if (click.clickId === clickId) return click as DecisionCardClick;
   }
   return null;
 }

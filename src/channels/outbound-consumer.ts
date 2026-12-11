@@ -412,10 +412,11 @@ export function guardChannelOutboundJob(
   if (!guarded) return job;
   const guardText = options.guardKnowledgeText ?? ((value, row) => guardTextForGuardedSession(value, row).text);
   const text = guardText(content.text, guarded);
-  // A thread root card also shows its note (latest progress or result).
-  const threadCard = (content as { threadCard?: { note?: unknown } }).threadCard;
-  const note = typeof threadCard?.note === "string" ? guardText(threadCard.note, guarded) : undefined;
-  if (text === content.text && note === threadCard?.note) return job;
+  // A thread root card also shows its note (latest progress or result), its decisions' questions and option labels,
+  // and the last answer's label: every text it shows passes the same guard.
+  const threadCard = (content as { threadCard?: GuardableThreadCard }).threadCard;
+  const guardedCard = threadCard ? guardThreadCardText(threadCard, (value) => guardText(value, guarded!)) : undefined;
+  if (text === content.text && guardedCard === threadCard) return job;
   return {
     ...job,
     request: {
@@ -423,9 +424,42 @@ export function guardChannelOutboundJob(
       content: {
         ...job.request.content,
         text,
-        ...(threadCard && note !== undefined ? { threadCard: { ...threadCard, note } } : {}),
+        ...(guardedCard ? { threadCard: guardedCard } : {}),
       } as ChannelOutboundJob["request"]["content"],
     },
+  };
+}
+
+interface GuardableThreadCard {
+  note?: unknown;
+  decisions?: Array<{ question?: unknown; options?: Array<{ label?: unknown }> }>;
+  answered?: { label?: unknown };
+}
+
+/** The card with each shown text guarded; the same object when nothing changed. */
+function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (value: string) => string): T {
+  let changed = false;
+  const one = (value: unknown): unknown => {
+    if (typeof value !== "string") return value;
+    const next = guard(value);
+    if (next !== value) changed = true;
+    return next;
+  };
+  const note = one(card.note);
+  const decisions = card.decisions?.map((decision) => ({
+    ...decision,
+    ...(decision.question !== undefined ? { question: one(decision.question) } : {}),
+    ...(decision.options
+      ? { options: decision.options.map((option) => ({ ...option, label: one(option.label) })) }
+      : {}),
+  }));
+  const answered = card.answered ? { ...card.answered, label: one(card.answered.label) } : undefined;
+  if (!changed) return card;
+  return {
+    ...card,
+    ...(card.note !== undefined ? { note } : {}),
+    ...(decisions ? { decisions } : {}),
+    ...(answered ? { answered } : {}),
   };
 }
 
