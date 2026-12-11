@@ -228,21 +228,6 @@ export function updateWatchStatus(id: string, status: Exclude<WatchStatus, "dele
   return updated;
 }
 
-/**
- * Every repository this install has ever watched with this provider, in lower case: active, disabled, errored or
- * removed (a removal only marks the row). Monotonic by construction, and written only by the install's own watch
- * paths (a PR follow arms one through `ensureRepoWatch`; `ravi watch create`), never by a wait's ref.
- */
-export function listWatchedRepositories(provider: string): string[] {
-  // A read never creates the table: with no watch table there is no watch history (an audit writes no schema).
-  const table = getDb().prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'watches'").get();
-  if (!table) return [];
-  const rows = getDb()
-    .prepare("SELECT DISTINCT lower(trim(resource_ref)) AS repo FROM watches WHERE provider = ?")
-    .all(provider) as Array<{ repo: string }>;
-  return rows.map((row) => row.repo);
-}
-
 export function deleteWatch(id: string): boolean {
   ensureWatchSchema();
   const now = Date.now();

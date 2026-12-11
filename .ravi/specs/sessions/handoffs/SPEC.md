@@ -102,13 +102,11 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
   - `head-moved`: its PR is open on another head (`PR head moved: <sha7>`);
   - `untied`: a decision, free text, or a plain SHA. A plain SHA (any case) comes with the exact command that ties it, `ravi sessions report "<one line for the parent>" --awaiting <kind> --ref <owner/repo#n>@<sha>` (`tieCommand`, SHA in lower case), in the text output and in the JSON. The message is required and the PR goes in `--ref`, so every kind takes it, `dispatch` included. For a runtime review's merge verdict, the record line is checked against the SHA inside that ref, so the command works for it too;
   - `unread`: the PR is of a repository not followed here (not read at all), its read failed (the cause redacted like any diagnostic, `redactDiagnosticText`), or a limit was reached, naming which: `audit PR limit reached` (`HANDOFF_AUDIT_MAX_PRS`, 30 PRs) or `audit time budget reached` (`HANDOFF_AUDIT_BUDGET_MS`, 20 s, under the gateway's 30 s request time; B7).
-- The audits read a PR with the runtime's GitHub credential only when this install follows its repository (`followedRepositoriesHere`, the #944 rule that a thread cannot point the credential at a repository of its choosing). Four sources, none of them written by a wait's ref:
-  - this install's own repository: the `repository` URL of the `package.json` it runs from (`installationRepository`), shipped with the runtime, so an install with no follow and no watch still reads its own repository;
-  - the repositories recorded as followed, one `settings` row `handoffs.followed-repository:<repo>` each (`recordFollowedRepository`), written once and never removed by the runtime. Two paths write them: `ensureGhWatchFollow` once the follow is confirmed (created or adopted), never on a mere attempt, so a follow that could not be created records nothing (round 9, B17); and the follow sweep right before it removes a follow, so a follow armed before the record existed keeps its repository (round 9, B1);
-  - any enabled `gh-follow:<repo>#<n>`;
-  - any repository with a GitHub watch row here, whatever its status, read as the full set (`listWatchedRepositories`), never a page (B16b).
+- The audits read a PR with the runtime's GitHub credential only when its repository is followed here (`followedRepositoriesHere`, the #944 rule that a thread cannot point the credential at a repository of its choosing). The set has two sources, neither written by a wait's ref:
+  - this install's own repository, the `repository` URL of the `package.json` it runs from (`installationRepository`), shipped with the runtime. An install with no follow still reads its own repository;
+  - the repository of every ENABLED `gh-follow:<repo>#<n>` trigger at the moment of the audit, all of them, with no page (B16b).
 
-  The set is persisted and monotonic, not built from the live follows. When the last PR of a repository merges, the follow sweep deletes its follow and then the repository's orphan local watch. A set of live follows lost the repository right when that PR mattered (round 6, B1), and so did the watch history alone when no watch could be created for the follow (round 8, B1). Reading the set writes nothing, not even a missing table.
+  Nothing is kept. A follow disabled or removed (by `ravi triggers disable/rm` or by the follow sweep after its PR merged) takes its repository out of the set, and a wait on a PR of that repository is then `unread` with "not followed: not read", never judged ended. The audits write nothing.
 - `ravi sessions threads` takes:
   - `--state open|closed|all` (default `open`; `--all` is `all`);
   - `--limit` (1-500, default 50);
@@ -123,7 +121,8 @@ Pattern: a backlog nobody could see. On 11/12 the `main` session had 134 open wa
   It judges them with the same verdict and limits, and shows the tie command for a thread whose open wait names only a SHA.
 - The parent reminder names what is new: the waits due now and the ones the parent was never reminded of. The waits already reminded, unchanged, are only counted (`(+N esperas abertas já lembradas, sem mudança: ravi sessions handoffs)`); before, a list of about 60 came back with every reminder. Known limit: a wait listed but not due yet is listed again until its own deadline.
 - Tests replace the handoff event publisher (`setHandoffEventPublisherForTest`), so they never reach the host's NATS.
-- Not part of this contract (review of #1435, rounds 1-7):
+- Not part of this contract (review of #1435, rounds 1-10):
+  - Remembering a repository after its follows are gone. Rounds 6 to 9 kept a durable list of followed repositories, first from the watch history and then from `settings` rows written by the follow paths. Each round found another lifecycle path that the list did not mirror: the last follow swept, a follow armed before the list, a follow disabled or removed by hand, a follow created disabled. The list was removed in round 10. A wait whose repository is no longer followed is `unread`, which is honest, and the parent closes it.
   - Closing or superseding a wait, or retiring a thread, because its PR ended or moved. The audits report; they apply nothing. The reconciler and the PR watch keep exactly the 01/12 rule above: a `review`/`merge` wait naming its PR closes when the PR ends.
   - The automatic close was built and reviewed over six rounds, and each round found a new class:
     - B1: the last follow of a repository;

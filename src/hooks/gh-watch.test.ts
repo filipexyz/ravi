@@ -520,60 +520,6 @@ describe("gh watch follow", () => {
     expect(created).toHaveLength(1);
   });
 
-  it("records the repository once its follow is created, even when no watch can be created", async () => {
-    const recorded: string[] = [];
-    const created: string[] = [];
-    const result = await ensureGhWatchFollow({ repo: "o/r", prNumber: 7 }, {
-      recordFollowedRepository: (repo: string) => recorded.push(repo),
-      listWatches: () => ({ items: [] }) as never,
-      localEventTypes: () => [],
-      createWatch: async () => {
-        throw new Error("console unavailable");
-      },
-      listTriggers: () => [] as Trigger[],
-      createTrigger: (input: TriggerInput) => {
-        // Not before the follow exists: an attempt that fails records nothing (B17).
-        expect(recorded).toEqual([]);
-        created.push(input.name);
-        return trigger();
-      },
-      emitTriggersRefresh: async () => {},
-    } as never);
-    expect(result.watchId).toBeNull();
-    expect(created).toEqual(["gh-follow:o/r#7"]);
-    expect(recorded).toEqual(["o/r"]);
-  });
-
-  it("records nothing when the follow cannot be created, and records an adopted follow (round 9, B17)", async () => {
-    const recorded: string[] = [];
-    const base = {
-      recordFollowedRepository: (repo: string) => recorded.push(repo),
-      listWatches: () => ({ items: [] }) as never,
-      localEventTypes: () => [],
-      createWatch: async () => {
-        throw new Error("console unavailable");
-      },
-      emitTriggersRefresh: async () => {},
-    };
-    await expect(
-      ensureGhWatchFollow({ repo: "o/r", prNumber: 7 }, {
-        ...base,
-        listTriggers: () => [] as Trigger[],
-        createTrigger: () => {
-          throw new Error("database is locked");
-        },
-      } as never),
-    ).rejects.toThrow("database is locked");
-    expect(recorded).toEqual([]);
-    // A follow that already exists is confirmed by adopting it.
-    await ensureGhWatchFollow({ repo: "o/r", prNumber: 7 }, {
-      ...base,
-      listTriggers: () => [trigger()],
-      updateTrigger: () => true,
-    } as never);
-    expect(recorded).toEqual(["o/r"]);
-  });
-
   it("refreshes the instructions of an existing follow", async () => {
     const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
     const stale = trigger({

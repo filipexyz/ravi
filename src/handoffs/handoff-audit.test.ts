@@ -2,13 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { dbCreateTrigger, dbDeleteTrigger, dbUpdateTrigger } from "../triggers/triggers-db.js";
-import { deleteWatch, upsertWatch } from "../watch/watch-db.js";
-import { runGhFollowMaintenance } from "../hooks/gh-follow-sweep.js";
-import { ensureGhWatchFollow } from "../hooks/gh-watch.js";
-import { getDb } from "../router/router-db.js";
-import { listWatchedRepositories } from "../watch/watch-db.js";
+import { upsertWatch } from "../watch/watch-db.js";
 import { auditHandoffPullRequests, followedRepositoriesHere, installationRepository } from "./audit.js";
-import { listRecordedFollowedRepositories, recordFollowedRepository } from "./followed-repositories.js";
 import { setHandoffEventPublisherForTest } from "./events.js";
 import {
   HANDOFF_HEAD_MOVED_MIN_AGE_MS,
@@ -162,77 +157,27 @@ describe("sessions handoffs --audit: each open wait judged against its PR, repor
   });
 });
 
-describe("the repositories this install follows: persisted and monotonic, never a page", () => {
+describe("the repositories the audits read: this install's own and its enabled follows, nothing kept", () => {
   setup("ravi-handoffs-followed-");
 
-  it("are its enabled PR follows and every repository it ever watched", () => {
-    dbCreateTrigger({ name: "gh-follow:FilipeXYZ/Ravi#1", topic: "ravi.watch.github.>", message: "follow" });
+  it("are this install's own repository and the repository of every enabled PR follow", () => {
+    dbCreateTrigger({ name: "gh-follow:FilipeXYZ/Ravi-Console#1", topic: "ravi.watch.github.>", message: "follow" });
     const off = dbCreateTrigger({ name: "gh-follow:someone/off#2", topic: "ravi.watch.github.>", message: "follow" });
     dbUpdateTrigger(off.id, { enabled: false });
+    // A watch is not a follow: it does not make a repository readable.
     upsertWatch({
       provider: "github",
       placement: "console",
       status: "active",
-      resourceRef: "FilipeXYZ/Ravi-Console",
-      eventTypes: ["watch.github.pull_request.merged"],
+      resourceRef: "someone/watched",
+      eventTypes: [],
       eventSubjects: [],
     });
-    // A removed watch keeps its row, so its repository stays followed.
-    const removed = upsertWatch({
-      provider: "github",
-      placement: "local",
-      status: "active",
-      resourceRef: "someone/swept",
-      eventTypes: ["pull_request.merged"],
-      eventSubjects: [],
-    });
-    deleteWatch(removed.id);
-    upsertWatch({ provider: "notion", placement: "console", resourceRef: "page/1", eventTypes: [], eventSubjects: [] });
-    // `filipexyz/ravi` is also this install's own repository (its package's `repository`).
-    expect([...followedRepositoriesHere()].sort()).toEqual([
-      "filipexyz/ravi",
-      "filipexyz/ravi-console",
-      "someone/swept",
-    ]);
-    expect(followedRepositoriesHere().has("someone/off")).toBe(false);
+    dbCreateTrigger({ name: "not-a-follow:other/repo#3", topic: "ravi.watch.github.>", message: "x" });
+    expect([...followedRepositoriesHere()].sort()).toEqual(["filipexyz/ravi", "filipexyz/ravi-console"]);
   });
 
-  it("the last PR of a repository is still read after the sweep removed its follow and watch (round 6, B1)", async () => {
-    // What `ravi pr publish` arms for the PR: its follow, and the repository's local watch (`ensureRepoWatch`).
-    const follow = dbCreateTrigger({
-      name: "gh-follow:filipexyz/last#1418",
-      topic: "ravi.watch.github.>",
-      message: "follow",
-    });
-    const watch = upsertWatch({
-      provider: "github",
-      placement: "local",
-      status: "active",
-      resourceRef: "filipexyz/last",
-      eventTypes: ["pull_request.merged"],
-      eventSubjects: [],
-    });
-    const merged = await wait("instruction", `filipexyz/last#1418@${HEAD}`);
-    const foreign = await wait("instruction", `someone/private#12@${HEAD}`);
-    // The PR merges: the sweep deletes its follow, then the repository's orphan local watch.
-    dbDeleteTrigger(follow.id);
-    deleteWatch(watch.id);
-    const reads: string[] = [];
-    // No `followedRepositories` option: the install's own records decide.
-    const audit = await auditHandoffPullRequests(
-      listHandoffs(),
-      async ({ repo, pr }) => {
-        reads.push(`${repo}#${pr}`);
-        return { state: "merged" };
-      },
-      { now: LATER },
-    );
-    expect(reads).toEqual(["filipexyz/last#1418"]);
-    expect(audit.findings.find((f) => f.handoffId === merged.id)).toMatchObject({ verdict: "pr-ended" });
-    expect(audit.findings.find((f) => f.handoffId === foreign.id)).toMatchObject({ verdict: "unread" });
-  });
-
-  it("an install with no follow and no watch still reads its own repository, and nothing else (round 8, B1)", async () => {
+  it("an install with no follow still reads its own repository, and nothing else", async () => {
     expect(installationRepository()).toBe("filipexyz/ravi");
     const own = await wait("instruction", `filipexyz/ravi#1500@${HEAD}`);
     const foreign = await wait("instruction", `someone/private#12@${HEAD}`);
@@ -258,80 +203,39 @@ describe("the repositories this install follows: persisted and monotonic, never 
     expect(installationRepository({})).toBeNull();
   });
 
-  it("a follow whose watches could not be created keeps its repository after the sweep (round 8, B1)", async () => {
-    // The real follow path, with both the local and the Console watch failing to be created.
-    const result = await ensureGhWatchFollow({ repo: "acme/widgets", prNumber: 77 }, {
-      listWatches: (() => ({ items: [], total: 0, limit: 50, offset: 0 })) as never,
-      localEventTypes: () => [],
-      createWatch: async () => {
-        throw new Error("console unavailable");
-      },
-      emitTriggersRefresh: async () => {},
-    } as never);
-    expect(result.triggerId).toBeTruthy();
-    expect(result.watchId).toBeNull();
-    expect(listWatchedRepositories("github")).not.toContain("acme/widgets");
+  it("a follow disabled or removed takes its repository out: its wait is unread, never judged ended (round 10)", async () => {
+    const follow = dbCreateTrigger({ name: "gh-follow:acme/widgets#77", topic: "ravi.watch.github.>", message: "f" });
     const merged = await wait("merge", `acme/widgets#77@${HEAD}`);
-    // The PR merges and the maintenance removes its (last) follow.
-    dbDeleteTrigger(result.triggerId!);
     const reads: string[] = [];
-    const audit = await auditHandoffPullRequests(
-      listHandoffs(),
-      async ({ repo, pr }) => {
-        reads.push(`${repo}#${pr}`);
-        return { state: "merged" };
-      },
-      { now: LATER },
-    );
-    expect(reads).toEqual(["acme/widgets#77"]);
-    expect(audit.findings.find((f) => f.handoffId === merged.id)).toMatchObject({ verdict: "pr-ended" });
-  });
-
-  it("a follow armed before the durable record is still read after the sweep removes it (round 9, B1)", async () => {
-    // The state an update finds: a follow with no recorded repository and no watch (none could be created).
-    dbCreateTrigger({ name: "gh-follow:acme/legacy#5", topic: "ravi.watch.github.>", message: "follow" });
-    const merged = await wait("merge", `acme/legacy#5@${HEAD}`);
-    const audit = () =>
-      auditHandoffPullRequests(listHandoffs(), async () => ({ state: "merged" }), { now: LATER }).then(
-        (result) => result.findings.find((f) => f.handoffId === merged.id)?.verdict,
-      );
-    expect(await audit()).toBe("pr-ended");
-    // The real maintenance sees the PR merged and removes the follow.
-    const result = await runGhFollowMaintenance({
-      readPending: () => [],
-      listPrStates: () => new Map([[5, "MERGED"]]),
-      ensureWatches: async () => undefined,
-      listWatches: () => [],
-      emitTriggersRefresh: async () => {},
+    const verdict = () =>
+      auditHandoffPullRequests(
+        listHandoffs(),
+        async ({ repo, pr }) => {
+          reads.push(`${repo}#${pr}`);
+          return { state: "merged" };
+        },
+        { now: LATER },
+      ).then((result) => result.findings.find((f) => f.handoffId === merged.id));
+    expect(await verdict()).toMatchObject({ verdict: "pr-ended" });
+    dbUpdateTrigger(follow.id, { enabled: false });
+    expect(await verdict()).toMatchObject({
+      verdict: "unread",
+      reason: "the PR is of a repository this install does not follow: not read",
     });
-    expect(result).toMatchObject({ triggersRemoved: 1, errors: 0 });
-    expect(await audit()).toBe("pr-ended");
+    dbUpdateTrigger(follow.id, { enabled: true });
+    expect(await verdict()).toMatchObject({ verdict: "pr-ended" });
+    dbDeleteTrigger(follow.id);
+    expect(await verdict()).toMatchObject({ verdict: "unread" });
+    // Read only while followed, and the wait stays open throughout.
+    expect(reads).toEqual(["acme/widgets#77", "acme/widgets#77"]);
+    expect(getHandoff(merged.id)?.status).toBe("open");
   });
 
-  it("the recorded list is monotonic, ignores a malformed name, and reading it writes no schema", () => {
-    recordFollowedRepository("Acme/Widgets", 1);
-    recordFollowedRepository("acme/widgets", 2);
-    recordFollowedRepository("a/../b");
-    recordFollowedRepository("no-owner");
-    expect(listRecordedFollowedRepositories()).toEqual(["acme/widgets"]);
-    // With no watch table there is no watch history, and the read does not create one.
-    getDb().exec("DROP TABLE IF EXISTS watches");
-    expect(listWatchedRepositories("github")).toEqual([]);
-    expect(getDb().prepare("SELECT 1 FROM sqlite_master WHERE name = 'watches'").get()).toBeNull();
-  });
-
-  it("covers every watched repository, past any page of watches (B16b)", () => {
+  it("covers every enabled follow, with no page (B16b)", () => {
     for (let n = 0; n <= 500; n++)
-      upsertWatch({
-        provider: "github",
-        placement: "console",
-        status: "active",
-        resourceRef: `owner/repo-${n}`,
-        eventTypes: [],
-        eventSubjects: [],
-      });
+      dbCreateTrigger({ name: `gh-follow:owner/repo-${n}#1`, topic: "ravi.watch.github.>", message: "follow" });
     const followed = followedRepositoriesHere();
-    // 501 watched repositories plus this install's own.
+    // 501 followed repositories plus this install's own.
     expect(followed.size).toBe(502);
     expect(followed.has("owner/repo-0")).toBe(true);
     expect(followed.has("owner/repo-500")).toBe(true);

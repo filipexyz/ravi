@@ -46,7 +46,7 @@ const SUPERSEDED_FILTER = (repo: string, prNumber: number) =>
  * cada teste que se importa com isso passa o próprio `ensureWatches`.
  */
 const runMaintenance = (deps: Parameters<typeof runMaintenanceRaw>[0] = {}) =>
-  runMaintenanceRaw({ ensureWatches: async () => undefined, recordFollowedRepository: () => {}, ...deps });
+  runMaintenanceRaw({ ensureWatches: async () => undefined, ...deps });
 
 function trigger(name: string, id = "t1"): Trigger {
   return { id, name, cooldownMs: 0, debounceMs: 0 } as Trigger;
@@ -234,27 +234,6 @@ describe("gh follow maintenance", () => {
 
     expect(result.pendingDropped).toBe(1);
     expect(writes).toEqual([[]]);
-  });
-
-  it("records the repository of a follow it removes before removing it (#1435 round 9, B1)", async () => {
-    const steps: string[] = [];
-    await runMaintenance({
-      readPending: () => [],
-      listTriggers: () => [trigger("gh-follow:o/r#1", "a"), trigger("gh-follow:o/r#2", "b")],
-      recordFollowedRepository: (repo) => steps.push(`record ${repo}`),
-      deleteTrigger: (id) => {
-        steps.push(`delete ${id}`);
-        return true;
-      },
-      listPrStates: () =>
-        new Map([
-          [1, "OPEN"],
-          [2, "MERGED"],
-        ]),
-      emitTriggersRefresh: async () => {},
-    });
-    // Only the follow removed is recorded, and before its trigger goes.
-    expect(steps).toEqual(["record o/r", "delete b"]);
   });
 
   it("deletes the stale triggers it found and refreshes once", async () => {

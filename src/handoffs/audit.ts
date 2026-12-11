@@ -1,8 +1,6 @@
 import packageInfo from "../../package.json" with { type: "json" };
 import { dbListTriggers } from "../triggers/triggers-db.js";
 import { redactDiagnosticText } from "../utils/error-diagnostic.js";
-import { listWatchedRepositories } from "../watch/watch-db.js";
-import { listRecordedFollowedRepositories } from "./followed-repositories.js";
 import {
   type HandoffPullTarget,
   type PullRequestSnapshot,
@@ -29,26 +27,21 @@ export type PullRequestReader = (target: {
 }) => Promise<PullRequestSnapshot | { merged: boolean } | null>;
 
 /**
- * The repositories this install follows or has followed: any enabled `gh-follow:<owner/repo>#<n>` trigger, and every
- * repository with a GitHub watch row here, whatever its status (`listWatchedRepositories`: all rows, no page). The
- * audits read PRs only of these with the runtime's GitHub credential (the #944 rule: a thread cannot point the
- * credential at a repository of its choosing; both sources are written by the install's follow and watch paths,
- * never by a wait's ref).
- *
- * Persisted and monotonic, not the live follows: when the last PR of a repository merges, the follow sweep deletes
- * its follow and then the repository's orphan local watch, and a set of live follows lost the repository right when
- * that PR mattered (review of #1435, round 6, B1). Every follow arms a watch (`ensureRepoWatch`), and a watch removal
- * only marks its row, so the row outlives both.
+ * The repositories whose PRs the audits read with the runtime's GitHub credential: this install's own repository
+ * (`installationRepository`) and the repository of every ENABLED `gh-follow:<owner/repo>#<n>` trigger at the moment of
+ * the audit (the #944 rule: a thread cannot point the credential at a repository of its choosing; a wait's ref never
+ * adds one). Nothing is kept: a follow disabled or removed takes its repository out, and a wait on a PR of it is then
+ * `unread`, never judged ended (review of #1435, round 10: a durable list that tried to mirror the follows' life found a
+ * new lifecycle path every round).
  */
 export function followedRepositoriesHere(): ReadonlySet<string> {
-  const repos = new Set<string>(listRecordedFollowedRepositories());
+  const repos = new Set<string>();
   const own = installationRepository();
   if (own) repos.add(own);
   for (const trigger of dbListTriggers({ enabledOnly: true })) {
     const match = /^gh-follow:([^#\s]+)#\d+$/i.exec(trigger.name);
     if (match) repos.add(match[1]!.toLowerCase());
   }
-  for (const repo of listWatchedRepositories("github")) if (/^[^/\s#]+\/[^/\s#]+$/.test(repo)) repos.add(repo);
   return repos;
 }
 

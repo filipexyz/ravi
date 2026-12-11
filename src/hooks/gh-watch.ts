@@ -40,7 +40,6 @@ import {
 } from "../watch/index.js";
 import { WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT } from "../watch/local-events.js";
 import type { WatchRecord } from "../watch/types.js";
-import { recordFollowedRepository } from "../handoffs/followed-repositories.js";
 import { addPendingGhFollow, type PendingGhFollow } from "./gh-follow-pending.js";
 
 const log = logger.child("gh-watch");
@@ -135,8 +134,6 @@ export interface GhWatchFollowResult {
 }
 
 export interface GhWatchFollowDeps {
-  /** Records the repository as followed here for good (`src/handoffs/followed-repositories.ts`). */
-  recordFollowedRepository?: (repo: string) => void;
   /** Explicit publication only needs the local producer; do not introduce Console network work. */
   localOnly?: boolean;
   listWatches?: typeof listWatchRecords;
@@ -990,12 +987,7 @@ export async function ensureGhWatchFollow(
   const desired = buildGhFollowTriggerInput(input.repo, input.prNumber, resolved);
   const listTriggers = deps.listTriggers ?? dbListTriggers;
   const existing = findExistingGhFollowTrigger(input.repo, input.prNumber, listTriggers());
-  // The repository is recorded as followed for good once its follow is confirmed (adopted here or created below),
-  // never on a mere attempt, so the audits still read its PRs after the follow is swept, even when no watch could
-  // be created (review of #1435, round 8, B1; round 9, B17).
-  const recordFollowed = () => (deps.recordFollowedRepository ?? recordFollowedRepository)(input.repo);
   if (existing) {
-    recordFollowed();
     result.triggerId = existing.id;
     result.triggerReused = true;
     // A instrução envelhece: quando a declaração de eventos cresce (comentário),
@@ -1042,7 +1034,6 @@ export async function ensureGhWatchFollow(
   }
 
   const trigger = (deps.createTrigger ?? dbCreateTrigger)(desired);
-  recordFollowed();
   result.triggerId = trigger.id;
   result.triggerReused = false;
 

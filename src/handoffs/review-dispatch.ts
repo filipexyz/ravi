@@ -221,7 +221,8 @@ const pullLifecycleSchema = z.object({
 });
 
 /**
- * One read of a PR for the wait reconciler: ended (merged or closed) or open with its head. A failed read
+ * One read of a PR for the audits (`sessions handoffs --audit`, `sessions threads --audit`): ended (merged or closed)
+ * or open with its head. A failed read
  * throws; the caller leaves every wait as it is.
  */
 export async function readPullLifecycle(

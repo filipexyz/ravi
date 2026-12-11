@@ -28,13 +28,11 @@
     - the PR cap and the time budget each name their limit;
     - a read failure is redacted;
     - a repository not followed is `unread` with no read;
-    - the followed repositories are the enabled follows plus every watched repository (a removed watch counts, a disabled follow and another provider do not);
-    - the round-6 B1 probe without an injected port: after the sweep deletes the follow and removes the watch of the last PR, the audit still reads it and reports `pr-ended`, and a never-followed repository is not read;
-    - 501 watched repositories are all followed (B16b);
+    - the followed repositories (round 10): this install's own repository and the enabled follows. A disabled follow, a watch and another trigger name do not count. A follow disabled, re-enabled and removed moves its wait between `unread` and `pr-ended`, with no read while unfollowed and the wait always open;
+    - 501 enabled follows are all followed (B16b);
     - "a tick closes no instruction or dispatch wait of an ended PR and supersedes no wait on an old head": the reconciler keeps only the 01/12 rule;
     - the pure verdict, tie and `readPullLifecycle`.
   - `src/handoffs/tie-command-parse.test.ts`: the printed tie command, filled in, goes through the real command-line parser for `instruction`, `dispatch`, `merge` and `review`.
-  - `src/watch/operations.test.ts` › "the repositories a provider ever watched here": every row of that provider counts, including removed and disabled ones, with 503 rows and no page. Another provider does not count.
   - `src/channels/slack/thread-list-audit.test.ts`:
     - pages, state and totals;
     - the one-query sweep past 500;
@@ -57,37 +55,25 @@
     - the record line compared with the whole ref;
     - the tie command in upper case;
     - the audit on the shown history page.
-- (11/12, #1435 round 8)
+- (11/12, #1435 rounds 8 to 10)
   - `handoff-audit.test.ts`:
-    - "an install with no follow and no watch still reads its own repository, and nothing else": the installation repository is read and another is not;
+    - "an install with no follow still reads its own repository, and nothing else";
     - "the installation repository comes only from a GitHub repository URL";
-    - "a follow whose watches could not be created keeps its repository after the sweep": through the real `ensureGhWatchFollow`, with both watches failing and the follow deleted, the audit still reads the PR;
-    - "the recorded list is monotonic…": reading the watch history writes no table.
+    - "a follow disabled or removed takes its repository out…" (round 10).
   - `thread-list-audit.test.ts`:
     - "a runtime review is judged by the PR its brief pins…": a review of #938 with a wait on #937 is `target-conflict` and #937 is never read. A review whose wait is on another head of its own PR is judged by the brief;
-    - "the page, both totals and the audit entries come from one read…": a thread closed after the listing changes no count.
-  - `src/hooks/gh-watch.test.ts` › "records the repository as followed before any watch…": the record comes before the follow trigger, even when no watch can be created.
-  - `sessions.test.ts` › "threads takes a page and a state…": the listing receives the state, page and `withAudit` it was asked for. `--audit` passes the listing's snapshot to the audit, and the text and JSON report `target-conflict`.
+    - "the page, both totals and the audit entries come from one read…": a thread closed after the listing changes no count;
+    - "a wait closed by another connection mid-listing…": a second SQLite connection closes the wait right after the audit's entries are read. The row still shows the wait the audit ties it by.
+  - `sessions.test.ts`:
+    - "threads takes a page and a state…": the listing receives the state, page and `withAudit` it was asked for. `--audit` passes the listing's snapshot to the audit, and the text and JSON report `target-conflict`;
+    - "handoffs --audit…": a finding with no reason is printed with its id and verdict.
   - Mutants, each failing a test:
     - the installation repository dropped;
-    - the recorded list dropped;
-    - the record call removed from `ensureGhWatchFollow`;
+    - disabled follows counted;
     - the wait judged before the review's brief;
     - no conflict check;
     - the audit not reusing the listing's snapshot;
-    - the CLI not asking the listing for the page.
-- (11/12, #1435 round 9)
-  - `handoff-audit.test.ts` › "a follow armed before the durable record is still read after the sweep removes it": a follow with no record and no watch. Before and after the real `runGhFollowMaintenance` removes it, the audit says `pr-ended`.
-  - `gh-follow-sweep.test.ts` › "records the repository of a follow it removes before removing it".
-  - `gh-watch.test.ts`:
-    - "records the repository once its follow is created…": nothing is recorded before the trigger exists;
-    - "records nothing when the follow cannot be created, and records an adopted follow".
-  - `thread-list-audit.test.ts` › "a wait closed by another connection mid-listing…": a second SQLite connection closes the wait right after the audit's entries are read. The row still shows the wait the audit ties it by.
-  - `sessions.test.ts` › "handoffs --audit…": a finding with no reason is printed with its id and verdict.
-  - Mutants, each failing a test:
-    - the record at the entry of `ensureGhWatchFollow`;
-    - no record on an adopted follow;
-    - no record in the sweep (in the audit test and in the sweep test);
     - the summaries built outside the read transaction;
+    - the CLI not asking the listing for the page;
     - the text output skipping findings with no reason.
   - Accepted, documented in the SPEC: N5, a wait listed but not due yet is listed again until its own deadline.

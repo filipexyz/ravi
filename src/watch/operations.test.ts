@@ -1,9 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { closeSessionStore } from "../router/sessions.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { describe, expect, it } from "bun:test";
 import { listWatchConnectors, resolveEventTypes } from "./connectors.js";
-import { capabilityBlocker, removeWatch } from "./operations.js";
-import { listWatchedRepositories, updateWatchStatus, upsertWatch } from "./watch-db.js";
+import { capabilityBlocker } from "./operations.js";
 
 describe("watch operations", () => {
   it("blocks Console-reported unsupported event types before create", () => {
@@ -44,31 +41,5 @@ describe("watch operations", () => {
     expect(failedRun?.localSupport).toBe("supported");
     expect(starred?.localSupport).toBe("roadmap");
     expect(push?.localSupport).toBe("roadmap");
-  });
-});
-
-describe("the repositories a provider ever watched here", () => {
-  let stateDir: string | null = null;
-  beforeEach(async () => {
-    stateDir = await createIsolatedRaviState("ravi-watched-repositories-");
-  });
-  afterEach(async () => {
-    closeSessionStore();
-    await cleanupIsolatedRaviState(stateDir);
-    stateDir = null;
-  });
-
-  it("are every row of that provider, active, disabled or removed, lower case and with no page", async () => {
-    const watch = (resourceRef: string, provider = "github") =>
-      upsertWatch({ provider, placement: "local", resourceRef, eventTypes: [], eventSubjects: [] });
-    const removed = watch("Owner/Removed");
-    expect(await removeWatch(removed.id)).toBe(true);
-    updateWatchStatus(watch("owner/paused").id, "disabled");
-    for (let n = 0; n < 501; n++) watch(`owner/repo-${n}`);
-    watch("page/1", "notion");
-    const repos = listWatchedRepositories("github");
-    expect(repos).toHaveLength(503);
-    expect(repos).toEqual(expect.arrayContaining(["owner/removed", "owner/paused", "owner/repo-0", "owner/repo-500"]));
-    expect(repos).not.toContain("page/1");
   });
 });
