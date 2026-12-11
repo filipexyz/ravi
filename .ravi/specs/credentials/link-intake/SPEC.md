@@ -52,7 +52,7 @@ contact, and MUST NOT carry a chat coordinate or a remote destination.
   refuses the link, the local request is cancelled.
 - The link the Console returns MUST be `https`, on the origin of the
   installation's Console login, with path `/credential/<token>` and nothing
-  else (no query, fragment or credentials); anything else is
+  else (no query, fragment or credentials, not even an empty `?` or `#`); anything else is
   `INTAKE_LINK_UNAVAILABLE`.
 - The request sent to the Console MUST name the asking agent, so the page shows
   who asked, from which installation and through which agent.
@@ -67,27 +67,43 @@ contact, and MUST NOT carry a chat coordinate or a remote destination.
   data. The Console stores only the envelope and hands it out once.
 - The installation MUST verify that the Console account that submitted is the
   recipient's linked account and still the installation owner, that the
-  deadline has not passed when it reads the envelope (an envelope sent in time
-  but read late is refused with `INTAKE_EXPIRED`), and that the live authority
-  still holds at the moment of storing: the issuing agent's
-  `credentials.requests` and the recipient's `credentials.secrets`, through the
-  shared `authorizeIntakeHandoff` that the Slack modal and the remote
-  destination also run. A revocation inside the ten minutes wins
-  (`INTAKE_RECIPIENT_DENIED`). Only then it claims the request atomically for
-  that contact (one use), decrypts it and writes it through the same store as
-  the Slack modal.
-- The Console hands the envelope over once, so every outcome after the fetch is
-  final: the private key is removed, the local row is closed (`failed` with
-  its fixed code, including the store's own code) and the Console is told.
-  Keys of requests that are closed or past their deadline are swept on every
-  link operation, so no key outlives its request by more than the next one.
+  deadline has not passed at the moment the Console's answer is in hand (the
+  clock is read after the fetch returns; an envelope sent in time but read
+  late is refused with `INTAKE_EXPIRED`), and that the live authority still
+  holds: the issuing agent's `credentials.requests` and the recipient's
+  `credentials.secrets`, through the shared `authorizeIntakeHandoff` that the
+  Slack modal and the remote destination also run. A revocation inside the ten
+  minutes wins (`INTAKE_RECIPIENT_DENIED`). Only then it claims the request
+  atomically for that contact (one use, `open` → `pending`), and only after the
+  claim it decrypts the envelope and writes it through the same store as the
+  Slack modal. A claim refusal never decrypts.
+- The Console hands the envelope over once. The read that receives it owns
+  every outcome: the private key is removed, the local row is closed (`failed`
+  with its fixed code, including the store's own code) and the Console is
+  told. The one exception is a write the store cannot confirm
+  (`INTAKE_RECONCILIATION_REQUIRED`): the row stays `pending`, the target stays
+  blocked, the Console is not told it failed, and the read returns that code.
+  Nothing retries the write; an operator inspects the destination (RUNBOOK).
+- A read the Console answers `consumed` does not hold the envelope: another
+  read of the same request does. It MUST NOT remove the key nor close a row
+  that is not `open`; it answers the persisted state (`stored`, `failed`,
+  `expired`) or `pending` while the other read stores. Only an `open` row past
+  its deadline is closed by such a read.
+- A `pending` row is answered as `pending` without asking the Console again:
+  either another read is storing it right now, or the write was not confirmed.
+- Keys of requests that are closed or past their deadline are swept on every
+  link operation, so no key outlives its request by more than the next one. A
+  `pending` row's key is never swept: the read that claimed it removes it.
 - The page and the agent's reply MUST show the same key fingerprint (first 16
   hex of SHA-256 of the raw public key, in groups of 4). The installation
   computes it itself and fails closed with `INTAKE_LINK_UNAVAILABLE` if the
   Console reports a different one.
-- The agent MUST see only the request id, the link, the key fingerprint, the
-  status and an opaque receipt. The value MUST NOT reach argv, logs, errors, traces, messages or the
-  agent; parser and crypto errors MUST be replaced by fixed intake codes.
+- The agent MUST see only the request id, the link, the key fingerprint and the
+  status. `request-status` of a link request carries no receipt: nothing
+  derived from the value (a hash or a prefix of one would correlate equal
+  values across requests) leaves the store. The value MUST NOT reach argv,
+  logs, errors, traces, messages or the agent; parser and crypto errors MUST
+  be replaced by fixed intake codes.
 - `ravi credentials request-status <target> <requestId>` reads the outcome of a
   link request only from the turn (agent and session) that issued it.
 - Remote destinations (`remote:`) stay Slack-only.
@@ -97,7 +113,8 @@ contact, and MUST NOT carry a chat coordinate or a remote destination.
 ## Named fields
 
 Providers with more than one value declare named fields (Omie: `app_key`,
-`app_secret`). The page asks for exactly those fields; a missing or extra field
+`app_secret`; Slack: `app_token`, `bot_token`, the JSON the Slack store
+parses). The page asks for exactly those fields; a missing or extra field
 is `INTAKE_SECRET_INVALID`. One field stores its value; several store a JSON
 object of the fields.
 

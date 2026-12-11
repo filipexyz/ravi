@@ -503,7 +503,8 @@ describe("credential request CLI from a conversation without a Slack modal", () 
     f.deps.get = () => request;
     f.deps.reconcileLink = async () => {
       reconciled++;
-      return { status: "stored", fingerprint: "d".repeat(64) };
+      // Even if an adapter handed back something derived from the value, the agent never sees it.
+      return { status: "stored", fingerprint: "d".repeat(64) } as never;
     };
     await expect(
       runWithContext(f.ctx, () => f.command.requestStatus(omieTarget, "link-request", true)),
@@ -523,6 +524,11 @@ describe("credential request CLI from a conversation without a Slack modal", () 
     expect(reconciled).toBe(0);
     await expect(
       runWithContext(f.ctx, () => f.command.requestStatus(omieTarget, "link-request", true)),
-    ).resolves.toMatchObject({ status: "stored", receipt: "dddddddddddd" });
+    ).resolves.toEqual({
+      requestId: "link-request",
+      target: omieTarget,
+      status: "stored",
+      activation: "not_requested",
+    });
   });
 });

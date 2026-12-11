@@ -473,15 +473,16 @@ Example: ravi credentials request connection:slack:secondary --user U123ABC
           throw new IntakeError("INTAKE_NOT_AVAILABLE");
         }
         const outcome = await (this.deps.reconcileLink ?? reconcileLinkIntake)(requestId);
-        const result = {
-          requestId,
-          target,
-          status: outcome.status,
-          ...(outcome.status === "stored" && outcome.fingerprint ? { receipt: outcome.fingerprint.slice(0, 12) } : {}),
-          activation: "not_requested" as const,
-        };
+        // The state only: no receipt, since anything derived from the value
+        // would correlate equal values across requests.
+        const result = { requestId, target, status: outcome.status, activation: "not_requested" as const };
         if (asJson) console.log(JSON.stringify(result));
-        else console.log(`Credential request: ${result.status}.`);
+        else if (result.status === "pending") {
+          console.log(
+            "Credential request: pending. A gravação começou e ainda não foi confirmada; não peça o valor de novo. " +
+              `Consulte de novo com \`ravi credentials request-status ${target} ${requestId}\`; se continuar pending, o destino fica bloqueado até um operador inspecionar o armazenamento.`,
+          );
+        } else console.log(`Credential request: ${result.status}.`);
         return result;
       }
       if (

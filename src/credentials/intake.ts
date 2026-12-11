@@ -361,8 +361,8 @@ export function claimIntakeRequest(id: string, binding: IntakeBinding, options: 
 
 /**
  * Claim a link request for the contact the Console verified opened it. The
- * caller has already decrypted nothing: the claim happens before the secret
- * is read, so a second page submission cannot reach the store.
+ * caller claims before decrypting: the claim happens before the secret is
+ * read, so a second read or page submission cannot reach the store.
  */
 export function claimLinkIntakeRequest(
   id: string,
@@ -430,12 +430,14 @@ export function completeIntakeRequest(
 export function closeLinkIntakeRequest(
   id: string,
   result: { status: "failed"; errorCode: IntakeErrorCode } | { status: "cancelled" },
-  options: { now?: number } = {},
+  options: { now?: number; onlyOpen?: boolean } = {},
 ): void {
   getDb().transaction(() => {
     const request = getIntakeRequest(id);
     if (!request || request.delivery !== "link") return;
     if (request.status !== "open" && request.status !== "pending") return;
+    // A read that does not hold the envelope never closes a row another read claimed.
+    if (options.onlyOpen && request.status !== "open") return;
     const errorCode = result.status === "failed" ? result.errorCode : null;
     getDb()
       .prepare("UPDATE credential_intake_requests SET status = ?, error_code = ? WHERE id = ?")

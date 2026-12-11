@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { parseSlackSecretPayload } from "../channels/slack/credentials.js";
+import { getDb } from "../router/router-db.js";
+import { RaviEnvFileError } from "../runtime/ravi-env-file.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { closeCredentialsDb } from "./store.js";
 import { authorizeIntakeHandoff } from "./intake-authorization.js";
@@ -8,9 +11,11 @@ import {
   bindIntakeView,
   claimIntakeRequest,
   claimLinkIntakeRequest,
+  closeLinkIntakeRequest,
   createIntakeRequest,
   getIntakeRequest,
   IntakeError,
+  storeIntakeSecret,
   type IntakeMetadata,
   type IntakeRequest,
 } from "./intake.js";
@@ -499,7 +504,11 @@ describe("link credential intake", () => {
     });
     expect(existsSync(keyPathFor(old.id))).toBe(false);
     expect(existsSync(keyPathFor(fresh.id))).toBe(true);
+    // A claimed key belongs to the read storing it; once the row closes, the sweep removes it.
     claimLinkIntakeRequest(fresh.id, RECIPIENT);
+    sweepLinkIntakeKeys({ keyPath: keyPathFor });
+    expect(existsSync(keyPathFor(fresh.id))).toBe(true);
+    getDb().prepare("UPDATE credential_intake_requests SET status = 'stored' WHERE id = ?").run(fresh.id);
     sweepLinkIntakeKeys({ keyPath: keyPathFor });
     expect(existsSync(keyPathFor(fresh.id))).toBe(false);
   });
@@ -521,13 +530,26 @@ describe("link credential intake", () => {
     expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_NOT_AVAILABLE" });
   });
 
-  it("a request already being stored is not fetched again", async () => {
+  it("a request already being stored is not fetched again and answers its persisted state", async () => {
     const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
     const request = await opened(state);
     claimLinkIntakeRequest(request.id, RECIPIENT);
+    const base = fakeConsole(state);
+    let fetched = false;
     await expect(
-      reconcileLinkIntake(request.id, { ...live, console: fakeConsole(state), keyPath: keyPathFor }),
-    ).rejects.toMatchObject({ code: "INTAKE_RECONCILIATION_REQUIRED" });
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: {
+          ...base,
+          async fetch(id) {
+            fetched = true;
+            return base.fetch(id);
+          },
+        },
+        keyPath: keyPathFor,
+      }),
+    ).resolves.toEqual({ status: "pending" });
+    expect(fetched).toBe(false);
   });
 
   it("the claim refuses an expired request and a target already being stored", () => {
@@ -559,6 +581,8 @@ describe("link credential intake", () => {
       "https://console.ravi.bot.evil.example/credential/tok",
       "https://console.ravi.bot/login?next=/credential/tok",
       "https://console.ravi.bot/credential/tok?x=1",
+      "https://console.ravi.bot/credential/tok?",
+      "https://console.ravi.bot/credential/tok#",
       "https://console.ravi.bot/connect/tok",
       "https://console.ravi.bot/credential/tok/extra",
       "https://user:pw@console.ravi.bot/credential/tok",
@@ -611,5 +635,272 @@ describe("link credential intake", () => {
     // A second fetch answers from the local state, never from a second envelope.
     expect((await reconcileLinkIntake(request.id, deps)).status).toBe("stored");
     expect(() => openLinkEnvelope(request.id, "not a key", state.envelope!)).toThrow("INTAKE_SECRET_INVALID");
+  });
+  it("an envelope whose answer arrives after the deadline is refused, even if the read started in time", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    const base = fakeConsole(state);
+    let answered = false;
+    let storeCalled = false;
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: {
+          ...base,
+          async fetch(id) {
+            const answer = await base.fetch(id);
+            answered = true;
+            return answer;
+          },
+        },
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+        // Before the Console answers the request is in time; the answer lands after the deadline.
+        now: () => (answered ? request.expiresAt + 1 : request.expiresAt - 1),
+        store: async () => {
+          storeCalled = true;
+          return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_EXPIRED" });
+    expect(storeCalled).toBe(false);
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_EXPIRED" });
+    expect(existsSync(keyPathFor(request.id))).toBe(false);
+  });
+
+  it("two status reads: the one the Console answers 'consumed' leaves the key and the row to the one holding the envelope", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    const envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    // The Console hands the envelope over once, atomically: the first read gets it, every later read gets "consumed".
+    let handedOver = false;
+    let releaseWinner!: () => void;
+    const winnerHeld = new Promise<void>((resolve) => {
+      releaseWinner = resolve;
+    });
+    const atomicConsole: LinkIntakeConsole = {
+      ...fakeConsole(state),
+      async fetch() {
+        if (handedOver) return { status: "consumed" };
+        handedOver = true;
+        // The winner has its answer but has not run any local step yet.
+        await winnerHeld;
+        return { status: "submitted", envelope, submittedByConsoleUserId: CONSOLE_USER };
+      },
+    };
+    const stored: string[] = [];
+    const deps = {
+      ...live,
+      console: atomicConsole,
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+      store: async (claimed: IntakeRequest, secret: string) => {
+        stored.push(secret);
+        // The real store moves the claimed row to stored.
+        getDb().prepare("UPDATE credential_intake_requests SET status = 'stored' WHERE id = ?").run(claimed.id);
+        return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+      },
+    };
+    const winner = reconcileLinkIntake(request.id, deps);
+    const loser = await reconcileLinkIntake(request.id, deps);
+    expect(loser).toEqual({ status: "pending" });
+    expect(existsSync(keyPathFor(request.id))).toBe(true);
+    expect(getIntakeRequest(request.id)?.status).toBe("open");
+    releaseWinner();
+    await expect(winner).resolves.toEqual({ status: "stored" });
+    expect(stored).toHaveLength(1);
+    expect(state.completes).toEqual([{ status: "stored" }]);
+    // A read after the winner answers the persisted outcome, never failed.
+    await expect(reconcileLinkIntake(request.id, deps)).resolves.toEqual({ status: "stored" });
+  });
+
+  it("a read answered 'consumed' while the winner is storing answers pending and closes nothing", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    claimLinkIntakeRequest(request.id, RECIPIENT);
+    state.status = "consumed";
+    await expect(
+      reconcileLinkIntake(request.id, { ...live, console: fakeConsole(state), keyPath: keyPathFor }),
+    ).resolves.toEqual({ status: "pending" });
+    expect(getIntakeRequest(request.id)?.status).toBe("pending");
+    expect(existsSync(keyPathFor(request.id))).toBe(true);
+    expect(state.completes).toEqual([]);
+  });
+
+  it("a close meant for open rows never closes a row another read claimed", async () => {
+    const request = createIntakeRequest(linkMetadata());
+    claimLinkIntakeRequest(request.id, RECIPIENT);
+    closeLinkIntakeRequest(request.id, { status: "failed", errorCode: "INTAKE_EXPIRED" }, { onlyOpen: true });
+    expect(getIntakeRequest(request.id)?.status).toBe("pending");
+    const open = createIntakeRequest(linkMetadata({ target: "connection:omie:other" }));
+    closeLinkIntakeRequest(open.id, { status: "failed", errorCode: "INTAKE_EXPIRED" }, { onlyOpen: true });
+    expect(getIntakeRequest(open.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_EXPIRED" });
+  });
+
+  it("another request's sweep never removes the key of a request being stored", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    claimLinkIntakeRequest(request.id, RECIPIENT);
+    sweepLinkIntakeKeys({ keyPath: keyPathFor, now: () => request.expiresAt + 1 });
+    expect(existsSync(keyPathFor(request.id))).toBe(true);
+  });
+
+  it("a write the store cannot confirm stays pending, blocks the target and is never reported as failed", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = createIntakeRequest(linkMetadata({ target: "env:ANTHROPIC_API_KEY", backend: undefined }));
+    await openLinkIntake(request, {
+      ...live,
+      console: fakeConsole(state),
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+    });
+    state.envelope = await browserSeal(
+      request.id,
+      state.publicKey!,
+      JSON.stringify({ fields: { value: "acme_value_long_enough_123" } }),
+    );
+    state.submittedBy = CONSOLE_USER;
+    let fetches = 0;
+    const base = fakeConsole(state);
+    const deps = {
+      ...live,
+      console: {
+        ...base,
+        async fetch(id: string) {
+          fetches += 1;
+          return base.fetch(id);
+        },
+      },
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+      // The real store, with an env write whose result is unknown.
+      store: (claimed: IntakeRequest, secret: string) =>
+        storeIntakeSecret(claimed, secret, {
+          getEnvKey: () => ({ present: false, processPresent: false }) as never,
+          addEnvKey: () => {
+            throw new RaviEnvFileError("ENV_WRITE_UNCERTAIN", "ENV_WRITE_UNCERTAIN");
+          },
+        }),
+    };
+    await expect(reconcileLinkIntake(request.id, deps)).rejects.toMatchObject({
+      code: "INTAKE_RECONCILIATION_REQUIRED",
+    });
+    expect(getIntakeRequest(request.id)?.status).toBe("pending");
+    expect(state.completes).toEqual([]);
+    const other = createIntakeRequest(linkMetadata({ target: "env:ANTHROPIC_API_KEY", backend: undefined }));
+    expect(() => claimLinkIntakeRequest(other.id, RECIPIENT)).toThrow("INTAKE_TARGET_BUSY");
+    // Later reads answer the persisted state and never fetch or write again.
+    await expect(reconcileLinkIntake(request.id, deps)).resolves.toEqual({ status: "pending" });
+    expect(fetches).toBe(1);
+    expect(state.completes).toEqual([]);
+  });
+
+  it("the outcome carries the state only, nothing derived from the value", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    state.envelope = await browserSeal(request.id, state.publicKey!, omiePlaintext);
+    state.submittedBy = CONSOLE_USER;
+    const outcome = await reconcileLinkIntake(request.id, {
+      ...live,
+      console: fakeConsole(state),
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+      store: async (claimed) => {
+        getDb()
+          .prepare("UPDATE credential_intake_requests SET status = 'stored', fingerprint = ? WHERE id = ?")
+          .run("c".repeat(64), claimed.id);
+        return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+      },
+    });
+    expect(outcome).toEqual({ status: "stored" });
+    await expect(
+      reconcileLinkIntake(request.id, { ...live, console: fakeConsole(state), keyPath: keyPathFor }),
+    ).resolves.toEqual({ status: "stored" });
+  });
+
+  it("claims the request before reading the value: a claim refusal never decrypts nor stores", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = await opened(state);
+    // Not an envelope this key can open: decrypting it would fail with INTAKE_SECRET_INVALID.
+    state.envelope = { epk: "AA", iv: "AA", ct: "AA" };
+    state.submittedBy = CONSOLE_USER;
+    let storeCalled = false;
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: fakeConsole(state),
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+        claim: () => {
+          throw new IntakeError("INTAKE_TARGET_BUSY");
+        },
+        store: async () => {
+          storeCalled = true;
+          return { fingerprint: "c".repeat(64), daemonReloadRequired: false };
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INTAKE_TARGET_BUSY" });
+    expect(storeCalled).toBe(false);
+    expect(getIntakeRequest(request.id)).toMatchObject({ status: "failed", errorCode: "INTAKE_TARGET_BUSY" });
+  });
+
+  it("a Slack link asks for both tokens and builds what the Slack store parses", () => {
+    const target = "connection:slack:workspace-a";
+    expect(linkIntakeFields(target).map((f) => f.name)).toEqual(["app_token", "bot_token"]);
+    const secret = linkSecretFromPlaintext(
+      target,
+      JSON.stringify({ fields: { app_token: "xapp-1-test-app-token", bot_token: "xoxb-test-bot-token" } }),
+    );
+    expect(parseSlackSecretPayload(secret)).toMatchObject({
+      appToken: "xapp-1-test-app-token",
+      botToken: "xoxb-test-bot-token",
+    });
+  });
+
+  it("the audit row of a stored link names its delivery, recipient, target and outcome, never the value", async () => {
+    const state: Parameters<typeof fakeConsole>[0] = { completes: [] };
+    const request = createIntakeRequest(linkMetadata({ target: "env:ANTHROPIC_API_KEY", backend: undefined }));
+    await openLinkIntake(request, {
+      ...live,
+      console: fakeConsole(state),
+      consoleUserForContact: () => CONSOLE_USER,
+      keyPath: keyPathFor,
+    });
+    state.envelope = await browserSeal(
+      request.id,
+      state.publicKey!,
+      JSON.stringify({ fields: { value: "acme_audit_value_123456" } }),
+    );
+    state.submittedBy = CONSOLE_USER;
+    await expect(
+      reconcileLinkIntake(request.id, {
+        ...live,
+        console: fakeConsole(state),
+        consoleUserForContact: () => CONSOLE_USER,
+        keyPath: keyPathFor,
+        store: (claimed, secret) =>
+          storeIntakeSecret(claimed, secret, {
+            getEnvKey: () => ({ present: false, processPresent: false }) as never,
+            addEnvKey: () => undefined as never,
+          }),
+      }),
+    ).resolves.toEqual({ status: "stored" });
+    const rows = getDb()
+      .prepare(
+        "SELECT account_id, user_id, actor_contact_id, target, outcome FROM credential_intake_audit WHERE request_id = ? ORDER BY rowid",
+      )
+      .all(request.id);
+    expect(rows.at(-1)).toEqual({
+      account_id: "delivery:link",
+      user_id: `contact:${RECIPIENT}`,
+      actor_contact_id: RECIPIENT,
+      target: "env:ANTHROPIC_API_KEY",
+      outcome: "stored",
+    });
+    expect(JSON.stringify(getDb().prepare("SELECT * FROM credential_intake_audit").all())).not.toContain(
+      "acme_audit_value",
+    );
   });
 });

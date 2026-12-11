@@ -20,9 +20,22 @@ the person types nothing) and never ask for the value. After the person says the
 ravi credentials request-status connection:omie:convit-pedidos <requestId> --json
 ```
 
-Only the same agent and session that asked can read the status. `stored` means
-the value is in the backend; `open` means not sent yet; `expired` after ten
-minutes (ask again).
+Only the same agent and session that asked can read the status. The answer is
+the status only, never a receipt. `stored` means the value is in the backend;
+`open` means not sent yet; `expired` after ten minutes (ask again); `pending`
+means the write started and is not confirmed yet: do not ask for the value
+again, read the status again in a moment.
+
+## A request that stays `pending`
+
+The store could not confirm whether the value was written
+(`INTAKE_RECONCILIATION_REQUIRED` on the read that held it). The target stays
+blocked and nothing retries the write. As with the Slack modal, the operator
+reconciles it before another request for the same target: inspect
+`credential_intake_requests` and `credential_intake_audit` for states only and
+check the destination with `ravi credentials connections show` (`connection:`)
+or the env file (`env:`), never dumping a secret store. Never retry a write
+blindly when its outcome is unknown.
 
 ## Refusals
 

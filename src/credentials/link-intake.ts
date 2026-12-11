@@ -50,6 +50,11 @@ const PROVIDER_FIELDS: Record<string, Array<{ name: string; label: string }>> = 
     { name: "app_key", label: "App Key" },
     { name: "app_secret", label: "App Secret" },
   ],
+  // The JSON the page builds ({"app_token","bot_token"}) is what parseSlackSecretPayload reads.
+  slack: [
+    { name: "app_token", label: "App Token (xapp-)" },
+    { name: "bot_token", label: "Bot Token (xoxb-)" },
+  ],
 };
 const DEFAULT_FIELDS = [{ name: "value", label: "Valor" }];
 
@@ -230,6 +235,8 @@ export function sweepLinkIntakeKeys(deps: LinkIntakeDeps = {}): void {
     const id = name.endsWith(".key") ? name.slice(0, -4) : "";
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;
     const request = get(id);
+    // A pending row belongs to the read that claimed it, which removes its own key.
+    if (request?.status === "pending") continue;
     if (!request || request.status !== "open" || request.expiresAt <= now) {
       rmSync(join(dir, name), { force: true });
     }
@@ -253,6 +260,8 @@ export function linkIntakeUrl(url: string, consoleUrl: string): string {
     !/^\/credential\/[A-Za-z0-9_-]+$/.test(page.pathname) ||
     page.search ||
     page.hash ||
+    // An empty "?" or "#" leaves search and hash empty but is not the canonical link.
+    /[?#]/.test(url) ||
     page.username ||
     page.password
   ) {
@@ -306,7 +315,17 @@ export async function openLinkIntake(
   }
 }
 
-export type LinkIntakeStatus = "open" | "stored" | "failed" | "expired";
+/**
+ * `pending`: the request was claimed and its write is not confirmed yet. It is
+ * the persisted state, answered as is: either another read is storing the
+ * value right now, or the store could not confirm the write and the target
+ * stays blocked until an operator inspects it (RUNBOOK).
+ */
+export type LinkIntakeStatus = "open" | "pending" | "stored" | "failed" | "expired";
+/** What a status read returns: the state only, never anything derived from the value. */
+export interface LinkIntakeOutcome {
+  status: LinkIntakeStatus;
+}
 
 /** The live check of a link request: its agent must exist and still ask; its recipient must still hold the secret. */
 export function authorizeLinkIntake(request: IntakeRequest, check?: typeof authorizeIntakeSubject): boolean {
@@ -318,48 +337,53 @@ export function authorizeLinkIntake(request: IntakeRequest, check?: typeof autho
 
 /**
  * Fetch the envelope once and store the value. Idempotent on the local
- * state: a stored or failed request is answered from the database. Once the
- * Console handed the envelope over it is gone there, so every outcome after
- * the fetch is final: the private key is removed, the local row is closed and
- * the Console is told.
+ * state: a stored or failed request is answered from the database. The
+ * clock is read again after the Console answers, so a read that crosses the
+ * deadline is refused. When the Console says the envelope was already handed
+ * over, another read of this request holds it: this read changes nothing and
+ * answers the persisted state (`pending` while that read stores). The read that holds the
+ * envelope claims the request before decrypting; from then on every outcome is
+ * final (the key is removed, the row is closed and the Console is told), except
+ * a write the store cannot confirm, which stays pending for reconciliation and
+ * is never reported as failed.
  */
-export async function reconcileLinkIntake(
-  requestId: string,
-  deps: LinkIntakeDeps = {},
-): Promise<{ status: LinkIntakeStatus; fingerprint?: string }> {
+export async function reconcileLinkIntake(requestId: string, deps: LinkIntakeDeps = {}): Promise<LinkIntakeOutcome> {
   const get = deps.get ?? getIntakeRequest;
-  const now = (deps.now ?? Date.now)();
+  const clock = deps.now ?? Date.now;
   const request = get(requestId);
   if (!request || request.delivery !== "link" || !request.recipientContactId) {
     throw new IntakeError("INTAKE_NOT_AVAILABLE");
   }
   sweepLinkIntakeKeys(deps);
   const keyPath = (deps.keyPath ?? linkIntakeKeyPath)(request.id);
-  if (request.status === "stored")
-    return { status: "stored", ...(request.fingerprint ? { fingerprint: request.fingerprint } : {}) };
-  if (request.status === "failed" || request.status === "cancelled") {
-    return { status: request.errorCode === "INTAKE_EXPIRED" ? "expired" : "failed" };
-  }
-  if (request.status === "pending") throw new IntakeError("INTAKE_RECONCILIATION_REQUIRED");
+  const persisted = persistedLinkOutcome(request);
+  if (persisted) return persisted;
   const consoleClient = deps.console ?? defaultLinkIntakeConsole();
   const remote = await consoleClient.fetch(request.id);
+  // The deadline is judged at the moment the answer is in hand, not before the request.
+  const now = clock();
   if (remote.status === "open") {
     if (request.expiresAt <= now) {
-      rmSync(keyPath, { force: true });
-      closeLinkIntakeRequest(request.id, { status: "failed", errorCode: "INTAKE_EXPIRED" }, { now });
-      return { status: "expired" };
+      closeLinkIntakeRequest(request.id, { status: "failed", errorCode: "INTAKE_EXPIRED" }, { now, onlyOpen: true });
+      const after = get(request.id);
+      if (after?.status === "failed") rmSync(keyPath, { force: true });
+      return persistedLinkOutcome(after) ?? { status: "expired" };
     }
     return { status: "open" };
   }
   if (remote.status !== "submitted" || !remote.envelope) {
-    rmSync(keyPath, { force: true });
-    const expired = remote.status === "expired";
-    closeLinkIntakeRequest(
-      request.id,
-      { status: "failed", errorCode: expired ? "INTAKE_EXPIRED" : "INTAKE_NOT_AVAILABLE" },
-      { now },
-    );
-    return { status: expired ? "expired" : "failed" };
+    // Another read of this request may hold the envelope right now: this read
+    // never removes the key nor closes a row that read is about to claim.
+    const after = get(request.id);
+    const outcome = persistedLinkOutcome(after);
+    if (outcome) return outcome;
+    if (remote.status === "expired" || request.expiresAt <= now) {
+      closeLinkIntakeRequest(request.id, { status: "failed", errorCode: "INTAKE_EXPIRED" }, { now, onlyOpen: true });
+      const closed = get(request.id);
+      if (closed?.status === "failed") rmSync(keyPath, { force: true });
+      return persistedLinkOutcome(closed) ?? { status: "expired" };
+    }
+    return { status: "pending" };
   }
   const fail = async (code: IntakeErrorCode): Promise<never> => {
     closeLinkIntakeRequest(request.id, { status: "failed", errorCode: code }, { now });
@@ -382,18 +406,17 @@ export async function reconcileLinkIntake(
     }
     if (remote.submittedByConsoleUserId !== expectedUser) return await fail("INTAKE_BINDING_MISMATCH");
     if (request.expiresAt <= now) return await fail("INTAKE_EXPIRED");
-    if (!existsSync(keyPath)) return await fail("INTAKE_NOT_AVAILABLE");
+    let privateKey: string;
+    try {
+      privateKey = readFileSync(keyPath, "utf8");
+    } catch {
+      // no-cause: a missing or unreadable key means this installation can no longer open the envelope.
+      return await fail("INTAKE_NOT_AVAILABLE");
+    }
     // Live authority at the moment of storing, as the Slack modal and the
     // remote destination do: the agent that asked and the person who typed.
     if (!(deps.authorize ?? authorizeLinkIntake)(request)) return await fail("INTAKE_RECIPIENT_DENIED");
-    let secret: string;
-    try {
-      const plaintext = openLinkEnvelope(request.id, readFileSync(keyPath, "utf8"), remote.envelope);
-      secret = linkSecretFromPlaintext(request.target, plaintext);
-    } catch (error) {
-      // no-cause: crypto and parser errors become one fixed intake code; their text may hold the value.
-      return await fail(error instanceof IntakeError ? error.code : "INTAKE_SECRET_INVALID");
-    }
+    // Claim before the secret is read: only one read of this request reaches the store.
     let claimed: IntakeRequest;
     try {
       claimed = (deps.claim ?? claimLinkIntakeRequest)(request.id, request.recipientContactId, { now });
@@ -401,11 +424,24 @@ export async function reconcileLinkIntake(
       // no-cause: a claim refusal is one fixed intake code.
       return await fail(error instanceof IntakeError ? error.code : "INTAKE_STORE_FAILED");
     }
-    let receipt: { fingerprint: string };
+    let secret: string;
     try {
-      receipt = await (deps.store ?? storeIntakeSecret)(claimed, secret);
+      const plaintext = openLinkEnvelope(request.id, privateKey, remote.envelope);
+      secret = linkSecretFromPlaintext(request.target, plaintext);
     } catch (error) {
-      // no-cause: the store already closed its row with a fixed code (or this closes it); backend text is not forwarded.
+      // no-cause: crypto and parser errors become one fixed intake code; their text may hold the value.
+      return await fail(error instanceof IntakeError ? error.code : "INTAKE_SECRET_INVALID");
+    }
+    try {
+      await (deps.store ?? storeIntakeSecret)(claimed, secret);
+    } catch (error) {
+      // no-cause: backend text is not forwarded; only the fixed intake code leaves.
+      if (error instanceof IntakeError && error.code === "INTAKE_RECONCILIATION_REQUIRED") {
+        // The store could not confirm whether the value was written: the row
+        // stays pending (target blocked) for the operator, and the Console is
+        // not told it failed.
+        throw error;
+      }
       return await fail(error instanceof IntakeError ? error.code : "INTAKE_STORE_FAILED");
     }
     try {
@@ -413,10 +449,21 @@ export async function reconcileLinkIntake(
     } catch {
       // no-cause: the value is stored locally; the Console row expires on its own deadline.
     }
-    return { status: "stored", fingerprint: receipt.fingerprint };
+    return { status: "stored" };
   } finally {
     rmSync(keyPath, { force: true });
   }
+}
+
+/** The answer a status read gives from the database alone, or null when the request is still open. */
+function persistedLinkOutcome(request: IntakeRequest | null | undefined): LinkIntakeOutcome | null {
+  if (!request) return { status: "failed" };
+  if (request.status === "stored") return { status: "stored" };
+  if (request.status === "failed" || request.status === "cancelled") {
+    return { status: request.errorCode === "INTAKE_EXPIRED" ? "expired" : "failed" };
+  }
+  if (request.status === "pending") return { status: "pending" };
+  return null;
 }
 
 interface ConsoleSession {

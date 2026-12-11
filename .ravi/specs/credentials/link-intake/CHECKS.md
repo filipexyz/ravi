@@ -11,5 +11,15 @@
   installation-owner check, the key-fingerprint comparison, the live authority
   recheck at store, `issuerRequired`, the key removal after the fetch, the key
   sweep (status and deadline), the store-failure close, the missing-key close,
-  the pending refusal, the Slack-only binding, the link-only open, the Console
-  origin and path, and the issuing agent and target on `request-status`.
+  the Slack-only binding, the link-only open, the Console origin and path, and
+  the issuing agent and target on `request-status`.
+- Mutants added for the four review blockers (each fails a named test):
+  the clock read before the fetch (deadline crossed during the read); a
+  `consumed` read that removes the key or closes the row (two concurrent
+  reads, one holding the envelope); the sweep removing a `pending` key; an
+  unconfirmed write closed as `failed` and reported to the Console (real store
+  with an uncertain env write); the claim after decryption (a claim refusal
+  never decrypts); a receipt in the link `request-status` output; an empty
+  `?` or `#` in the link; Slack without its two named fields.
+- The `onlyOpen` guard on `closeLinkIntakeRequest` (a read without the
+  envelope never closes a claimed row) has its own test; dropping it fails it.
