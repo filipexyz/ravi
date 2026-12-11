@@ -2,10 +2,9 @@
  * What a decision card shows, decided in the core without any channel.
  *
  * A channel adapter (Slack today) only renders this: which open decisions of a thread the card offers and in what
- * order (so a click can be checked against the controls the card actually showed), the question and each option with
- * its risk and whether it is the recommended one, and, once nothing else is pending, the thread's latest answer: who
- * answered on the card, when and which option. A free-text answer is never shown on the card (the card is seen by the
- * whole conversation; the answer was given in a private form): the card says only that another answer was recorded.
+ * order (so a click can be checked against the controls the card actually showed), and the question with each option,
+ * its full text, its risk, whether it asks for confirmation and whether it is the recommended one. What the card says
+ * after an answer (who answered, when, which option) is not decided here yet.
  *
  * Spec: decisions (option buttons on the card).
  */
@@ -38,17 +37,6 @@ export interface DecisionCardDecisionView {
   readonly question?: string;
   /** The structured choice; absent for a free-text question. */
   readonly options?: readonly DecisionCardOptionView[];
-}
-
-/** A thread's latest recorded answer, as the card shows it. */
-export interface DecisionCardAnswerView {
-  readonly decisionId: string;
-  readonly revision: number;
-  /** The owner's contact, when the owner answered on the card; the card shows no other answerer by name. */
-  readonly cardContactId?: string;
-  readonly at: number;
-  /** The chosen option's label; absent for an answer in free text. */
-  readonly optionLabel?: string;
 }
 
 /**
@@ -100,43 +88,4 @@ export function decisionCardShowsOption(
   const decision = shown[position.decisionIndex];
   if (!decision || decision.id !== click.decisionId || decision.revision !== click.revision) return false;
   return decision.options?.[position.optionIndex]?.id === click.optionId;
-}
-
-/** The contact who answered on the card, read from the recorded provenance (`card:<contact> …`); null otherwise. */
-export function decisionCardAnswerer(decision: Pick<Decision, "answeredBy">): string | null {
-  return /^card:([^\s]+)/.exec(decision.answeredBy ?? "")?.[1] ?? null;
-}
-
-/**
- * The answer a decision records, as the card shows it: when, the option's label (absent for free text), and the
- * contact when the owner answered on the card. Null for a decision that is not answered.
- */
-export function decisionCardAnswer(decision: Decision): DecisionCardAnswerView | null {
-  if (decision.status !== "answered" || decision.answeredAt === null) return null;
-  const option = decision.answerChoiceId
-    ? decision.choice?.options.find((candidate) => candidate.id === decision.answerChoiceId)
-    : undefined;
-  const contact = decisionCardAnswerer(decision);
-  return {
-    decisionId: decision.id,
-    revision: decision.revision,
-    at: decision.answeredAt,
-    ...(option ? { optionLabel: option.label } : {}),
-    ...(contact ? { cardContactId: contact } : {}),
-  };
-}
-
-/**
- * The thread's latest answer for the card to record once nothing else is pending. Null when no decision is answered,
- * or when a newer question (asked after that answer, open or retired) came since: the card never presents an old
- * answer as the latest.
- */
-export function latestDecisionCardAnswer(decisions: readonly Decision[]): DecisionCardAnswerView | null {
-  const latest = decisions
-    .filter((decision) => decision.status === "answered" && decision.answeredAt !== null)
-    .sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0))[0];
-  if (!latest) return null;
-  if (decisions.some((decision) => decision.id !== latest.id && decision.createdAt > (latest.answeredAt ?? 0)))
-    return null;
-  return decisionCardAnswer(latest);
 }

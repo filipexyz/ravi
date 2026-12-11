@@ -23,7 +23,7 @@ import {
   triggersRefreshPending,
 } from "../../triggers/refresh-intent.js";
 import { runGhFollowMaintenance } from "../../hooks/gh-follow-sweep.js";
-import { answerDecisionRecord, askDecisionRecord, retireDecisionForWait } from "../../decisions/store.js";
+import { answerDecisionRecord, askDecisionRecord } from "../../decisions/store.js";
 import { formatDecisionChoice } from "../../decisions/question.js";
 import { dbCreateAgent } from "../../router/router-db.js";
 import { dbGetChat, dbSetSetting, dbUpsertChat, getDb } from "../../router/router-db.js";
@@ -653,7 +653,7 @@ describe("Slack thread lifecycle", () => {
     });
   });
 
-  it("the card of a question with options carries its buttons, a re-ask rewrites them, and the answer is recorded on it", async () => {
+  it("the card of a question with options carries its buttons, a re-ask rewrites them, and an answer removes them", async () => {
     const fixture = seedPendingCreation();
     const jobs: ChannelOutboundJob[] = [];
     const deps = {
@@ -726,21 +726,10 @@ describe("Slack thread lifecycle", () => {
     answerDecisionRecord(reasked.id, "Sonnet", `card:${owner.id} [answerer:owner_card]`, undefined, "sonnet");
     await updateSlackThreadCard(record, { status: "open" }, deps);
     expect(lastCard()?.decisions).toBeUndefined();
-    expect(lastCard()?.answered).toMatchObject({ by: "Dona do cartão", label: "Sonnet" });
     // Nothing changed since: the card is not rewritten again.
     const count = jobs.length;
     await updateSlackThreadCard(record, { status: "open" }, deps);
     expect(jobs).toHaveLength(count);
-    // A newer question retired without an answer: the card no longer claims the old answer as the latest.
-    const newer = askDecisionRecord(origin, {
-      key: "prazo",
-      ask: "Qual prazo?",
-      ownerType: "human",
-      ownerId: owner.id,
-    });
-    retireDecisionForWait(newer.decision.id, "wait retired");
-    await updateSlackThreadCard(record, { status: "open" }, deps);
-    expect(lastCard()?.answered).toBeUndefined();
   });
 
   it("materializes one child turn after durable root delivery and applies its model first", async () => {

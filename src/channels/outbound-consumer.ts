@@ -433,7 +433,6 @@ export function guardChannelOutboundJob(
 interface GuardableThreadCard {
   note?: unknown;
   decisions?: Array<{ question?: unknown; options?: Array<{ label?: unknown; fullText?: unknown }> }>;
-  answered?: { label?: unknown };
 }
 
 /** The card with each shown text guarded; the same object when nothing changed. */
@@ -459,15 +458,11 @@ function guardThreadCardText<T extends GuardableThreadCard>(card: T, guard: (val
         }
       : {}),
   }));
-  const answered = card.answered
-    ? { ...card.answered, ...(card.answered.label !== undefined ? { label: one(card.answered.label) } : {}) }
-    : undefined;
   if (!changed) return card;
   return {
     ...card,
     ...(card.note !== undefined ? { note } : {}),
     ...(decisions ? { decisions } : {}),
-    ...(answered ? { answered } : {}),
   };
 }
 

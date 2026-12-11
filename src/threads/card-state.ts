@@ -17,8 +17,6 @@ export interface ThreadCardVisibleState {
   waitRef?: string;
   /** Open decisions shown on the card, by id and revision (a re-asked question rewrites its buttons). */
   decisionIds: readonly string[];
-  /** The last recorded answer the card shows, by decision id and revision. */
-  answeredId?: string;
   /** Whether a person can answer from the card. */
   humanDecision: boolean;
   /** An answer recorded but not delivered yet. */
@@ -39,7 +37,6 @@ export function threadCardStateKey(state: ThreadCardVisibleState): string {
     state.pendingAnswer,
     state.status === "closed" ? (state.closeResult ?? null) : null,
     state.runtime ?? null,
-    state.answeredId ?? null,
   ]);
 }
 

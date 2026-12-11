@@ -2,8 +2,6 @@ import { describe, expect, it } from "bun:test";
 import {
   handleSlackDecisionOptionAnswer,
   handleSlackDecisionOptionClick,
-  notifySlackDecisionCardEditFailure,
-  resetSlackDecisionCardEditFailuresForTests,
   parseSlackDecisionAnswerForm,
   parseSlackDecisionOptionClick,
   SLACK_DECISION_ANSWER_CHOICE_BLOCK,
@@ -25,7 +23,6 @@ import type { Decision } from "../../decisions/types.js";
 import type { DecisionChoice } from "../../decisions/question.js";
 
 const ROOT_TS = "1713000000.000100";
-const RECORDED_CLICK_ID = `slack:click:D123:${ROOT_TS}:1713000100.123456:UOWNER`;
 const SLACK = { accountId: "fixture-slack", instanceId: "fixture-slack" };
 
 const CHOICE: DecisionChoice = {
@@ -138,33 +135,9 @@ describe("the card of a question with options", () => {
     ]);
   });
 
-  it("after the answer the card records who, when and what, with no buttons left", () => {
-    const card = buildSlackThreadCard("Decide\nBrief", {
-      status: "open",
-      answered: { by: "Luís", at: 1_800_000_000_000, label: "Sonnet" },
-    });
+  it("once nothing is pending the card shows no buttons and no answer text", () => {
+    const card = buildSlackThreadCard("Decide\nBrief", { status: "open" });
     expect(elements(card.blocks).some((element) => element.type === "button")).toBe(false);
-    const text = JSON.stringify(card.blocks);
-    expect(text).toContain("Resposta registrada");
-    expect(text).toContain("por Luís");
-    expect(text).toContain("Sonnet");
-    // A free-text answer is never shown on the card (the whole conversation sees it): only that one was recorded.
-    const free = JSON.stringify(buildSlackThreadCard("Decide\nBrief", { status: "open", answered: { at: 1 } }).blocks);
-    expect(free).toContain("outra resposta");
-    // The name and the label are plain text, never formatting or a mention.
-    const literal = buildSlackThreadCard("Decide\nBrief", {
-      status: "open",
-      answered: { by: "*Luís*", at: 1, label: "<@U1> *forte*" },
-    }).blocks.find((block) => block.block_id === "ravi_decision_answered") as { elements: Array<Record<string, any>> };
-    expect(literal.elements[1]).toEqual({ type: "plain_text", text: "por *Luís*: <@U1> *forte*", emoji: false });
-  });
-
-  it("while a decision is pending the card shows its buttons, never an earlier answer", () => {
-    const card = buildSlackThreadCard("Decide\nBrief", {
-      status: "waiting",
-      decisions: slackThreadCardDecisions([DECISION]),
-      answered: { at: 1, label: "Antiga" },
-    });
     expect(JSON.stringify(card.blocks)).not.toContain("Resposta registrada");
   });
 
@@ -240,10 +213,14 @@ function clickDeps(
     recordForm: (_decision, form) => {
       forms.push(form);
     },
+    // Like the store: one record per click id, the stored one returned.
     recordClick: (_decision, click) => {
-      clicks.push(click);
+      const known = clicks.find((stored) => stored.clickId === click.clickId);
+      if (known) return known;
+      const stored = { ...click, ref: `card-click:fake-${clicks.length + 1}` };
+      clicks.push(stored);
+      return stored;
     },
-    findClick: (_decisionId, clickId) => clicks.find((click) => click.clickId === clickId) ?? null,
     listOpenDecisions: () => ("open" in overrides ? overrides.open! : [DECISION]),
     isInstallationOwner: () => true,
   };
@@ -286,6 +263,7 @@ describe("a click on an option, in the runner", () => {
     expect(clicks).toEqual([
       {
         clickId,
+        ref: "card-click:fake-1",
         revision: 2,
         optionId: "sonnet",
         senderId: "UOWNER",
@@ -357,14 +335,8 @@ describe("a click on an option, in the runner", () => {
       [optionEnvelope(), clickDeps({ thread: { ...REAL_THREAD, initialPrompt: null } })],
       // An agent identity carrying the owner's id is still not the owner contact.
       [optionEnvelope(), clickDeps({ resolve: () => ({ ownerType: "agent", ownerId: "contact-owner" }) as never })],
-      // A decision without an owner is answered by no one, even by an identity that resolves without an id.
-      [
-        optionEnvelope(),
-        clickDeps({
-          decision: { ...DECISION, ownerId: null } as unknown as Decision,
-          resolve: () => ({ ownerType: "contact", ownerId: null }) as never,
-        }),
-      ],
+      // A decision without an owner is answered by no one, not even by the contact the resolver finds.
+      [optionEnvelope(), clickDeps({ decision: { ...DECISION, ownerId: null } as unknown as Decision })],
       // The first button names another option than the one the card shows there.
       [optionEnvelope({ actionId: "ravi_decision_option_1_2" }), clickDeps()],
       // The card shows this decision at another revision than the click names.
@@ -400,6 +372,7 @@ describe("a click on an option, in the runner", () => {
 
 const RECORDED: DecisionCardClick = {
   clickId: `slack:click:D123:${ROOT_TS}:1713000100.123456:UOWNER`,
+  ref: "card-click:4f1c0de0-0000-4000-8000-000000000001",
   revision: 2,
   optionId: "sonnet",
   senderId: "UOWNER",
@@ -428,9 +401,7 @@ function clickEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function answerDeps(
-  input: { click?: DecisionCardClick | null; outcome?: OwnerCardAnswerOutcome; current?: Decision } = {},
-) {
+function answerDeps(input: { click?: DecisionCardClick | null; outcome?: OwnerCardAnswerOutcome } = {}) {
   const calls: OwnerCardAnswerInput[] = [];
   const sent: Record<string, unknown>[] = [];
   return {
@@ -446,13 +417,12 @@ function answerDeps(
         return {};
       }) as never,
       findClick: () => ("click" in input ? (input.click ?? null) : RECORDED),
-      getDecision: () => input.current ?? DECISION,
     },
   };
 }
 
 describe("the daemon answers a recorded click", () => {
-  it("hands the core the option, the card's revision and the verified sender; tells the person privately", async () => {
+  it("hands the core the option, the card's revision, the verified sender and only the click's opaque reference; tells the person privately", async () => {
     const { calls, sent, deps } = answerDeps();
     const outcome = await handleSlackDecisionOptionAnswer(clickEvent(), deps);
     expect(outcome?.kind).toBe("answered");
@@ -465,14 +435,15 @@ describe("the daemon answers a recorded click", () => {
         riskConfirmed: false,
         scope: "origin",
         actor: { channel: "slack", senderId: "UOWNER", accountId: "fixture-slack", instanceId: "fixture-slack" },
-        interactionRef: RECORDED.clickId,
+        interactionRef: RECORDED.ref,
       },
     ]);
+    expect(JSON.stringify(calls)).not.toContain(RECORDED.clickId);
     expect(sent[0]).toMatchObject({
       to: "D123",
       threadId: ROOT_TS,
       privateTo: ["UOWNER"],
-      text: "Resposta registrada. O cartão mostra a opção escolhida.",
+      text: "Resposta registrada.",
     });
   });
 
@@ -498,14 +469,14 @@ describe("the daemon answers a recorded click", () => {
     }
   });
 
-  it("says privately why the core refused (already answered, not the owner)", async () => {
-    for (const [reason, phrase] of [
-      ["stale", "já foi respondida"],
-      ["not_owner", "Só a pessoa responsável"],
+  it("says privately why the core refused (already answered, not the owner), in fixed text that repeats no label", async () => {
+    for (const [reason, text] of [
+      ["stale", "Esta pergunta mudou ou já foi respondida. A resposta não foi registrada."],
+      ["not_owner", "Só a pessoa responsável por esta decisão pode respondê-la. A resposta não foi registrada."],
     ] as const) {
       const { sent, deps } = answerDeps({ outcome: { kind: "refused", reason } });
       await handleSlackDecisionOptionAnswer(clickEvent(), deps);
-      expect(String(sent[0]!.text)).toContain(phrase);
+      expect(sent[0]!.text).toBe(text);
     }
   });
 
@@ -536,34 +507,50 @@ describe("what the card shows before the click", () => {
   });
 });
 
+describe("every option's full text before the click", () => {
+  it("six options with the same label and the longest full texts: every full text whole, in sections under the limit", () => {
+    const options = Array.from({ length: 6 }, (_, at) => ({
+      id: `o${at + 1}`,
+      label: "L".repeat(70),
+      fullText: `${"x".repeat(480)} sufixo decisivo ${at + 1}`.slice(0, 500),
+      risk: "none" as const,
+    }));
+    const choice: DecisionChoice = { kind: "single", question: "Qual?", options, recommendation: null };
+    const card = waitingCard(slackThreadCardDecisions([{ ...DECISION, choice } as Decision]));
+    const details = card.blocks.filter((block) =>
+      String(block.block_id).startsWith("ravi_decision_details_1"),
+    ) as Array<Record<string, any>>;
+    expect(details.length).toBeGreaterThan(1);
+    for (const block of details) {
+      expect(block.text.type).toBe("plain_text");
+      expect(block.text.text.length).toBeLessThanOrEqual(2900);
+    }
+    const shown = details.map((block) => block.text.text).join("\n");
+    for (const [at, option] of options.entries())
+      expect(shown).toContain(`${at + 1}. ${option.label}: ${option.fullText}`);
+    expect(new Set(card.blocks.map((block) => block.block_id)).size).toBe(card.blocks.length);
+  });
+});
+
 describe("a click that is not a new answer", () => {
-  it("a click on a card already answered says by whom, when and which option, and records nothing", async () => {
-    const answered = {
-      ...DECISION,
-      status: "answered",
-      revision: 3,
-      answeredAt: 1_800_000_000_000,
-      answeredBy: "card:contact-owner [answerer:owner_card]",
-      answerChoiceId: "sonnet",
-    } as unknown as Decision;
+  it("a click on a decision already answered records nothing and says it is not available", async () => {
+    const answered = { ...DECISION, status: "answered", revision: 3 } as unknown as Decision;
     const { deps, clicks } = clickDeps({ decision: answered });
-    const { result, opened, published } = await click(optionEnvelope(), deps);
-    expect(result).toBe("answered");
+    const { result, published } = await click(optionEnvelope(), deps);
+    expect(result).toBe("unavailable");
     expect(clicks).toEqual([]);
     expect(published).toEqual([]);
-    const text = JSON.stringify(opened[0]!.view);
-    expect(text).toContain("já foi respondida");
-    expect(text).toContain("Sonnet");
   });
 
-  it("the same click delivered twice is recorded once", async () => {
+  it("the same click delivered twice is recorded once and published with the same identity", async () => {
     const { deps, clicks } = clickDeps();
-    await click(optionEnvelope(), deps);
-    await click(optionEnvelope(), deps);
+    const first = await click(optionEnvelope(), deps);
+    const second = await click(optionEnvelope(), deps);
     expect(clicks).toHaveLength(1);
+    expect(second.published[0]!.clickId).toBe(first.published[0]!.clickId);
   });
 
-  it("a click the daemon could not be told about is not lost silently: the person is told to click again", async () => {
+  it("a click the daemon could not be told about is not lost: the person is told to click again, and the same click redelivered is published", async () => {
     const { deps, clicks } = clickDeps();
     const opened: Array<{ view: Record<string, unknown> }> = [];
     const result = await handleSlackDecisionOptionClick({
@@ -584,83 +571,10 @@ describe("a click that is not a new answer", () => {
     expect(result).toBe("publish_failed");
     expect(clicks).toHaveLength(1);
     expect(JSON.stringify(opened[0]!.view)).toContain("clique de novo");
-  });
-});
-
-describe("the card could not be rewritten after the answer", () => {
-  const ANSWERED = {
-    ...DECISION,
-    status: "answered",
-    revision: 3,
-    answeredAt: 1_000_000,
-    answeredBy: "card:contact-owner [answerer:owner_card]",
-    sourceMessageId: RECORDED_CLICK_ID,
-  } as unknown as Decision;
-
-  function failureDeps(input: { decisions?: Decision[]; now?: number } = {}) {
-    const sent: Record<string, unknown>[] = [];
-    return {
-      sent,
-      deps: {
-        listDecisions: () => input.decisions ?? [ANSWERED],
-        getThread: (() => ({ accountId: "fixture-slack" })) as never,
-        findClick: () => ({
-          clickId: RECORDED_CLICK_ID,
-          revision: 2,
-          optionId: "sonnet",
-          senderId: "UOWNER",
-          channel: "slack",
-          accountId: "fixture-slack",
-          instanceId: "fixture-slack",
-          chatId: "D123",
-          threadId: ROOT_TS,
-        }),
-        findForm: () => null,
-        requestReply: (async (_subject: string, payload: Record<string, unknown>) => {
-          sent.push(payload);
-          return {};
-        }) as never,
-        now: () => input.now ?? 1_000_000 + 5_000,
-      },
-    };
-  }
-
-  const event = (reason: string) => ({
-    status: "failed",
-    retryable: false,
-    actionId: "message.edit",
-    unavailableReasonCode: reason,
-    jobId: "slack-thread-card:slack-thread:req-1:00000000-0000-0000-0000-000000000000",
-  });
-
-  it("tells the person who answered, privately, that the answer is recorded and why the card did not change", async () => {
-    for (const [reason, phrase, inThread] of [
-      ["invalid_target", "foi apagada", false],
-      ["missing_scope", "não tem a permissão", true],
-    ] as const) {
-      resetSlackDecisionCardEditFailuresForTests();
-      const { sent, deps } = failureDeps();
-      expect(await notifySlackDecisionCardEditFailure(event(reason), deps)).toBe("notified");
-      expect(sent[0]).toMatchObject({ to: "D123", privateTo: ["UOWNER"], accountId: "fixture-slack" });
-      expect(String(sent[0]!.text)).toContain("Sua resposta foi registrada");
-      expect(String(sent[0]!.text)).toContain(phrase);
-      expect("threadId" in sent[0]!).toBe(inThread);
-    }
-  });
-
-  it("says nothing for a retryable failure, another action, an old answer, or twice for the same answer", async () => {
-    resetSlackDecisionCardEditFailuresForTests();
-    const { sent, deps } = failureDeps();
-    expect(await notifySlackDecisionCardEditFailure({ ...event("missing_scope"), retryable: true }, deps)).toBe(
-      "ignored",
-    );
-    expect(
-      await notifySlackDecisionCardEditFailure({ ...event("missing_scope"), actionId: "thread.create" }, deps),
-    ).toBe("ignored");
-    const old = failureDeps({ now: 1_000_000 + 60 * 60_000 });
-    expect(await notifySlackDecisionCardEditFailure(event("missing_scope"), old.deps)).toBe("ignored");
-    expect(await notifySlackDecisionCardEditFailure(event("missing_scope"), deps)).toBe("notified");
-    expect(await notifySlackDecisionCardEditFailure(event("missing_scope"), deps)).toBe("ignored");
-    expect(sent).toHaveLength(1);
+    // The same click delivered again (Slack retries it) publishes the click already recorded, without a second row.
+    const again = await click(optionEnvelope(), deps);
+    expect(again.result).toBe("recorded");
+    expect(clicks).toHaveLength(1);
+    expect(again.published).toHaveLength(1);
   });
 });

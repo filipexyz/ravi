@@ -3,8 +3,6 @@ import { decisionHeadline } from "../../decisions/question.js";
 import { parsePullRequestRef, reviewGithubRead } from "../../handoffs/review-dispatch.js";
 import { type PrCiState, readPrCiState } from "../../hooks/gh-pr-ci-state.js";
 import { getDecisionWaitSummary, listDecisions } from "../../decisions/store.js";
-import { getContactById } from "../../contacts.js";
-import { latestDecisionCardAnswer } from "../../decisions/card-view.js";
 import { resolveTriggerActivation } from "../../triggers/activation.js";
 import { isGhFollowTriggerName } from "../../triggers/follow-trigger-names.js";
 import { dbListTriggersByReplySession } from "../../triggers/triggers-db.js";
@@ -2761,10 +2759,8 @@ export async function updateSlackThreadCard(
       ? "Resposta registrada; entrega pendente."
       : state.note;
   const humanDecision = pending.some((decision) => decision.ownerType === "human");
-  const answered = !pending.length && status !== "closed" ? lastThreadDecisionAnswer(record.requestId) : null;
   const cardKey = threadCardStateKey({
     status,
-    ...(answered ? { answeredId: answered.id } : {}),
     ...(!pending.length && status === "waiting" && state.waitingOn ? { waitingOn: state.waitingOn } : {}),
     ...(status === "waiting" && !pending.length && state.note?.trim() ? { waitRef: state.note.trim() } : {}),
     decisionIds: pending.map((decision) => `${decision.id}:${decision.revision}`),
@@ -2802,7 +2798,6 @@ export async function updateSlackThreadCard(
         ...(pending.some((decision) => decision.ownerType === "human")
           ? { decisions: slackThreadCardDecisions(pending) }
           : {}),
-        ...(answered ? { answered: answered.shown } : {}),
       },
     },
   });
@@ -2816,22 +2811,6 @@ export async function updateSlackThreadCard(
     log.warn("Failed to update Slack thread card", { requestId: record.requestId, error: errorMessage(error) });
     return false;
   }
-}
-
-/**
- * The thread's latest answer as the card records it (the core decides which one, `latestDecisionCardAnswer`): when,
- * the chosen option's label, and the owner's name when they answered on the card.
- */
-function lastThreadDecisionAnswer(
-  requestId: string,
-): { id: string; shown: NonNullable<SlackThreadCardState["answered"]> } | null {
-  const view = latestDecisionCardAnswer(listDecisions({ type: "thread", id: requestId }));
-  if (!view) return null;
-  const by = view.cardContactId ? getContactById(view.cardContactId)?.name?.trim() || undefined : undefined;
-  return {
-    id: `${view.decisionId}:${view.revision}`,
-    shown: { at: view.at, ...(view.optionLabel ? { label: view.optionLabel } : {}), ...(by ? { by } : {}) },
-  };
 }
 
 export function slackThreadParentSessionKey(sessionKey: string): string {

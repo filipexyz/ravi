@@ -2325,7 +2325,7 @@ describe("channel outbound consumer knowledge egress", () => {
     });
   });
 
-  it("guards a thread card's decision question, option labels and recorded answer too", () => {
+  it("guards a thread card's decision question, option labels and full texts too", () => {
     const job = makeJob();
     job.request.content = {
       type: "chat_action",
@@ -2351,7 +2351,6 @@ describe("channel outbound consumer knowledge egress", () => {
             ],
           },
         ],
-        answered: { at: 1, label: "Usei https://acme.ravi.page/r" },
       },
     };
     const guarded = guardChannelOutboundJob(job, {
@@ -2376,7 +2375,6 @@ describe("channel outbound consumer knowledge egress", () => {
       risk: "none",
       needsConfirmation: false,
     });
-    expect(card.answered.label).toBe("Usei [link removido]");
   });
 
   it("delivers unchanged and never creates knowledge.db when the file does not exist (ravi-channels)", async () => {

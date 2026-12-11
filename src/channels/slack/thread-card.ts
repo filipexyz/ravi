@@ -34,15 +34,6 @@ export const SLACK_DECISION_ANSWER_ACTION_ID = "ravi_decision_answer";
 /** An open decision with a human owner, as the card offers it: the core's view (`decisions/card-view.ts`). */
 export type SlackThreadCardDecision = DecisionCardDecisionView;
 
-/** The last answer recorded on this thread's card, shown once nothing else is pending. */
-export interface SlackThreadCardAnswer {
-  /** Who answered on the card, by name; absent for any other answerer or an unknown name. */
-  readonly by?: string;
-  readonly at: number;
-  /** The chosen option's label; absent for an answer in free text, which the card never shows. */
-  readonly label?: string;
-}
-
 /** At most this many decisions on one card (the core's limit); Slack allows 25 elements per actions block. */
 export const SLACK_DECISION_ANSWER_MAX_BUTTONS = DECISION_CARD_MAX_DECISIONS;
 
@@ -62,8 +53,6 @@ export interface SlackThreadCardState {
    * audience, is checked when the form opens and again when it comes back.
    */
   readonly decisions?: readonly SlackThreadCardDecision[];
-  /** The last recorded answer, shown while the card waits on nothing else. */
-  readonly answered?: SlackThreadCardAnswer;
   /**
    * What a waiting card waits on, as a short label ("CI", "revisão"). Absent: the card waits on a decision,
    * the only wait the card knew before thread waits (thread-wait.ts).
@@ -152,10 +141,7 @@ export function buildSlackThreadCard(rawBrief: string, state: SlackThreadCardSta
 
   // The only control on a card is Responder, for the decisions a person owns. Closing and stopping a thread
   // are typed commands (`/ravi close <thread>`, `/ravi stop <thread>`), not buttons.
-  const controls = [
-    ...(state.status === "waiting" && state.decisions?.length ? decisionBlocks(state.decisions) : []),
-    ...(!state.decisions?.length && state.answered ? [answeredBlock(state.answered)] : []),
-  ];
+  const controls = [...(state.status === "waiting" && state.decisions?.length ? decisionBlocks(state.decisions) : [])];
 
   return {
     text:
@@ -284,12 +270,15 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
         option.fullText.trim() !== option.label.trim() ? `${shownLabel(option.label, at)}: ${option.fullText}` : null,
       )
       .filter((line): line is string => line !== null);
-    if (details.length)
+    // Every option's full text is shown whole before the click: the lines are spread over as many sections as needed,
+    // never cut (a line is at most "6. " + 70 + ": " + 500 characters, well under a section's limit).
+    packSlackSectionLines(details).forEach((text, part) => {
       blocks.push({
         type: "section",
-        block_id: `ravi_decision_details_${index + 1}`,
-        text: { type: "plain_text", text: details.join("\n").slice(0, 2900), emoji: false },
+        block_id: part === 0 ? `ravi_decision_details_${index + 1}` : `ravi_decision_details_${index + 1}_${part + 1}`,
+        text: { type: "plain_text", text, emoji: false },
       });
+    });
     blocks.push({
       type: "actions",
       block_id: `ravi_decision_options_${index + 1}`,
@@ -330,25 +319,22 @@ function decisionBlocks(decisions: readonly SlackThreadCardDecision[]): SlackBlo
   return blocks;
 }
 
-/**
- * The answer the card records once nothing else is pending: when, who (only an owner who answered on the card, by
- * name) and the chosen option. A free-text answer is never shown: the card is seen by the whole conversation. The
- * name and the label are plain text, never formatting.
- */
-function answeredBlock(answer: SlackThreadCardAnswer): SlackBlockKitBlock {
-  const what = answer.label ?? "outra resposta";
-  return {
-    type: "context",
-    block_id: "ravi_decision_answered",
-    elements: [
-      { type: "mrkdwn", text: `:white_check_mark: *Resposta registrada* ${slackLocalTime(answer.at)}` },
-      {
-        type: "plain_text",
-        text: `${answer.by ? `por ${answer.by}: ` : ""}${what}`.slice(0, 150),
-        emoji: false,
-      },
-    ],
-  };
+/** The most text one card section carries (Slack allows 3000). */
+const SLACK_SECTION_TEXT_MAX = 2900;
+
+/** Lines joined into as few section texts as fit, each under SLACK_SECTION_TEXT_MAX, no line ever split or cut. */
+export function packSlackSectionLines(lines: readonly string[]): string[] {
+  const parts: string[] = [];
+  let current = "";
+  for (const line of lines) {
+    const next = current ? `${current}\n${line}` : line;
+    if (current && next.length > SLACK_SECTION_TEXT_MAX) {
+      parts.push(current);
+      current = line;
+    } else current = next;
+  }
+  if (current) parts.push(current);
+  return parts;
 }
 
 /** True when Slack refused the blocks themselves (a block type it does not know, a bad field). */
